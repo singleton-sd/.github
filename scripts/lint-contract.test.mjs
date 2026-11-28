@@ -663,6 +663,52 @@ test("workflows that call app-config-read must SHA-pin nested azure-oidc-login",
   );
 });
 
+test("workflows that call app-config-read must SHA-pin nested azure/login", () => {
+  const root = tempRoot();
+  passingTree(root);
+  writePagesBuildAppConfigTree(root);
+  const oidcSha = "0e40c2d9fb4139c8715aeae28de50a417e7b72df";
+  write(
+    root,
+    ".github/workflows/pages-build-app-config.yml",
+    appConfigWorkflow().replace(
+      `        uses: ${PIN_LINE}\n`,
+      `        uses: ${PIN_LINE}\n      - uses: ./actions/app-config-read\n      - uses: singleton-sd/.github/actions/azure-oidc-login@${oidcSha} # v1.0.6\n`,
+    ),
+  );
+  lintRepo(root, { writeLock: true });
+  const result = lintRepo(root);
+  assert.ok(
+    result.errors.some((error) =>
+      error.includes("pages-build-app-config.yml") && error.includes("azure/login"),
+    ),
+    result.errors.join("\n"),
+  );
+});
+
+test("commented-out azure/login step does not satisfy nested login pin", () => {
+  const root = tempRoot();
+  passingTree(root);
+  writePagesBuildAppConfigTree(root);
+  const oidcSha = "0e40c2d9fb4139c8715aeae28de50a417e7b72df";
+  write(
+    root,
+    ".github/workflows/pages-build-app-config.yml",
+    appConfigWorkflow().replace(
+      `        uses: ${PIN_LINE}\n`,
+      `        uses: ${PIN_LINE}\n      - uses: ./actions/app-config-read\n      - uses: singleton-sd/.github/actions/azure-oidc-login@${oidcSha} # v1.0.6\n      # - name: Lock nested Azure OIDC login pin\n      #   if: \${{ github.run_attempt == 0 }}\n      #   uses: ${AZURE_LINE}\n      #   with:\n      #     client-id: 00000000-0000-0000-0000-000000000000\n      #     tenant-id: 00000000-0000-0000-0000-000000000000\n      #     subscription-id: 00000000-0000-0000-0000-000000000000\n`,
+    ),
+  );
+  lintRepo(root, { writeLock: true });
+  const result = lintRepo(root);
+  assert.ok(
+    result.errors.some((error) =>
+      error.includes("pages-build-app-config.yml") && error.includes("azure/login"),
+    ),
+    result.errors.join("\n"),
+  );
+});
+
 test("pages-build-app-config.yml must request id-token: write", () => {
   const root = tempRoot();
   passingTree(root);

@@ -48,8 +48,19 @@ uses the local `./.github/workflows/<file>.yml` path.
   `self-test.yml`, `config-read.yml`, and `pages-build-app-config.yml`
   record it with a never-run (`github.run_attempt == 0`) step.
 
+  GitHub also expands `azure-oidc-login`'s nested `azure/login` at job
+  setup and requires `azure/login@sha` on the **same workflow** lock list
+  (the caller's lockfile cannot cover a reusable workflow). Those same
+  files therefore record `azure/login` with a never-run step. Without it,
+  a cross-repo caller of `pages-build-app-config.yml@v1` fails at
+  "Prepare all required actions" with `lockfile missing pin for
+  azure/login@…`. `self-test.yml` already had this pin because it calls
+  the composite locally; reusable workflows did not, which local
+  `./` self-test never caught.
+
   Pins used only inside `actions/*/action.yml` (today `azure/login` in
-  `actions/azure-oidc-login`) are recorded in `actions.lock` by
+  `actions/azure-oidc-login`, except where a never-run workflow step also
+  records it) are recorded in `actions.lock` by
   `node scripts/lint-contract.mjs --write-lock`. Dependabot regenerates the
   lock with `gh actions-lock`, which scans workflow files only, so those
   composite-only pins are dropped. `lint-contract` derives a missing
