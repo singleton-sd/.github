@@ -664,6 +664,7 @@ function usesPagesBuildReusable(uses) {
 
 const NESTED_AZURE_OIDC_PIN =
   /singleton-sd\/\.github\/actions\/azure-oidc-login@[0-9a-fA-F]{40}/;
+const NESTED_AZURE_LOGIN_PIN = /azure\/login@[0-9a-fA-F]{40}/;
 
 export function lintAppConfigNestedLoginLock(root, errors) {
   const files = [
@@ -683,6 +684,11 @@ export function lintAppConfigNestedLoginLock(root, errors) {
     if (!NESTED_AZURE_OIDC_PIN.test(raw)) {
       errors.push(
         `${rel}: must SHA-pin nested azure-oidc-login so actions.lock lists singleton-sd/.github@sha for this workflow`,
+      );
+    }
+    if (!NESTED_AZURE_LOGIN_PIN.test(raw)) {
+      errors.push(
+        `${rel}: must SHA-pin nested azure/login so actions.lock lists azure/login@sha for this workflow (GitHub expands nested composites at job setup)`,
       );
     }
   }

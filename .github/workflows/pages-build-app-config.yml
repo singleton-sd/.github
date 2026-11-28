@@ -114,6 +114,18 @@ jobs:
           persist-credentials: false
           path: .github-workflows-src
 
+      # Never runs. Records nested azure/login so this workflow's
+      # actions.lock list includes azure/login@sha. GitHub expands
+      # azure-oidc-login at job setup and looks that pin up on this
+      # reusable workflow's list, not the caller's.
+      - name: Lock nested Azure OIDC login pin
+        if: ${{ github.run_attempt == 0 }}
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: 00000000-0000-0000-0000-000000000000
+          tenant-id: 00000000-0000-0000-0000-000000000000
+          subscription-id: 00000000-0000-0000-0000-000000000000
+
       # Never runs. Records the nested azure-oidc-login SHA so this
       # workflow's actions.lock list includes singleton-sd/.github@sha.
       - name: Lock nested azure-oidc-login pin
