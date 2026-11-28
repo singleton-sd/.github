@@ -681,12 +681,13 @@ export function lintAppConfigNestedLoginLock(root, errors) {
     if (!raw.includes("actions/app-config-read")) {
       continue;
     }
-    if (!NESTED_AZURE_OIDC_PIN.test(raw)) {
+    const uses = parseUsesLines(raw);
+    if (!uses.some((pin) => NESTED_AZURE_OIDC_PIN.test(pin.uses))) {
       errors.push(
         `${rel}: must SHA-pin nested azure-oidc-login so actions.lock lists singleton-sd/.github@sha for this workflow`,
       );
     }
-    if (!NESTED_AZURE_LOGIN_PIN.test(raw)) {
+    if (!uses.some((pin) => NESTED_AZURE_LOGIN_PIN.test(pin.uses))) {
       errors.push(
         `${rel}: must SHA-pin nested azure/login so actions.lock lists azure/login@sha for this workflow (GitHub expands nested composites at job setup)`,
       );
