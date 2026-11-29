@@ -59,13 +59,10 @@ on:
         description: >-
           Start a Redis service container and set REDIS_URL for the test
           step. Uses two jobs because GitHub cannot skip services: from an
-          empty image expression.
+          empty image expression. The service image is pinned by digest on
+          the job (not an input: zizmor unpinned-images rejects expressions).
         type: boolean
         default: false
-      redis_image:
-        description: Redis service image, pin by tag and digest
-        type: string
-        default: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
       image_smoke:
         description: >-
           Build a linux/arm64 image locally with QEMU and buildx and assert
@@ -91,7 +88,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-app-verify
+  group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ github.job }}-app-verify
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -308,7 +305,7 @@ jobs:
       packages: read
     services:
       redis:
-        image: ${{ inputs.redis_image }}
+        image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe # redis:7.4-alpine
         ports:
           - 6379:6379
         options: >-

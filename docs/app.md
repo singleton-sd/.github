@@ -72,7 +72,6 @@ passes `secrets.node_auth_token`.
 | `test_script` | `test` | |
 | `audit` | `false` | `pnpm audit --prod` |
 | `redis` | `false` | Redis service container; sets `REDIS_URL=redis://127.0.0.1:6379` for the test step |
-| `redis_image` | `redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe` | Pin by tag and digest |
 | `image_smoke` | `false` | Local `linux/arm64` build with QEMU and buildx. Does not publish |
 | `dockerfile` | `Dockerfile` | Relative to `working_directory` |
 | `context` | `.` | Relative to `working_directory` |
@@ -95,7 +94,9 @@ forbidden.
 GitHub cannot skip `services:` from an empty `image` expression, and
 GitHub Actions does not support YAML merge keys, so this workflow uses
 two duplicated jobs gated by `if: inputs.redis` (`verify` and
-`verify-redis`). The Redis image is health-checked. The spec in
+`verify-redis`). The Redis image is SHA-pinned
+(`redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe`,
+tag `redis:7.4-alpine`) and health-checked. The spec in
 [`tests/fixtures/app-nest`](../tests/fixtures/app-nest/) pings Redis only
 when `REDIS_URL` is set.
 
