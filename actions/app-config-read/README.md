@@ -64,10 +64,14 @@ or `(none)`, value, etag, last-modified). Allowed only because these prefixes
 are public.
 
 Local `uses: ./actions/...` inside a composite still resolves against the
-**caller** workspace. Nested login is therefore SHA-pinned
-`singleton-sd/.github/actions/azure-oidc-login@<sha>`. Reusable workflows that
-call this composite check out this repository at `job.workflow_sha` into
-`.github-workflows-src` and use `./.github-workflows-src/actions/app-config-read`.
+**caller** workspace. Nested login is `azure/login` (OIDC, `client-id`)
+plus `scripts/azure-oidc-guard.sh` (no client secret, names-only logging).
+Reusable workflows that call this composite check out this repository at
+`job.workflow_sha` into `.github-workflows-src` and use
+`./.github-workflows-src/actions/app-config-read`. GitHub expands
+`azure/login` at job setup against the **calling workflow** lock list;
+`lint-contract --write-lock` records that pin in a generated nested-pin
+block.
 
 ## Same-job Pages builds
 

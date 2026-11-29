@@ -41,29 +41,43 @@ uses the local `./.github/workflows/<file>.yml` path.
   resolves against the **caller** workspace. Reusable workflows that need
   this repository's composites check out `${{ job.workflow_repository }}` at
   `${{ job.workflow_sha }}` into `.github-workflows-src` (see `pages-smoke.yml`).
-  Nested login from `actions/app-config-read` is SHA-pinned
-  `singleton-sd/.github/actions/azure-oidc-login@<sha>`. GitHub's native
-  lockfile keys that as `singleton-sd/.github@<sha>` (not the action path)
-  and looks that pin up on the **calling workflow** list, so
-  `self-test.yml`, `config-read.yml`, and `pages-build-app-config.yml`
-  record it with a never-run (`github.run_attempt == 0`) step.
+  `actions/app-config-read` logs in with `azure/login` (OIDC, same pin as
+  `actions/azure-oidc-login`) plus `scripts/azure-oidc-guard.sh`. It does
+  not SHA-pin the sibling `azure-oidc-login` composite, so reusable
+  workflows do not need a `singleton-sd/.github@<sha>` lock entry that
+  must be bumped on every release.
 
-  GitHub also expands `azure-oidc-login`'s nested `azure/login` at job
-  setup and requires `azure/login@sha` on the **same workflow** lock list
-  (the caller's lockfile cannot cover a reusable workflow). Those same
-  files therefore record `azure/login` with a never-run step. Without it,
-  a cross-repo caller of `pages-build-app-config.yml@v1` fails at
-  "Prepare all required actions" with `lockfile missing pin for
-  azure/login@…`. `self-test.yml` already had this pin because it calls
-  the composite locally; reusable workflows did not, which local
-  `./` self-test never caught.
+  GitHub expands nested composite `uses:` at job setup and looks those
+  third-party pins up on the **calling workflow** lock list (the caller's
+  lockfile cannot cover a reusable workflow). Without `azure/login@sha` on
+  `config-read.yml` / `pages-build-app-config.yml`, a cross-repo caller of
+  `@v1` fails at "Prepare all required actions" with `lockfile missing pin
+  for azure/login@…`. Local `./` self-test never caught that.
+  `app-verify.yml` has the same requirement for the nested
+  `pnpm/action-setup` and `actions/setup-node` pins inside
+  `setup-pnpm-node`.
+
+  `node scripts/lint-contract.mjs --write-lock` emits and verifies a
+  `# BEGIN generated-nested-pins` / `# END generated-nested-pins` block in
+  each workflow that expands a local composite. The block is a never-run
+  (`github.run_attempt == 0`) `uses:` list derived from the composite
+  `uses:` lines, so `gh actions-lock` records the pins and a bump is one
+  command. Lint fails when the block is stale. Do not edit the block by
+  hand.
+
+  This repository's self-test cannot call
+  `singleton-sd/.github/.github/workflows/config-read.yml@<sha>` (or
+  `pages-build-app-config.yml`) without Azure: `uses:` must be a literal
+  ref, not `${{ github.sha }}`, and `login: false` still runs `az
+  appconfig kv list`. The generated block plus the #20 cross-repo failure
+  mode are the proof this lock list is what GitHub consults.
 
   Pins used only inside `actions/*/action.yml` (today `azure/login` in
-  `actions/azure-oidc-login`, except where a never-run workflow step also
-  records it) are recorded in `actions.lock` by
-  `node scripts/lint-contract.mjs --write-lock`. Dependabot regenerates the
-  lock with `gh actions-lock`, which scans workflow files only, so those
-  composite-only pins are dropped. `lint-contract` derives a missing
+  `actions/azure-oidc-login` and `actions/app-config-read`, except where a
+  generated workflow step also records it) are recorded in `actions.lock`
+  by `node scripts/lint-contract.mjs --write-lock`. Dependabot regenerates
+  the lock with `gh actions-lock`, which scans workflow files only, so
+  those composite-only pins are dropped. `lint-contract` derives a missing
   composite-only pin from the action file and fails only when a lock entry
   for the same action disagrees (SHA or `# vX.Y.Z`). Dependabot also scans
   `/actions/*` so composite pins are bumped in the same grouped PR.

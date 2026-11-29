@@ -8,6 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$ROOT/.github/workflows/pages-build.yml"
 BUILD_APP_CONFIG="$ROOT/.github/workflows/pages-build-app-config.yml"
 DEPLOY="$ROOT/.github/workflows/pages-deploy.yml"
+APP_VERIFY="$ROOT/.github/workflows/app-verify.yml"
 JOINED='${{ inputs.working_directory }}/${{ inputs.dist_path }}'
 PKG='${{ inputs.working_directory }}/package.json'
 LOCK='${{ inputs.working_directory }}/pnpm-lock.yaml'
@@ -32,6 +33,15 @@ count_need() {
   fi
 }
 
+count_eq() {
+  local file="$1" needle="$2" want="$3" label="$4"
+  local got
+  got="$(grep -F -c -- "$needle" "$file" || true)"
+  if [ "$got" -ne "$want" ]; then
+    fail "$label: expected ${want} occurrence(s) of ${needle} in ${file#"$ROOT"/}, got ${got}"
+  fi
+}
+
 need "$BUILD" "$WORKDIR" "pages-build run working-directory"
 need "$BUILD" "$PKG" "pages-build pnpm package_json_file (nested package with no root package.json)"
 need "$BUILD" "$LOCK" "pages-build pnpm cache-dependency-path"
@@ -50,5 +60,12 @@ need "$BUILD_APP_CONFIG" "$LOCK" "pages-build-app-config pnpm cache-dependency-p
 need "$BUILD_APP_CONFIG" "$JOINED" "pages-build-app-config artifact path"
 need "$BUILD_APP_CONFIG" 'default: "."' "pages-build-app-config working_directory default"
 need "$DEPLOY" 'default: "."' "pages-deploy working_directory default"
+
+need "$APP_VERIFY" 'description: App package directory relative to the repository root' "app-verify working_directory input"
+if ! grep -A3 -F '      working_directory:' "$APP_VERIFY" | grep -F 'default: "."' >/dev/null; then
+  fail "app-verify working_directory default is not ."
+fi
+count_eq "$APP_VERIFY" 'WORKING_DIRECTORY: ${{ inputs.working_directory }}' 18 "app-verify WORKING_DIRECTORY env uses"
+count_eq "$APP_VERIFY" 'working_directory: ${{ inputs.working_directory }}' 2 "app-verify setup-pnpm-node working_directory (verify + verify-redis)"
 
 echo "check-workflow-paths: nested and default working_directory joins are present"

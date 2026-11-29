@@ -1,0 +1,9 @@
+{
+  "name": "app-nest-fail-test",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.4",
+  "scripts": {
+    "test": "node --test fail.spec.js"
+  }
+}

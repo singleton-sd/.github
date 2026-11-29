@@ -39,7 +39,7 @@ Releases are cut by [`.github/workflows/self-release.yml`](.github/workflows/sel
 | Area | Workflow or action | Purpose | Caller permissions | Secrets | Status | Known callers |
 | --- | --- | --- | --- | --- | --- | --- |
 | pages | [`pages-build.yml`](.github/workflows/pages-build.yml) | Install, format, lint, test, Turnstile check, build, SEO/a11y, write `dist/.nojekyll`, upload artifact | `contents: read` | none | active | org starters `pages-production.yml`, `pages-preview.yml` |
-| pages | [`pages-build-app-config.yml`](.github/workflows/pages-build-app-config.yml) | Same as `pages-build.yml`, then read public prefixes from Azure App Configuration | `contents: read`, `id-token: write` | none | active | none yet |
+| pages | [`pages-build-app-config.yml`](.github/workflows/pages-build-app-config.yml) | Same as `pages-build.yml`, then read public prefixes from Azure App Configuration | `contents: read`, `id-token: write` | none | active | leasemate-marketing |
 | pages | [`pages-deploy.yml`](.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production or preview (`dry_run` skips the push) | `contents: read`, `actions: read` | `RELEASE_APP_PRIVATE_KEY` (not required when `dry_run: true`) | active | org starters `pages-production.yml`, `pages-preview.yml` |
 | pages | [`pages-smoke.yml`](.github/workflows/pages-smoke.yml) | Live Pages smoke: HTTP 200, title/root needle, CSS/JS content-types | `contents: read` | none | active | org starters `pages-production.yml`, `pages-preview.yml` |
 | self | [`self-ci.yml`](.github/workflows/self-ci.yml) | Required check `self-ci`: actionlint, shellcheck, policy tests, contract lint, zizmor | n/a (this repo) | none | active | this repository |
@@ -53,7 +53,8 @@ Releases are cut by [`.github/workflows/self-release.yml`](.github/workflows/sel
 | lib | [`actions/npm-publish`](actions/npm-publish/README.md) | Pack one tarball and `npm publish` with provenance inside the kit's existing `release.yml` job | `id-token: write` | none (OIDC) | active | none yet |
 | lib | — | Shared lib verify/publish (`lib-publish.yml`, GitHub Packages) | — | — | not built until two callers exist | — |
 | app | [`actions/setup-pnpm-node`](actions/setup-pnpm-node/README.md) | pnpm from `packageManager`, Node from `.nvmrc` or docs default | none | none | active | none yet |
-| app | — | Shared app verify/image | — | — | not built until two callers exist | — |
+| app | [`app-verify.yml`](.github/workflows/app-verify.yml) | Typecheck, lint, format, build, test; optional Redis, `pnpm audit --prod`, arm64 image smoke (no publish) | `contents: read`, `packages: read` | optional `node_auth_token` | active | NestJS services (separate later work) |
+| app | — | Shared app image (`app-image.yml`) | — | — | not built until two callers exist | — |
 | deploy | — | Shared deploy spool (Pages deploy is under pages) | — | — | not built until two callers exist | — |
 | db | — | Shared db workflows | — | — | not built until two callers exist | — |
 | infra | — | Shared infra workflows | — | — | not built until two callers exist | — |
@@ -97,8 +98,8 @@ requests `id-token: write`. `app_config: true` fails fast and points at
 | `public_turnstile_site_key` | `""` | Public site key only. Preview callers may pass the Cloudflare dummy key |
 | `public_lead_intake_enabled` | `""` | |
 | `public_leads_api_url` | `""` | |
-| `app_config` | `false` | Must stay false. Use `pages-build-app-config.yml` instead |
-| `app_config_key_prefixes` | `PUBLIC_,NEXT_PUBLIC_` | Unused here; accepted so a mistaken `app_config: true` still fail-fasts |
+| `app_config` | `false` | Must stay false. Use `pages-build-app-config.yml` instead. Removed in the next major |
+| `app_config_key_prefixes` | `PUBLIC_,NEXT_PUBLIC_` | Unused here; accepted so a mistaken `app_config: true` still fail-fasts. Removed in the next major |
 
 ### `pages-build-app-config.yml`
 
@@ -107,7 +108,7 @@ Configuration. Callers pin `@v1` and grant `id-token: write`. Local
 `./actions/...` paths resolve against the **caller** workspace, so this
 workflow checks out `job.workflow_repository` at `job.workflow_sha` into
 `.github-workflows-src` (same pattern as `pages-smoke.yml`). Nested login
-is SHA-pinned `singleton-sd/.github/actions/azure-oidc-login`.
+is SHA-pinned `azure/login` (recorded in a generated nested-pin block).
 
 Non-empty `public_*` inputs win over App Configuration (preview dummy
 Turnstile key). Empty inputs leave the store values.
@@ -192,6 +193,24 @@ jobs:
 
 Same-job env export (so later steps see `PUBLIC_*`) uses
 [`actions/app-config-read`](actions/app-config-read/README.md) directly.
+
+### `app-verify.yml`
+
+No required secrets. Optional `node_auth_token` for private
+`@singleton-sd/*` packages from GitHub Packages (install step only).
+Callers pin `@v1` and grant `contents: read` and `packages: read`.
+GitHub validates nested-job permissions at parse time, so
+`packages: read` is static on the job (not an expression). See
+[`docs/app.md`](docs/app.md).
+
+```yaml
+jobs:
+  verify:
+    uses: singleton-sd/.github/.github/workflows/app-verify.yml@v1
+    permissions:
+      contents: read
+      packages: read
+```
 
 ### `pages-smoke.yml`
 

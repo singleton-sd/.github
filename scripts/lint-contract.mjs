@@ -22,7 +22,8 @@ const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(THIS_DIR, "..");
 const LOCK_REL = join(".github", "workflows", "actions.lock");
 const SHA_USES = /^(.+)@([0-9a-fA-F]{40})$/;
-const USES_LINE = /^[ \t]*uses:[ \t]*(\S+)(?:[ \t]*#[ \t]*(\S+))?[ \t]*$/;
+const USES_LINE =
+  /^[ \t]*(?:-[ \t]+)?uses:[ \t]*(\S+)(?:[ \t]+#[ \t]*(\S+).*?)?[ \t]*$/;
 const FORBIDDEN_PERM_STRINGS = new Set(["read-all", "write-all"]);
 const INTERPOLATED_INPUT = /\$\{\{\s*(inputs|secrets)\./;
 
@@ -31,6 +32,25 @@ export const LOCK_HEADER = [
   "# Verify with: node scripts/lint-contract.mjs",
   "# GitHub Actions lockfile schema v0.0.3. Also: gh actions-lock --verify-local",
 ].join("\n");
+
+export const GENERATED_NESTED_PIN_BEGIN = "# BEGIN generated-nested-pins";
+export const GENERATED_NESTED_PIN_END = "# END generated-nested-pins";
+
+const LOCAL_COMPOSITE = /^\.\/(?:\.github-workflows-src\/)?actions\/([^/@\s]+)$/;
+const SELF_COMPOSITE = /^singleton-sd\/\.github\/actions\/([^@]+)@[0-9a-fA-F]{40}$/i;
+
+const NESTED_PIN_WITH_KEYS = {
+  "azure/login": [
+    "client-id: 00000000-0000-0000-0000-000000000000",
+    "tenant-id: 00000000-0000-0000-0000-000000000000",
+    "subscription-id: 00000000-0000-0000-0000-000000000000",
+  ],
+  "pnpm/action-setup": [
+    "package_json_file: package.json",
+    "run_install: false",
+  ],
+  "actions/setup-node": ['node-version: "24"'],
+};
 
 function isMain() {
   try {
@@ -276,6 +296,218 @@ export function parseUsesLines(raw) {
     pins.push({ uses: match[1], version: match[2] || "" });
   }
   return pins;
+}
+
+export function generatedNestedPinBlockBounds(raw) {
+  const beginIdx = raw.indexOf(GENERATED_NESTED_PIN_BEGIN);
+  const endIdx = raw.indexOf(GENERATED_NESTED_PIN_END);
+  if (beginIdx === -1 && endIdx === -1) {
+    return { present: false, malformed: false, from: -1, to: -1 };
+  }
+  if (beginIdx === -1 || endIdx === -1 || endIdx < beginIdx) {
+    return { present: true, malformed: true, from: -1, to: -1 };
+  }
+  const startLine = raw.lastIndexOf("\n", beginIdx - 1);
+  const from = startLine === -1 ? 0 : startLine + 1;
+  const endLine = raw.indexOf("\n", endIdx);
+  const to = endLine === -1 ? raw.length : endLine + 1;
+  return { present: true, malformed: false, from, to };
+}
+
+export function stripGeneratedNestedPinBlock(raw) {
+  const bounds = generatedNestedPinBlockBounds(raw);
+  if (!bounds.present || bounds.malformed) {
+    return raw;
+  }
+  return raw.slice(0, bounds.from) + raw.slice(bounds.to);
+}
+
+function actionNameFromPinUses(uses) {
+  const match = SHA_USES.exec(uses);
+  return match ? match[1] : uses;
+}
+
+function compositeActionPath(root, actionDir) {
+  const yml = join(root, "actions", actionDir, "action.yml");
+  const yaml = join(root, "actions", actionDir, "action.yaml");
+  if (existsSync(yml)) {
+    return yml;
+  }
+  if (existsSync(yaml)) {
+    return yaml;
+  }
+  return "";
+}
+
+function collectPinsFromActionFile(root, actionPath, seen, pins) {
+  const rel = relative(root, actionPath).replace(/\\/g, "/");
+  if (seen.has(rel)) {
+    return;
+  }
+  seen.add(rel);
+  if (!existsSync(actionPath)) {
+    return;
+  }
+  const raw = readFileSync(actionPath, "utf8");
+  for (const pin of parseUsesLines(raw)) {
+    if (isLocalUses(pin.uses)) {
+      const local = LOCAL_COMPOSITE.exec(pin.uses);
+      if (local) {
+        const nestedPath = compositeActionPath(root, local[1]);
+        if (nestedPath) {
+          collectPinsFromActionFile(root, nestedPath, seen, pins);
+        }
+      }
+      continue;
+    }
+    const self = SELF_COMPOSITE.exec(pin.uses);
+    if (self) {
+      const nestedPath = compositeActionPath(root, self[1]);
+      if (nestedPath) {
+        collectPinsFromActionFile(root, nestedPath, seen, pins);
+      }
+      continue;
+    }
+    const sha = SHA_USES.exec(pin.uses);
+    if (!sha) {
+      continue;
+    }
+    pins.push({ ...pin, from: rel });
+  }
+}
+
+export function nestedPinsForWorkflow(root, raw) {
+  const stripped = stripGeneratedNestedPinBlock(raw);
+  const pins = [];
+  const seen = new Set();
+  const keys = new Set();
+  for (const pin of parseUsesLines(stripped)) {
+    const local = LOCAL_COMPOSITE.exec(pin.uses);
+    if (local) {
+      const actionPath = compositeActionPath(root, local[1]);
+      if (actionPath) {
+        collectPinsFromActionFile(root, actionPath, seen, pins);
+      }
+      continue;
+    }
+    const self = SELF_COMPOSITE.exec(pin.uses);
+    if (self) {
+      const actionPath = compositeActionPath(root, self[1]);
+      if (actionPath) {
+        collectPinsFromActionFile(root, actionPath, seen, pins);
+      }
+    }
+  }
+  const unique = [];
+  for (const pin of pins) {
+    const key = `${pin.uses}#${pin.version}`;
+    if (keys.has(key)) {
+      continue;
+    }
+    keys.add(key);
+    unique.push(pin);
+  }
+  unique.sort((a, b) => a.uses.localeCompare(b.uses));
+  return unique;
+}
+
+export function indentOfGeneratedBlock(raw, bounds) {
+  if (!bounds.present || bounds.malformed) {
+    return "      ";
+  }
+  const nl = raw.indexOf("\n", bounds.from);
+  const line = raw.slice(bounds.from, nl === -1 ? raw.length : nl);
+  const match = /^[ \t]*/.exec(line);
+  return match && match[0].length > 0 ? match[0] : "      ";
+}
+
+export function formatGeneratedNestedPinBlock(pins, indent = "      ") {
+  const inner = `${indent}  `;
+  const lines = [
+    `${indent}${GENERATED_NESTED_PIN_BEGIN}`,
+    `${indent}# Generated by: node scripts/lint-contract.mjs --write-lock. Do not edit.`,
+    `${indent}# Nested composite pins so this workflow's actions.lock list covers`,
+    `${indent}# GitHub job-setup expansion. if: github.run_attempt == 0 never runs.`,
+  ];
+  if (pins.length === 0) {
+    lines.push(`${indent}${GENERATED_NESTED_PIN_END}`, "");
+    return lines.join("\n");
+  }
+  for (const pin of pins) {
+    const action = actionNameFromPinUses(pin.uses);
+    const comment = pin.version ? ` # ${pin.version}` : "";
+    lines.push(`${indent}- name: Lock nested pin ${action}`);
+    lines.push(`${inner}if: \${{ github.run_attempt == 0 }}`);
+    lines.push(`${inner}uses: ${pin.uses}${comment}`);
+    const withKeys = NESTED_PIN_WITH_KEYS[action];
+    if (withKeys) {
+      lines.push(`${inner}with:`);
+      for (const row of withKeys) {
+        lines.push(`${inner}  ${row}`);
+      }
+    }
+  }
+  lines.push(`${indent}${GENERATED_NESTED_PIN_END}`, "");
+  return lines.join("\n");
+}
+
+export function replaceGeneratedNestedPinBlock(raw, block) {
+  const bounds = generatedNestedPinBlockBounds(raw);
+  if (!bounds.present) {
+    return { raw, missing: true, malformed: false };
+  }
+  if (bounds.malformed) {
+    return { raw, missing: false, malformed: true };
+  }
+  return {
+    raw: raw.slice(0, bounds.from) + block + raw.slice(bounds.to),
+    missing: false,
+    malformed: false,
+  };
+}
+
+export function lintGeneratedNestedPins(root, options = {}) {
+  const errors = [];
+  for (const file of workflowFiles(root)) {
+    const rel = relative(root, file).replace(/\\/g, "/");
+    let raw = readFileSync(file, "utf8");
+    const pins = nestedPinsForWorkflow(root, raw);
+    const bounds = generatedNestedPinBlockBounds(raw);
+    const indent = indentOfGeneratedBlock(raw, bounds);
+    const expected = formatGeneratedNestedPinBlock(pins, indent);
+    if (pins.length > 0 && !bounds.present) {
+      errors.push(
+        `${rel}: missing ${GENERATED_NESTED_PIN_BEGIN} block; add the markers and run node scripts/lint-contract.mjs --write-lock`,
+      );
+      continue;
+    }
+    if (bounds.malformed) {
+      errors.push(`${rel}: malformed generated-nested-pins block`);
+      continue;
+    }
+    if (!bounds.present) {
+      continue;
+    }
+    if (options.writeLock) {
+      const replaced = replaceGeneratedNestedPinBlock(raw, expected);
+      writeFileSync(file, replaced.raw);
+      raw = replaced.raw;
+      try {
+        loadYaml(raw);
+      } catch (err) {
+        errors.push(
+          `${rel}: generated-nested-pins write produced invalid YAML: ${err.message}`,
+        );
+      }
+    }
+    const rewritten = replaceGeneratedNestedPinBlock(raw, expected).raw;
+    if (rewritten !== raw) {
+      errors.push(
+        `${rel}: generated-nested-pins block is stale; run node scripts/lint-contract.mjs --write-lock`,
+      );
+    }
+  }
+  return errors;
 }
 
 export function lockKeyForPin(pin) {
@@ -662,8 +894,6 @@ function usesPagesBuildReusable(uses) {
   return uses.includes(".github/workflows/pages-build.yml@");
 }
 
-const NESTED_AZURE_OIDC_PIN =
-  /singleton-sd\/\.github\/actions\/azure-oidc-login@[0-9a-fA-F]{40}/;
 const NESTED_AZURE_LOGIN_PIN = /azure\/login@[0-9a-fA-F]{40}/;
 
 export function lintAppConfigNestedLoginLock(root, errors) {
@@ -682,11 +912,6 @@ export function lintAppConfigNestedLoginLock(root, errors) {
       continue;
     }
     const uses = parseUsesLines(raw);
-    if (!uses.some((pin) => NESTED_AZURE_OIDC_PIN.test(pin.uses))) {
-      errors.push(
-        `${rel}: must SHA-pin nested azure-oidc-login so actions.lock lists singleton-sd/.github@sha for this workflow`,
-      );
-    }
     if (!uses.some((pin) => NESTED_AZURE_LOGIN_PIN.test(pin.uses))) {
       errors.push(
         `${rel}: must SHA-pin nested azure/login so actions.lock lists azure/login@sha for this workflow (GitHub expands nested composites at job setup)`,
@@ -838,6 +1063,7 @@ export function lintRepo(root, options = {}) {
   }
 
   lintPagesBuildIdTokenContract(root, errors);
+  errors.push(...lintGeneratedNestedPins(root, { writeLock: options.writeLock }));
   lintAppConfigNestedLoginLock(root, errors);
 
   const collected = collectThirdPartyPins(root);

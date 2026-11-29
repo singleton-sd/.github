@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -13,6 +13,7 @@ import {
   formatLock,
   lintRepo,
   parseLock,
+  parseUsesLines,
 } from "./lint-contract.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "lint-contract.mjs");
@@ -221,6 +222,20 @@ runs:
   assert.equal(result.errors.join("\n"), "");
   return result;
 }
+
+test("parseUsesLines keeps local uses with zizmor comments", () => {
+  const pins = parseUsesLines(
+    "        uses: ./.github-workflows-src/actions/app-config-read # zizmor: ignore[self-repository]\n",
+  );
+  assert.equal(pins.length, 1);
+  assert.equal(pins[0].uses, "./.github-workflows-src/actions/app-config-read");
+});
+
+test("parseUsesLines matches compact list-item uses", () => {
+  const pins = parseUsesLines("      - uses: ./actions/sample\n");
+  assert.equal(pins.length, 1);
+  assert.equal(pins[0].uses, "./actions/sample");
+});
 
 test("passing tree is clean", () => {
   const root = tempRoot();
@@ -641,7 +656,7 @@ jobs:
   );
 });
 
-test("workflows that call app-config-read must SHA-pin nested azure-oidc-login", () => {
+test("workflows that call app-config-read do not require a self-pin of azure-oidc-login", () => {
   const root = tempRoot();
   passingTree(root);
   writePagesBuildAppConfigTree(root);
@@ -655,9 +670,14 @@ test("workflows that call app-config-read must SHA-pin nested azure-oidc-login",
   );
   lintRepo(root, { writeLock: true });
   const result = lintRepo(root);
+  assert.equal(
+    result.errors.some((error) => error.includes("azure-oidc-login")),
+    false,
+    result.errors.join("\n"),
+  );
   assert.ok(
     result.errors.some((error) =>
-      error.includes("self-test.yml") && error.includes("azure-oidc-login"),
+      error.includes("self-test.yml") && error.includes("azure/login"),
     ),
     result.errors.join("\n"),
   );
@@ -727,6 +747,133 @@ test("pages-build-app-config.yml must request id-token: write", () => {
     result.errors.some((error) => error.includes("pages-build-app-config.yml") && error.includes("id-token: write")),
     result.errors.join("\n"),
   );
+});
+
+test("stale generated nested-pin block fails", () => {
+  const root = join(FIXTURES, "actions-lock-nested-pin-stale");
+  const result = lintRepo(root);
+  assert.ok(
+    result.errors.some((error) =>
+      error.includes("generated-nested-pins block is stale"),
+    ),
+    result.errors.join("\n"),
+  );
+  const cli = spawnSync(process.execPath, [script, root], { encoding: "utf8" });
+  assert.notEqual(cli.status, 0);
+  assert.match(cli.stderr + cli.stdout, /generated-nested-pins block is stale/);
+});
+
+test("write-lock refreshes a generated nested-pin block from the composite", () => {
+  const root = tempRoot();
+  passingTree(root);
+  write(
+    root,
+    "actions/sample/action.yml",
+    `name: Sample
+description: Composite fixture
+inputs:
+  unused:
+    description: unused
+    required: false
+    default: "."
+runs:
+  using: composite
+  steps:
+    - name: Log in to Azure with OIDC
+      uses: ${AZURE_LINE}
+    - name: Write job summary
+      shell: bash
+      env:
+        WORKFLOW_REF: \${{ github.workflow_ref }}
+        HEAD_SHA: \${{ github.sha }}
+      run: |
+        set -euo pipefail
+        echo "\$WORKFLOW_REF \$HEAD_SHA" >> "\$GITHUB_STEP_SUMMARY"
+`,
+  );
+  write(
+    root,
+    ".github/workflows/self-ci.yml",
+    `name: self-ci
+on:
+  pull_request:
+permissions: {}
+jobs:
+  self-ci:
+    name: self-ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: ${PIN_LINE}
+      - uses: ./actions/sample
+      # BEGIN generated-nested-pins
+      # END generated-nested-pins
+`,
+  );
+  const written = lintRepo(root, { writeLock: true });
+  assert.equal(written.errors.join("\n"), "");
+  const raw = readFileSync(join(root, ".github/workflows/self-ci.yml"), "utf8");
+  assert.match(raw, /uses: azure\/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3\.1\.0/);
+  const verified = lintRepo(root);
+  assert.equal(verified.errors.join("\n"), "");
+});
+
+test("write-lock preserves generated-pin indentation from the marker line", () => {
+  const root = tempRoot();
+  passingTree(root);
+  write(
+    root,
+    "actions/sample/action.yml",
+    `name: Sample
+description: Composite fixture
+inputs:
+  unused:
+    description: unused
+    required: false
+    default: "."
+runs:
+  using: composite
+  steps:
+    - name: Log in to Azure with OIDC
+      uses: ${AZURE_LINE}
+    - name: Write job summary
+      shell: bash
+      env:
+        WORKFLOW_REF: \${{ github.workflow_ref }}
+        HEAD_SHA: \${{ github.sha }}
+      run: |
+        set -euo pipefail
+        echo "\$WORKFLOW_REF \$HEAD_SHA" >> "\$GITHUB_STEP_SUMMARY"
+`,
+  );
+  write(
+    root,
+    ".github/workflows/self-ci.yml",
+    `name: self-ci
+on:
+  pull_request:
+permissions: {}
+jobs:
+  self-ci:
+    name: self-ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+        - uses: ${PIN_LINE}
+        - uses: ./actions/sample
+        # BEGIN generated-nested-pins
+        # END generated-nested-pins
+`,
+  );
+  const written = lintRepo(root, { writeLock: true });
+  assert.equal(written.errors.join("\n"), "");
+  const raw = readFileSync(join(root, ".github/workflows/self-ci.yml"), "utf8");
+  assert.match(raw, /^        - name: Lock nested pin azure\/login$/m);
+  assert.match(raw, /^          uses: azure\/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3\.1\.0$/m);
+  const verified = lintRepo(root);
+  assert.equal(verified.errors.join("\n"), "");
 });
 
 test("missing workflow pin still fails after composite-only tolerance", () => {

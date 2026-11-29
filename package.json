@@ -3,10 +3,12 @@
   "private": true,
   "type": "module",
   "description": "Tooling for contract lint of shared GitHub Actions workflows",
+  "packageManager": "pnpm@10.33.4",
   "scripts": {
     "test": "node --test scripts/*.test.mjs",
     "lint-contract": "node scripts/lint-contract.mjs",
-    "lint-contract:write-lock": "node scripts/lint-contract.mjs --write-lock"
+    "lint-contract:write-lock": "node scripts/lint-contract.mjs --write-lock",
+    "assert-helper-gone": "node scripts/assert-helper-gone.mjs"
   },
   "engines": {
     "node": ">=24"
