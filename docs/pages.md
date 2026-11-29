@@ -21,4 +21,10 @@ caller.
 [`tests/fixtures/pages-astro/`](../tests/fixtures/pages-astro/) (`pages-deploy`
 with `dry_run: true`) and smokes `https://leasemate.singletonsd.com/`.
 
+`pages-build.yml` still accepts unused inputs `app_config` and
+`app_config_key_prefixes`. They stay unused until the next major: GitHub
+validates nested-job permissions at parse time, so that workflow cannot
+request `id-token: write`. App Configuration builds use
+`pages-build-app-config.yml`. **Removed in the next major.**
+
 See the README for inputs, secrets, and caller shape.

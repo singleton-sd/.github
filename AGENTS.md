@@ -16,8 +16,8 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   `pages-deploy.yml`, and `pages-smoke.yml`. Org starters are
   `pages-production.yml` and `pages-preview.yml`. Reusable security workflow
   is `security-scan.yml`. Reusable config workflow is `config-read.yml`;
-  composite is `actions/app-config-read`. This repo's required checks are
-  `self-ci` and `self-test`.
+  composite is `actions/app-config-read`. Reusable app workflow is
+  `app-verify.yml`. This repo's required checks are `self-ci` and `self-test`.
 - Never rename a kit's npmjs release workflow file; it is the registered
   Trusted Publisher.
 - Do not store secrets in this repository. Callers pass secrets through the

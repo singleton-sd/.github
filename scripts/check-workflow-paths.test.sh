@@ -8,6 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$ROOT/.github/workflows/pages-build.yml"
 BUILD_APP_CONFIG="$ROOT/.github/workflows/pages-build-app-config.yml"
 DEPLOY="$ROOT/.github/workflows/pages-deploy.yml"
+APP_VERIFY="$ROOT/.github/workflows/app-verify.yml"
 JOINED='${{ inputs.working_directory }}/${{ inputs.dist_path }}'
 PKG='${{ inputs.working_directory }}/package.json'
 LOCK='${{ inputs.working_directory }}/pnpm-lock.yaml'
@@ -50,5 +51,9 @@ need "$BUILD_APP_CONFIG" "$LOCK" "pages-build-app-config pnpm cache-dependency-p
 need "$BUILD_APP_CONFIG" "$JOINED" "pages-build-app-config artifact path"
 need "$BUILD_APP_CONFIG" 'default: "."' "pages-build-app-config working_directory default"
 need "$DEPLOY" 'default: "."' "pages-deploy working_directory default"
+
+need "$APP_VERIFY" 'default: "."' "app-verify working_directory default"
+need "$APP_VERIFY" 'WORKING_DIRECTORY: ${{ inputs.working_directory }}' "app-verify working_directory via env"
+need "$APP_VERIFY" 'working_directory: ${{ inputs.working_directory }}' "app-verify setup-pnpm-node working_directory"
 
 echo "check-workflow-paths: nested and default working_directory joins are present"

@@ -1,6 +1,7 @@
 # App
 
-Shared app verify/image workflows are not built until two callers exist.
+`app-verify.yml` is the shared verify workflow for NestJS and React/Vite
+apps. `app-image.yml` is not built yet.
 
 ## setup-pnpm-node
 
@@ -34,3 +35,91 @@ jobs:
       - name: Set up pnpm and Node
         uses: singleton-sd/.github/actions/setup-pnpm-node@v1
 ```
+
+## app-verify.yml
+
+Reusable `workflow_call` for NestJS and React/Vite apps. Callers pin
+`singleton-sd/.github/.github/workflows/app-verify.yml@v1`. Local
+`./actions/...` paths resolve against the **caller** workspace, so this
+workflow checks out `job.workflow_repository` at `job.workflow_sha` into
+`.github-workflows-src` and calls `actions/setup-pnpm-node` from that
+side path.
+
+### Permissions
+
+The job requests `contents: read` and `packages: read` statically. GitHub
+validates nested-job permissions at parse time and does not accept
+expressions in `permissions:`. Two jobs gated by an input, one with and
+one without `packages: read`, would still require every caller to grant
+the union (same constraint as `id-token: write` on `pages-build.yml`).
+Callers grant both. `packages: read` is unused unless the caller also
+passes `secrets.node_auth_token`.
+
+### Inputs
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `working_directory` | `.` | App package directory relative to the repository root |
+| `typecheck` | `true` | |
+| `lint` | `true` | |
+| `format_check` | `true` | |
+| `build` | `true` | |
+| `test` | `true` | |
+| `typecheck_script` | `typecheck` | package.json script name (`^[A-Za-z0-9:_-]+$`) |
+| `lint_script` | `lint` | |
+| `format_script` | `format:check` | |
+| `build_script` | `build` | |
+| `test_script` | `test` | |
+| `audit` | `false` | `pnpm audit --prod` |
+| `redis` | `false` | Redis service container; sets `REDIS_URL=redis://127.0.0.1:6379` for the test step |
+| `redis_image` | `redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe` | Pin by tag and digest |
+| `image_smoke` | `false` | Local `linux/arm64` build with QEMU and buildx. Does not publish |
+| `dockerfile` | `Dockerfile` | Relative to `working_directory` |
+| `context` | `.` | Relative to `working_directory` |
+
+Disabled checks are skipped (`if:`), not silently passed. The job summary
+lists ran vs skipped, plus `github.workflow_ref`, `github.sha`, and the
+pnpm and Node versions from `setup-pnpm-node`.
+
+### Secrets
+
+| Secret | Required | Notes |
+| --- | --- | --- |
+| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step only |
+
+Callers pass it through the `secrets:` map. `secrets: inherit` is
+forbidden.
+
+### Redis
+
+GitHub cannot skip `services:` from an empty `image` expression, and
+GitHub Actions does not support YAML merge keys, so this workflow uses
+two duplicated jobs gated by `if: inputs.redis` (`verify` and
+`verify-redis`). The Redis image is health-checked. The spec in
+[`tests/fixtures/app-nest`](../tests/fixtures/app-nest/) pings Redis only
+when `REDIS_URL` is set.
+
+### Image smoke
+
+When `image_smoke` is true, the job sets up QEMU and buildx, runs
+`docker buildx build --platform linux/arm64 --load`, and asserts the
+image architecture is `arm64`. No registry login, no push, no secrets.
+
+### Caller example
+
+```yaml
+jobs:
+  verify:
+    uses: singleton-sd/.github/.github/workflows/app-verify.yml@v1
+    permissions:
+      contents: read
+      packages: read
+    with:
+      working_directory: .
+      redis: true
+      audit: true
+    secrets:
+      node_auth_token: ${{ secrets.NODE_AUTH_TOKEN }}
+```
+
+Omit `secrets` when the app does not install private packages.

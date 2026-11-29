@@ -37,7 +37,7 @@ inputs:
     default: "01c0bb8b-3770-4765-979a-cb13ae7e3dd2"
   login:
     description: >-
-      string (optional). When true, sign in with actions/azure-oidc-login.
+      string (optional). When true, sign in with azure/login (OIDC).
       When false, the caller already signed in (or tests stubbed az).
     required: false
     default: "true"
@@ -52,9 +52,17 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Azure OIDC login
+    - name: Guard OIDC-only login
       if: ${{ inputs.login == 'true' }}
-      uses: singleton-sd/.github/actions/azure-oidc-login@0e40c2d9fb4139c8715aeae28de50a417e7b72df # v1.0.6
+      shell: bash
+      run: |
+        set -euo pipefail
+        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
+        bash "${REPO_ROOT}/scripts/azure-oidc-guard.sh"
+
+    - name: Log in to Azure with OIDC
+      if: ${{ inputs.login == 'true' }}
+      uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
       with:
         client-id: ${{ inputs.client_id }}
         tenant-id: ${{ inputs.tenant_id }}

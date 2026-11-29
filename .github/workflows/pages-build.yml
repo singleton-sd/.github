@@ -61,10 +61,15 @@ on:
           permissions at parse time, so this job cannot request id-token:
           write without breaking contents:read callers. Use
           pages-build-app-config.yml@v1 with id-token: write instead.
+          Removed in the next major.
         type: boolean
         default: false
       app_config_key_prefixes:
-        description: Comma-separated App Configuration key prefixes to export
+        description: >-
+          Unused on this workflow. Comma-separated App Configuration key
+          prefixes accepted so a mistaken app_config: true still
+          fail-fasts. Use pages-build-app-config.yml. Removed in the next
+          major.
         type: string
         default: "PUBLIC_,NEXT_PUBLIC_"
 
