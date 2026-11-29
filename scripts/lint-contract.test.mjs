@@ -819,6 +819,63 @@ jobs:
   assert.equal(verified.errors.join("\n"), "");
 });
 
+test("write-lock preserves generated-pin indentation from the marker line", () => {
+  const root = tempRoot();
+  passingTree(root);
+  write(
+    root,
+    "actions/sample/action.yml",
+    `name: Sample
+description: Composite fixture
+inputs:
+  unused:
+    description: unused
+    required: false
+    default: "."
+runs:
+  using: composite
+  steps:
+    - name: Log in to Azure with OIDC
+      uses: ${AZURE_LINE}
+    - name: Write job summary
+      shell: bash
+      env:
+        WORKFLOW_REF: \${{ github.workflow_ref }}
+        HEAD_SHA: \${{ github.sha }}
+      run: |
+        set -euo pipefail
+        echo "\$WORKFLOW_REF \$HEAD_SHA" >> "\$GITHUB_STEP_SUMMARY"
+`,
+  );
+  write(
+    root,
+    ".github/workflows/self-ci.yml",
+    `name: self-ci
+on:
+  pull_request:
+permissions: {}
+jobs:
+  self-ci:
+    name: self-ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+        - uses: ${PIN_LINE}
+        - uses: ./actions/sample
+        # BEGIN generated-nested-pins
+        # END generated-nested-pins
+`,
+  );
+  const written = lintRepo(root, { writeLock: true });
+  assert.equal(written.errors.join("\n"), "");
+  const raw = readFileSync(join(root, ".github/workflows/self-ci.yml"), "utf8");
+  assert.match(raw, /^        - name: Lock nested pin azure\/login$/m);
+  assert.match(raw, /^          uses: azure\/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3\.1\.0$/m);
+  const verified = lintRepo(root);
+  assert.equal(verified.errors.join("\n"), "");
+});
+
 test("missing workflow pin still fails after composite-only tolerance", () => {
   const root = tempRoot();
   passingTree(root);

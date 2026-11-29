@@ -1053,6 +1053,7 @@ jobs:
       redis: true
       audit: true
       image_smoke: true
+      concurrency_group: full
 
   app-verify-min:
     name: app-verify-min
@@ -1070,6 +1071,7 @@ jobs:
       redis: false
       audit: false
       image_smoke: false
+      concurrency_group: min
 
   app-verify-fail:
     name: app-verify-fail

@@ -77,6 +77,12 @@ on:
         description: Docker build context relative to working_directory
         type: string
         default: "."
+      concurrency_group:
+        description: >-
+          Extra concurrency discriminator when one caller workflow invokes
+          this reusable workflow more than once on the same working_directory.
+        type: string
+        default: ""
     secrets:
       node_auth_token:
         description: >-
@@ -94,7 +100,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
-      group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-app-verify-verify
+      group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
@@ -147,6 +153,15 @@ jobs:
         uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
         with:
           working_directory: ${{ inputs.working_directory }}
+
+      - name: Remove shared actions checkout
+        run: |
+          set -euo pipefail
+          rm -rf "${GITHUB_WORKSPACE}/.github-workflows-src"
+          if [ -e "${GITHUB_WORKSPACE}/.github-workflows-src" ]; then
+            echo "::error::.github-workflows-src still present after removal"
+            exit 1
+          fi
 
       - name: Install dependencies
         env:
@@ -300,7 +315,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
-      group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-app-verify-verify-redis
+      group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify-redis
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
@@ -346,6 +361,15 @@ jobs:
         uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
         with:
           working_directory: ${{ inputs.working_directory }}
+
+      - name: Remove shared actions checkout
+        run: |
+          set -euo pipefail
+          rm -rf "${GITHUB_WORKSPACE}/.github-workflows-src"
+          if [ -e "${GITHUB_WORKSPACE}/.github-workflows-src" ]; then
+            echo "::error::.github-workflows-src still present after removal"
+            exit 1
+          fi
 
       - name: Install dependencies
         env:
