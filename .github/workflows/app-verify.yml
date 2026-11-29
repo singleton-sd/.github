@@ -154,15 +154,6 @@ jobs:
         with:
           working_directory: ${{ inputs.working_directory }}
 
-      - name: Remove shared actions checkout
-        run: |
-          set -euo pipefail
-          rm -rf "${GITHUB_WORKSPACE}/.github-workflows-src"
-          if [ -e "${GITHUB_WORKSPACE}/.github-workflows-src" ]; then
-            echo "::error::.github-workflows-src still present after removal"
-            exit 1
-          fi
-
       - name: Install dependencies
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
@@ -361,15 +352,6 @@ jobs:
         uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
         with:
           working_directory: ${{ inputs.working_directory }}
-
-      - name: Remove shared actions checkout
-        run: |
-          set -euo pipefail
-          rm -rf "${GITHUB_WORKSPACE}/.github-workflows-src"
-          if [ -e "${GITHUB_WORKSPACE}/.github-workflows-src" ]; then
-            echo "::error::.github-workflows-src still present after removal"
-            exit 1
-          fi
 
       - name: Install dependencies
         env:

@@ -43,7 +43,12 @@ Reusable `workflow_call` for NestJS and React/Vite apps. Callers pin
 `./actions/...` paths resolve against the **caller** workspace, so this
 workflow checks out `job.workflow_repository` at `job.workflow_sha` into
 `.github-workflows-src` and calls `actions/setup-pnpm-node` from that
-side path.
+side path. The helper tree stays for the whole job: GitHub composite
+post-steps still resolve that path, so deleting it after setup fails
+the `setup-pnpm-node` post. Format, lint, and the other package scripts
+run inside `working_directory`, so a subdirectory app does not see the
+helper. Callers whose `working_directory` is `.` should ignore
+`.github-workflows-src` in Prettier or equivalent.
 
 ### Permissions
 
