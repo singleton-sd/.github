@@ -94,9 +94,8 @@ forbidden.
 GitHub cannot skip `services:` from an empty `image` expression, and
 GitHub Actions does not support YAML merge keys, so this workflow uses
 two duplicated jobs gated by `if: inputs.redis` (`verify` and
-`verify-redis`). Concurrency includes `github.run_id` (same pattern as
-`security-scan.yml`) so two caller jobs in one workflow do not cancel
-each other. The Redis image is SHA-pinned
+`verify-redis`). Concurrency is per job (`verify` vs `verify-redis`) so
+two caller jobs in one workflow do not cancel each other. The Redis image is SHA-pinned
 (`redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe`,
 tag `redis:7.4-alpine`) and health-checked. The spec in
 [`tests/fixtures/app-nest`](../tests/fixtures/app-nest/) pings Redis only

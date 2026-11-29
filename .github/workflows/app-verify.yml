@@ -87,16 +87,15 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: ${{ github.repository }}-${{ github.run_id }}-${{ inputs.working_directory }}-app-verify
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   verify:
     name: verify
     if: ${{ !inputs.redis }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    concurrency:
+      group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-app-verify-verify
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
       packages: read
@@ -300,6 +299,9 @@ jobs:
     if: ${{ inputs.redis }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    concurrency:
+      group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-app-verify-verify-redis
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
       packages: read
