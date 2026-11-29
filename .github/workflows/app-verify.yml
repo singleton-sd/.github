@@ -88,7 +88,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ github.job }}-app-verify
+  group: ${{ github.repository }}-${{ github.run_id }}-${{ inputs.working_directory }}-app-verify
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
