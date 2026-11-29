@@ -154,6 +154,26 @@ jobs:
         with:
           working_directory: ${{ inputs.working_directory }}
 
+      # Composite post-steps still resolve this path, so copy it aside
+      # rather than deleting it for good. Lint/format/test must not see it.
+      - name: Remove shared actions checkout
+        id: hide-helper
+        run: |
+          set -euo pipefail
+          src="${GITHUB_WORKSPACE}/.github-workflows-src"
+          dest="${RUNNER_TEMP}/github-workflows-src"
+          if [ ! -d "$src" ]; then
+            echo "::error::.github-workflows-src missing before removal"
+            exit 1
+          fi
+          rm -rf "$dest"
+          cp -a "$src" "$dest"
+          rm -rf "$src"
+          if [ -e "$src" ]; then
+            echo "::error::.github-workflows-src still present after removal"
+            exit 1
+          fi
+
       - name: Install dependencies
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
@@ -297,6 +317,19 @@ jobs:
             ran_or_skip redis "$REDIS"
             ran_or_skip image_smoke "$IMAGE_SMOKE"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore shared actions checkout
+        if: ${{ always() && steps.hide-helper.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          src="${RUNNER_TEMP}/github-workflows-src"
+          dest="${GITHUB_WORKSPACE}/.github-workflows-src"
+          if [ ! -d "$src" ]; then
+            echo "::error::hidden helper checkout missing; cannot restore for composite post-steps"
+            exit 1
+          fi
+          rm -rf "$dest"
+          mv "$src" "$dest"
 
   # Duplicate of verify: GitHub Actions does not support YAML merge keys,
   # and cannot skip services: from an empty image expression.
@@ -353,6 +386,26 @@ jobs:
         with:
           working_directory: ${{ inputs.working_directory }}
 
+      # Composite post-steps still resolve this path, so copy it aside
+      # rather than deleting it for good. Lint/format/test must not see it.
+      - name: Remove shared actions checkout
+        id: hide-helper
+        run: |
+          set -euo pipefail
+          src="${GITHUB_WORKSPACE}/.github-workflows-src"
+          dest="${RUNNER_TEMP}/github-workflows-src"
+          if [ ! -d "$src" ]; then
+            echo "::error::.github-workflows-src missing before removal"
+            exit 1
+          fi
+          rm -rf "$dest"
+          cp -a "$src" "$dest"
+          rm -rf "$src"
+          if [ -e "$src" ]; then
+            echo "::error::.github-workflows-src still present after removal"
+            exit 1
+          fi
+
       - name: Install dependencies
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
@@ -496,3 +549,16 @@ jobs:
             ran_or_skip redis "$REDIS"
             ran_or_skip image_smoke "$IMAGE_SMOKE"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore shared actions checkout
+        if: ${{ always() && steps.hide-helper.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          src="${RUNNER_TEMP}/github-workflows-src"
+          dest="${GITHUB_WORKSPACE}/.github-workflows-src"
+          if [ ! -d "$src" ]; then
+            echo "::error::hidden helper checkout missing; cannot restore for composite post-steps"
+            exit 1
+          fi
+          rm -rf "$dest"
+          mv "$src" "$dest"

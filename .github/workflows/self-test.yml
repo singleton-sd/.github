@@ -1073,6 +1073,25 @@ jobs:
       image_smoke: false
       concurrency_group: min
 
+  app-verify-dot:
+    name: app-verify-dot
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/app-verify.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: .
+      typecheck: false
+      lint: false
+      format_check: true
+      format_script: assert-helper-gone
+      build: false
+      test: false
+      redis: false
+      audit: false
+      image_smoke: false
+      concurrency_group: dot
+
   app-verify-fail:
     name: app-verify-fail
     runs-on: ubuntu-latest
@@ -1176,6 +1195,7 @@ jobs:
         app-config-read-fail,
         app-verify-full,
         app-verify-min,
+        app-verify-dot,
         app-verify-fail,
       ]
     runs-on: ubuntu-latest
@@ -1203,11 +1223,12 @@ jobs:
           APPCONFIG_FAIL: ${{ needs.app-config-read-fail.result }}
           APP_VERIFY_FULL: ${{ needs.app-verify-full.result }}
           APP_VERIFY_MIN: ${{ needs.app-verify-min.result }}
+          APP_VERIFY_DOT: ${{ needs.app-verify-dot.result }}
           APP_VERIFY_FAIL: ${{ needs.app-verify-fail.result }}
         run: |
           set -euo pipefail
           failed=0
-          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-fail:${APP_VERIFY_FAIL}"; do
+          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != success ]; then

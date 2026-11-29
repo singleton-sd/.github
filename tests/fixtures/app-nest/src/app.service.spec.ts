@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import net from "node:net";
+import { join } from "node:path";
 import test from "node:test";
 import { AppService } from "./app.service.js";
+
+test("shared actions checkout is gone before tests", (t) => {
+  const workspace = process.env.GITHUB_WORKSPACE;
+  if (!workspace) {
+    t.skip("GITHUB_WORKSPACE is not set");
+    return;
+  }
+  assert.equal(existsSync(join(workspace, ".github-workflows-src")), false);
+});
 
 test("AppService.ping", () => {
   const service = new AppService();
