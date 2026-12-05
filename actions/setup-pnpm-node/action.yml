@@ -159,7 +159,7 @@ runs:
 
     - name: Set up Node.js from version file (cache)
       if: ${{ steps.resolve.outputs.node-source == 'nvmrc' && inputs.cache == 'true' }}
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version-file: ${{ steps.resolve.outputs.node-version-file }}
         cache: pnpm
@@ -167,14 +167,14 @@ runs:
 
     - name: Set up Node.js from version file
       if: ${{ steps.resolve.outputs.node-source == 'nvmrc' && inputs.cache != 'true' }}
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version-file: ${{ steps.resolve.outputs.node-version-file }}
         package-manager-cache: false
 
     - name: Set up Node.js from docs default (cache)
       if: ${{ steps.resolve.outputs.node-source == 'default' && inputs.cache == 'true' }}
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ steps.resolve.outputs.node-version }}
         cache: pnpm
@@ -182,7 +182,7 @@ runs:
 
     - name: Set up Node.js from docs default
       if: ${{ steps.resolve.outputs.node-source == 'default' && inputs.cache != 'true' }}
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ steps.resolve.outputs.node-version }}
         package-manager-cache: false
