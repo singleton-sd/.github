@@ -28,6 +28,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+      # Nested pages-deploy may request OIDC to resolve GHA_PAGES_BASE_URL.
+      id-token: write
     uses: ./.github/workflows/pages-deploy.yml # zizmor: ignore[self-repository]
     with:
       mode: production

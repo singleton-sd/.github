@@ -43,6 +43,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      id-token: write
     with:
       mode: preview
       preview_action: deploy
@@ -73,6 +74,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      id-token: write
     with:
       mode: preview
       preview_action: remove
