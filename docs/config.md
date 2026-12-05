@@ -4,7 +4,7 @@ Shared reader for **public / non-secret** Azure App Configuration build
 settings. Callers pin `@v1`.
 
 Normative handbook: engineering ADR-010 (stores + labels) and **ADR-021**
-(Proposed: key-value tags, reserved label `pipeline`, `GHA_*` pipeline
+(Accepted: key-value tags, reserved label `pipeline`, `GHA_*` pipeline
 bootstrap keys). This file is the operational copy for workflow callers.
 
 | Workflow or action | Role |
@@ -39,7 +39,7 @@ Load **unlabeled** first, then the specific label. The labelled value
 | runtime | `(none)` / `\0` | Shared runtime default |
 | runtime | `<service-name>` | Coolify app / service override (`api-gateway`, `job-kit`, …) |
 
-## Tags (metadata axis, ADR-021 Proposed)
+## Tags (metadata axis, ADR-021)
 
 Every key-value should carry these six tags. Tags are **not** overrides.
 
@@ -57,10 +57,10 @@ Every key-value should carry these six tags. Tags are **not** overrides.
 | Prefix | Store | Notes |
 | --- | --- | --- |
 | `PUBLIC_`, `NEXT_PUBLIC_` | build | Public site settings. Default `app-config-read` prefixes today. |
-| `GHA_` | build | Non-secret pipeline bootstrap (ADR-021 Proposed). Not yet in the composite default prefixes — add when shared image/spool callers land. |
+| `GHA_` | build | Non-secret pipeline bootstrap (ADR-021). Not yet in the composite default prefixes — add when shared image/spool callers land. |
 | Runtime keys | runtime | e.g. `CORS_ALLOWED_ORIGINS`, service env names — read by deploy/runtime, not `app-config-read` |
 
-### `GHA_*` catalog (proposed)
+### `GHA_*` catalog
 
 | Key | Purpose |
 | --- | --- |
