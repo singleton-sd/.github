@@ -47,8 +47,9 @@ Releases are cut by [`.github/workflows/self-release.yml`](.github/workflows/sel
 | self | [`self-release.yml`](.github/workflows/self-release.yml) | After those checks pass on `main`, cut annotated `v1.x.y` and move floating `v1` | n/a (this repo) | `RELEASE_APP_PRIVATE_KEY` (this repo) | active | this repository |
 | security | [`security-scan.yml`](.github/workflows/security-scan.yml) | actionlint, zizmor, gitleaks, dependency review, caller contract | `contents: read`, `pull-requests: read` | none | active | none yet |
 | security | [`actions/azure-oidc-login`](actions/azure-oidc-login/README.md) | Azure login via GitHub OIDC; optional Key Vault read | `id-token: write`, `contents: read` | none (OIDC) | active | none in this repo |
-| config | [`actions/app-config-read`](actions/app-config-read/README.md) | Read public App Configuration keys into `GITHUB_ENV` | `id-token: write`, `contents: read` | none (OIDC) | active | none yet |
+| config | [`actions/app-config-read`](actions/app-config-read/README.md) | Read public App Configuration keys into `GITHUB_ENV` | `id-token: write`, `contents: read` | none (OIDC) | active | leasemate-marketing (via pages-build-app-config) |
 | config | [`config-read.yml`](.github/workflows/config-read.yml) | Thin `workflow_call` wrapper; job outputs `count` and `applied` | `id-token: write`, `contents: read` | none (OIDC) | active | none yet |
+| config | [`docs/config.md`](docs/config.md) | Labels, tags, `GHA_*` catalog, KV boundary (ADR-010 / ADR-021) | n/a | none | active | pilot: leasemate-marketing tags |
 | release | — | Shared consumer release-version workflow | — | — | not built until two callers exist | — |
 | lib | [`actions/npm-publish`](actions/npm-publish/README.md) | Pack one tarball and `npm publish` with provenance inside the kit's existing `release.yml` job | `id-token: write` | none (OIDC) | active | none yet |
 | lib | — | Shared lib verify/publish (`lib-publish.yml`, GitHub Packages) | — | — | not built until two callers exist | — |

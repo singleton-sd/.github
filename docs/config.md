@@ -1,27 +1,100 @@
 # Config
 
-Shared reader for **public** Azure App Configuration build settings. Callers
-pin `@v1`.
+Shared reader for **public / non-secret** Azure App Configuration build
+settings. Callers pin `@v1`.
+
+Normative handbook: engineering ADR-010 (stores + labels) and **ADR-021**
+(Proposed: key-value tags, reserved label `pipeline`, `GHA_*` pipeline
+bootstrap keys). This file is the operational copy for workflow callers.
 
 | Workflow or action | Role |
 | --- | --- |
 | [`actions/app-config-read`](../actions/app-config-read/README.md) | Composite: OIDC login, one `az appconfig kv list` per prefix, export to `GITHUB_ENV` |
 | [`config-read.yml`](../.github/workflows/config-read.yml) | Thin `workflow_call` wrapper. Job outputs: `count`, `applied` (JSON). Checks out this repo at `job.workflow_sha` into `.github-workflows-src` because `./actions/...` resolves against the caller workspace. |
 
-Store endpoint: `https://ssd-global-appcs-build-prod-ae.azconfig.io` (data
-plane, `--endpoint` + `--auth-mode login`). Do not pass `--name`.
+## Stores (ADR-010)
 
-## Labels
+| Store | Endpoint | Plane |
+| --- | --- | --- |
+| `ssd-global-appcs-build-prod-ae` | `https://ssd-global-appcs-build-prod-ae.azconfig.io` | CI / Pages builds (this action) |
+| `ssd-global-appcs-runtime-prod-ae` | `https://ssd-global-appcs-runtime-prod-ae.azconfig.io` | Coolify / runtime (not this action) |
 
-- Unlabeled keys are the shared default.
-- A label equal to the caller repository name is the repo override.
-- Load unlabeled first, then the repo label; the repo value wins.
+Use `--endpoint` (data plane) + `--auth-mode login`. Do not pass `--name`.
+Exactly two Free stores. No third store without a new ADR.
+
+Default endpoint for `app-config-read` / `config-read.yml`: the **build**
+store above.
+
+## Labels (override axis)
+
+Load **unlabeled** first, then the specific label. The labelled value
+**replaces** the unlabeled one; it does not union lists.
+
+| Store | Label | Meaning |
+| --- | --- | --- |
+| build | `(none)` / `\0` | Org-wide default |
+| build | `pipeline` | Reserved: org-wide GitHub Actions platform defaults (`GHA_*`) |
+| build | `<github-repo-name>` | Repo override (default `app-config-read` label) |
+| build | `<github-repo-name>:preview` | Preview-only build override (ADR-010) |
+| runtime | `(none)` / `\0` | Shared runtime default |
+| runtime | `<service-name>` | Coolify app / service override (`api-gateway`, `job-kit`, …) |
+
+## Tags (metadata axis, ADR-021 Proposed)
+
+Every key-value should carry these six tags. Tags are **not** overrides.
+
+| Tag | Allowed values / meaning | Example |
+| --- | --- | --- |
+| `owner` | Workload or team | `owner=leasemate` |
+| `usecase` | `U1`…`U9` or `runtime` | `usecase=U1` |
+| `plane` | `build` \| `runtime` | `plane=build` |
+| `sensitivity` | `public` \| `internal` (never secrets here) | `sensitivity=public` |
+| `consumers` | Comma-separated readers | `consumers=gha` |
+| `lifecycle` | `active` \| `deprecated` \| `pilot` | `lifecycle=active` |
+
+## Key prefixes
+
+| Prefix | Store | Notes |
+| --- | --- | --- |
+| `PUBLIC_`, `NEXT_PUBLIC_` | build | Public site settings. Default `app-config-read` prefixes today. |
+| `GHA_` | build | Non-secret pipeline bootstrap (ADR-021 Proposed). Not yet in the composite default prefixes — add when shared image/spool callers land. |
+| Runtime keys | runtime | e.g. `CORS_ALLOWED_ORIGINS`, service env names — read by deploy/runtime, not `app-config-read` |
+
+### `GHA_*` catalog (proposed)
+
+| Key | Purpose |
+| --- | --- |
+| `GHA_USECASE` | Pipeline use case (`U1`…`U9`) |
+| `GHA_IMAGE` | `ghcr.io/singleton-sd/<name>` |
+| `GHA_PLATFORMS` | e.g. `linux/arm64` |
+| `GHA_SPOOL_DIR` | Host deploy spool directory |
+| `GHA_STATUS_DIR` | Host deploy status directory |
+| `GHA_RUNNER_LABELS` | Self-hosted runner labels |
+| `GHA_PAGES_BASE_URL` | Production Pages base URL |
+| `GHA_NPM_REGISTRY` | `npmjs` or `gh` |
+
+Defaults: unlabeled and/or label `pipeline`. Per-repo overrides: repository-name
+label.
+
+## Key Vault (not App Configuration)
+
+Secrets stay in Key Vault (ADR-007 / ADR-012):
+
+- Cross-cutting: `ssd-global-kv-prod-ae`
+- Per app: `ssd-<workload>-kv-prod-ae`
+
+Selected App Configuration items with content type
+`application/vnd.microsoft.appconfig.keyvaultref+json` **fail** the
+`app-config-read` step. The key is named; the value is never printed or
+resolved. CI secrets use `actions/azure-oidc-login` with an explicit name map
+instead.
 
 ## Changing a value
 
-A bot or human updates a key in the build store (Azure portal or an Azure MCP
-connector). Pick **unlabeled** for every caller, or the **repository-name
-label** for one site.
+A bot or human updates a key in the build store (box `az` with the shared
+identity per ADR-010 / ADR-012 Amendment 1). Pick **unlabeled** or
+**`pipeline`** for every caller, or the **repository-name label** for one
+repo. Set the six tags on create/update.
 
 Then trigger a rebuild on the caller:
 
@@ -31,11 +104,13 @@ Then trigger a rebuild on the caller:
 This repository does not watch the store. There is no Event Grid subscription
 here.
 
-## Key Vault references
+## Pilot
 
-Selected items with content type
-`application/vnd.microsoft.appconfig.keyvaultref+json` fail the step. The key
-is named; the value is never printed or resolved.
+**`leasemate-marketing`** (ADR-010 and ADR-021 pilot): already reads the build
+store through `pages-build-app-config.yml@v1`. Pilot work is to **tag** its
+existing `PUBLIC_*` keys (`owner=leasemate`, `usecase=U1`, `plane=build`,
+`sensitivity=public`, `consumers=gha`, `lifecycle=active`). No workflow change
+required for the tag pilot.
 
 ## Pages build
 
