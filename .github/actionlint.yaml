@@ -18,10 +18,6 @@ paths:
     ignore:
       - 'property "workflow_repository" is not defined'
       - 'property "workflow_sha" is not defined'
-  .github/workflows/pages-deploy.yml:
-    ignore:
-      - 'property "workflow_repository" is not defined'
-      - 'property "workflow_sha" is not defined'
   .github/workflows/app-verify.yml:
     ignore:
       - 'property "workflow_repository" is not defined'

@@ -58,7 +58,7 @@ Every key-value should carry these six tags. Tags are **not** overrides.
 | Prefix | Store | Notes |
 | --- | --- | --- |
 | `PUBLIC_`, `NEXT_PUBLIC_` | build | Public site settings. Default `app-config-read` prefixes today. |
-| `GHA_` | build | Non-secret pipeline bootstrap (ADR-021). Included in `app-config-read` / `config-read.yml` / `pages-build-app-config.yml` defaults. `pages-deploy.yml` reads `GHA_PAGES_BASE_URL` when `pages_base_url` is omitted in preview mode. |
+| `GHA_` | build | Non-secret pipeline bootstrap (ADR-021). Included in `app-config-read` / `config-read.yml` / `pages-build-app-config.yml` defaults. Callers that need `GHA_PAGES_BASE_URL` for preview should read it in their own job (with `id-token: write`) and pass `pages_base_url` into `pages-deploy.yml` — do not put OIDC on the reusable deploy job (keeps the `@v1` permission contract). |
 | Runtime keys | runtime | e.g. `CORS_ALLOWED_ORIGINS`, service env names — read by deploy/runtime, not `app-config-read` |
 
 ### `GHA_*` catalog

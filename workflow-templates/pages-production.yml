@@ -32,7 +32,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      id-token: write
     with:
       mode: production
       repository: ${{ github.event.repository.name }}

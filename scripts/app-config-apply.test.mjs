@@ -112,6 +112,16 @@ test("pipeline label overrides unlabeled; repo label wins; GHA_ applied", () => 
   );
 });
 
+test("pipeline wins over unlabeled when repo has no override", () => {
+  const { applied } = applyAppConfigKv(loadFixture("pipeline-and-gha.json"), {
+    prefixes: PREFIXES,
+    label: "repo-without-overrides",
+  });
+  const byKey = Object.fromEntries(applied.map((row) => [row.key, row.value]));
+  assert.equal(byKey.GHA_PAGES_BASE_URL, "https://pipeline.example.test");
+  assert.equal(byKey.GHA_USECASE, "U1");
+});
+
 test("Key Vault reference fails and never prints its value", () => {
   const items = loadFixture("keyvault-ref.json");
   assert.equal(isKeyVaultReference(items[0]), true);
