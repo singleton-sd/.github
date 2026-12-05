@@ -3,6 +3,8 @@
 Shared composite that reads **public, non-secret** build settings from the
 Azure App Configuration build store into the caller's job (`GITHUB_ENV`).
 Unlabeled keys load first; a label equal to the caller repository name wins.
+Reserved build label `pipeline` and key-value tags are documented in
+[`docs/config.md`](../../docs/config.md) (engineering ADR-010 / ADR-021).
 
 Callers pin `@v1`. The composite runs **inside the caller's job**, so the
 federated credential is on the caller repository. This repository does not
