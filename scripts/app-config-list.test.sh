@@ -19,7 +19,7 @@ fail() {
 export PATH="$FAKE_BIN:$PATH"
 export APP_CONFIG_ENDPOINT="https://ssd-global-appcs-build-prod-ae.azconfig.io"
 export APP_CONFIG_LABEL="leasemate-marketing"
-export APP_CONFIG_KEY_PREFIXES="PUBLIC_,NEXT_PUBLIC_"
+export APP_CONFIG_KEY_PREFIXES="PUBLIC_,NEXT_PUBLIC_,GHA_"
 export APP_CONFIG_FIXTURE="$ROOT/tests/fixtures/app-config/happy-path.json"
 export APP_CONFIG_AZ_LOG="$WORKDIR/az.log"
 export RUNNER_TEMP="$WORKDIR/tmp"
@@ -46,17 +46,21 @@ from pathlib import Path
 
 items = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 log = Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()
-if len(log) != 2:
-    raise SystemExit(f"expected 2 az invocations, got {len(log)}: {log}")
+if len(log) != 3:
+    raise SystemExit(f"expected 3 az invocations, got {len(log)}: {log}")
 if not any("key=PUBLIC_*" in line for line in log):
     raise SystemExit(f"missing PUBLIC_* list: {log}")
 if not any("key=NEXT_PUBLIC_*" in line for line in log):
     raise SystemExit(f"missing NEXT_PUBLIC_* list: {log}")
+if not any("key=GHA_*" in line for line in log):
+    raise SystemExit(f"missing GHA_* list: {log}")
 for line in log:
     if "resolve=true" in line:
         raise SystemExit(f"resolve-keyvault true: {line}")
     if "resolve=false" not in line:
         raise SystemExit(f"expected resolve=false: {line}")
+    if "pipeline" not in line or "leasemate-marketing" not in line:
+        raise SystemExit(f"expected pipeline+repo labels: {line}")
 keys = sorted({item["key"] for item in items})
 want = ["NEXT_PUBLIC_APP_URL", "PUBLIC_FOOTER", "PUBLIC_LEAD_INTAKE_ENABLED", "PUBLIC_SITE_NAME"]
 if keys != want:
@@ -94,7 +98,7 @@ fi
 
 # Newlines in key_prefixes must not drop later prefixes.
 export APP_CONFIG_AZ_LOG="$WORKDIR/az-multiline.log"
-export APP_CONFIG_KEY_PREFIXES=$'PUBLIC_,\nNEXT_PUBLIC_'
+export APP_CONFIG_KEY_PREFIXES=$'PUBLIC_,\nNEXT_PUBLIC_,GHA_'
 bash "$SCRIPT" >"$WORKDIR/multiline.json"
 python3 - "$WORKDIR/multiline.json" "$APP_CONFIG_AZ_LOG" <<'PY'
 import json
@@ -103,19 +107,21 @@ from pathlib import Path
 
 items = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 log = Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()
-if len(log) != 2:
-    raise SystemExit(f"newline prefixes: expected 2 az invocations, got {len(log)}: {log}")
+if len(log) != 3:
+    raise SystemExit(f"newline prefixes: expected 3 az invocations, got {len(log)}: {log}")
 if not any("key=PUBLIC_*" in line for line in log):
     raise SystemExit(f"newline prefixes missing PUBLIC_*: {log}")
 if not any("key=NEXT_PUBLIC_*" in line for line in log):
     raise SystemExit(f"newline prefixes missing NEXT_PUBLIC_*: {log}")
+if not any("key=GHA_*" in line for line in log):
+    raise SystemExit(f"newline prefixes missing GHA_*: {log}")
 keys = sorted({item["key"] for item in items})
 want = ["NEXT_PUBLIC_APP_URL", "PUBLIC_FOOTER", "PUBLIC_LEAD_INTAKE_ENABLED", "PUBLIC_SITE_NAME"]
 if keys != want:
     raise SystemExit(f"newline prefixes merged keys {keys} != {want}")
-print("OK newline prefixes listed both PUBLIC_ and NEXT_PUBLIC_")
+print("OK newline prefixes listed PUBLIC_, NEXT_PUBLIC_, and GHA_")
 PY
-export APP_CONFIG_KEY_PREFIXES="PUBLIC_,NEXT_PUBLIC_"
+export APP_CONFIG_KEY_PREFIXES="PUBLIC_,NEXT_PUBLIC_,GHA_"
 export APP_CONFIG_AZ_LOG="$WORKDIR/az.log"
 
 echo "OK app-config-list tests"

@@ -16,7 +16,7 @@ import {
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = join(ROOT, "scripts", "app-config-apply.mjs");
 const FIXTURES = join(ROOT, "tests", "fixtures", "app-config");
-const PREFIXES = "PUBLIC_,NEXT_PUBLIC_";
+const PREFIXES = "PUBLIC_,NEXT_PUBLIC_,GHA_";
 const KV_LEAK = "kv-should-not-appear";
 
 function loadFixture(name) {
@@ -86,6 +86,40 @@ test("NEXT_PUBLIC_* key is applied", () => {
   assert.deepEqual(applied, [
     { key: "NEXT_PUBLIC_APP_URL", value: "https://leasemate.example.test" },
   ]);
+});
+
+test("pipeline label overrides unlabeled; repo label wins; GHA_ applied", () => {
+  const { applied, audit } = applyAppConfigKv(
+    loadFixture("pipeline-and-gha.json"),
+    { prefixes: PREFIXES, label: "leasemate-marketing" },
+  );
+  const byKey = Object.fromEntries(applied.map((row) => [row.key, row.value]));
+  assert.equal(byKey.GHA_PAGES_BASE_URL, "https://leasemate.singletonsd.com");
+  assert.equal(byKey.GHA_USECASE, "U1");
+  assert.equal(Object.hasOwn(byKey, "PUBLIC_OTHER_REPO"), false);
+  assert.ok(
+    audit.some(
+      (row) =>
+        row.key === "GHA_PAGES_BASE_URL" && row.label === "pipeline",
+    ),
+  );
+  assert.ok(
+    audit.some(
+      (row) =>
+        row.key === "GHA_PAGES_BASE_URL" &&
+        row.label === "leasemate-marketing",
+    ),
+  );
+});
+
+test("pipeline wins over unlabeled when repo has no override", () => {
+  const { applied } = applyAppConfigKv(loadFixture("pipeline-and-gha.json"), {
+    prefixes: PREFIXES,
+    label: "repo-without-overrides",
+  });
+  const byKey = Object.fromEntries(applied.map((row) => [row.key, row.value]));
+  assert.equal(byKey.GHA_PAGES_BASE_URL, "https://pipeline.example.test");
+  assert.equal(byKey.GHA_USECASE, "U1");
 });
 
 test("Key Vault reference fails and never prints its value", () => {

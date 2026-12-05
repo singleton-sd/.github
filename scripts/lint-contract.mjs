@@ -630,7 +630,6 @@ function commitSha(commit) {
 
 export function formatLock(pins, existingText = "") {
   let existingDeps = {};
-  let existingWorkflows = {};
   if (existingText) {
     try {
       const loaded = loadYaml(existingText);
@@ -638,19 +637,16 @@ export function formatLock(pins, existingText = "") {
         if (loaded.dependencies && typeof loaded.dependencies === "object") {
           existingDeps = loaded.dependencies;
         }
-        if (loaded.workflows && typeof loaded.workflows === "object") {
-          existingWorkflows = loaded.workflows;
-        }
       }
     } catch {
       existingDeps = {};
     }
   }
   const dependencies = { ...existingDeps };
+  // Rebuild workflow pin lists from collected uses only. Seeding from the
+  // previous lock left stale pins (e.g. azure/login after a nested-pin
+  // remove) that gh actions-lock --verify-local rejects as unused.
   const workflowSets = {};
-  for (const [rel, list] of Object.entries(existingWorkflows)) {
-    workflowSets[rel] = new Set(Array.isArray(list) ? list : []);
-  }
   for (const pin of pins) {
     const key = lockKeyForPin(pin);
     const match = SHA_USES.exec(pin.uses);
@@ -670,12 +666,7 @@ export function formatLock(pins, existingText = "") {
       workflowSets[rel].add(key);
     }
   }
-  const workflowNames = [...new Set([
-    ...Object.keys(workflowSets),
-    ...pins
-      .map((pin) => (pin.from || "").replace(/\\/g, "/"))
-      .filter((rel) => rel.startsWith(".github/workflows/") && rel.endsWith(".yml")),
-  ])].sort();
+  const workflowNames = Object.keys(workflowSets).sort();
   let body = `${LOCK_HEADER}\nversion: 'v0.0.3'\nworkflows:\n`;
   for (const rel of workflowNames) {
     const keys = [...(workflowSets[rel] || [])].sort();

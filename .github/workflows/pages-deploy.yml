@@ -2,6 +2,10 @@
 # Secrets are never stored in singleton-sd/.github; pass RELEASE_APP_PRIVATE_KEY
 # via secrets:. App ID comes from the caller's vars.RELEASE_APP_ID.
 # Naming: ADR-011 (Singleton SD reusable workflow naming).
+# Preview pages_base_url stays a caller input so existing @v1 callers keep the
+# contents:read + actions:read permission contract. Callers that want App
+# Configuration GHA_PAGES_BASE_URL should read it in their own job (with
+# id-token: write) and pass the value here — see leasemate-marketing preview.
 name: Pages deploy
 
 on:

@@ -126,7 +126,7 @@ Turnstile key). Empty inputs leave the store values.
 | `public_turnstile_site_key` | `""` | Non-empty values win over App Configuration |
 | `public_lead_intake_enabled` | `""` | Non-empty values win over App Configuration |
 | `public_leads_api_url` | `""` | Non-empty values win over App Configuration |
-| `app_config_key_prefixes` | `PUBLIC_,NEXT_PUBLIC_` | Comma-separated prefixes to export |
+| `app_config_key_prefixes` | `PUBLIC_,NEXT_PUBLIC_,GHA_` | Comma-separated prefixes to export |
 
 ```yaml
 jobs:
@@ -147,7 +147,7 @@ jobs:
 | `preview_umbrella` | `pr-preview` | Also used as JamesIves `clean-exclude` so production does not wipe previews |
 | `repository` | caller repo name | App token allow-list (name without owner) |
 | `artifact_name` | `pages-dist` | Skip download when `preview_action` is `remove` |
-| `pages_base_url` | `""` | Required when `mode` is `preview` |
+| `pages_base_url` | `""` | Required when `mode` is `preview`. Callers may resolve `GHA_PAGES_BASE_URL` in their own job and pass it here |
 | `preview_action` | `deploy` | `deploy` or `remove` |
 | `dry_run` | `false` | Skip minting a token and pushing `gh-pages` |
 

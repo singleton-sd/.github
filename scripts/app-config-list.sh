@@ -49,11 +49,12 @@ for raw in "${prefixes[@]}"; do
   fi
   i=$((i + 1))
   f="${workdir}/appconfig-${i}.json"
+  # Labels: unlabeled (\0), reserved pipeline (ADR-021), then repo label.
   az appconfig kv list \
     --endpoint "${APP_CONFIG_ENDPOINT}" \
     --auth-mode login \
     --key "${prefix}*" \
-    --label "\0,${APP_CONFIG_LABEL}" \
+    --label "\0,pipeline,${APP_CONFIG_LABEL}" \
     --resolve-keyvault false \
     --all \
     --output json \

@@ -59,7 +59,7 @@ on:
       app_config_key_prefixes:
         description: Comma-separated App Configuration key prefixes to export
         type: string
-        default: "PUBLIC_,NEXT_PUBLIC_"
+        default: "PUBLIC_,NEXT_PUBLIC_,GHA_"
 
 permissions: {}
 

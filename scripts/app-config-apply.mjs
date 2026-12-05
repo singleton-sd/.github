@@ -1,10 +1,10 @@
 /**
  * Apply `az appconfig kv list` JSON from stdin.
  *
- * Unlabeled values are written first, then items whose label matches
- * APP_CONFIG_LABEL (the label wins). Selected keys go to GITHUB_ENV.
- * Every selected read is logged to the job summary and stdout (allowed
- * because these are non-secret public prefixes).
+ * Unlabeled values are written first, then label `pipeline` (ADR-021),
+ * then items whose label matches APP_CONFIG_LABEL (repo wins). Selected
+ * keys go to GITHUB_ENV. Every selected read is logged to the job summary
+ * and stdout (allowed because these are non-secret public prefixes).
  *
  * Fails if any selected item is a Key Vault reference, does not start
  * with an allowed prefix, or is not a valid environment variable name.
@@ -17,7 +17,10 @@ const KEY_VAULT_CONTENT_TYPE =
   "application/vnd.microsoft.appconfig.keyvaultref+json";
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const GITHUB_ENV_DELIMITER_ATTEMPTS = 8;
-const DEFAULT_PREFIXES = "PUBLIC_,NEXT_PUBLIC_";
+/** Default prefixes include ADR-021 pipeline bootstrap keys (`GHA_`). */
+const DEFAULT_PREFIXES = "PUBLIC_,NEXT_PUBLIC_,GHA_";
+/** Reserved build-store label for org-wide GHA_* defaults (ADR-021). */
+export const PIPELINE_LABEL = "pipeline";
 
 export function parsePrefixes(raw) {
   const source = raw == null || String(raw).trim() === ""
@@ -83,7 +86,7 @@ export function itemValue(item) {
 }
 
 export function isSelectedLabel(label, repoLabel) {
-  return label === "" || label === repoLabel;
+  return label === "" || label === PIPELINE_LABEL || label === repoLabel;
 }
 
 export function applyAppConfigKv(items, options = {}) {
@@ -119,10 +122,15 @@ export function applyAppConfigKv(items, options = {}) {
     });
   }
 
+  // Override axis (ADR-021): unlabeled → pipeline → repository label.
   const unlabeled = selected.filter((item) => itemLabel(item) === "");
-  const labeled = selected.filter((item) => itemLabel(item) !== "");
+  const pipeline = selected.filter((item) => itemLabel(item) === PIPELINE_LABEL);
+  const repoLabeled = selected.filter((item) => {
+    const label = itemLabel(item);
+    return label !== "" && label !== PIPELINE_LABEL;
+  });
   const byKey = new Map();
-  for (const item of [...unlabeled, ...labeled]) {
+  for (const item of [...unlabeled, ...pipeline, ...repoLabeled]) {
     byKey.set(itemKey(item), itemValue(item));
   }
   for (const [key, value] of byKey) {
@@ -171,7 +179,7 @@ export function auditSummaryMarkdown(audit, options = {}) {
   return [
     "## Azure App Configuration audit",
     "",
-    `Store: \`${store}\`. Unlabeled values apply first; the \`${label}\` label wins.`,
+    `Store: \`${store}\`. Unlabeled values apply first, then \`${PIPELINE_LABEL}\`, then \`${label}\` (repo wins).`,
     "",
     "| Key | Label | Value | ETag | Last modified |",
     "| --- | --- | --- | --- | --- |",
