@@ -27,6 +27,7 @@ workflows:
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
+        - 'azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906'
         - 'jamesives/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445'
         - 'rossjrw/pr-preview-action@873417d2df72380da1f3978378fb58560bcde976'
     '.github/workflows/pages-smoke.yml':

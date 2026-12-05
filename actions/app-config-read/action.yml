@@ -20,9 +20,9 @@ inputs:
   key_prefixes:
     description: >-
       string (optional). Comma-separated key prefixes to export as
-      environment variables.
+      environment variables. Includes GHA_ for ADR-021 pipeline bootstrap.
     required: false
-    default: "PUBLIC_,NEXT_PUBLIC_"
+    default: "PUBLIC_,NEXT_PUBLIC_,GHA_"
   client_id:
     description: string (optional). Entra application (client) ID. Not a secret.
     required: false

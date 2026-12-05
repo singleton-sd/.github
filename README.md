@@ -40,7 +40,7 @@ Releases are cut by [`.github/workflows/self-release.yml`](.github/workflows/sel
 | --- | --- | --- | --- | --- | --- | --- |
 | pages | [`pages-build.yml`](.github/workflows/pages-build.yml) | Install, format, lint, test, Turnstile check, build, SEO/a11y, write `dist/.nojekyll`, upload artifact | `contents: read` | none | active | org starters `pages-production.yml`, `pages-preview.yml` |
 | pages | [`pages-build-app-config.yml`](.github/workflows/pages-build-app-config.yml) | Same as `pages-build.yml`, then read public prefixes from Azure App Configuration | `contents: read`, `id-token: write` | none | active | leasemate-marketing |
-| pages | [`pages-deploy.yml`](.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production or preview (`dry_run` skips the push) | `contents: read`, `actions: read` | `RELEASE_APP_PRIVATE_KEY` (not required when `dry_run: true`) | active | org starters `pages-production.yml`, `pages-preview.yml` |
+| pages | [`pages-deploy.yml`](.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production or preview (`dry_run` skips the push; preview may resolve `GHA_PAGES_BASE_URL`) | `contents: read`, `actions: read`, `id-token: write` | `RELEASE_APP_PRIVATE_KEY` (not required when `dry_run: true`) | active | org starters `pages-production.yml`, `pages-preview.yml` |
 | pages | [`pages-smoke.yml`](.github/workflows/pages-smoke.yml) | Live Pages smoke: HTTP 200, title/root needle, CSS/JS content-types | `contents: read` | none | active | org starters `pages-production.yml`, `pages-preview.yml` |
 | self | [`self-ci.yml`](.github/workflows/self-ci.yml) | Required check `self-ci`: actionlint, shellcheck, policy tests, contract lint, zizmor | n/a (this repo) | none | active | this repository |
 | self | [`self-test.yml`](.github/workflows/self-test.yml) | Required check `self-test`: local Pages fixture build, deploy `dry_run`, live smoke | n/a (this repo) | none | active | this repository |
@@ -126,7 +126,7 @@ Turnstile key). Empty inputs leave the store values.
 | `public_turnstile_site_key` | `""` | Non-empty values win over App Configuration |
 | `public_lead_intake_enabled` | `""` | Non-empty values win over App Configuration |
 | `public_leads_api_url` | `""` | Non-empty values win over App Configuration |
-| `app_config_key_prefixes` | `PUBLIC_,NEXT_PUBLIC_` | Comma-separated prefixes to export |
+| `app_config_key_prefixes` | `PUBLIC_,NEXT_PUBLIC_,GHA_` | Comma-separated prefixes to export |
 
 ```yaml
 jobs:
@@ -147,7 +147,7 @@ jobs:
 | `preview_umbrella` | `pr-preview` | Also used as JamesIves `clean-exclude` so production does not wipe previews |
 | `repository` | caller repo name | App token allow-list (name without owner) |
 | `artifact_name` | `pages-dist` | Skip download when `preview_action` is `remove` |
-| `pages_base_url` | `""` | Required when `mode` is `preview` |
+| `pages_base_url` | `""` | Preview origin; optional when App Configuration has `GHA_PAGES_BASE_URL` |
 | `preview_action` | `deploy` | `deploy` or `remove` |
 | `dry_run` | `false` | Skip minting a token and pushing `gh-pages` |
 

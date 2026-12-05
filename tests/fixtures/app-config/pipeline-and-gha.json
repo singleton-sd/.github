@@ -1,0 +1,42 @@
+[
+  {
+    "key": "GHA_PAGES_BASE_URL",
+    "label": null,
+    "value": "https://default.example.test",
+    "contentType": "",
+    "etag": "etag-gha-unlabeled",
+    "lastModified": "2026-01-01T00:00:00+00:00"
+  },
+  {
+    "key": "GHA_PAGES_BASE_URL",
+    "label": "pipeline",
+    "value": "https://pipeline.example.test",
+    "contentType": "",
+    "etag": "etag-gha-pipeline",
+    "lastModified": "2026-01-02T00:00:00+00:00"
+  },
+  {
+    "key": "GHA_PAGES_BASE_URL",
+    "label": "leasemate-marketing",
+    "value": "https://leasemate.singletonsd.com",
+    "contentType": "",
+    "etag": "etag-gha-repo",
+    "lastModified": "2026-01-03T00:00:00+00:00"
+  },
+  {
+    "key": "GHA_USECASE",
+    "label": "pipeline",
+    "value": "U1",
+    "contentType": "",
+    "etag": "etag-usecase-pipeline",
+    "lastModified": "2026-01-02T00:00:00+00:00"
+  },
+  {
+    "key": "PUBLIC_OTHER_REPO",
+    "label": "other-repo",
+    "value": "ignored",
+    "contentType": "",
+    "etag": "etag-other",
+    "lastModified": "2026-01-04T00:00:00+00:00"
+  }
+]

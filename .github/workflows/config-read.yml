@@ -18,9 +18,9 @@ on:
         type: string
         default: ""
       key_prefixes:
-        description: Comma-separated key prefixes to export
+        description: Comma-separated key prefixes to export (includes GHA_)
         type: string
-        default: "PUBLIC_,NEXT_PUBLIC_"
+        default: "PUBLIC_,NEXT_PUBLIC_,GHA_"
       client_id:
         description: Entra application (client) ID. Not a secret.
         type: string
