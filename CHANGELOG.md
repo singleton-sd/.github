@@ -9,7 +9,10 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   A late `workflow_run` for an older commit is skipped with a notice; a
   `workflow_dispatch` for one fails, and so does any run when the latest tag
   is not on main's history (a stray tag would otherwise stall releases
-  silently). `v1` is not moved in these cases.
+  silently). A commit that already has an older `v1.x.y` tag counts as older
+  too, so a dispatch for it fails instead of passing as a skip, and a stale
+  target is reported as stale even with a `release:major` label. `v1` is not
+  moved in these cases.
 - Path inputs are confined to the workspace. `pages-build`,
   `pages-build-app-config` and `pages-deploy` validate `working_directory` and
   `dist_path` right after checkout; `app-verify` validates `working_directory`,
@@ -27,10 +30,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   or hostile inputs, not against repo code in the same job, which already has
   the job's full access. `app-verify` keeps its existing stricter input rule
   on top (no `..` at all, no `@` or `+`). Shared rule: `scripts/workspace-path.sh`.
-- `setup-pnpm-node` refuses a `.nvmrc` whose content does not look like a Node
-  version or range (`24`, `v24.1.0`, `lts/*`, `>=20`, `20||22`) instead of
-  echoing arbitrary file content to the log and outputs. It reads the first
-  non-empty line and ignores `#` comments.
+- `setup-pnpm-node` no longer reads the version file itself; `actions/setup-node`
+  parses it, so `node_version_file` may be any format setup-node supports
+  (`.nvmrc`, `.node-version`, `.tool-versions`, `mise.toml`, `package.json`
+  with `engines.node`, `volta.node` or `devEngines.runtime`; `volta.extends`
+  is refused because it points setup-node at another file). The resolve step no
+  longer echoes the file's content. A version file that names no version
+  (empty, comments only, a `package.json` without a Node entry) fails instead
+  of letting setup-node fall back to the runner's Node
+  (`scripts/node-version-file-check.py`).
 - Added reusable `app-verify.yml` for NestJS and React/Vite apps
   (typecheck, lint, format, build, test; optional Redis, `pnpm audit
   --prod`, arm64 image smoke that does not publish).

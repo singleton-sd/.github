@@ -12,7 +12,8 @@
 # Stdout: "create v1.x.y", "skip v1.x.y" or "stale v1.x.y" (target is not
 # ahead of that latest tag; nothing to create).
 # Exit 0 on create/skip/stale; exit 1 if release:major is present (v2 is out of
-# scope) or LATEST_COMPARE is missing while a v1.x.y tag exists.
+# scope) or LATEST_COMPARE is missing while a v1.x.y tag exists. A target that
+# is behind or diverged is "stale" first, whatever its labels or tags.
 set -euo pipefail
 
 trim() {
@@ -61,6 +62,21 @@ if [ "${PRINT_LATEST:-}" = 1 ]; then
   exit 0
 fi
 
+latest="$(latest_version_tag)"
+
+# An older commit is stale even when it already carries a v1.x.y tag, so a
+# dispatch for it fails instead of passing as "skip". identical (the latest
+# tagged commit itself) still reaches skip, for a rerun that only moves v1.
+case "${LATEST_COMPARE:-}" in
+  behind | diverged)
+    if [ -n "$latest" ]; then
+      echo "Target is not ahead of ${latest} (compare status '${LATEST_COMPARE}'); refusing to give it a newer version." >&2
+      printf 'stale %s\n' "$latest"
+      exit 0
+    fi
+    ;;
+esac
+
 TAG_LIST=()
 collect_tags "${COMMIT_TAGS:-}"
 ON_COMMIT=("${TAG_LIST[@]}")
@@ -91,7 +107,6 @@ if [ "$has_major" -eq 1 ]; then
   exit 1
 fi
 
-latest="$(latest_version_tag)"
 if [ -z "$latest" ]; then
   printf 'create %s\n' "v1.0.0"
   exit 0

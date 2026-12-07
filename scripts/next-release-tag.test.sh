@@ -101,6 +101,10 @@ expect 0 "stale v1.0.11" $'v1.0.10\nv1.0.11' "" "" "ancestor of latest tag is no
 expect 0 "stale v1.0.11" $'v1.0.10\nv1.0.11' "release:minor" "" "ancestor with minor label is not tagged"
 COMPARE=diverged
 expect 0 "stale v1.0.11" $'v1.0.10\nv1.0.11' "" "" "diverged commit is not tagged"
+expect 0 "stale v1.0.11" $'v1.0.10\nv1.0.11' "" "v1.0.10" "diverged commit with an old tag is stale, not skip"
+COMPARE=behind
+expect 0 "stale v1.0.11" $'v1.0.10\nv1.0.11' "" "v1.0.10" "older tagged commit is stale, not skip"
+expect 0 "stale v1.0.11" $'v1.0.10\nv1.0.11' "release:major" "" "stale wins over release:major"
 COMPARE=""
 expect 1 "" $'v1.0.11' "" "" "missing compare status fails loudly"
 COMPARE=identical

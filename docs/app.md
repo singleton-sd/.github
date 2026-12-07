@@ -6,7 +6,8 @@ apps. `app-image.yml` is not built yet.
 ## setup-pnpm-node
 
 Composite action that installs pnpm from `package.json#packageManager` and
-Node from `.nvmrc` (or the default in [`docs/versions.md`](versions.md)).
+Node from the version file, `.nvmrc` by default (or the default in
+[`docs/versions.md`](versions.md)).
 Callers pin `@v1`. There is no `version` input and no other override.
 
 ### Inputs
@@ -15,7 +16,7 @@ Callers pin `@v1`. There is no `version` input and no other override.
 | --- | --- | --- |
 | `working_directory` | `.` | Package directory relative to the repository root |
 | `cache` | `true` | pnpm store cache via `actions/setup-node`. False also disables setup-node auto-cache. |
-| `node_version_file` | `.nvmrc` | Relative to `working_directory` |
+| `node_version_file` | `.nvmrc` | Relative to `working_directory`, inside the workspace; any format `actions/setup-node` reads (see the [action README](../actions/setup-pnpm-node/README.md)) |
 | `version` | empty | Forbidden. The action fails if this is set |
 
 ### Caller example

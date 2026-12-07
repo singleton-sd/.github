@@ -117,6 +117,33 @@ jobs:
           fi
           echo "OK pnpm ${GOT_PNPM} node ${GOT_NODE} source ${GOT_SOURCE}"
 
+      # package.json engines.node as the version file: setup-node parses it,
+      # so the action must not reject structured version files.
+      - name: Set up from package.json engines
+        id: setup-engines
+        uses: ./actions/setup-pnpm-node
+        with:
+          working_directory: tests/fixtures/setup-pnpm-node-engines
+          node_version_file: package.json
+          cache: "false"
+
+      - name: Assert package.json engines version
+        env:
+          GOT_NODE: ${{ steps.setup-engines.outputs.node-version }}
+          GOT_SOURCE: ${{ steps.setup-engines.outputs.node-source }}
+        run: |
+          set -euo pipefail
+          want_node="$(python3 -c 'import json; print(json.load(open("tests/fixtures/setup-pnpm-node-engines/package.json"))["engines"]["node"])')"
+          if [ "$GOT_SOURCE" != "nvmrc" ]; then
+            echo "::error::node-source ${GOT_SOURCE} != nvmrc"
+            exit 1
+          fi
+          if [ "${GOT_NODE%%.*}" != "$want_node" ]; then
+            echo "::error::node major ${GOT_NODE%%.*} != engines.node ${want_node} (full ${GOT_NODE})"
+            exit 1
+          fi
+          echo "OK node ${GOT_NODE} from package.json engines"
+
   setup-pnpm-node-default-node:
     name: setup-pnpm-node-default-node
     runs-on: ubuntu-latest
@@ -288,13 +315,29 @@ jobs:
         with:
           working_directory: tests/fixtures/setup-pnpm-node-dev-engines
 
+      # A valid version file outside the workspace: without the confinement
+      # check setup-node would read it and the step would pass.
+      - name: Prepare a version file outside the workspace
+        id: escape-file
+        env:
+          WORKDIR: tests/fixtures/setup-pnpm-node-ok
+        run: |
+          set -euo pipefail
+          outside="${RUNNER_TEMP}/escape-version/.nvmrc"
+          mkdir -p "$(dirname "$outside")"
+          echo 24 > "$outside"
+          rel="$(python3 -I -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$outside" "${GITHUB_WORKSPACE}/${WORKDIR}")"
+          case "$rel" in ../*) ;; *) echo "::error::${rel} is not outside the workspace"; exit 1 ;; esac
+          echo "path=${rel}" >> "$GITHUB_OUTPUT"
+
       - name: node_version_file outside the workspace must fail
         id: version-file-escape
         continue-on-error: true
         uses: ./actions/setup-pnpm-node
         with:
           working_directory: tests/fixtures/setup-pnpm-node-ok
-          node_version_file: ../../../../../../etc/hostname
+          node_version_file: ${{ steps.escape-file.outputs.path }}
+          cache: "false"
 
       - name: Absolute working_directory must fail
         id: absolute-workdir
