@@ -6,11 +6,14 @@ WORKDIR="$(mktemp -d)"
 trap 'rm -rf "$WORKDIR"' EXIT
 OUT="$WORKDIR/out.txt"
 ERR="$WORKDIR/err.txt"
+# Compare status of <latest v1.x.y commit>...<target>. Most cases release a
+# commit that is ahead of the latest tag.
+COMPARE=ahead
 
 run() {
   local tags="$1" labels="$2" commit_tags="$3"
   set +e
-  TAGS="$tags" LABELS="$labels" COMMIT_TAGS="$commit_tags" \
+  TAGS="$tags" LABELS="$labels" COMMIT_TAGS="$commit_tags" LATEST_COMPARE="$COMPARE" \
     bash "$SCRIPT" >"$OUT" 2>"$ERR"
   local got=$?
   set -e
@@ -90,5 +93,28 @@ expect 0 "create v1.0.1" $'refs/tags/v1.0.0\nrefs/tags/v1' "" "" "refs/tags pref
 
 # Comma-separated labels
 expect 0 "create v1.1.0" "v1.0.0" "bug,release:minor,docs" "" "comma-separated labels"
+
+# Target must be ahead of the latest v1.x.y commit (#30): an older or
+# diverged commit never gets a newer version number.
+COMPARE=behind
+expect 0 "stale v1.0.11" $'v1.0.10\nv1.0.11' "" "" "ancestor of latest tag is not tagged"
+expect 0 "stale v1.0.11" $'v1.0.10\nv1.0.11' "release:minor" "" "ancestor with minor label is not tagged"
+COMPARE=diverged
+expect 0 "stale v1.0.11" $'v1.0.10\nv1.0.11' "" "" "diverged commit is not tagged"
+COMPARE=""
+expect 1 "" $'v1.0.11' "" "" "missing compare status fails loudly"
+COMPARE=identical
+expect 0 "stale v1.0.11" $'v1.0.11' "" "" "identical but tag list missed it fails closed"
+expect 0 "skip v1.0.11" $'v1.0.11' "" "v1.0.11" "already-tagged commit still skips"
+COMPARE=""
+expect 0 "create v1.0.0" "" "" "" "first release needs no compare"
+COMPARE=ahead
+
+# PRINT_LATEST
+got="$(TAGS=$'v1.0.9\nv1.0.10\nv1\nv2.0.0' PRINT_LATEST=1 bash "$SCRIPT")"
+[ "$got" = "v1.0.10" ] || { echo "FAIL PRINT_LATEST: got '${got}'"; exit 1; }
+got="$(TAGS=$'v1\nfoo' PRINT_LATEST=1 bash "$SCRIPT")"
+[ -z "$got" ] || { echo "FAIL PRINT_LATEST with no version tags: got '${got}'"; exit 1; }
+echo "OK PRINT_LATEST"
 
 echo "next-release-tag: all cases passed"

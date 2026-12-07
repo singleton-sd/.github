@@ -3,6 +3,9 @@
 # Inputs arrive through env: never interpolate workflow inputs into run:.
 set -euo pipefail
 
+# shellcheck source=scripts/workspace-path.sh
+source "$(dirname "${BASH_SOURCE[0]}")/workspace-path.sh"
+
 fail() {
   echo "::error::$1" >&2
   exit 1
@@ -44,5 +47,15 @@ check_script build_script "${BUILD_SCRIPT:-}"
 check_script test_script "${TEST_SCRIPT:-}"
 check_path dockerfile "${DOCKERFILE:-Dockerfile}"
 check_path context "${CONTEXT:-.}"
+
+# Paths must stay inside the workspace (#30): no absolute paths such as
+# / or /tmp, and nothing that resolves outside through a symlink. dockerfile
+# and context are joined to working_directory the way app-verify.yml uses them.
+wd="${WORKING_DIRECTORY:-.}"
+check_workspace_path working_directory "$wd"
+check_relative_path dockerfile "${DOCKERFILE:-Dockerfile}"
+check_workspace_path dockerfile "${wd%/}/${DOCKERFILE:-Dockerfile}"
+check_relative_path context "${CONTEXT:-.}"
+check_workspace_path context "${wd%/}/${CONTEXT:-.}"
 
 echo "OK app-verify inputs"

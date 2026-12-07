@@ -4,8 +4,15 @@
 #   TAGS          newline-separated existing tag names (refs/tags/ prefix ok)
 #   LABELS        space/newline/comma-separated PR labels
 #   COMMIT_TAGS   newline-separated tags already pointing at this commit
-# Stdout: "create v1.x.y" or "skip v1.x.y"
-# Exit 0 on create/skip; exit 1 if release:major is present (v2 is out of scope).
+#   LATEST_COMPARE  GitHub compare status of <latest v1.x.y commit>...<target>
+#                 (ahead, identical, behind or diverged). Required when a
+#                 v1.x.y tag exists: only "ahead" may get a new version, so an
+#                 older commit never receives a newer version number.
+#   PRINT_LATEST  when 1, print the latest v1.x.y tag (or nothing) and exit.
+# Stdout: "create v1.x.y", "skip v1.x.y" or "stale v1.x.y" (target is not
+# ahead of that latest tag; nothing to create).
+# Exit 0 on create/skip/stale; exit 1 if release:major is present (v2 is out of
+# scope) or LATEST_COMPARE is missing while a v1.x.y tag exists.
 set -euo pipefail
 
 trim() {
@@ -35,6 +42,24 @@ EOF
 TAG_LIST=()
 collect_tags "${TAGS:-}"
 EXISTING_TAGS=("${TAG_LIST[@]}")
+
+latest_version_tag() {
+  local tag
+  local found=()
+  for tag in "${EXISTING_TAGS[@]+"${EXISTING_TAGS[@]}"}"; do
+    if is_v1_version "$tag"; then
+      found+=("$tag")
+    fi
+  done
+  if [ "${#found[@]}" -gt 0 ]; then
+    printf '%s\n' "${found[@]}" | sort -V | tail -n1
+  fi
+}
+
+if [ "${PRINT_LATEST:-}" = 1 ]; then
+  latest_version_tag
+  exit 0
+fi
 
 TAG_LIST=()
 collect_tags "${COMMIT_TAGS:-}"
@@ -66,19 +91,22 @@ if [ "$has_major" -eq 1 ]; then
   exit 1
 fi
 
-version_tags=()
-for tag in "${EXISTING_TAGS[@]+"${EXISTING_TAGS[@]}"}"; do
-  if is_v1_version "$tag"; then
-    version_tags+=("$tag")
-  fi
-done
-
-if [ "${#version_tags[@]}" -eq 0 ]; then
+latest="$(latest_version_tag)"
+if [ -z "$latest" ]; then
   printf 'create %s\n' "v1.0.0"
   exit 0
 fi
 
-latest="$(printf '%s\n' "${version_tags[@]}" | sort -V | tail -n1)"
+if [ -z "${LATEST_COMPARE:-}" ]; then
+  echo "::error::LATEST_COMPARE is required when a v1.x.y tag exists (compare status of ${latest}...<target>)." >&2
+  exit 1
+fi
+if [ "${LATEST_COMPARE}" != ahead ]; then
+  echo "Target is not ahead of ${latest} (compare status '${LATEST_COMPARE:-unknown}'); refusing to give it a newer version." >&2
+  printf 'stale %s\n' "$latest"
+  exit 0
+fi
+
 ver="${latest#v}"
 IFS=. read -r major minor patch <<<"$ver"
 if [ "$has_minor" -eq 1 ]; then

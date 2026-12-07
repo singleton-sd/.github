@@ -82,6 +82,13 @@ runs:
         nvmrc_name="${NODE_VERSION_FILE:-.nvmrc}"
         nvmrc_path="${workdir}/${nvmrc_name}"
         package_json="${workdir}/package.json"
+        # Both paths must stay inside the workspace (#30): a version file
+        # outside it would be read and echoed to the log and outputs.
+        # shellcheck source=/dev/null
+        source "$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)/scripts/workspace-path.sh"
+        check_workspace_path working_directory "${WORKING_DIRECTORY:-.}"
+        check_relative_path node_version_file "$nvmrc_name"
+        check_workspace_path node_version_file "$nvmrc_path"
         if [ ! -d "$workdir" ]; then
           echo "::error::working_directory ${workdir} does not exist."
           exit 1
@@ -121,9 +128,16 @@ runs:
 
         if [ -f "$nvmrc_path" ]; then
           node_source="nvmrc"
-          node_version="$(tr -d ' \t\r\n' < "$nvmrc_path")"
+          # First non-empty line, without '#' comments or whitespace.
+          node_version="$(sed -e 's/#.*//' "$nvmrc_path" | tr -d ' \t\r' | grep -m1 -v '^$' || true)"
           if [ -z "$node_version" ]; then
             echo "::error::${nvmrc_path} is empty."
+            exit 1
+          fi
+          # Only echo something that looks like a Node version spec or range
+          # (24, v24.1.0, lts/*, >=20, ^20, 20||22), never arbitrary file content.
+          if [[ ! "$node_version" =~ ^[A-Za-z0-9.*/_^~\<\>=\|-]{1,64}$ ]]; then
+            echo "::error::${nvmrc_path} does not hold a Node version (for example 24, v24.1.0, lts/* or >=20)."
             exit 1
           fi
           echo "node-source=${node_source}" >> "$GITHUB_OUTPUT"

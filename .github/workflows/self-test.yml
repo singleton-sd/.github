@@ -288,14 +288,43 @@ jobs:
         with:
           working_directory: tests/fixtures/setup-pnpm-node-dev-engines
 
+      - name: node_version_file outside the workspace must fail
+        id: version-file-escape
+        continue-on-error: true
+        uses: ./actions/setup-pnpm-node
+        with:
+          working_directory: tests/fixtures/setup-pnpm-node-ok
+          node_version_file: ../../../../../../etc/hostname
+
+      - name: Absolute working_directory must fail
+        id: absolute-workdir
+        continue-on-error: true
+        uses: ./actions/setup-pnpm-node
+        with:
+          working_directory: /tmp
+
       - name: Assert failure steps failed
         env:
           NO_PM: ${{ steps.no-pm.outcome }}
           VERSION_OVERRIDE: ${{ steps.version-override.outcome }}
           CONFLICT_DEV_ENGINES: ${{ steps.conflict-dev-engines.outcome }}
+          VERSION_FILE_ESCAPE: ${{ steps.version-file-escape.outcome }}
+          ABSOLUTE_WORKDIR: ${{ steps.absolute-workdir.outcome }}
         run: |
           set -euo pipefail
           failed=0
+          if [ "$VERSION_FILE_ESCAPE" != failure ]; then
+            echo "::error::version-file-escape outcome is ${VERSION_FILE_ESCAPE}, expected failure"
+            failed=1
+          else
+            echo "OK node_version_file outside the workspace failed"
+          fi
+          if [ "$ABSOLUTE_WORKDIR" != failure ]; then
+            echo "::error::absolute-workdir outcome is ${ABSOLUTE_WORKDIR}, expected failure"
+            failed=1
+          else
+            echo "OK absolute working_directory failed"
+          fi
           if [ "$NO_PM" != failure ]; then
             echo "::error::no-pm outcome is ${NO_PM}, expected failure"
             failed=1
