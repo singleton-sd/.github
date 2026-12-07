@@ -116,7 +116,7 @@ jobs:
             # An absolute path under the base is checked from the base on, so unusual
             # characters in the runner's own workspace path do not matter.
             case "$value" in
-              "${base%/}") check_path_chars "$name" "." ;;
+              "${base%/}" | "${base%/}"/) check_path_chars "$name" "." ;;
               "${base%/}"/*) check_path_chars "$name" "${value#"${base%/}"/}" ;;
               *) check_path_chars "$name" "$value" ;;
             esac
@@ -257,6 +257,8 @@ jobs:
           dist = os.path.join(os.getcwd(), sys.argv[2])
           if not inside(dist):
               sys.exit("dist_path resolves outside the workspace.")
+          if not os.path.isdir(dist):
+              sys.exit(0)  # nothing to scan yet; the next lines create it
           seen = set()
           def unreadable(err):
               sys.exit(f"cannot scan {err.filename}: {err.strerror}")

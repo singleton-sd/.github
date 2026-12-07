@@ -46,7 +46,7 @@ check_workspace_path() {
   # An absolute path under the base is checked from the base on, so unusual
   # characters in the runner's own workspace path do not matter.
   case "$value" in
-    "${base%/}") check_path_chars "$name" "." ;;
+    "${base%/}" | "${base%/}"/) check_path_chars "$name" "." ;;
     "${base%/}"/*) check_path_chars "$name" "${value#"${base%/}"/}" ;;
     *) check_path_chars "$name" "$value" ;;
   esac

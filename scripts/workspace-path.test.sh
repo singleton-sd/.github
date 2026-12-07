@@ -29,6 +29,7 @@ GOOD=(
   "apps/site ../dist"
   "apps/../apps/site dist"
   "WS/apps/site dist"
+  "WS/ dist"
   "packages/@acme/site+x dist"
 )
 # An absolute working_directory under a workspace path with a space: only the
@@ -92,7 +93,8 @@ PY
 
 run_inline() {
   local file="$1" wd="$2" dist="$3"
-  (cd "$WS" && WORKING_DIRECTORY="$wd" DIST_PATH="$dist" bash "$file")
+  # In a job GITHUB_WORKSPACE is the checkout; here it is the test workspace.
+  (cd "$WS" && GITHUB_WORKSPACE="$WS" WORKING_DIRECTORY="$wd" DIST_PATH="$dist" bash "$file")
 }
 
 check_all() {
@@ -189,6 +191,11 @@ for wf in "${WORKFLOWS[@]}"; do
     || fail "${wf}: .nojekyll step failed on a symlink loop inside dist"
   rm -f "$WS/site/dist/loop" "$WS/site/dist/.nojekyll"
   if [ "$wf" = pages-deploy.yml ]; then
+    # A dist that does not exist yet is created, as before (mkdir -p).
+    (cd "$WS" && GITHUB_WORKSPACE="$WS" DIST_PATH="site/new-dist" bash "$step_file") >/dev/null 2>&1 \
+      || fail "${wf}: .nojekyll step refused a dist that does not exist yet"
+    [ -f "$WS/site/new-dist/.nojekyll" ] || fail "${wf}: missing dist was not created"
+    rm -rf "$WS/site/new-dist"
     # pages-deploy with an absolute working_directory inside the workspace:
     # DIST_PATH is then absolute and must be checked as is.
     ln -s "$TMP/outside" "$WS/site/dist/leak"

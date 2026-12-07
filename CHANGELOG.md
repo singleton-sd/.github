@@ -25,7 +25,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `dockerfile` and `context` again before the image build, so a symlink the
   build left pointing outside is caught. These checks guard against mistaken
   or hostile inputs, not against repo code in the same job, which already has
-  the job's full access. Shared rule: `scripts/workspace-path.sh`.
+  the job's full access. `app-verify` keeps its existing stricter input rule
+  on top (no `..` at all, no `@` or `+`). Shared rule: `scripts/workspace-path.sh`.
 - `setup-pnpm-node` refuses a `.nvmrc` whose content does not look like a Node
   version or range (`24`, `v24.1.0`, `lts/*`, `>=20`, `20||22`) instead of
   echoing arbitrary file content to the log and outputs. It reads the first
