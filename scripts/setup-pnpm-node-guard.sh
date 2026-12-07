@@ -7,6 +7,11 @@ fail() {
   exit 1
 }
 
+# shellcheck source=scripts/workspace-path.sh
+source "$(dirname "${BASH_SOURCE[0]}")/workspace-path.sh"
+# Check the raw input before trimming '/' so "/" cannot turn into ".".
+check_workspace_path working_directory "${WORKING_DIRECTORY:-.}"
+
 WORKDIR="${WORKING_DIRECTORY:-.}"
 WORKDIR="${WORKDIR%/}"
 if [ -z "$WORKDIR" ]; then

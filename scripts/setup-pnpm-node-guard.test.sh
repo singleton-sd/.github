@@ -8,8 +8,17 @@ trap 'rm -rf "$WORKDIR"' EXIT
 run_guard() {
   local outfile="$1"
   shift
+  # The guard only accepts paths inside the workspace (#30), so run it
+  # from $WORKDIR as the workspace and pass fixture dirs relative to it.
+  local args=() arg
+  for arg in "$@"; do
+    case "$arg" in
+      WORKING_DIRECTORY="$WORKDIR"/*) arg="WORKING_DIRECTORY=${arg#WORKING_DIRECTORY="$WORKDIR"/}" ;;
+    esac
+    args+=("$arg")
+  done
   set +e
-  env -u GITHUB_OUTPUT "$@" bash "$SCRIPT" >"$outfile" 2>&1
+  (cd "$WORKDIR" && env -u GITHUB_OUTPUT GITHUB_WORKSPACE="$WORKDIR" "${args[@]}" bash "$SCRIPT") >"$outfile" 2>&1
   local got=$?
   set -e
   printf '%s' "$got"
@@ -113,4 +122,15 @@ grep -Fxq "Resolved pnpm version: 10.33.4" "$out" || {
 rm -f "$out"
 echo "OK accepts matching packageManager and devEngines"
 
+
+for bad in "/" "/tmp" "../outside" "ok/../../outside"; do
+  out="$(assert_exit 1 "working_directory ${bad}" WORKING_DIRECTORY="$bad")"
+  grep -Eq "absolute path|outside the workspace" "$out" || {
+    echo "FAIL: working_directory ${bad} should be refused as outside the workspace"
+    cat "$out"
+    exit 1
+  }
+  rm -f "$out"
+done
+echo "OK refuses working_directory outside the workspace (#30)"
 echo "setup-pnpm-node-guard: all cases passed"

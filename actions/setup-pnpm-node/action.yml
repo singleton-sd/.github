@@ -1,10 +1,10 @@
 # One pnpm and Node policy. No version override.
 # pnpm/action-setup v6.1.1 (commit 73e46992e05b19abd31f2f3c20e0e7370d762115)
-# actions/setup-node v7.1.0 (commit 949feb2413d6458794dcd2491c4babbbce0c15c1)
+# actions/setup-node v7.2.0 (commit 8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce)
 name: Set up pnpm and Node
 description: >-
-  Install pnpm from package.json#packageManager and Node from .nvmrc (or the
-  docs/versions.md default). No version override.
+  Install pnpm from package.json#packageManager and Node from the version file
+  (.nvmrc by default) or the docs/versions.md default. No version override.
 inputs:
   working_directory:
     description: >-
@@ -19,7 +19,9 @@ inputs:
     default: "true"
   node_version_file:
     description: >-
-      string (optional). Node version file relative to working_directory. Used
+      string (optional). Node version file relative to working_directory, in
+      any format actions/setup-node reads (.nvmrc, .node-version,
+      .tool-versions, mise.toml or package.json; not volta.extends). Must stay inside the workspace. Used
       when the file exists; otherwise the default Node major from
       docs/versions.md.
     required: false
@@ -27,7 +29,7 @@ inputs:
   version:
     description: >-
       Forbidden. Do not set. pnpm comes from package.json#packageManager and
-      Node comes from .nvmrc (or the docs/versions.md default).
+      Node comes from the version file (or the docs/versions.md default).
     required: false
     default: ""
 outputs:
@@ -38,7 +40,9 @@ outputs:
     description: Installed Node.js version
     value: ${{ steps.record-node.outputs.node-version }}
   node-source:
-    description: nvmrc when the version file exists, otherwise default
+    description: >-
+      nvmrc when the version file exists (whatever its name or format),
+      otherwise default
     value: ${{ steps.resolve.outputs.node-source }}
 
 runs:
@@ -51,7 +55,7 @@ runs:
       run: |
         set -euo pipefail
         if [ -n "${FORBIDDEN_VERSION}" ]; then
-          echo "::error::Do not pass a version input. pnpm comes from package.json#packageManager and Node comes from .nvmrc (or the docs/versions.md default)."
+          echo "::error::Do not pass a version input. pnpm comes from package.json#packageManager and Node comes from the version file (or the docs/versions.md default)."
           exit 1
         fi
 
@@ -82,6 +86,13 @@ runs:
         nvmrc_name="${NODE_VERSION_FILE:-.nvmrc}"
         nvmrc_path="${workdir}/${nvmrc_name}"
         package_json="${workdir}/package.json"
+        # Both paths must stay inside the workspace (#30): a version file
+        # outside it would be read by this step and by setup-node.
+        # shellcheck source=/dev/null
+        source "$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)/scripts/workspace-path.sh"
+        check_workspace_path working_directory "${WORKING_DIRECTORY:-.}"
+        check_relative_path node_version_file "$nvmrc_name"
+        check_workspace_path node_version_file "$nvmrc_path"
         if [ ! -d "$workdir" ]; then
           echo "::error::working_directory ${workdir} does not exist."
           exit 1
@@ -121,13 +132,15 @@ runs:
 
         if [ -f "$nvmrc_path" ]; then
           node_source="nvmrc"
-          node_version="$(tr -d ' \t\r\n' < "$nvmrc_path")"
-          if [ -z "$node_version" ]; then
-            echo "::error::${nvmrc_path} is empty."
+          # actions/setup-node parses the file (.nvmrc, .node-version,
+          # .tool-versions, mise.toml, package.json). Here we only check that it names a
+          # Node version, so setup-node never silently falls back to the
+          # runner's Node. The content is not echoed; the path is confined above.
+          if ! python3 -I "${repo_root}/scripts/node-version-file-check.py" "$nvmrc_path"; then
+            echo "::error::${nvmrc_path} does not name a Node version (empty, comments only, or no node entry)."
             exit 1
           fi
           echo "node-source=${node_source}" >> "$GITHUB_OUTPUT"
-          echo "node-version=${node_version}" >> "$GITHUB_OUTPUT"
           echo "node-version-file=${nvmrc_path}" >> "$GITHUB_OUTPUT"
         else
           if [ ! -f "$versions" ]; then
@@ -149,7 +162,11 @@ runs:
         echo "package-json=${package_json}" >> "$GITHUB_OUTPUT"
         echo "lockfile=${lockfile}" >> "$GITHUB_OUTPUT"
         echo "Resolved Node source: ${node_source}"
-        echo "Resolved Node version spec: ${node_version}"
+        if [ "$node_source" = nvmrc ]; then
+          echo "Node version comes from ${nvmrc_path}"
+        else
+          echo "Resolved Node version spec: ${node_version} (docs/versions.md default)"
+        fi
 
     - name: Set up pnpm
       uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1

@@ -99,6 +99,62 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Validate workspace paths
+        working-directory: ${{ github.workspace }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          DIST_PATH: ${{ inputs.dist_path }}
+        run: |
+          set -euo pipefail
+          # Inline copy of scripts/workspace-path.sh (#30): this job has
+          # no helper checkout. scripts/workspace-path.test.sh runs this block.
+          check_path_chars() {
+            local name="$1" value="$2"
+            if [ -z "$value" ]; then
+              echo "::error::${name} is empty." >&2
+              exit 1
+            fi
+            if [[ ! "$value" =~ ^[A-Za-z0-9._@+/-]+$ ]]; then
+              echo "::error::${name} may only contain letters, digits, '.', '_', '@', '+', '-' and '/'." >&2
+              exit 1
+            fi
+          }
+
+          check_relative_path() {
+            local name="$1" value="$2"
+            check_path_chars "$name" "$value"
+            case "$value" in
+              /*)
+                echo "::error::${name} must be a path relative to the workspace, not an absolute path." >&2
+                exit 1
+                ;;
+            esac
+          }
+
+          check_workspace_path() {
+            local name="$1" value="$2" base="${3:-${GITHUB_WORKSPACE:-$PWD}}"
+            # An absolute path under the base is checked from the base on, so unusual
+            # characters in the runner's own workspace path do not matter.
+            case "$value" in
+              "${base%/}" | "${base%/}"/) check_path_chars "$name" "." ;;
+              "${base%/}"/*) check_path_chars "$name" "${value#"${base%/}"/}" ;;
+              *) check_path_chars "$name" "$value" ;;
+            esac
+            if ! python3 -I -c '
+          import os, sys
+          base = os.path.realpath(sys.argv[1])
+          path = os.path.realpath(os.path.join(base, sys.argv[2]))
+          sys.exit(0 if path == base or path.startswith(base.rstrip(os.sep) + os.sep) else 1)
+          ' "$base" "$value"; then
+              echo "::error::${name} resolves outside the workspace." >&2
+              exit 1
+            fi
+          }
+          check_workspace_path working_directory "${WORKING_DIRECTORY}"
+          check_relative_path dist_path "${DIST_PATH}"
+          check_workspace_path dist_path "${WORKING_DIRECTORY}/${DIST_PATH}"
+          echo "OK workspace paths"
+
       - name: Download dist
         if: inputs.mode == 'production' || inputs.preview_action != 'remove'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -112,6 +168,38 @@ jobs:
           DIST_PATH: ${{ inputs.working_directory }}/${{ inputs.dist_path }}
         run: |
           set -euo pipefail
+          # dist must still be inside the workspace now that it exists, and no
+          # symlink in it may lead outside: a build could have made one, and
+          # upload/deploy would follow it (#30). Symlinked directories
+          # are walked too; each real directory is visited once.
+          if ! python3 -I -c '
+          import os, sys
+          base = os.path.realpath(sys.argv[1])
+          def inside(p):
+              p = os.path.realpath(p)
+              return p == base or p.startswith(base.rstrip(os.sep) + os.sep)
+          dist = os.path.join(os.getcwd(), sys.argv[2])
+          if not inside(dist):
+              sys.exit("dist_path resolves outside the workspace.")
+          if not os.path.isdir(dist):
+              sys.exit(0)  # nothing to scan yet; the next lines create it
+          seen = set()
+          def unreadable(err):
+              sys.exit(f"cannot scan {err.filename}: {err.strerror}")
+          for root, dirs, files in os.walk(dist, followlinks=True, onerror=unreadable):
+              real = os.path.realpath(root)
+              if real in seen:
+                  dirs[:] = []
+                  continue
+              seen.add(real)
+              for name in dirs + files:
+                  entry = os.path.join(root, name)
+                  if os.path.islink(entry) and not inside(entry):
+                      sys.exit(f"{entry} is a symlink that leads outside the workspace.")
+          ' "${GITHUB_WORKSPACE}" "${DIST_PATH}"; then
+            echo "::error::dist must stay inside the workspace (see the line above)."
+            exit 1
+          fi
           mkdir -p "${DIST_PATH}"
           touch "${DIST_PATH}/.nojekyll"
           if [ ! -f "${DIST_PATH}/.nojekyll" ]; then

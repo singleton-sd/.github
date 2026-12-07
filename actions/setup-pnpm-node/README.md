@@ -3,11 +3,12 @@
 Shared composite action that installs **one** pnpm and Node policy:
 
 - pnpm from the caller's `package.json` `packageManager` field
-- Node from the caller's `.nvmrc`, or the default in
+- Node from the caller's version file (`.nvmrc` by default; any format
+  `actions/setup-node` reads, including `package.json`), or the default in
   [`docs/versions.md`](../../docs/versions.md) when that file is missing
 
 There is **no `version` input** and no other way to override pnpm or Node.
-A repo changes versions by editing `package.json` or `.nvmrc`, never a
+A repo changes versions by editing `package.json` or its version file, never a
 workflow. Nested `pnpm/action-setup` is also called with no `version:`
 input. If `devEngines.packageManager` names pnpm at a different version
 than `packageManager`, the action fails rather than installing the
@@ -40,7 +41,7 @@ uses the local `./actions/setup-pnpm-node` path.
 | --- | --- | --- | --- |
 | `working_directory` | no | `.` | Package directory relative to the repository root |
 | `cache` | no | `true` | pnpm store cache through `actions/setup-node` `cache: pnpm`. When false, also sets `package-manager-cache: false` so setup-node does not auto-cache from a root npm `package.json`. Cache looks for `pnpm-lock.yaml` in `working_directory`, then parent directories up to the workspace root. When cache is on, the action creates the pnpm store directory so setup-node can save an empty cache if the job never runs `pnpm install`. |
-| `node_version_file` | no | `.nvmrc` | Relative to `working_directory`. Used when the file exists |
+| `node_version_file` | no | `.nvmrc` | Relative to `working_directory`, inside the workspace. `.nvmrc`, `.node-version`, `.tool-versions`, `mise.toml` or `package.json` (`engines.node`, `volta.node`, `devEngines.runtime`; not `volta.extends`). Used when the file exists; it must name a Node version |
 | `version` | do not set | empty | Forbidden. The action fails if this is set |
 
 ## Job summary
@@ -48,7 +49,7 @@ uses the local `./actions/setup-pnpm-node` path.
 The job summary records:
 
 - resolved pnpm version
-- resolved Node version and source (`.nvmrc` or the `docs/versions.md` default)
+- resolved Node version and source (the version file or the `docs/versions.md` default)
 - `github.action_ref` and `github.action_path`
 - `github.workflow_ref` and `github.sha`
 
