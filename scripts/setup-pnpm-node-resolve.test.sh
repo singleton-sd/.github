@@ -21,7 +21,7 @@ run_case() {
   (
     cd "$ws"
     GITHUB_WORKSPACE="$ws" GITHUB_OUTPUT="$out" WORKING_DIRECTORY="$wd" \
-      NODE_VERSION_FILE="$vf" CACHE="$cache" bash "$SCRIPT"
+      NODE_VERSION_FILE="$vf" CACHE="$cache" bash "${RESOLVE:-$SCRIPT}"
   ) > "$log" 2>&1 || got=$?
   if [ "$got" -ne "$want" ]; then
     echo "FAIL $name: exit $got, want $want"; sed 's/^/  | /' "$log"; fails=1; return
@@ -99,6 +99,34 @@ run_case missing-workdir 1 "working_directory nope does not exist" nope .nvmrc f
 
 w="$(ws cache-without-lockfile)"; echo 22 > "$w/.nvmrc"
 run_case cache-without-lockfile 1 "No pnpm-lock.yaml found" . .nvmrc true
+
+# The lockfile search stops at the workspace root: a lockfile just above the
+# workspace is not used.
+w="$(ws lockfile-above-workspace)"; echo 22 > "$w/.nvmrc"; : > "$TMP/lockfile-above-workspace/pnpm-lock.yaml"
+run_case lockfile-above-workspace 1 "No pnpm-lock.yaml found" . .nvmrc true
+if [ -s "$TMP/lockfile-above-workspace/github_output" ]; then
+  echo "FAIL lockfile-above-workspace: wrote outputs"; fails=1
+fi
+
+# docs/versions.md refusals, against a copy of the action repo's layout.
+docs_case() {
+  local name="$1" content="$2" text="$3" repo="$TMP/$1/repo"
+  mkdir -p "$repo/scripts" "$repo/docs"
+  cp "$ROOT/scripts/setup-pnpm-node-resolve.sh" "$ROOT/scripts/workspace-path.sh" \
+    "$ROOT/scripts/node-version-file-check.py" "$repo/scripts/"
+  if [ "$content" != MISSING ]; then
+    printf '%b' "$content" > "$repo/docs/versions.md"
+  fi
+  ws "$name" >/dev/null
+  RESOLVE="$repo/scripts/setup-pnpm-node-resolve.sh" run_case "$name" 1 "$text" . .nvmrc false
+  if grep -q '^node-version=' "$TMP/$name/github_output"; then
+    echo "FAIL $name: wrote node-version"; fails=1
+  fi
+}
+docs_case docs-missing MISSING "docs/versions.md is missing"
+docs_case docs-no-default '# Versions\n\nnode: 24\n' "must contain exactly one 'default-node: <major>' line"
+docs_case docs-two-defaults 'default-node: 22\ndefault-node: 24\n' "must contain exactly one 'default-node: <major>' line"
+docs_case docs-not-a-major 'default-node: lts\n' "must contain exactly one 'default-node: <major>' line"
 
 # A refusal writes no node-version-file output that setup-node could use.
 for c in comments-only escape-relative escape-symlink absolute; do

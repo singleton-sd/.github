@@ -77,20 +77,87 @@ _TOML_STR = (
 )
 
 
+_TOML_ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+
+
+def _toml_unescape(raw):
+    """Decode the escapes of a TOML basic string; None if one is invalid."""
+    out, i = [], 0
+    while i < len(raw):
+        c = raw[i]
+        if c != "\\":
+            out.append(c)
+            i += 1
+            continue
+        nxt = raw[i + 1:i + 2]
+        if nxt in _TOML_ESCAPES:
+            out.append(_TOML_ESCAPES[nxt])
+            i += 2
+        elif nxt in ("u", "U"):
+            width = 4 if nxt == "u" else 8
+            digits = raw[i + 2:i + 2 + width]
+            if not re.fullmatch(r"[0-9A-Fa-f]{%d}" % width, digits):
+                return None
+            try:
+                out.append(chr(int(digits, 16)))
+            except ValueError:
+                return None
+            i += 2 + width
+        else:
+            return None
+    return "".join(out)
+
+
+def _toml_number(raw):
+    """A bare TOML number as tomllib reads it, or the text if it is not one."""
+    text = raw.replace("_", "")
+    try:
+        if re.fullmatch(r"[+-]?0[xob][0-9A-Fa-f]+", text):
+            return int(text, 0)  # hex, octal or binary
+        return float(text)
+    except ValueError:
+        return raw
+
+
 def _toml_scalar(raw):
     """The value of a one-line TOML string or bare number, or None otherwise."""
     m = re.match(r"\s*" + _TOML_STR + r"\s*(?:#.*)?$", raw)
     if not m:
         return None
     if m.group("bare") is not None:
-        try:
-            return float(m.group("bare"))  # a bare number, as tomllib reads it
-        except ValueError:
-            return m.group("bare")
-    for name in ("ml", "mll", "basic", "lit"):
+        return _toml_number(m.group("bare"))
+    for name in ("ml", "basic"):
+        if m.group(name) is not None:
+            return _toml_unescape(m.group(name))
+    for name in ("mll", "lit"):
         if m.group(name) is not None:
             return m.group(name)
     return None
+
+
+def _toml_inline_entries(body):
+    """Split an inline table body on commas outside quoted strings."""
+    entries, buf, quote, i = [], [], None, 0
+    while i < len(body):
+        c = body[i]
+        if quote:
+            buf.append(c)
+            if c == "\\" and quote == '"' and i + 1 < len(body):
+                buf.append(body[i + 1])
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "\"'":
+            quote = c
+            buf.append(c)
+        elif c == ",":
+            entries.append("".join(buf))
+            buf = []
+        else:
+            buf.append(c)
+        i += 1
+    entries.append("".join(buf))
+    return entries
 
 
 def _toml_name(raw):
@@ -129,8 +196,11 @@ def toml_fallback_verdict(text):
         if full == "tools.node":
             inline = re.match(r"\{(.*)\}\s*(?:#.*)?$", raw.strip())
             if inline:
-                v = re.search(r"(?:^|,)\s*version\s*=\s*(" + _TOML_STR + r")", inline.group(1))
-                value = _toml_scalar(v.group(1)) if v else None
+                value = None
+                for entry in _toml_inline_entries(inline.group(1)):
+                    k, eq, v = entry.partition("=")
+                    if eq and _toml_name(k) == "version":
+                        value = _toml_scalar(v)
             else:
                 value = _toml_scalar(raw)
             found = bool(found) or nonempty(value)

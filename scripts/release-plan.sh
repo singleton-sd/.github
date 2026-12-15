@@ -79,7 +79,10 @@ fi
 if [ -z "$v1_sha" ]; then
   need_v1=true
 elif [ "$v1_sha" != "$SHA" ]; then
-  cmp_v1="$(gh api "repos/${REPO}/compare/${SHA}...${v1_sha}")"
+  if ! cmp_v1="$(gh api "repos/${REPO}/compare/${SHA}...${v1_sha}")"; then
+    echo "::error::Failed to compare ${SHA}...${v1_sha}; refusing to plan a v1 move."
+    exit 1
+  fi
   v1_status="$(printf '%s' "$cmp_v1" | jq -r .status)"
   v1_behind="$(printf '%s' "$cmp_v1" | jq -r .behind_by)"
   if [ "$v1_status" = ahead ] && [ "$v1_behind" = 0 ]; then

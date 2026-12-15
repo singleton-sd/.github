@@ -163,6 +163,22 @@ respond "$d" "repos/${REPO}/commits/v1" "{\"sha\":\"${SHA}\"}"
 run_case identical workflow_run 0 "Plan: skip v1.2.3" \
   status=skip need_version=false need_v1=false "v1_note=no (already at this commit)"
 
+# Retry after a partial release: the version tag exists on the target but
+# moving v1 failed. The plan skips the version and still moves v1.
+d="$(new_case identical-v1-absent)"
+respond "$d" "repos/${REPO}/tags?per_page=100" "$(tags_json "v1.2.3:${SHA}")"
+respond "$d" "repos/${REPO}/compare/v1.2.3...${SHA}" '{"status":"identical"}'
+run_case identical-v1-absent workflow_run 0 "Plan: skip v1.2.3" \
+  status=skip need_version=false need_v1=true v1_before=
+
+d="$(new_case identical-v1-behind)"
+respond "$d" "repos/${REPO}/tags?per_page=100" "$(tags_json "v1.2.3:${SHA}" "v1:${OLD}")"
+respond "$d" "repos/${REPO}/compare/v1.2.3...${SHA}" '{"status":"identical"}'
+respond "$d" "repos/${REPO}/commits/v1" "{\"sha\":\"${OLD}\"}"
+respond "$d" "repos/${REPO}/compare/${SHA}...${OLD}" '{"status":"behind","behind_by":2}'
+run_case identical-v1-behind workflow_run 0 "Plan: skip v1.2.3" \
+  status=skip need_version=false need_v1=true "v1_before=${OLD}"
+
 # v1 absent: create it.
 d="$(new_case v1-absent)"
 respond "$d" "repos/${REPO}/tags?per_page=100" "$(tags_json "v1.2.3:${OLD}")"
@@ -191,7 +207,14 @@ d="$(new_case compare-fail)"
 respond "$d" "repos/${REPO}/tags?per_page=100" "$(tags_json "v1.2.3:${OLD}")"
 run_case compare-fail workflow_run 1 "::error::Failed to compare v1.2.3...${SHA}"
 
-for c in tags-fail labels-fail compare-fail diverged behind-dispatch; do
+# The v1 ancestry compare fails: never go on to plan a v1 move.
+d="$(new_case v1-compare-fail)"
+respond "$d" "repos/${REPO}/tags?per_page=100" "$(tags_json "v1.2.3:${OLD}")"
+respond "$d" "repos/${REPO}/compare/v1.2.3...${SHA}" '{"status":"ahead"}'
+respond "$d" "repos/${REPO}/commits/v1" "{\"sha\":\"${V1}\"}"
+run_case v1-compare-fail workflow_run 1 "::error::Failed to compare ${SHA}...${V1}"
+
+for c in tags-fail labels-fail compare-fail diverged behind-dispatch v1-compare-fail; do
   if [ -s "$TMP/$c/github_output" ]; then
     echo "FAIL $c: wrote outputs"; fails=1
   fi
