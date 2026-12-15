@@ -18,6 +18,14 @@ case_() {
   else
     echo "ok $name"
   fi
+  # The same verdict on Python < 3.11, which has no tomllib.
+  got=0
+  python3 -I -c 'import runpy, sys; sys.modules["tomllib"] = None; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")' \
+    "$CHECK" "$TMP/$name/$file" >/dev/null 2>&1 || got=$?
+  if [ "$got" -ne "$want" ]; then
+    echo "FAIL $name ($file) without tomllib: exit $got, want $want"
+    fails=1
+  fi
 }
 
 case_ 0 major .nvmrc '24\n'
@@ -45,6 +53,16 @@ case_ 1 json-array-nvmrc .nvmrc '[]'
 case_ 1 engines-zero package.json '{"engines":{"node":0}}'
 case_ 1 volta-extends package.json '{"volta":{"extends":"../../../outside/package.json"}}'
 case_ 1 mise-empty mise.toml '[tools]\nnode = ""\n'
+case_ 0 mise-inline mise.toml '[tools]\nnode = { version = "22", postinstall = "x" }\n'
+case_ 0 mise-single-quote mise.toml "[tools]\nnode = '22' # LTS\n"
+case_ 0 mise-number mise.toml '[tools]\nnode = 22\n'
+case_ 0 mise-after-other-section mise.toml '[env]\nnode = ""\n[tools]\npnpm = "10"\nnode = "lts"\n'
+case_ 0 mise-quoted-key mise.toml '[tools]\n"node" = "22"\n'
+case_ 1 mise-zero mise.toml '[tools]\nnode = 0\n'
+case_ 1 mise-table-empty mise.toml '[tools.node]\nversion = ""\n'
+case_ 1 mise-table-no-version mise.toml '[tools.node]\npostinstall = "x"\n'
+case_ 1 mise-inline-empty mise.toml '[tools]\nnode = { version = "" }\n'
+case_ 1 mise-array mise.toml '[tools]\nnode = ["22", "20"]\n'
 case_ 1 json-file-without-node .nvmrc '{"name":"x"}'
 case_ 1 blank .nvmrc '\n  \n'
 case_ 1 comments-only .nvmrc '# pinned in CI\n'

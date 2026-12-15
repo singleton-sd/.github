@@ -4,6 +4,18 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `setup-pnpm-node` accepts a `mise.toml` that names Node (`[tools] node = "22"`,
+  `node = { version = "22" }` or `[tools.node] version = "22"`) on runners with
+  Python older than 3.11, which have no `tomllib`. Before, such a file was
+  refused there.
+- No behaviour change: the `setup-pnpm-node` "Resolve Node version source"
+  step and the `self-release` "Plan version" step now live in
+  `scripts/setup-pnpm-node-resolve.sh` and `scripts/release-plan.sh`, so they
+  are tested directly. `scripts/setup-pnpm-node-resolve.test.sh` checks each
+  refusal by its error text (including a valid version file outside the
+  workspace) and that no version file content reaches the log or outputs.
+  `scripts/release-plan.test.sh` runs the stale policy against a fake `gh`.
+  `self-test` also checks that a comments-only `.nvmrc` fails.
 - `self-release` no longer tags a commit that is behind (or diverged from)
   the latest `v1.x.y` tag, so an older commit can never get a newer version.
   A late `workflow_run` for an older commit is skipped with a notice; a

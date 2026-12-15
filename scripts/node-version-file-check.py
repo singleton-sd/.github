@@ -59,7 +59,7 @@ def json_verdict(text):
 def toml_verdict(text):
     """True/False when the text is TOML with tools.node, None otherwise."""
     if tomllib is None:
-        return False if re.search(r"^\s*\[tools", text, re.M) else None
+        return toml_fallback_verdict(text)
     try:
         data = tomllib.loads(text)
     except ValueError:
@@ -69,6 +69,57 @@ def toml_verdict(text):
         return None
     node = tools["node"]
     return nonempty(node.get("version")) if isinstance(node, dict) else nonempty(node)
+
+
+_TOML_STR = r"""(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([0-9][0-9A-Za-z.+-]*))"""
+
+
+def _toml_scalar(raw):
+    """The value of a TOML string or bare number, or None for anything else."""
+    m = re.match(r"\s*" + _TOML_STR + r"\s*(?:#.*)?$", raw)
+    if not m:
+        return None
+    if m.group(3) is not None:
+        try:
+            return float(m.group(3))  # a bare number, as tomllib reads it
+        except ValueError:
+            return m.group(3)
+    return m.group(1) if m.group(1) is not None else m.group(2)
+
+
+def toml_fallback_verdict(text):
+    """tools.node without tomllib (Python < 3.11): the shapes mise documents.
+
+    [tools] node = "22" (or a bare number, or { version = "22" }), and
+    [tools.node] version = "22". None when there is no tools.node at all.
+    """
+    section = None
+    found = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = re.match(r"\[\s*([^\]]+?)\s*\]\s*(?:#.*)?$", stripped)
+        if m and not stripped.startswith("[["):
+            section = re.sub(r"\s*\.\s*", ".", m.group(1)).replace('"', "")
+            if section == "tools.node":
+                found = False if found is None else found
+            continue
+        m = re.match(r'"?([A-Za-z0-9_.-]+)"?\s*=\s*(.*)$', stripped)
+        if not m:
+            continue
+        key, raw = m.group(1), m.group(2)
+        if section == "tools" and key == "node":
+            inline = re.match(r"\{(.*)\}\s*(?:#.*)?$", raw.strip())
+            if inline:
+                v = re.search(r"(?:^|,)\s*version\s*=\s*(" + _TOML_STR + r")", inline.group(1))
+                value = _toml_scalar(v.group(1)) if v else None
+            else:
+                value = _toml_scalar(raw)
+            found = found or nonempty(value)
+        elif section == "tools.node" and key == "version":
+            found = found or nonempty(_toml_scalar(raw))
+    return found
 
 
 def text_verdict(path, text):
