@@ -339,6 +339,17 @@ jobs:
           node_version_file: ${{ steps.escape-file.outputs.path }}
           cache: "false"
 
+      # Comments only: setup-node would find no version and fall back to the
+      # runner's Node. scripts/setup-pnpm-node-resolve.test.sh asserts the
+      # error text and that the content is not logged.
+      - name: Version file with no Node version must fail
+        id: version-file-no-version
+        continue-on-error: true
+        uses: ./actions/setup-pnpm-node
+        with:
+          working_directory: tests/fixtures/setup-pnpm-node-comments-only
+          cache: "false"
+
       - name: Absolute working_directory must fail
         id: absolute-workdir
         continue-on-error: true
@@ -352,6 +363,7 @@ jobs:
           VERSION_OVERRIDE: ${{ steps.version-override.outcome }}
           CONFLICT_DEV_ENGINES: ${{ steps.conflict-dev-engines.outcome }}
           VERSION_FILE_ESCAPE: ${{ steps.version-file-escape.outcome }}
+          VERSION_FILE_NO_VERSION: ${{ steps.version-file-no-version.outcome }}
           ABSOLUTE_WORKDIR: ${{ steps.absolute-workdir.outcome }}
         run: |
           set -euo pipefail
@@ -361,6 +373,12 @@ jobs:
             failed=1
           else
             echo "OK node_version_file outside the workspace failed"
+          fi
+          if [ "$VERSION_FILE_NO_VERSION" != failure ]; then
+            echo "::error::version-file-no-version outcome is ${VERSION_FILE_NO_VERSION}, expected failure"
+            failed=1
+          else
+            echo "OK version file with no Node version failed"
           fi
           if [ "$ABSOLUTE_WORKDIR" != failure ]; then
             echo "::error::absolute-workdir outcome is ${ABSOLUTE_WORKDIR}, expected failure"
