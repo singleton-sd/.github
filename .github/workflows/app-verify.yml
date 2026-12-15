@@ -261,6 +261,20 @@ jobs:
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
           context="${WORKING_DIRECTORY%/}/${CONTEXT}"
+          # Install, build and test ran repo code since the input guard; check
+          # again that neither path now leads outside the workspace (#30).
+          # Inline on purpose: repo code could have rewritten the helper copy.
+          if ! python3 -I -c '
+          import os, sys
+          base = os.path.realpath(sys.argv[1])
+          for name, value in (("dockerfile", sys.argv[2]), ("context", sys.argv[3])):
+              path = os.path.realpath(os.path.join(base, value))
+              if not (path == base or path.startswith(base.rstrip(os.sep) + os.sep)):
+                  sys.exit(f"{name} resolves outside the workspace.")
+          ' "${GITHUB_WORKSPACE}" "$dockerfile" "$context"; then
+            echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
+            exit 1
+          fi
           docker buildx build --platform linux/arm64 --load \
             -t app-verify-smoke:local \
             -f "$dockerfile" \
@@ -493,6 +507,20 @@ jobs:
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
           context="${WORKING_DIRECTORY%/}/${CONTEXT}"
+          # Install, build and test ran repo code since the input guard; check
+          # again that neither path now leads outside the workspace (#30).
+          # Inline on purpose: repo code could have rewritten the helper copy.
+          if ! python3 -I -c '
+          import os, sys
+          base = os.path.realpath(sys.argv[1])
+          for name, value in (("dockerfile", sys.argv[2]), ("context", sys.argv[3])):
+              path = os.path.realpath(os.path.join(base, value))
+              if not (path == base or path.startswith(base.rstrip(os.sep) + os.sep)):
+                  sys.exit(f"{name} resolves outside the workspace.")
+          ' "${GITHUB_WORKSPACE}" "$dockerfile" "$context"; then
+            echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
+            exit 1
+          fi
           docker buildx build --platform linux/arm64 --load \
             -t app-verify-smoke:local \
             -f "$dockerfile" \

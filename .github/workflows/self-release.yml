@@ -159,6 +159,7 @@ jobs:
         id: plan
         if: steps.verify.outputs.ready == 'true'
         env:
+          EVENT_NAME: ${{ github.event_name }}
           REPO: ${{ github.repository }}
           SHA: ${{ steps.target.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
@@ -184,10 +185,42 @@ jobs:
           echo "Existing tags:"
           printf '%s' "$tags" | sed '/^$/d' || true
           echo "Labels: ${labels:-none}"
-          result="$(TAGS="$tags" LABELS="$labels" COMMIT_TAGS="$commit_tags" bash scripts/next-release-tag.sh)"
+          latest="$(TAGS="$tags" PRINT_LATEST=1 bash scripts/next-release-tag.sh)"
+          latest_compare=""
+          if [ -n "$latest" ]; then
+            if ! latest_compare="$(gh api "repos/${REPO}/compare/${latest}...${SHA}" --jq .status)"; then
+              echo "::error::Failed to compare ${latest}...${SHA}; refusing to plan a release."
+              exit 1
+            fi
+            echo "Latest version tag ${latest}; compare ${latest}...${SHA}: ${latest_compare}"
+          fi
+          result="$(TAGS="$tags" LABELS="$labels" COMMIT_TAGS="$commit_tags" LATEST_COMPARE="$latest_compare" bash scripts/next-release-tag.sh)"
           status="${result%% *}"
           tag="${result#* }"
           echo "Plan: ${result}"
+          if [ "$status" = stale ]; then
+            msg="${SHA} is not ahead of ${tag} (${latest_compare:-unknown}); a newer version would point at an older commit. Not tagging and not moving v1."
+            # behind: a late run for an older main commit; skipping is right.
+            # diverged: the latest tag is not on main's history (a stray or
+            # hand-pushed tag); every later release would stall, so fail red.
+            if [ "$EVENT_NAME" = workflow_dispatch ] || [ "$latest_compare" != behind ]; then
+              echo "::error::${msg}"
+              if [ "$latest_compare" = diverged ]; then
+                echo "::error::${tag} is not on main's history. Delete or replace that tag (with Pato's OK) so releases can continue."
+              fi
+              exit 1
+            fi
+            echo "::notice::${msg}"
+            {
+              echo "status=${status}"
+              echo "tag=${tag}"
+              echo "v1_before="
+              echo "v1_note=no (target is not ahead of ${tag})"
+              echo "need_version=false"
+              echo "need_v1=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           v1_sha=""
           if v1_sha="$(gh api "repos/${REPO}/commits/v1" --jq .sha 2>/dev/null)"; then
             echo "Current v1 -> ${v1_sha}"
@@ -335,6 +368,7 @@ jobs:
           SKIP_REASON: ${{ steps.verify.outputs.skip_reason }}
           SHA: ${{ steps.target.outputs.sha }}
           TAG: ${{ steps.plan.outputs.tag }}
+          STATUS: ${{ steps.plan.outputs.status }}
           CREATED: ${{ steps.cut.outputs.created }}
           V1_MOVED: ${{ steps.cut.outputs.v1_moved }}
           V1_NOTE: ${{ steps.plan.outputs.v1_note }}
@@ -352,7 +386,9 @@ jobs:
           fi
           created="${CREATED:-already on this commit}"
           v1_moved="${V1_MOVED:-${V1_NOTE:-no (already at this commit)}}"
-          if [ "${NEED_VERSION}" != true ]; then
+          if [ "${STATUS}" = stale ]; then
+            created="not created: target is not ahead of this tag"
+          elif [ "${NEED_VERSION}" != true ]; then
             created="already on this commit"
           fi
           if [ "${NEED_V1}" != true ]; then
