@@ -16,7 +16,7 @@ Callers (rule of two, Singleton CTO approval on #26): `nest-lib`/`nest-kit`,
 | --- | --- | --- |
 | `plan` | `contents: read`, `packages: read` | Refuse refs other than `main` (unless `dry_run`), plan the version, set it in every listed `package.json` (not committed), `pnpm install --frozen-lockfile`, build, test, `pnpm pack` each package, check every tarball is `@singleton-sd/*@<version>` |
 | `tag` | `singleton-release` App token (`contents: write` on this repo only) | Commit `chore(release): vX.Y.Z` touching only the listed `package.json` files, annotated tag, one `git push --atomic`. No install, no package code |
-| `publish` | `GITHUB_TOKEN` `packages: write` | Download the tarballs, skip every `name@version` already on the registry, `npm publish --ignore-scripts` the rest. No checkout, no install |
+| `publish` | `GITHUB_TOKEN` `packages: write` | Download the tarballs; check (with this repository's helper, never caller code) that they are exactly the planned packages at the planned version and that every entry sits under `package/` and any `publishConfig` holds only `registry` (GitHub Packages), `access`, `tag`, `provenance`, `directory`, `executableFiles` or `linkDirectory` (the plan job runs the same check before tagging); skip every `name@version` already on the registry; `npm publish --ignore-scripts --registry https://npm.pkg.github.com` the rest. No caller checkout, no install |
 
 No write-capable token exists while `pnpm install` or package code runs
 (NFR-03). The tarballs are packed from the source commit with the version
@@ -37,7 +37,16 @@ only those `package.json` files).
   whose migrations list changed, DBT-11).
 - Re-runs are idempotent: an existing tag is never moved; a partial publish
   is finished from the tagged commit; the `chore(release)` push itself plans
-  a no-op.
+  a no-op. A `chore(release)` subject never makes a version past the latest
+  tag valid: that still fails the plan.
+- A `workflow_dispatch` with `major` or `force_release` on a finished
+  release commit is honoured. When the latest tag is still partial, the run
+  finishes that tag first and warns that the request was not handled:
+  dispatch again once it is green.
+- Recovery works from the latest tag and the current package list. Finish a
+  partial release before moving or removing one of its packages; a version
+  already on the registry is treated as published (name and version, not
+  contents).
 
 ### Inputs
 

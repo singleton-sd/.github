@@ -12,7 +12,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --check build.mjs"
+    "test": "node -e \"require('node:fs').statSync('dist/index.js')\""
   },
   "dependencies": {
     "@singleton-sd/lib-publish-fixture-a": "workspace:*"

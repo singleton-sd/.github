@@ -209,11 +209,24 @@ export function planRelease({
     };
   };
 
-  // The bump commit itself landed on main: finish anything left, never re-bump.
-  if (isReleaseCommitMessage(headMessage)) return retryFrom(current, true);
-
   const latest = versionsFromTags(tags, tagPrefix).at(-1) ?? null;
-  if (!latest) return { ...retryFrom(current, false), first: true };
+  // A dispatch that asks for a release (major or force_release) must either
+  // get one or be reported as not handled; a retry never satisfies it.
+  const dispatchRequest = eventName === 'workflow_dispatch' && (major || forceRelease);
+
+  // The bump commit itself landed on main: finish anything left, never
+  // re-bump. Only when its version is not ahead of the latest tag: the tag
+  // job pushes the bump and its tag atomically, so a release-like subject
+  // with a version past every tag is an ordinary commit, not a release.
+  if (isReleaseCommitMessage(headMessage) && (!latest || compareVersions(current, latest) <= 0)) {
+    const retry = retryFrom(current, true);
+    const nothingLeft = retry.publish.length === 0 && !retry.needsTag;
+    if (!(dispatchRequest && nothingLeft)) {
+      return dispatchRequest ? { ...retry, pendingRequest: true } : retry;
+    }
+  } else if (!latest) {
+    return { ...retryFrom(current, false), first: true };
+  }
 
   if (compareVersions(current, latest) > 0) {
     throw new Error(
@@ -225,7 +238,11 @@ export function planRelease({
   // A re-run after a partial publish: finish the latest tag first (FR-LIB-05).
   if (missingFromTag(latest).length > 0) {
     const retry = retryFrom(latest, true);
-    return { ...retry, publish: retry.publish.filter((name) => missingFromTag(latest).includes(name)) };
+    return {
+      ...retry,
+      publish: retry.publish.filter((name) => missingFromTag(latest).includes(name)),
+      ...(dispatchRequest ? { pendingRequest: true } : {}),
+    };
   }
 
   const increment = resolveIncrement({
@@ -406,6 +423,11 @@ function commandPlan(env) {
       `${plan.first ? ' [first release]' : ''}${plan.retry ? ' [retry]' : ''}; ` +
       `to publish: ${plan.publish.join(', ') || 'none'}`,
   );
+  if (plan.pendingRequest) {
+    console.log(
+      `::warning::This run finishes ${plan.tag} only. The major/force_release request was not handled: dispatch again once this run is green.`,
+    );
+  }
   setOutput('kind', 'release');
   setOutput('version', plan.version);
   setOutput('tag', plan.tag);
@@ -413,6 +435,10 @@ function commandPlan(env) {
   setOutput('needs_bump_commit', plan.needsBumpCommit ? 'true' : 'false');
   setOutput('needs_tag', plan.needsTag ? 'true' : 'false');
   setOutput('publish_dirs', dirs.join('\n'));
+  setOutput(
+    'publish_names',
+    packages.filter((pkg) => plan.publish.includes(pkg.name)).map((pkg) => pkg.name).join(','),
+  );
   setOutput('publish_count', String(dirs.length));
 }
 

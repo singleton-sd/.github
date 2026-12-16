@@ -310,3 +310,89 @@ test('package.json ahead of the latest tag fails instead of going backwards', ()
     /ahead of the latest tag v0\.3\.1/,
   );
 });
+
+test('a release-like subject cannot carry a version past the latest tag', () => {
+  for (const headMessage of ['chore(release): prepare', 'chore(release): v0.5.0']) {
+    assert.throws(
+      () =>
+        plan({
+          headMessage,
+          packages: [
+            { name: A, version: '0.5.0' },
+            { name: B, version: '0.5.0' },
+          ],
+        }),
+      /ahead of the latest tag v0\.3\.1/,
+    );
+  }
+  // With no tag at all it is still the first release.
+  const first = plan({ tags: [], tagCommit: () => null, headMessage: 'chore(release): v0.3.1' });
+  assert.equal(first.version, '0.3.1');
+  assert.equal(first.needsTag, true);
+});
+
+test('dispatch with major or force_release on a finished release commit is honoured', () => {
+  const head = { headMessage: 'chore(release): v0.3.1', eventName: 'workflow_dispatch' };
+  const majorPlan = plan({ ...head, major: true });
+  assert.equal(majorPlan.version, '1.0.0');
+  assert.equal(majorPlan.needsBumpCommit, true);
+  const forced = plan({ ...head, forceRelease: true });
+  assert.equal(forced.version, '0.3.2');
+  // The automatic push of the release commit stays a no-op.
+  const pushed = plan({ headMessage: 'chore(release): v0.3.1', eventName: 'push', forceRelease: true });
+  assert.equal(pushed.retry, true);
+  assert.deepEqual(pushed.publish, []);
+});
+
+test('a retry that cannot honour a dispatch request reports it as pending', () => {
+  const result = plan({
+    eventName: 'workflow_dispatch',
+    major: true,
+    isPublished: (name) => name === A,
+  });
+  assert.equal(result.retry, true);
+  assert.equal(result.pendingRequest, true);
+  assert.deepEqual(result.publish, [B]);
+  assert.equal(plan({ isPublished: (name) => name === A }).pendingRequest, undefined);
+});
+
+test('tag push is atomic: a rejected main leaves no tag on the remote', () => {
+  const remote = mkdtempSync(path.join(tmpdir(), 'lib-release-remote-'));
+  git(remote, 'init', '--bare', '-b', 'main');
+  const dir = fixtureRepo();
+  git(dir, 'init', '-b', 'main');
+  git(dir, 'config', 'user.email', 't@example.invalid');
+  git(dir, 'config', 'user.name', 'test');
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-m', 'feat: first');
+  git(dir, 'remote', 'add', 'origin', remote);
+  git(dir, 'push', 'origin', 'main');
+  git(dir, 'fetch', 'origin');
+  const sha = git(dir, 'rev-parse', 'HEAD');
+  // Someone else advances main after the plan.
+  const other = mkdtempSync(path.join(tmpdir(), 'lib-release-other-'));
+  git(other, 'clone', remote, '.');
+  git(other, 'config', 'user.email', 't@example.invalid');
+  git(other, 'config', 'user.name', 'test');
+  git(other, 'commit', '--allow-empty', '-m', 'fix: later');
+  git(other, 'push', 'origin', 'main');
+  const advanced = git(remote, 'rev-parse', 'main');
+  assert.throws(() =>
+    execFileSync(process.execPath, [SCRIPT, 'tag'], {
+      cwd: dir,
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        GITHUB_REF: 'refs/heads/main',
+        PACKAGES: 'packages/a\npackages/b',
+        VERSION: '0.2.0',
+        TAG: 'v0.2.0',
+        SOURCE_SHA: sha,
+        NEEDS_BUMP_COMMIT: 'true',
+      },
+      stdio: 'pipe',
+    }),
+  );
+  assert.equal(git(remote, 'rev-parse', 'main'), advanced);
+  assert.equal(git(remote, 'tag', '--list', 'v0.2.0'), '');
+});
