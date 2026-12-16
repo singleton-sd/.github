@@ -56,7 +56,7 @@ Releases are cut by [`.github/workflows/self-release.yml`](.github/workflows/sel
 | app | [`actions/setup-pnpm-node`](actions/setup-pnpm-node/README.md) | pnpm from `packageManager`, Node from `.nvmrc` (or another version file) or docs default | none | none | active | none yet |
 | app | [`app-verify.yml`](.github/workflows/app-verify.yml) | Typecheck, lint, format, build, test; optional Redis, `pnpm audit --prod`, arm64 image smoke (no publish) | `contents: read`, `packages: read` | optional `node_auth_token` | active | NestJS services (separate later work) |
 | app | — | Shared app image (`app-image.yml`) | — | — | not built until two callers exist | — |
-| deploy | — | Shared deploy spool (Pages deploy is under pages) | — | — | not built until two callers exist | — |
+| deploy | [`actions/deploy-spool`](actions/deploy-spool/README.md) | Deploy by digest through the coolify-1 spool hook: one schema-2 request lists every service (or `kind: db-migrate`), then wait for `deployed` / `migrated` | none (runs on the repo-scoped runner) | none | active, real deploys blocked by engineering#26 (pending CTO approval, #27) | none yet (nest-service-template planned) |
 | db | — | Shared db workflows | — | — | not built until two callers exist | — |
 | infra | — | Shared infra workflows | — | — | not built until two callers exist | — |
 

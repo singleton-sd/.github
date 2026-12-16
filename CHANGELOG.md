@@ -4,6 +4,12 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- Added composite `actions/deploy-spool` (part of #27): writes one
+  schema-2 spool request (image digest plus every Coolify service to
+  restart, or `kind: db-migrate`) and waits for the hook's status; only
+  `deployed` or `migrated` passes, and failed services are named. Client:
+  `scripts/deploy-spool.py`, tested against a fake hook by
+  `scripts/deploy-spool.test.sh`. Real deploys need engineering#26.
 - `setup-pnpm-node` accepts a `mise.toml` that names Node (`[tools] node = "22"`,
   `node = { version = "22" }` or `[tools.node] version = "22"`) on runners with
   Python older than 3.11, which have no `tomllib`. Before, such a file was
