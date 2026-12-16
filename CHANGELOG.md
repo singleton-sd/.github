@@ -4,6 +4,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- New `pages-build-app.yml` (ADR-026 D3) for React app frontends that ship to
+  Cloudflare Pages. A `config` job with `id-token: write` reads
+  `PUBLIC_*` App Configuration values without checking out caller code; a
+  `build` job with `contents: read` and `packages: read` installs private
+  `@singleton-sd` packages, builds, runs the app's e2e and uploads the
+  output. Only `PUBLIC_` / `<NAME>_PUBLIC_` prefixes are allowed. Additive:
+  `pages-build.yml` and `pages-build-app-config.yml` do not change.
 - `setup-pnpm-node` accepts a `mise.toml` that names Node (`[tools] node = "22"`,
   `node = { version = "22" }` or `[tools.node] version = "22"`) on runners with
   Python older than 3.11, which have no `tomllib`. Before, such a file was

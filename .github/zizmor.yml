@@ -15,3 +15,4 @@ rules:
       - .github/workflows/config-read.yml
       - .github/workflows/pages-build-app-config.yml
       - .github/workflows/app-verify.yml
+      - .github/workflows/pages-build-app.yml
