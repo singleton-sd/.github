@@ -13,7 +13,8 @@ fail() {
   exit 1
 }
 
-base=(GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=singleton-sd/tenancy-app GITHUB_SHA="$SHA"
+base=(GITHUB_JOB=job GITHUB_OUTPUT="$TMP/gh-output" GITHUB_STEP_SUMMARY="$TMP/gh-summary"
+  GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=singleton-sd/tenancy-app GITHUB_SHA="$SHA"
   GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=1 APP=tenancy-app DIGEST="$DIGEST" "SERVICES=api,ops"
   RUNNER_TEMP="$TMP" TIMEOUT_SECONDS=10 POLL_SECONDS=1)
 
