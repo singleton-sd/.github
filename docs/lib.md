@@ -1,8 +1,106 @@
 # Lib
 
-Shared lib verify/publish workflows are not built until two callers exist.
-`lib-publish.yml` stays for GitHub Packages only until the Trusted Publishing
-spike result table below says otherwise.
+`lib-publish.yml` releases private `@singleton-sd` libraries to **GitHub
+Packages** on every push to `main` (ADR-025; decisions D-ST-2 and D-ST-3).
+It stays GitHub Packages only until the Trusted Publishing spike result table
+below says otherwise (npmjs-private is issue #29, not now).
+
+## lib-publish.yml
+
+Callers (rule of two, Singleton CTO approval on #26): `nest-lib`/`nest-kit`,
+`db-lib`/`kit-db`, `tenancy-sdk`, every `<p>-db` (db-types), `kit-custom-fields`.
+
+### What it does
+
+| Job | Token | Runs |
+| --- | --- | --- |
+| `plan` | `contents: read`, `packages: read` | Refuse refs other than `main` (unless `dry_run`), plan the version, set it in every listed `package.json` (not committed), `pnpm install --frozen-lockfile`, build, test, `pnpm pack` each package, check every tarball is `@singleton-sd/*@<version>` |
+| `tag` | `singleton-release` App token (`contents: write` on this repo only) | Commit `chore(release): vX.Y.Z` touching only the listed `package.json` files, annotated tag, one `git push --atomic`. No install, no package code |
+| `publish` | `GITHUB_TOKEN` `packages: write` | Download the tarballs, skip every `name@version` already on the registry, `npm publish --ignore-scripts` the rest. No checkout, no install |
+
+No write-capable token exists while `pnpm install` or package code runs
+(NFR-03). The tarballs are packed from the source commit with the version
+set, which is the same tree the release commit records (the commit changes
+only those `package.json` files).
+
+### Versioning
+
+- All listed packages share **one version and one tag** `vX.Y.Z` (D-ST-2).
+  They must start at the same `package.json` version.
+- Conventional commits since the last tag: `fix`/`perf` = patch, `feat` =
+  minor. Other types release nothing.
+- **Majors are never automatic.** `feat!` or `BREAKING CHANGE` fails the
+  plan. After a Pato-approved ticket, run the caller with
+  `workflow_dispatch` and `major: true`.
+- The first run (no tag yet) publishes the version already in `package.json`.
+- `force_release: true` releases a patch when nothing else would (a `<p>-db`
+  whose migrations list changed, DBT-11).
+- Re-runs are idempotent: an existing tag is never moved; a partial publish
+  is finished from the tagged commit; the `chore(release)` push itself plans
+  a no-op.
+
+### Inputs
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `working_directory` | `.` | Workspace root holding `pnpm-lock.yaml` |
+| `packages` | `.` | Package folders relative to `working_directory`, one per line or comma separated. No `..`, no absolute paths |
+| `build_script` | `build` | Root script run before packing; empty skips |
+| `test_script` | `test` | Root script run before packing; empty skips |
+| `force_release` | `false` | Patch release even without a fix/feat/perf commit |
+| `major` | `false` | Only accepted on `workflow_dispatch` |
+| `tag_prefix` | `v` | Keep `v`. Only `self-test` changes it, because this repo has its own `v1.x.y` tags |
+| `dry_run` | `false` | Plan, build, test, pack and list the tarballs; nothing pushed. Allowed on any ref |
+
+| Secret | Required | Notes |
+| --- | --- | --- |
+| `RELEASE_APP_PRIVATE_KEY` | unless `dry_run` | App ID comes from the caller's `vars.RELEASE_APP_ID` |
+| `node_auth_token` | no | Read token for private `@singleton-sd` dependencies; defaults to `GITHUB_TOKEN` (`packages: read`) |
+
+Outputs: `version`, `tag`, `packed` (empty / `0` when nothing was released).
+
+### Caller (`release.yml`)
+
+```yaml
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      major:
+        description: Release the next major (Pato-approved ticket only)
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release:
+    uses: singleton-sd/.github/.github/workflows/lib-publish.yml@v1
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    with:
+      packages: |
+        packages/core
+        packages/testing
+      major: ${{ github.event_name == 'workflow_dispatch' && inputs.major }}
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+```
+
+The caller grants the union of the job permissions (`packages: write` is
+used by the `publish` job only; GitHub checks nested permissions at parse
+time). The repo needs the `singleton-release` App installed with
+`vars.RELEASE_APP_ID` and `secrets.RELEASE_APP_PRIVATE_KEY` (`rules/repos.md`),
+and the App must be allowed to push the release commit to `main`.
 
 Kits that publish to npmjs keep their existing `release.yml` filename. That
 filename is the registered Trusted Publisher; do not rename it.
