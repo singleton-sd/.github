@@ -55,7 +55,7 @@ Releases are cut by [`.github/workflows/self-release.yml`](.github/workflows/sel
 | lib | — | Shared lib verify/publish (`lib-publish.yml`, GitHub Packages) | — | — | not built until two callers exist | — |
 | app | [`actions/setup-pnpm-node`](actions/setup-pnpm-node/README.md) | pnpm from `packageManager`, Node from `.nvmrc` (or another version file) or docs default | none | none | active | none yet |
 | app | [`app-verify.yml`](.github/workflows/app-verify.yml) | Typecheck, lint, format, build, test; optional Redis, `pnpm audit --prod`, arm64 image smoke (no publish) | `contents: read`, `packages: read` | optional `node_auth_token` | active | NestJS services (separate later work) |
-| app | — | Shared app image (`app-image.yml`) | — | — | not built until two callers exist | — |
+| app | [`app-image.yml`](.github/workflows/app-image.yml) | Build one linux/arm64 image to an OCI archive (read tokens only), check arch, revision label and that the read token is in no layer, then push to GHCR by digest in a separate job ([docs](docs/app.md#app-imageyml)) | `contents: read`, `packages: write`, `actions: read` | optional `node_auth_token` (BuildKit secret) | active (pending CTO approval, #27) | none yet (nest-service-template planned) |
 | deploy | — | Shared deploy spool (Pages deploy is under pages) | — | — | not built until two callers exist | — |
 | db | — | Shared db workflows | — | — | not built until two callers exist | — |
 | infra | — | Shared infra workflows | — | — | not built until two callers exist | — |

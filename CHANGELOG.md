@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- Added reusable `app-image.yml` (part of #27): builds one linux/arm64
+  image from the caller's Dockerfile to an OCI archive with read tokens
+  only, checks the architecture, the `org.opencontainers.image.revision`
+  label and that the read token (a BuildKit secret) is in no layer
+  (`scripts/oci-archive-check.py`), then pushes the same archive to
+  `ghcr.io/<owner>/<image>:<sha>` with `skopeo --preserve-digests` in a job
+  with `packages: write` and no build. Outputs the digest for
+  `deploy-spool`. Input guard: `scripts/app-image-guard.sh`.
 - `setup-pnpm-node` accepts a `mise.toml` that names Node (`[tools] node = "22"`,
   `node = { version = "22" }` or `[tools.node] version = "22"`) on runners with
   Python older than 3.11, which have no `tomllib`. Before, such a file was

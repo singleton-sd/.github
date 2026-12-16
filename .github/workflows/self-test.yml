@@ -1262,6 +1262,55 @@ jobs:
           fi
           echo "OK stale-lock fixture exited ${code}"
 
+  app-image-dry-run:
+    name: app-image-dry-run
+    # Nested permissions are checked at parse time: grant the push job's
+    # packages: write even though dry_run skips it.
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    uses: ./.github/workflows/app-image.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: tests/fixtures/app-image
+      image_name: app-image-self-test
+      dry_run: true
+
+  app-image-fail:
+    name: app-image-fail
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Pull request ref without dry_run must be refused
+        env:
+          WORKING_DIRECTORY: tests/fixtures/app-image
+          DOCKERFILE: Dockerfile
+          CONTEXT: .
+          DRY_RUN: "false"
+          REF_UNDER_TEST: refs/pull/1/merge
+        run: |
+          set -euo pipefail
+          set +e
+          out="$(GITHUB_REF="${REF_UNDER_TEST}" bash scripts/app-image-guard.sh 2>&1)"
+          code=$?
+          set -e
+          printf '%s\n' "${out}"
+          if [ "${code}" -eq 0 ]; then
+            echo "::error::pull request ref unexpectedly passed"
+            exit 1
+          fi
+          case "${out}" in
+            *refs/pull/1/merge*) echo "OK refused and named the ref" ;;
+            *) echo "::error::refusal did not name the ref"; exit 1 ;;
+          esac
+
   self-test:
     name: self-test
     if: always()
@@ -1287,6 +1336,8 @@ jobs:
         app-verify-min,
         app-verify-dot,
         app-verify-fail,
+        app-image-dry-run,
+        app-image-fail,
       ]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1315,10 +1366,12 @@ jobs:
           APP_VERIFY_MIN: ${{ needs.app-verify-min.result }}
           APP_VERIFY_DOT: ${{ needs.app-verify-dot.result }}
           APP_VERIFY_FAIL: ${{ needs.app-verify-fail.result }}
+          APP_IMAGE_DRY: ${{ needs.app-image-dry-run.result }}
+          APP_IMAGE_FAIL: ${{ needs.app-image-fail.result }}
         run: |
           set -euo pipefail
           failed=0
-          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}"; do
+          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != success ]; then

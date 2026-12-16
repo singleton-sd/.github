@@ -1,7 +1,8 @@
 # App
 
 `app-verify.yml` is the shared verify workflow for NestJS and React/Vite
-apps. `app-image.yml` is not built yet.
+apps. `app-image.yml` builds and pushes the app's linux/arm64 image
+(ADR-025 D6).
 
 ## setup-pnpm-node
 
@@ -132,3 +133,72 @@ jobs:
 ```
 
 Omit `secrets` when the app does not install private packages.
+
+## app-image.yml
+
+Reusable `workflow_call` that builds one **linux/arm64** image from the
+caller's Dockerfile and pushes it to `ghcr.io/<owner>/<image>:<git sha>`
+with the OCI label `org.opencontainers.image.revision=<git sha>`. Its
+`digest` output feeds `actions/deploy-spool` (#27)
+(the host hook deploys by digest, never by tag). Callers pin `@v1`.
+Pending Singleton CTO approval under the rule of two (#27; callers
+nest-service-template and the services made from it).
+
+| Job | Token | Runs |
+| --- | --- | --- |
+| `build` | `contents: read`, `packages: read` | Input guard (`scripts/app-image-guard.sh`), QEMU + buildx to an OCI archive (`--provenance=false --sbom=false`, one platform), then `scripts/oci-archive-check.py`: architecture is arm64, the revision label is the SHA, the read token is in no layer, config or history |
+| `push` | `GITHUB_TOKEN` `packages: write` | Refuses refs other than `main`, then `skopeo copy --preserve-digests` of that archive to GHCR. No checkout, no build |
+
+No write-capable token exists while the Dockerfile runs.
+
+The secret scan walks every layer file by file and opens gzip, tar and zip
+files inside it (a `.tgz`, an `npm pack`). It also searches the token's
+base64 at every byte offset, which catches `_auth=base64(user:token)`. A zstd
+layer cannot be scanned with the standard library, so it fails the build;
+buildx's OCI exporter writes gzip by default.
+
+### Read token (BuildKit secret)
+
+The read token reaches the build only as the BuildKit secret
+`node_auth_token`. The Dockerfile mounts it for the install step:
+
+```dockerfile
+RUN --mount=type=secret,id=node_auth_token \
+    NODE_AUTH_TOKEN="$(cat /run/secrets/node_auth_token)" pnpm install --frozen-lockfile
+```
+
+It defaults to `GITHUB_TOKEN` (`packages: read`). Pass `node_auth_token` only
+when the packages need another read token.
+
+### Inputs
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `working_directory` | `.` | App directory |
+| `dockerfile` | `Dockerfile` | Relative to `working_directory`, inside the workspace |
+| `context` | `.` | Relative to `working_directory`, inside the workspace |
+| `image_name` | caller repo name, lower-cased | One GHCR path segment; set it when one repo builds several images |
+| `dry_run` | `false` | Build and check only; nothing is pushed. Allowed on any ref |
+
+Outputs: `image` (`ghcr.io/<owner>/<image>`), `digest` (`sha256:…`, empty on `dry_run`).
+
+### Caller (`publish.yml`)
+
+```yaml
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  image:
+    uses: singleton-sd/.github/.github/workflows/app-image.yml@v1
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+```
+
+The deploy job then passes `needs.image.outputs.digest` to
+`actions/deploy-spool` on the repo-scoped runner (`rules/deploys.md`).
