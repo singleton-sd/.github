@@ -88,7 +88,8 @@ on:
         description: >-
           Optional NODE_AUTH_TOKEN for private @singleton-sd packages from
           GitHub Packages. Used on the install step and, when image_smoke
-          is true, as BuildKit secret NODE_AUTH_TOKEN. Callers pass it
+          is true, as BuildKit secret NODE_AUTH_TOKEN (default there:
+          GITHUB_TOKEN). Callers pass it
           through the secrets: map; secrets: inherit is forbidden.
         required: false
 
@@ -258,7 +259,7 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || github.token }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
@@ -299,7 +300,7 @@ jobs:
             # environment and never printed.
             # BEGIN image-secret-check
             if ! python3 -I -c '
-          import base64, gzip, os, sys, tarfile
+          import base64, gzip, os, shutil, subprocess, sys, tarfile, threading
           raw = os.environ["NODE_AUTH_TOKEN"].encode()
           # The raw and the whitespace-stripped value (a secret saved from a
           # file often ends in a newline), plus the base64 of each at the three
@@ -335,7 +336,30 @@ jobs:
                   head = handle.read(4)
                   handle.seek(0)
                   if head[:4] == b"\x28\xb5\x2f\xfd":
-                      sys.exit(f"cannot inspect zstd blob {member.name}")
+                      # containerd image store: blobs stay as pulled, so stream
+                      # zstd through the zstd CLI (on ubuntu-latest).
+                      if not shutil.which("zstd"):
+                          sys.exit(f"cannot inspect zstd blob {member.name}: no zstd command")
+                      proc = subprocess.Popen(["zstd", "-dcq"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                      def pump(src=handle, dst=proc.stdin):
+                          try:
+                              shutil.copyfileobj(src, dst, 1 << 20)
+                          except BrokenPipeError:
+                              pass
+                          finally:
+                              try:
+                                  dst.close()
+                              except BrokenPipeError:
+                                  pass
+                      feeder = threading.Thread(target=pump, daemon=True)
+                      feeder.start()
+                      if found(proc.stdout):
+                          proc.kill()
+                          sys.exit(f"node_auth_token value found in {member.name}")
+                      feeder.join()
+                      if proc.wait() != 0:
+                          sys.exit(f"cannot inspect zstd blob {member.name}: zstd failed")
+                      continue
                   stream = gzip.GzipFile(fileobj=handle) if head[:2] == b"\x1f\x8b" else handle
                   if found(stream):
                       sys.exit(f"node_auth_token value found in {member.name}")
@@ -571,7 +595,7 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || github.token }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
@@ -612,7 +636,7 @@ jobs:
             # environment and never printed.
             # BEGIN image-secret-check
             if ! python3 -I -c '
-          import base64, gzip, os, sys, tarfile
+          import base64, gzip, os, shutil, subprocess, sys, tarfile, threading
           raw = os.environ["NODE_AUTH_TOKEN"].encode()
           # The raw and the whitespace-stripped value (a secret saved from a
           # file often ends in a newline), plus the base64 of each at the three
@@ -648,7 +672,30 @@ jobs:
                   head = handle.read(4)
                   handle.seek(0)
                   if head[:4] == b"\x28\xb5\x2f\xfd":
-                      sys.exit(f"cannot inspect zstd blob {member.name}")
+                      # containerd image store: blobs stay as pulled, so stream
+                      # zstd through the zstd CLI (on ubuntu-latest).
+                      if not shutil.which("zstd"):
+                          sys.exit(f"cannot inspect zstd blob {member.name}: no zstd command")
+                      proc = subprocess.Popen(["zstd", "-dcq"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                      def pump(src=handle, dst=proc.stdin):
+                          try:
+                              shutil.copyfileobj(src, dst, 1 << 20)
+                          except BrokenPipeError:
+                              pass
+                          finally:
+                              try:
+                                  dst.close()
+                              except BrokenPipeError:
+                                  pass
+                      feeder = threading.Thread(target=pump, daemon=True)
+                      feeder.start()
+                      if found(proc.stdout):
+                          proc.kill()
+                          sys.exit(f"node_auth_token value found in {member.name}")
+                      feeder.join()
+                      if proc.wait() != 0:
+                          sys.exit(f"cannot inspect zstd blob {member.name}: zstd failed")
+                      continue
                   stream = gzip.GzipFile(fileobj=handle) if head[:2] == b"\x1f\x8b" else handle
                   if found(stream):
                       sys.exit(f"node_auth_token value found in {member.name}")

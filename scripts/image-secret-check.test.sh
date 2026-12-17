@@ -17,14 +17,15 @@ sed 's/^          //' "$tmp/block1" > "$tmp/check.sh"
 
 token="ghs_fixtureTokenValue0123456789"
 
-make_image() { # $1 out tar, $2 layer file content, $3 gzip|plain|zstd
+make_image() { # $1 out tar, $2 layer file content, $3 gzip|plain|zstd|zstd-bad
   local dir="$tmp/img.$RANDOM"; mkdir -p "$dir/layer"
   printf '%s' "$2" > "$dir/layer/file.txt"
   tar -C "$dir/layer" -cf "$dir/layer.tar" file.txt
   case "$3" in
     gzip) gzip -c "$dir/layer.tar" > "$dir/blob" ;;
     plain) cp "$dir/layer.tar" "$dir/blob" ;;
-    zstd) printf '\x28\xb5\x2f\xfdrest' > "$dir/blob" ;;
+    zstd) zstd -q -c "$dir/layer.tar" > "$dir/blob" ;;
+    zstd-bad) printf '\x28\xb5\x2f\xfdrest' > "$dir/blob" ;;
   esac
   printf '{"config":"none"}' > "$dir/config.json"
   tar -C "$dir" -cf "$1" blob config.json
@@ -50,13 +51,18 @@ make_image "$tmp/clean-gz.tar" "hello" gzip
 make_image "$tmp/clean.tar" "hello" plain
 make_image "$tmp/leak-gz.tar" "x${token}y" gzip
 make_image "$tmp/leak.tar" "x${token}y" plain
-make_image "$tmp/zstd.tar" "" zstd
+make_image "$tmp/clean-zstd.tar" "hello" zstd
+make_image "$tmp/leak-zstd.tar" "x${token}y" zstd
+make_image "$tmp/zstd-bad.tar" "" zstd-bad
 
 expect clean-gzip ok "$tmp/clean-gz.tar"
 expect clean-plain ok "$tmp/clean.tar"
 expect leak-gzip fail "$tmp/leak-gz.tar" "node_auth_token value found in blob"
 expect leak-plain fail "$tmp/leak.tar" "node_auth_token value found in blob"
-expect zstd fail "$tmp/zstd.tar" "cannot inspect zstd blob"
+# zstd blobs (containerd image store) are streamed through the zstd CLI.
+expect clean-zstd ok "$tmp/clean-zstd.tar"
+expect leak-zstd fail "$tmp/leak-zstd.tar" "node_auth_token value found in blob"
+expect zstd-corrupt fail "$tmp/zstd-bad.tar" "cannot inspect zstd blob"
 
 # Token in the image config (e.g. passed as a build arg).
 d="$tmp/cfg"; mkdir -p "$d"; printf '{"env":["T=%s"]}' "$token" > "$d/config.json"
