@@ -43,10 +43,27 @@ only those `package.json` files).
   release commit is honoured. When the latest tag is still partial, the run
   finishes that tag first and warns that the request was not handled:
   dispatch again once it is green.
-- Recovery works from the latest tag and the current package list. Finish a
-  partial release before moving or removing one of its packages; a version
-  already on the registry is treated as published (name and version, not
-  contents).
+- **Recovery record (#41, Pato, engineering#139 B).** After pushing a tag,
+  the tag job creates its GitHub Release with the asset `lib-publish.json`:
+  the version, the release commit, `working_directory`, and each package's
+  name, folder and tarball `integrity` (sha512). It uses the App token,
+  which already has `contents: write`, in a job that runs no caller code.
+  The plan job only reads releases. If that step fails, re-run the failed
+  tag job: an existing tag is left alone and a matching record is kept.
+- **Resume an old release.** A partial release older than the 1-day
+  artifact, or one whose packages have moved since, is finished with
+  `workflow_dispatch` and `resume_tag: vX.Y.Z`. The plan checks out the
+  recorded commit and packs only the recorded folders that are still
+  missing on the registry; the current `packages` list is not used. Tags
+  without a record (released before this change) must be published by hand
+  from the tag.
+- **A version already on the registry must be this release's tarball (#41,
+  decision "verify integrity").** With a record, the registry's
+  `dist.integrity` must equal the recorded one. Without one (first release,
+  adoption, or a tag from before records existed), the plan packs the
+  package and compares, and fails before anything is tagged. Different
+  contents fail with "release a new version instead". The publish job
+  checks again before it skips anything.
 
 ### Inputs
 
@@ -59,6 +76,7 @@ only those `package.json` files).
 | `redis` | `false` | Starts Redis (the image `app-verify.yml` uses, pinned by digest) on `127.0.0.1:6379` and sets `REDIS_URL=redis://127.0.0.1:6379` for the `test_script` step only. Runs only when a release is planned and `test_script` is not empty |
 | `force_release` | `false` | Patch release even without a fix/feat/perf commit |
 | `major` | `false` | Only accepted on `workflow_dispatch` |
+| `resume_tag` | `""` | `workflow_dispatch` only: finish the release that tag's `lib-publish.json` records (see Versioning). Not with `major` or `force_release` |
 | `tag_prefix` | `v` | Keep `v`. Only `self-test` changes it, because this repo has its own `v1.x.y` tags |
 | `dry_run` | `false` | Plan, build, test, pack and list the tarballs; nothing pushed. Allowed on any ref |
 

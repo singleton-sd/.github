@@ -55,6 +55,14 @@ on:
           Pato-approved ticket (rules/ci.md). Majors are never automatic.
         type: boolean
         default: false
+      resume_tag:
+        description: >-
+          workflow_dispatch only: finish the release this tag (vX.Y.Z) records
+          in its GitHub Release asset lib-publish.json, from the tagged
+          commit and the recorded package folders, whatever the current
+          package list says (#41). Empty plans as usual.
+        type: string
+        default: ""
       tag_prefix:
         description: >-
           Tag prefix. Callers keep 'v'. self-test passes a fixture prefix
@@ -108,6 +116,8 @@ jobs:
       publish_count: ${{ steps.plan.outputs.publish_count }}
       publish_names: ${{ steps.plan.outputs.publish_names }}
       artifact: ${{ steps.plan.outputs.artifact }}
+      members: ${{ steps.plan.outputs.members }}
+      record_packages: ${{ steps.packed.outputs.record_packages }}
     steps:
       - name: Refuse refs other than main
         env:
@@ -205,7 +215,10 @@ jobs:
           MAJOR: ${{ inputs.major }}
           TAG_PREFIX: ${{ inputs.tag_prefix }}
           DRY_RUN: ${{ inputs.dry_run }}
+          RESUME_TAG: ${{ inputs.resume_tag }}
           NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || github.token }}
+          # Read-only (contents: read): the release record for retries and resume_tag.
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           cd "${WORKING_DIRECTORY}"
@@ -320,7 +333,24 @@ jobs:
           # before the tag job pushes anything. The publish job re-checks
           # with a fresh helper checkout: caller code ran in this job.
           node "${RUNNER_TEMP}/github-workflows-src/scripts/lib-publish-verify.mjs" "${out}" \
-            | while IFS=$'\t' read -r _file spec; do echo "Packed ${spec}"; done
+            > "${RUNNER_TEMP}/lib-pack-checked.tsv"
+          while IFS=$'\t' read -r _file spec integrity; do
+            echo "Packed ${spec} (${integrity})"
+          done < "${RUNNER_TEMP}/lib-pack-checked.tsv"
+
+      # #41 part 2: a version already on the registry must be this tarball,
+      # checked before the tag job pushes anything. Also gives the tag job
+      # each package's integrity for the release's lib-publish.json.
+      - name: Check existing versions and record integrity
+        id: packed
+        if: ${{ steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' }}
+        env:
+          CHECKED: ${{ runner.temp }}/lib-pack-checked.tsv
+          VERIFY: ${{ steps.plan.outputs.verify }}
+          MEMBERS: ${{ steps.plan.outputs.members }}
+        run: |
+          set -euo pipefail
+          node "${RUNNER_TEMP}/github-workflows-src/scripts/lib-release.mjs" check-packed
 
       - name: Upload tarballs
         if: ${{ !inputs.dry_run && steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' }}
@@ -456,6 +486,23 @@ jobs:
           cd "${WORKING_DIRECTORY}"
           node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-release.mjs" tag
 
+      # #41 part 1: the recovery record resume_tag reads, on the tag's GitHub
+      # Release. The App token (contents: write) is the only writer; no caller
+      # code runs in this job. A re-run of this job finishes a missing record.
+      - name: Attach the recovery record
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_SHA: ${{ steps.tag.outputs.release_sha }}
+          MEMBERS: ${{ needs.plan.outputs.members }}
+          RECORD_PACKAGES: ${{ needs.plan.outputs.record_packages }}
+        run: |
+          set -euo pipefail
+          node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-release.mjs" record
+
       - name: Forget App git credentials
         if: ${{ always() }}
         run: git config --local --unset-all http.https://github.com/.extraheader || true
@@ -526,10 +573,16 @@ jobs:
           checked="${RUNNER_TEMP}/lib-publish-checked.tsv"
           node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-publish-verify.mjs" \
             "${RUNNER_TEMP}/lib-pack" > "${checked}"
-          while IFS=$'\t' read -r file spec; do
-            if [ "$(npm view "${spec}" version --registry https://npm.pkg.github.com 2>/dev/null || true)" = "${VERSION}" ]; then
-              echo "Skip ${spec}: already published."
-              echo "- \`${spec}\` already published (skipped)" >> "${RUNNER_TEMP}/published.md"
+          while IFS=$'\t' read -r file spec integrity; do
+            existing="$(npm view "${spec}" dist.integrity --registry https://npm.pkg.github.com 2>/dev/null || true)"
+            if [ -n "${existing}" ]; then
+              # Only this exact tarball counts as published (#41 part 2).
+              if [ "${existing}" != "${integrity}" ]; then
+                echo "::error::${spec} is already on the registry with other contents (${existing}, this run packed ${integrity}). Release a new version instead."
+                exit 1
+              fi
+              echo "Skip ${spec}: already published (same integrity)."
+              echo "- \`${spec}\` already published, same integrity (skipped)" >> "${RUNNER_TEMP}/published.md"
               continue
             fi
             # GitHub Packages has no Trusted Publishing; GITHUB_TOKEN is the only option (D-ST-3).

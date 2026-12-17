@@ -260,6 +260,16 @@ test('tag commits the bump, tags it and pushes both atomically; never moves a ta
       }),
     (error) => /Refusing to move it/.test(String(error.stderr)),
   );
+  // A re-run of the tag job (record step failed after the push) finds its
+  // own bump tagged on top of SOURCE_SHA: no second bump, nothing pushed (#41).
+  const out = path.join(dir, '..', `${path.basename(dir)}-out`);
+  writeFileSync(out, '');
+  // A later clock, so a second bump would be a different commit.
+  const later = { GIT_AUTHOR_DATE: '2030-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2030-01-01T00:00:00Z' };
+  execFileSync(process.execPath, [SCRIPT, 'tag'], { cwd: dir, env: { ...env, ...later, GITHUB_OUTPUT: out }, stdio: 'pipe' });
+  assert.equal(readFileSync(out, 'utf8'), `release_sha=${tagged}\n`);
+  assert.equal(git(remote, 'rev-parse', 'main'), tagged);
+  assert.equal(git(remote, 'rev-list', '--count', 'main'), '2');
   // Any ref other than main is refused before git is touched.
   assert.throws(
     () =>
