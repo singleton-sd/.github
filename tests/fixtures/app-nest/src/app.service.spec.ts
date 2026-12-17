@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
@@ -19,10 +20,60 @@ test("AppService.ping", () => {
   assert.equal(service.ping(), "pong");
 });
 
-test("Redis PING when REDIS_URL is set", async (t) => {
-  const url = process.env.REDIS_URL;
+// EXPECT_SERVICES (set by the test:* package scripts) makes the service
+// checks strict: a listed service must be reachable through its URL, and an
+// unlisted one must have no URL (DATABASE_URL unset; REDIS_URL has always
+// been set to "" when off) and nothing listening on its port. Unset, a
+// check only runs when its URL is set (plain "test").
+const expectServices = process.env.EXPECT_SERVICES;
+const expected = expectServices === undefined ? undefined : expectServices.split(",");
+
+function portOpen(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: "127.0.0.1", port });
+    socket.setTimeout(2000, () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.on("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.on("error", () => resolve(false));
+  });
+}
+
+async function serviceUrl(
+  t: { skip: (message: string) => void },
+  name: string,
+  env: string,
+  port: number,
+  unsetWhenOff: boolean,
+): Promise<string | undefined> {
+  const url = process.env[env];
+  if (expected === undefined) {
+    if (!url) {
+      t.skip(`${env} is not set`);
+      return undefined;
+    }
+    return url;
+  }
+  if (expected.includes(name)) {
+    assert.ok(url, `${env} must be set when EXPECT_SERVICES includes ${name}`);
+    return url;
+  }
+  if (unsetWhenOff) {
+    assert.equal(url, undefined, `${env} must be unset when ${name} is not expected`);
+  } else {
+    assert.equal(url ?? "", "", `${env} must be empty when ${name} is not expected`);
+  }
+  assert.equal(await portOpen(port), false, `nothing may listen on ${port} when ${name} is not expected`);
+  return undefined;
+}
+
+test("Redis PING", async (t) => {
+  const url = await serviceUrl(t, "redis", "REDIS_URL", 6379, false);
   if (!url) {
-    t.skip("REDIS_URL is not set");
     return;
   }
   const parsed = new URL(url);
@@ -46,4 +97,19 @@ test("Redis PING when REDIS_URL is set", async (t) => {
     });
   });
   assert.match(reply, /^\+PONG/m);
+});
+
+test("Postgres select 1", async (t) => {
+  const url = await serviceUrl(t, "postgres", "DATABASE_URL", 5432, true);
+  if (!url) {
+    return;
+  }
+  // psql ships on GitHub-hosted Ubuntu runners; a missing client fails here.
+  const result = spawnSync("psql", [url, "--no-psqlrc", "-tAc", "select 1"], {
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(result.error, undefined, `psql did not run: ${result.error?.message}`);
+  assert.equal(result.status, 0, `psql failed: ${result.stderr}`);
+  assert.equal(result.stdout.trim(), "1");
 });

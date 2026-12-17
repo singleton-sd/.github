@@ -65,7 +65,7 @@ need "$APP_VERIFY" 'description: App package directory relative to the repositor
 if ! grep -A3 -F '      working_directory:' "$APP_VERIFY" | grep -F 'default: "."' >/dev/null; then
   fail "app-verify working_directory default is not ."
 fi
-count_eq "$APP_VERIFY" 'WORKING_DIRECTORY: ${{ inputs.working_directory }}' 18 "app-verify WORKING_DIRECTORY env uses"
-count_eq "$APP_VERIFY" 'working_directory: ${{ inputs.working_directory }}' 2 "app-verify setup-pnpm-node working_directory (verify + verify-redis)"
+count_eq "$APP_VERIFY" 'WORKING_DIRECTORY: ${{ inputs.working_directory }}' 36 "app-verify WORKING_DIRECTORY env uses"
+count_eq "$APP_VERIFY" 'working_directory: ${{ inputs.working_directory }}' 4 "app-verify setup-pnpm-node working_directory (one per job)"
 
 echo "check-workflow-paths: nested and default working_directory joins are present"

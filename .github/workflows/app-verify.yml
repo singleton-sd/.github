@@ -58,9 +58,19 @@ on:
       redis:
         description: >-
           Start a Redis service container and set REDIS_URL for the test
-          step. Uses two jobs because GitHub cannot skip services: from an
-          empty image expression. The service image is pinned by digest on
-          the job (not an input: zizmor unpinned-images rejects expressions).
+          step. Uses one job per service combination because GitHub cannot
+          skip services: from an empty image expression. The service image
+          is pinned by digest on the job (not an input: zizmor
+          unpinned-images rejects expressions).
+        type: boolean
+        default: false
+      postgres:
+        description: >-
+          Start a Postgres service container and set DATABASE_URL for the
+          test step. Same job split as redis (verify, verify-redis,
+          verify-postgres, verify-postgres-redis) so an unrequested service
+          never starts. Test-only credentials; the image is pinned by digest
+          on the job.
         type: boolean
         default: false
       image_smoke:
@@ -98,7 +108,7 @@ permissions: {}
 jobs:
   verify:
     name: verify
-    if: ${{ !inputs.redis }}
+    if: ${{ !inputs.redis && !inputs.postgres }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -231,8 +241,15 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           SCRIPT: ${{ inputs.test_script }}
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
+          # Test-only credentials for the throwaway CI container (not a secret).
+          DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
         run: |
           set -euo pipefail
+          # Without postgres, leave DATABASE_URL unset (as before #44), not
+          # empty: dotenv and ?? fallbacks treat an empty value as set.
+          if [ -z "$DATABASE_URL" ]; then
+            unset DATABASE_URL
+          fi
           cd "$WORKING_DIRECTORY"
           pnpm run "$SCRIPT"
 
@@ -395,6 +412,7 @@ jobs:
           TEST: ${{ inputs.test }}
           AUDIT: ${{ inputs.audit }}
           REDIS: ${{ inputs.redis }}
+          POSTGRES: ${{ inputs.postgres }}
           IMAGE_SMOKE: ${{ inputs.image_smoke }}
         run: |
           set -euo pipefail
@@ -423,6 +441,7 @@ jobs:
             ran_or_skip test "$TEST"
             ran_or_skip audit "$AUDIT"
             ran_or_skip redis "$REDIS"
+            ran_or_skip postgres "$POSTGRES"
             ran_or_skip image_smoke "$IMAGE_SMOKE"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -439,11 +458,14 @@ jobs:
           rm -rf "$dest"
           mv "$src" "$dest"
 
-  # Duplicate of verify: GitHub Actions does not support YAML merge keys,
-  # and cannot skip services: from an empty image expression.
+  # verify-redis, verify-postgres and verify-postgres-redis duplicate verify:
+  # GitHub Actions does not support YAML merge keys, and cannot skip
+  # services: from an empty image expression. One job per service
+  # combination keeps an unrequested container from starting.
+  # scripts/app-verify-jobs.test.sh fails if the copies drift apart.
   verify-redis:
     name: verify-redis
-    if: ${{ inputs.redis }}
+    if: ${{ inputs.redis && !inputs.postgres }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -569,8 +591,15 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           SCRIPT: ${{ inputs.test_script }}
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
+          # Test-only credentials for the throwaway CI container (not a secret).
+          DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
         run: |
           set -euo pipefail
+          # Without postgres, leave DATABASE_URL unset (as before #44), not
+          # empty: dotenv and ?? fallbacks treat an empty value as set.
+          if [ -z "$DATABASE_URL" ]; then
+            unset DATABASE_URL
+          fi
           cd "$WORKING_DIRECTORY"
           pnpm run "$SCRIPT"
 
@@ -733,6 +762,7 @@ jobs:
           TEST: ${{ inputs.test }}
           AUDIT: ${{ inputs.audit }}
           REDIS: ${{ inputs.redis }}
+          POSTGRES: ${{ inputs.postgres }}
           IMAGE_SMOKE: ${{ inputs.image_smoke }}
         run: |
           set -euo pipefail
@@ -761,6 +791,716 @@ jobs:
             ran_or_skip test "$TEST"
             ran_or_skip audit "$AUDIT"
             ran_or_skip redis "$REDIS"
+            ran_or_skip postgres "$POSTGRES"
+            ran_or_skip image_smoke "$IMAGE_SMOKE"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore shared actions checkout
+        if: ${{ always() && steps.hide-helper.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          src="${RUNNER_TEMP}/github-workflows-src"
+          dest="${GITHUB_WORKSPACE}/.github-workflows-src"
+          if [ ! -d "$src" ]; then
+            echo "::error::hidden helper checkout missing; cannot restore for composite post-steps"
+            exit 1
+          fi
+          rm -rf "$dest"
+          mv "$src" "$dest"
+
+  verify-postgres:
+    name: verify-postgres
+    if: ${{ inputs.postgres && !inputs.redis }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify-postgres
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: postgres@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428 # postgres:17.12-alpine
+        # Test-only credentials for the throwaway CI container (not a secret).
+        env:
+          POSTGRES_USER: app_verify_test
+          POSTGRES_PASSWORD: app_verify_test
+          POSTGRES_DB: app_verify_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U app_verify_test -d app_verify_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out shared actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Validate script names and paths
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          TYPECHECK_SCRIPT: ${{ inputs.typecheck_script }}
+          LINT_SCRIPT: ${{ inputs.lint_script }}
+          FORMAT_SCRIPT: ${{ inputs.format_script }}
+          BUILD_SCRIPT: ${{ inputs.build_script }}
+          TEST_SCRIPT: ${{ inputs.test_script }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          CONTEXT: ${{ inputs.context }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-guard.sh"
+
+      - name: Set up pnpm and Node
+        id: setup
+        uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
+        with:
+          working_directory: ${{ inputs.working_directory }}
+
+      # Composite post-steps still resolve this path, so copy it aside
+      # rather than deleting it for good. Lint/format/test must not see it.
+      - name: Remove shared actions checkout
+        id: hide-helper
+        run: |
+          set -euo pipefail
+          src="${GITHUB_WORKSPACE}/.github-workflows-src"
+          dest="${RUNNER_TEMP}/github-workflows-src"
+          if [ ! -d "$src" ]; then
+            echo "::error::.github-workflows-src missing before removal"
+            exit 1
+          fi
+          rm -rf "$dest"
+          cp -a "$src" "$dest"
+          rm -rf "$src"
+          if [ -e "$src" ]; then
+            echo "::error::.github-workflows-src still present after removal"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
+        run: |
+          set -euo pipefail
+          cd "$WORKING_DIRECTORY"
+          pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        if: ${{ inputs.typecheck }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.typecheck_script }}
+        run: |
+          set -euo pipefail
+          cd "$WORKING_DIRECTORY"
+          pnpm run "$SCRIPT"
+
+      - name: Lint
+        if: ${{ inputs.lint }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.lint_script }}
+        run: |
+          set -euo pipefail
+          cd "$WORKING_DIRECTORY"
+          pnpm run "$SCRIPT"
+
+      - name: Format check
+        if: ${{ inputs.format_check }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.format_script }}
+        run: |
+          set -euo pipefail
+          cd "$WORKING_DIRECTORY"
+          pnpm run "$SCRIPT"
+
+      - name: Build
+        if: ${{ inputs.build }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.build_script }}
+        run: |
+          set -euo pipefail
+          cd "$WORKING_DIRECTORY"
+          pnpm run "$SCRIPT"
+
+      - name: Test
+        if: ${{ inputs.test }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.test_script }}
+          REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
+          # Test-only credentials for the throwaway CI container (not a secret).
+          DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
+        run: |
+          set -euo pipefail
+          # Without postgres, leave DATABASE_URL unset (as before #44), not
+          # empty: dotenv and ?? fallbacks treat an empty value as set.
+          if [ -z "$DATABASE_URL" ]; then
+            unset DATABASE_URL
+          fi
+          cd "$WORKING_DIRECTORY"
+          pnpm run "$SCRIPT"
+
+      - name: Audit production dependencies
+        if: ${{ inputs.audit }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          cd "$WORKING_DIRECTORY"
+          pnpm audit --prod
+
+      - name: Set up QEMU
+        if: ${{ inputs.image_smoke }}
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        if: ${{ inputs.image_smoke }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Arm64 image smoke (no publish)
+        if: ${{ inputs.image_smoke }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          CONTEXT: ${{ inputs.context }}
+          # Default GITHUB_TOKEN only when the code is this repo's own: a fork
+          # PR's code ran in earlier steps and must not see a token here.
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || ((github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token) || '' }}
+        run: |
+          set -euo pipefail
+          dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
+          context="${WORKING_DIRECTORY%/}/${CONTEXT}"
+          # Install, build and test ran repo code since the input guard; check
+          # again that neither path now leads outside the workspace (#30).
+          # Inline on purpose: repo code could have rewritten the helper copy.
+          if ! python3 -I -c '
+          import os, sys
+          base = os.path.realpath(sys.argv[1])
+          for name, value in (("dockerfile", sys.argv[2]), ("context", sys.argv[3])):
+              path = os.path.realpath(os.path.join(base, value))
+              if not (path == base or path.startswith(base.rstrip(os.sep) + os.sep)):
+                  sys.exit(f"{name} resolves outside the workspace.")
+          ' "${GITHUB_WORKSPACE}" "$dockerfile" "$context"; then
+            echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
+            exit 1
+          fi
+          # node_auth_token reaches the build only as a BuildKit secret
+          # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
+          # build arg, so it is not written to the image (#38).
+          secret_args=()
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            secret_args=(--secret "id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN")
+          fi
+          docker buildx build --platform linux/arm64 --load \
+            "${secret_args[@]}" \
+            -t app-verify-smoke:local \
+            -f "$dockerfile" \
+            "$context"
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            saved="${RUNNER_TEMP}/app-verify-smoke.tar"
+            # The tar may hold the token if the check fails: remove it on
+            # every exit.
+            trap 'rm -f "$saved"' EXIT
+            docker save -o "$saved" app-verify-smoke:local
+            # Inline on purpose (see above). The token value is read from the
+            # environment and never printed.
+            # BEGIN image-secret-check
+            if ! python3 -I -c '
+          import base64, gzip, os, shutil, subprocess, sys, tarfile, threading
+          raw = os.environ["NODE_AUTH_TOKEN"].encode()
+          # The raw and the whitespace-stripped value (a secret saved from a
+          # file often ends in a newline), plus the base64 of each at the three
+          # byte offsets (an .npmrc _auth is base64 of "user:token"); edge
+          # groups that depend on the neighbouring bytes are dropped.
+          needles = []
+          for token in {raw, raw.strip()}:
+              if token:
+                  needles.append(token)
+              for pad in range(3):
+                  enc = base64.b64encode(b"\0" * pad + token)
+                  core = enc[4 if pad else 0:-4]
+                  if len(core) >= 16:
+                      needles.append(core)
+          keep = max(len(n) for n in needles) - 1
+          def found(stream):
+              # Read in 1 MiB chunks, keeping an overlap so a match across a
+              # chunk boundary is still seen; never hold a whole layer.
+              tail = b""
+              while True:
+                  chunk = stream.read(1 << 20)
+                  if not chunk:
+                      return False
+                  window = tail + chunk
+                  if any(n in window for n in needles):
+                      return True
+                  tail = window[-keep:]
+          with tarfile.open(sys.argv[1]) as outer:
+              for member in outer:
+                  if not member.isfile():
+                      continue
+                  handle = outer.extractfile(member)
+                  head = handle.read(4)
+                  handle.seek(0)
+                  if head[:4] == b"\x28\xb5\x2f\xfd":
+                      # containerd image store: blobs stay as pulled, so stream
+                      # zstd through the zstd CLI (on ubuntu-latest).
+                      if not shutil.which("zstd"):
+                          sys.exit(f"cannot inspect zstd blob {member.name}: no zstd command")
+                      proc = subprocess.Popen(["zstd", "-dcq"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                      def pump(src=handle, dst=proc.stdin):
+                          try:
+                              shutil.copyfileobj(src, dst, 1 << 20)
+                          except BrokenPipeError:
+                              pass
+                          finally:
+                              try:
+                                  dst.close()
+                              except BrokenPipeError:
+                                  pass
+                      feeder = threading.Thread(target=pump, daemon=True)
+                      feeder.start()
+                      if found(proc.stdout):
+                          proc.kill()
+                          sys.exit(f"node_auth_token value found in {member.name}")
+                      feeder.join()
+                      if proc.wait() != 0:
+                          sys.exit(f"cannot inspect zstd blob {member.name}: zstd failed")
+                      continue
+                  stream = gzip.GzipFile(fileobj=handle) if head[:2] == b"\x1f\x8b" else handle
+                  if found(stream):
+                      sys.exit(f"node_auth_token value found in {member.name}")
+          ' "$saved"; then
+              echo "::error::the image must not contain the node_auth_token value (see the line above)."
+              docker image rm -f app-verify-smoke:local >/dev/null 2>&1 || true
+              exit 1
+            fi
+            # END image-secret-check
+            echo "OK node_auth_token value is in no image layer or config"
+          fi
+          arch="$(docker image inspect app-verify-smoke:local --format '{{.Architecture}}')"
+          if [ "$arch" != arm64 ]; then
+            echo "::error::image architecture is ${arch}, expected arm64"
+            exit 1
+          fi
+          echo "OK linux/arm64 image architecture ${arch}"
+
+      - name: Write job summary
+        if: always()
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          HEAD_SHA: ${{ github.sha }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          PNPM_VERSION: ${{ steps.setup.outputs.pnpm-version }}
+          NODE_VERSION: ${{ steps.setup.outputs.node-version }}
+          TYPECHECK: ${{ inputs.typecheck }}
+          LINT: ${{ inputs.lint }}
+          FORMAT_CHECK: ${{ inputs.format_check }}
+          BUILD: ${{ inputs.build }}
+          TEST: ${{ inputs.test }}
+          AUDIT: ${{ inputs.audit }}
+          REDIS: ${{ inputs.redis }}
+          POSTGRES: ${{ inputs.postgres }}
+          IMAGE_SMOKE: ${{ inputs.image_smoke }}
+        run: |
+          set -euo pipefail
+          ran_or_skip() {
+            local name="$1"
+            local enabled="$2"
+            if [ "$enabled" = true ]; then
+              echo "- ${name}: ran"
+            else
+              echo "- ${name}: skipped"
+            fi
+          }
+          {
+            echo "## App verify"
+            echo "- workflow_ref: \`${WORKFLOW_REF}\`"
+            echo "- sha: \`${HEAD_SHA}\`"
+            echo "- workflow_sha: \`${WORKFLOW_SHA}\`"
+            echo "- pnpm: \`${PNPM_VERSION:-unknown}\`"
+            echo "- node: \`${NODE_VERSION:-unknown}\`"
+            echo
+            echo "### Checks"
+            ran_or_skip typecheck "$TYPECHECK"
+            ran_or_skip lint "$LINT"
+            ran_or_skip format_check "$FORMAT_CHECK"
+            ran_or_skip build "$BUILD"
+            ran_or_skip test "$TEST"
+            ran_or_skip audit "$AUDIT"
+            ran_or_skip redis "$REDIS"
+            ran_or_skip postgres "$POSTGRES"
+            ran_or_skip image_smoke "$IMAGE_SMOKE"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore shared actions checkout
+        if: ${{ always() && steps.hide-helper.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          src="${RUNNER_TEMP}/github-workflows-src"
+          dest="${GITHUB_WORKSPACE}/.github-workflows-src"
+          if [ ! -d "$src" ]; then
+            echo "::error::hidden helper checkout missing; cannot restore for composite post-steps"
+            exit 1
+          fi
+          rm -rf "$dest"
+          mv "$src" "$dest"
+
+  verify-postgres-redis:
+    name: verify-postgres-redis
+    if: ${{ inputs.postgres && inputs.redis }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify-postgres-redis
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: postgres@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428 # postgres:17.12-alpine
+        # Test-only credentials for the throwaway CI container (not a secret).
+        env:
+          POSTGRES_USER: app_verify_test
+          POSTGRES_PASSWORD: app_verify_test
+          POSTGRES_DB: app_verify_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U app_verify_test -d app_verify_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe # redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out shared actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Validate script names and paths
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          TYPECHECK_SCRIPT: ${{ inputs.typecheck_script }}
+          LINT_SCRIPT: ${{ inputs.lint_script }}
+          FORMAT_SCRIPT: ${{ inputs.format_script }}
+          BUILD_SCRIPT: ${{ inputs.build_script }}
+          TEST_SCRIPT: ${{ inputs.test_script }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          CONTEXT: ${{ inputs.context }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-guard.sh"
+
+      - name: Set up pnpm and Node
+        id: setup
+        uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
+        with:
+          working_directory: ${{ inputs.working_directory }}
+
+      # Composite post-steps still resolve this path, so copy it aside
+      # rather than deleting it for good. Lint/format/test must not see it.
+      - name: Remove shared actions checkout
+        id: hide-helper
+        run: |
+          set -euo pipefail
+          src="${GITHUB_WORKSPACE}/.github-workflows-src"
+          dest="${RUNNER_TEMP}/github-workflows-src"
+          if [ ! -d "$src" ]; then
+            echo "::error::.github-workflows-src missing before removal"
+            exit 1
+          fi
+          rm -rf "$dest"
+          cp -a "$src" "$dest"
+          rm -rf "$src"
+          if [ -e "$src" ]; then
+            echo "::error::.github-workflows-src still present after removal"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
+        run: |
+          set -euo pipefail
+          cd "$WORKING_DIRECTORY"
+          pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        if: ${{ inputs.typecheck }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.typecheck_script }}
+        run: |
+          set -euo pipefail
+          cd "$WORKING_DIRECTORY"
+          pnpm run "$SCRIPT"
+
+      - name: Lint
+        if: ${{ inputs.lint }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.lint_script }}
+        run: |
+          set -euo pipefail
+          cd "$WORKING_DIRECTORY"
+          pnpm run "$SCRIPT"
+
+      - name: Format check
+        if: ${{ inputs.format_check }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.format_script }}
+        run: |
+          set -euo pipefail
+          cd "$WORKING_DIRECTORY"
+          pnpm run "$SCRIPT"
+
+      - name: Build
+        if: ${{ inputs.build }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.build_script }}
+        run: |
+          set -euo pipefail
+          cd "$WORKING_DIRECTORY"
+          pnpm run "$SCRIPT"
+
+      - name: Test
+        if: ${{ inputs.test }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.test_script }}
+          REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
+          # Test-only credentials for the throwaway CI container (not a secret).
+          DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
+        run: |
+          set -euo pipefail
+          # Without postgres, leave DATABASE_URL unset (as before #44), not
+          # empty: dotenv and ?? fallbacks treat an empty value as set.
+          if [ -z "$DATABASE_URL" ]; then
+            unset DATABASE_URL
+          fi
+          cd "$WORKING_DIRECTORY"
+          pnpm run "$SCRIPT"
+
+      - name: Audit production dependencies
+        if: ${{ inputs.audit }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          cd "$WORKING_DIRECTORY"
+          pnpm audit --prod
+
+      - name: Set up QEMU
+        if: ${{ inputs.image_smoke }}
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        if: ${{ inputs.image_smoke }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Arm64 image smoke (no publish)
+        if: ${{ inputs.image_smoke }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          CONTEXT: ${{ inputs.context }}
+          # Default GITHUB_TOKEN only when the code is this repo's own: a fork
+          # PR's code ran in earlier steps and must not see a token here.
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || ((github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token) || '' }}
+        run: |
+          set -euo pipefail
+          dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
+          context="${WORKING_DIRECTORY%/}/${CONTEXT}"
+          # Install, build and test ran repo code since the input guard; check
+          # again that neither path now leads outside the workspace (#30).
+          # Inline on purpose: repo code could have rewritten the helper copy.
+          if ! python3 -I -c '
+          import os, sys
+          base = os.path.realpath(sys.argv[1])
+          for name, value in (("dockerfile", sys.argv[2]), ("context", sys.argv[3])):
+              path = os.path.realpath(os.path.join(base, value))
+              if not (path == base or path.startswith(base.rstrip(os.sep) + os.sep)):
+                  sys.exit(f"{name} resolves outside the workspace.")
+          ' "${GITHUB_WORKSPACE}" "$dockerfile" "$context"; then
+            echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
+            exit 1
+          fi
+          # node_auth_token reaches the build only as a BuildKit secret
+          # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
+          # build arg, so it is not written to the image (#38).
+          secret_args=()
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            secret_args=(--secret "id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN")
+          fi
+          docker buildx build --platform linux/arm64 --load \
+            "${secret_args[@]}" \
+            -t app-verify-smoke:local \
+            -f "$dockerfile" \
+            "$context"
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            saved="${RUNNER_TEMP}/app-verify-smoke.tar"
+            # The tar may hold the token if the check fails: remove it on
+            # every exit.
+            trap 'rm -f "$saved"' EXIT
+            docker save -o "$saved" app-verify-smoke:local
+            # Inline on purpose (see above). The token value is read from the
+            # environment and never printed.
+            # BEGIN image-secret-check
+            if ! python3 -I -c '
+          import base64, gzip, os, shutil, subprocess, sys, tarfile, threading
+          raw = os.environ["NODE_AUTH_TOKEN"].encode()
+          # The raw and the whitespace-stripped value (a secret saved from a
+          # file often ends in a newline), plus the base64 of each at the three
+          # byte offsets (an .npmrc _auth is base64 of "user:token"); edge
+          # groups that depend on the neighbouring bytes are dropped.
+          needles = []
+          for token in {raw, raw.strip()}:
+              if token:
+                  needles.append(token)
+              for pad in range(3):
+                  enc = base64.b64encode(b"\0" * pad + token)
+                  core = enc[4 if pad else 0:-4]
+                  if len(core) >= 16:
+                      needles.append(core)
+          keep = max(len(n) for n in needles) - 1
+          def found(stream):
+              # Read in 1 MiB chunks, keeping an overlap so a match across a
+              # chunk boundary is still seen; never hold a whole layer.
+              tail = b""
+              while True:
+                  chunk = stream.read(1 << 20)
+                  if not chunk:
+                      return False
+                  window = tail + chunk
+                  if any(n in window for n in needles):
+                      return True
+                  tail = window[-keep:]
+          with tarfile.open(sys.argv[1]) as outer:
+              for member in outer:
+                  if not member.isfile():
+                      continue
+                  handle = outer.extractfile(member)
+                  head = handle.read(4)
+                  handle.seek(0)
+                  if head[:4] == b"\x28\xb5\x2f\xfd":
+                      # containerd image store: blobs stay as pulled, so stream
+                      # zstd through the zstd CLI (on ubuntu-latest).
+                      if not shutil.which("zstd"):
+                          sys.exit(f"cannot inspect zstd blob {member.name}: no zstd command")
+                      proc = subprocess.Popen(["zstd", "-dcq"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                      def pump(src=handle, dst=proc.stdin):
+                          try:
+                              shutil.copyfileobj(src, dst, 1 << 20)
+                          except BrokenPipeError:
+                              pass
+                          finally:
+                              try:
+                                  dst.close()
+                              except BrokenPipeError:
+                                  pass
+                      feeder = threading.Thread(target=pump, daemon=True)
+                      feeder.start()
+                      if found(proc.stdout):
+                          proc.kill()
+                          sys.exit(f"node_auth_token value found in {member.name}")
+                      feeder.join()
+                      if proc.wait() != 0:
+                          sys.exit(f"cannot inspect zstd blob {member.name}: zstd failed")
+                      continue
+                  stream = gzip.GzipFile(fileobj=handle) if head[:2] == b"\x1f\x8b" else handle
+                  if found(stream):
+                      sys.exit(f"node_auth_token value found in {member.name}")
+          ' "$saved"; then
+              echo "::error::the image must not contain the node_auth_token value (see the line above)."
+              docker image rm -f app-verify-smoke:local >/dev/null 2>&1 || true
+              exit 1
+            fi
+            # END image-secret-check
+            echo "OK node_auth_token value is in no image layer or config"
+          fi
+          arch="$(docker image inspect app-verify-smoke:local --format '{{.Architecture}}')"
+          if [ "$arch" != arm64 ]; then
+            echo "::error::image architecture is ${arch}, expected arm64"
+            exit 1
+          fi
+          echo "OK linux/arm64 image architecture ${arch}"
+
+      - name: Write job summary
+        if: always()
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          HEAD_SHA: ${{ github.sha }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          PNPM_VERSION: ${{ steps.setup.outputs.pnpm-version }}
+          NODE_VERSION: ${{ steps.setup.outputs.node-version }}
+          TYPECHECK: ${{ inputs.typecheck }}
+          LINT: ${{ inputs.lint }}
+          FORMAT_CHECK: ${{ inputs.format_check }}
+          BUILD: ${{ inputs.build }}
+          TEST: ${{ inputs.test }}
+          AUDIT: ${{ inputs.audit }}
+          REDIS: ${{ inputs.redis }}
+          POSTGRES: ${{ inputs.postgres }}
+          IMAGE_SMOKE: ${{ inputs.image_smoke }}
+        run: |
+          set -euo pipefail
+          ran_or_skip() {
+            local name="$1"
+            local enabled="$2"
+            if [ "$enabled" = true ]; then
+              echo "- ${name}: ran"
+            else
+              echo "- ${name}: skipped"
+            fi
+          }
+          {
+            echo "## App verify"
+            echo "- workflow_ref: \`${WORKFLOW_REF}\`"
+            echo "- sha: \`${HEAD_SHA}\`"
+            echo "- workflow_sha: \`${WORKFLOW_SHA}\`"
+            echo "- pnpm: \`${PNPM_VERSION:-unknown}\`"
+            echo "- node: \`${NODE_VERSION:-unknown}\`"
+            echo
+            echo "### Checks"
+            ran_or_skip typecheck "$TYPECHECK"
+            ran_or_skip lint "$LINT"
+            ran_or_skip format_check "$FORMAT_CHECK"
+            ran_or_skip build "$BUILD"
+            ran_or_skip test "$TEST"
+            ran_or_skip audit "$AUDIT"
+            ran_or_skip redis "$REDIS"
+            ran_or_skip postgres "$POSTGRES"
             ran_or_skip image_smoke "$IMAGE_SMOKE"
           } >> "$GITHUB_STEP_SUMMARY"
 

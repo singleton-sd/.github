@@ -78,6 +78,7 @@ passes `secrets.node_auth_token`.
 | `test_script` | `test` | |
 | `audit` | `false` | `pnpm audit --prod` |
 | `redis` | `false` | Redis service container; sets `REDIS_URL=redis://127.0.0.1:6379` for the test step |
+| `postgres` | `false` | Postgres service container; sets `DATABASE_URL=postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test` for the test step |
 | `image_smoke` | `false` | Local `linux/arm64` build with QEMU and buildx. Does not publish |
 | `dockerfile` | `Dockerfile` | Relative to `working_directory` |
 | `context` | `.` | Relative to `working_directory` |
@@ -96,18 +97,48 @@ pnpm and Node versions from `setup-pnpm-node`.
 Callers pass it through the `secrets:` map. `secrets: inherit` is
 forbidden.
 
-### Redis
+### Redis and Postgres
 
 GitHub cannot skip `services:` from an empty `image` expression, and
 GitHub Actions does not support YAML merge keys, so this workflow uses
-two duplicated jobs gated by `if: inputs.redis` (`verify` and
-`verify-redis`). Concurrency is per job (`verify` vs `verify-redis`) and
-includes `concurrency_group` so two same-mode callers on the same
-directory do not cancel each other. The Redis image is SHA-pinned
-(`redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe`,
-tag `redis:7.4-alpine`) and health-checked. The spec in
-[`tests/fixtures/app-nest`](../tests/fixtures/app-nest/) pings Redis only
-when `REDIS_URL` is set.
+one duplicated job per service combination, gated by `if:` on the `redis`
+and `postgres` inputs:
+
+| `redis` | `postgres` | Job (check name `<caller job> / <job>`) | Service containers |
+| --- | --- | --- | --- |
+| `false` | `false` | `verify` | none |
+| `true` | `false` | `verify-redis` | Redis |
+| `false` | `true` | `verify-postgres` | Postgres |
+| `true` | `true` | `verify-postgres-redis` | Postgres and Redis |
+
+Exactly one job runs, and an unrequested container never starts.
+Turning on a second service changes the job name, so update the caller's
+required checks with it. `scripts/app-verify-jobs.test.sh` (self-ci) fails
+if the copies differ outside `name`, `if`, `concurrency` and `services`.
+Concurrency is per job and includes `concurrency_group` so two same-mode
+callers on the same directory do not cancel each other.
+
+Both images are SHA-pinned and health-checked; a container that never
+becomes healthy fails the job while GitHub initializes containers, before
+any step runs.
+
+- Redis: `redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe`
+  (tag `redis:7.4-alpine`), `redis-cli ping`.
+- Postgres: `postgres@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428`
+  (tag `postgres:17.12-alpine`, the production major, see
+  `rules/data-stores.md` in the handbook), `pg_isready`. User, password and
+  database are all `app_verify_test`: test-only values for a throwaway CI
+  container, not a secret. The database is empty; callers run their own
+  migrations or schema setup in the test script.
+
+`REDIS_URL` and `DATABASE_URL` are set on the test step only. With
+`postgres: false`, `DATABASE_URL` is unset (not empty); with
+`redis: false`, `REDIS_URL` is an empty string, as before. The spec in
+[`tests/fixtures/app-nest`](../tests/fixtures/app-nest/) pings Redis and
+runs `select 1` through `psql` (on GitHub-hosted Ubuntu runners). Its
+`test:<services>` scripts set `EXPECT_SERVICES`, which makes a listed
+service required and an unlisted one forbidden (no URL, nothing listening
+on its port); plain `test` checks only the URLs that are set.
 
 ### Image smoke
 
@@ -151,6 +182,7 @@ jobs:
     with:
       working_directory: .
       redis: true
+      postgres: true
       audit: true
     secrets:
       node_auth_token: ${{ secrets.NODE_AUTH_TOKEN }}
