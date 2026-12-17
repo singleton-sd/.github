@@ -14,6 +14,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `scripts/lib-release.mjs`, comes from config-kit's `scripts/release.mjs`
   and is tested by `scripts/lib-release.test.mjs` (including a real git
   push to a local remote). `self-test` runs a two-package `dry_run`.
+- New `pages-build-app.yml` (ADR-026 D3) for React app frontends that ship to
+  Cloudflare Pages. A `config` job with `id-token: write` reads
+  `PUBLIC_*` App Configuration values without checking out caller code; a
+  `build` job with `contents: read` and `packages: read` installs private
+  `@singleton-sd` packages, builds, runs the app's e2e and uploads the
+  output. Only `PUBLIC_` / `<NAME>_PUBLIC_` prefixes are allowed. Additive:
+  `pages-build.yml` and `pages-build-app-config.yml` do not change.
 - `setup-pnpm-node` accepts a `mise.toml` that names Node (`[tools] node = "22"`,
   `node = { version = "22" }` or `[tools.node] version = "22"`) on runners with
   Python older than 3.11, which have no `tomllib`. Before, such a file was
