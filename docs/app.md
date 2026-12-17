@@ -1,7 +1,8 @@
 # App
 
 `app-verify.yml` is the shared verify workflow for NestJS and React/Vite
-apps. `app-image.yml` is not built yet.
+apps. `app-image.yml` builds and pushes the app's linux/arm64 image
+(ADR-025 D6).
 
 ## setup-pnpm-node
 
@@ -154,3 +155,80 @@ jobs:
 ```
 
 Omit `secrets` when the app does not install private packages.
+
+## app-image.yml
+
+Reusable `workflow_call` that builds one **linux/arm64** image from the
+caller's Dockerfile and pushes it to `ghcr.io/<owner>/<image>:<git sha>`
+with the OCI label `org.opencontainers.image.revision=<git sha>`. Its
+`digest` output feeds `actions/deploy-spool` (#27)
+(the host hook deploys by digest, never by tag). Callers pin `@v1`.
+Pending Singleton CTO approval under the rule of two (#27; callers
+nest-service-template and the services made from it).
+
+| Job | Token | Runs |
+| --- | --- | --- |
+| `build` | `contents: read`, `packages: read` | Input guard (`scripts/app-image-guard.sh`), QEMU + buildx to an OCI archive (`--provenance=false --sbom=false`, one platform), then `scripts/oci-archive-check.py`: architecture is arm64, the revision label is the SHA, the read token is in no layer, config or history |
+| `push` | `GITHUB_TOKEN` `packages: write` | Refuses refs other than `main`, then `skopeo copy --preserve-digests` of that archive to GHCR. No checkout, no build |
+
+No write-capable token exists while the Dockerfile runs.
+
+The secret scan streams every layer file by file and opens gzip, xz, bzip2,
+tar and zip files inside it (a `.tgz`, an `npm pack`, a `.tar.xz`), up to 8
+levels deep. It searches the token as given and with whitespace stripped, and
+its base64 at every byte offset, which catches `_auth=base64(user:token)`. The
+build exports with `compression=gzip,force-compression=true`, so base-image
+layers published as zstd are recompressed to gzip. The check fails closed on
+zstd files, deeper nesting, a zip over 64 MiB, a zip compression method Python
+cannot read, and an image that unpacks past 32 GiB. A corrupt file inside a
+layer is searched as far as it decodes, with a warning; a corrupt layer fails.
+
+The `build` job outputs the archive's sha256, and `push` refuses an archive
+with a different hash: any job in the caller's run can upload an artifact
+under the same name.
+
+### Read token (BuildKit secret)
+
+The read token reaches the build only as the BuildKit secret
+`NODE_AUTH_TOKEN` (the same id as `app-verify.yml`'s image smoke, so one
+Dockerfile serves both). The Dockerfile mounts it for the install step:
+
+```dockerfile
+RUN --mount=type=secret,id=NODE_AUTH_TOKEN \
+    NODE_AUTH_TOKEN="$(cat /run/secrets/NODE_AUTH_TOKEN)" pnpm install --frozen-lockfile
+```
+
+It defaults to `GITHUB_TOKEN` (`packages: read`). Pass `node_auth_token` only
+when the packages need another read token.
+
+### Inputs
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `working_directory` | `.` | App directory |
+| `dockerfile` | `Dockerfile` | Relative to `working_directory`, inside the workspace |
+| `context` | `.` | Relative to `working_directory`, inside the workspace |
+| `image_name` | caller repo name, lower-cased | One GHCR path segment; set it when one repo builds several images |
+| `dry_run` | `false` | Build and check only; nothing is pushed. Allowed on any ref |
+
+Outputs: `image` (`ghcr.io/<owner>/<image>`), `digest` (`sha256:…`, empty on `dry_run`).
+
+### Caller (`publish.yml`)
+
+```yaml
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  image:
+    uses: singleton-sd/.github/.github/workflows/app-image.yml@v1
+    permissions:
+      contents: read
+      packages: write
+```
+
+The deploy job then passes `needs.image.outputs.digest` to
+`actions/deploy-spool` on the repo-scoped runner (`rules/deploys.md`).

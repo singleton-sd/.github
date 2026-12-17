@@ -4,6 +4,20 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- Added reusable `app-image.yml` (part of #27): builds one linux/arm64
+  image from the caller's Dockerfile to an OCI archive with read tokens
+  only, checks the architecture, the `org.opencontainers.image.revision`
+  label and that the read token (a BuildKit secret) is in no layer
+  (`scripts/oci-archive-check.py`), then pushes the same archive to
+  `ghcr.io/<owner>/<image>:<sha>` with `skopeo --preserve-digests` in a job
+  with `packages: write` and no build. Outputs the digest for
+  `deploy-spool`. Input guard: `scripts/app-image-guard.sh`.
+- Added composite `actions/deploy-spool` (part of #27): writes one
+  schema-2 spool request (image digest plus every Coolify service to
+  restart, or `kind: db-migrate`) and waits for the hook's status; only
+  `deployed` or `migrated` passes, and failed services are named. Client:
+  `scripts/deploy-spool.py`, tested against a fake hook by
+  `scripts/deploy-spool.test.sh`. Real deploys need engineering#26.
 - `app-verify.yml` passes `node_auth_token` to the `image_smoke` build as
   BuildKit secret `NODE_AUTH_TOKEN` (#38), so a Dockerfile that installs
   private `@singleton-sd` packages builds. The job then fails if the token
