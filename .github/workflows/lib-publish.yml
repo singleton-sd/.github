@@ -287,6 +287,8 @@ jobs:
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
         run: |
           set -euo pipefail
+          # Without redis: true, leave REDIS_URL unset (not empty), as before #42.
+          if [ -z "${REDIS_URL}" ]; then unset REDIS_URL; fi
           cd "${WORKING_DIRECTORY}"
           pnpm run "${SCRIPT}"
 
