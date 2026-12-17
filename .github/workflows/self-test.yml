@@ -1571,6 +1571,9 @@ jobs:
     uses: ./.github/workflows/db-migrate.yml # zizmor: ignore[self-repository]
     with:
       runs_on: '["ubuntu-latest"]'
+      # This repo's name (.github) is not a valid spool name, so the
+      # repo-name default is covered by db-migrate-guard.test.sh instead.
+      app: db-migrate-self-test
       digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
       dry_run: true
 
