@@ -89,7 +89,7 @@ on:
           Optional NODE_AUTH_TOKEN for private @singleton-sd packages from
           GitHub Packages. Used on the install step and, when image_smoke
           is true, as BuildKit secret NODE_AUTH_TOKEN (default there:
-          GITHUB_TOKEN). Callers pass it
+          GITHUB_TOKEN, except for fork pull requests). Callers pass it
           through the secrets: map; secrets: inherit is forbidden.
         required: false
 
@@ -259,7 +259,9 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || github.token }}
+          # Default GITHUB_TOKEN only when the code is this repo's own: a fork
+          # PR's code ran in earlier steps and must not see a token here.
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || ((github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token) || '' }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
@@ -595,7 +597,9 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || github.token }}
+          # Default GITHUB_TOKEN only when the code is this repo's own: a fork
+          # PR's code ran in earlier steps and must not see a token here.
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || ((github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token) || '' }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"

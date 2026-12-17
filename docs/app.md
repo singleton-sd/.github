@@ -91,7 +91,7 @@ pnpm and Node versions from `setup-pnpm-node`.
 
 | Secret | Required | Notes |
 | --- | --- | --- |
-| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step and, with `image_smoke`, to BuildKit secret `NODE_AUTH_TOKEN` on the smoke build (default there: `GITHUB_TOKEN`) |
+| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step and, with `image_smoke`, to BuildKit secret `NODE_AUTH_TOKEN` on the smoke build (default there: `GITHUB_TOKEN`, not for fork pull requests) |
 
 Callers pass it through the `secrets:` map. `secrets: inherit` is
 forbidden.
@@ -116,7 +116,8 @@ When `image_smoke` is true, the job sets up QEMU and buildx, runs
 image architecture is `arm64`. No registry login and no push.
 
 The build gets `node_auth_token`, or `GITHUB_TOKEN` (`packages: read`) when
-the caller passes none, as BuildKit secret `NODE_AUTH_TOKEN` (`--secret id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN`),
+the caller passes none and the run is not a fork pull request (a fork's code
+ran in earlier steps and must not see a token), as BuildKit secret `NODE_AUTH_TOKEN` (`--secret id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN`),
 never as a build arg, so a Dockerfile can install private `@singleton-sd`
 packages:
 
