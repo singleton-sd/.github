@@ -183,6 +183,9 @@ jobs:
       - name: Test app-verify image secret check
         run: bash scripts/image-secret-check.test.sh
 
+      - name: Test Redis image pin (lib-publish matches app-verify)
+        run: bash scripts/redis-image-pin.test.sh
+
       - name: Test workspace path confinement
         run: bash scripts/workspace-path.test.sh
 
