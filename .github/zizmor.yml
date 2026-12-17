@@ -15,3 +15,8 @@ rules:
       - .github/workflows/config-read.yml
       - .github/workflows/pages-build-app-config.yml
       - .github/workflows/app-verify.yml
+  use-trusted-publishing:
+    ignore:
+      # GitHub Packages has no Trusted Publishing; lib-publish publishes
+      # with GITHUB_TOKEN in a job with no checkout or install (D-ST-3).
+      - lib-publish.yml
