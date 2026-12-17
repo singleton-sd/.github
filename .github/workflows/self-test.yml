@@ -888,6 +888,81 @@ jobs:
       artifact_name: self-test-pages-app-config-dist
       run_a11y: false
 
+  # Builds the fixture with app_config: false (no Azure in self-test). The
+  # caller still grants id-token: write: nested-job permissions are checked at
+  # parse time even for the skipped config job. The fixture's build and e2e
+  # fail if NODE_AUTH_TOKEN or an OIDC request token reaches them.
+  pages-build-app:
+    name: pages-build-app
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    uses: ./.github/workflows/pages-build-app.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: tests/fixtures/pages-app
+      app_config: false
+      playwright_browsers: ""
+      artifact_name: self-test-pages-app-dist
+
+  pages-build-app-check:
+    name: pages-build-app-check
+    needs: pages-build-app
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Download build output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.pages-build-app.outputs.artifact_name }}
+          path: dist
+
+      - name: Check build output
+        run: |
+          set -euo pipefail
+          grep -q '<title>Fixture app</title>' dist/index.html
+          grep -q 'data-env="unset"' dist/index.html
+          echo "OK pages-build-app output"
+
+  pages-build-app-fail:
+    name: pages-build-app-fail
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Non-public App Configuration prefix must fail
+        env:
+          WORKING_DIRECTORY: tests/fixtures/pages-app
+          DIST_PATH: dist
+          BUILD_SCRIPT: build
+          E2E_SCRIPT: "test:e2e"
+          PLAYWRIGHT_BROWSERS: chromium
+          ARTIFACT_NAME: pages-app-dist
+          KEY_PREFIXES: "PUBLIC_,GHA_"
+        run: |
+          set -euo pipefail
+          set +e
+          out="$(bash scripts/pages-build-app-guard.sh 2>&1)"
+          code=$?
+          set -e
+          printf '%s\n' "${out}"
+          if [ "${code}" -eq 0 ]; then
+            echo "::error::GHA_ prefix unexpectedly passed"
+            exit 1
+          fi
+          case "${out}" in
+            *"is not allowed"*) echo "OK GHA_ prefix refused" ;;
+            *) echo "::error::unexpected guard output"; exit 1 ;;
+          esac
+
   # Never runs. Satisfies the reusable-workflow self-test caller contract.
   # The composite is exercised below with an az stub (no Azure).
   config-read:
@@ -1408,6 +1483,9 @@ jobs:
         lib-publish-dry-run,
         lib-publish-dry-run-check,
         lib-publish-fail,
+        pages-build-app,
+        pages-build-app-check,
+        pages-build-app-fail,
         app-image-dry-run,
         app-image-fail,
       ]
@@ -1441,12 +1519,15 @@ jobs:
           LIB_DRY: ${{ needs.lib-publish-dry-run.result }}
           LIB_DRY_CHECK: ${{ needs.lib-publish-dry-run-check.result }}
           LIB_FAIL: ${{ needs.lib-publish-fail.result }}
+          PAGES_APP: ${{ needs.pages-build-app.result }}
+          PAGES_APP_CHECK: ${{ needs.pages-build-app-check.result }}
+          PAGES_APP_FAIL: ${{ needs.pages-build-app-fail.result }}
           APP_IMAGE_DRY: ${{ needs.app-image-dry-run.result }}
           APP_IMAGE_FAIL: ${{ needs.app-image-fail.result }}
         run: |
           set -euo pipefail
           failed=0
-          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}"; do
+          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != success ]; then
