@@ -162,6 +162,9 @@ jobs:
       - name: Test app-verify input guard
         run: bash scripts/app-verify-guard.test.sh
 
+      - name: Test app-verify job copies
+        run: bash scripts/app-verify-jobs.test.sh
+
       - name: Test pages-build-app input guard
         run: bash scripts/pages-build-app-guard.test.sh
 

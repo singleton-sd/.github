@@ -235,8 +235,8 @@ doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 runs = [st["run"] for job in doc["jobs"].values() for st in job.get("steps", [])
         if str(st.get("name", "")).startswith("Arm64 image smoke")]
 codes = {re.search(r"python3 -I -c '\n(.*?)\n' ", r, re.S).group(1) for r in runs}
-if len(runs) != 2 or len(codes) != 1:
-    sys.exit(f"expected two identical app-verify re-checks, got {len(runs)} steps / {len(codes)} variants")
+if len(runs) != 4 or len(codes) != 1:
+    sys.exit(f"expected four identical app-verify re-checks, got {len(runs)} steps / {len(codes)} variants")
 open(sys.argv[2], "w", encoding="utf-8").write(codes.pop())
 PY
 python3 -I "$TMP/app-verify-recheck.py" "$WS" apps/site/Dockerfile apps/site \

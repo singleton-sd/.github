@@ -4,6 +4,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `app-verify.yml` has a new optional `postgres` input (default `false`,
+  #44). It starts a digest-pinned, health-checked `postgres:17.12-alpine`
+  service container and sets `DATABASE_URL` for the test step only. Jobs
+  are `verify-postgres` (Postgres) and `verify-postgres-redis` (with
+  `redis: true`); `verify` and `verify-redis` run as before for callers
+  that do not set it. `scripts/app-verify-jobs.test.sh` keeps the four job
+  copies identical.
 - Added reusable `app-image.yml` (part of #27): builds one linux/arm64
   image from the caller's Dockerfile to an OCI archive with read tokens
   only, checks the architecture, the `org.opencontainers.image.revision`
