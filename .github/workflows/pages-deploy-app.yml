@@ -212,7 +212,7 @@ jobs:
           # process proves it. Before the dry_run exit, so self-test (which
           # grants id-token: write) covers it.
           unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
-          if env | grep -q '^ACTIONS_ID_TOKEN_REQUEST_'; then
+          if grep -q '^ACTIONS_ID_TOKEN_REQUEST_' < <(env); then
             echo "::error::An OIDC request variable is still visible to wrangler."
             exit 1
           fi
