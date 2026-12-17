@@ -186,6 +186,9 @@ jobs:
       - name: Test Redis image pin (lib-publish matches app-verify)
         run: bash scripts/redis-image-pin.test.sh
 
+      - name: Test db-migrate guard
+        run: bash scripts/db-migrate-guard.test.sh
+
       - name: Test workspace path confinement
         run: bash scripts/workspace-path.test.sh
 
