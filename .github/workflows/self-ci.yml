@@ -162,6 +162,9 @@ jobs:
       - name: Test app-verify input guard
         run: bash scripts/app-verify-guard.test.sh
 
+      - name: Test app-verify image secret check
+        run: bash scripts/image-secret-check.test.sh
+
       - name: Test workspace path confinement
         run: bash scripts/workspace-path.test.sh
 

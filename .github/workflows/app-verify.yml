@@ -87,7 +87,8 @@ on:
       node_auth_token:
         description: >-
           Optional NODE_AUTH_TOKEN for private @singleton-sd packages from
-          GitHub Packages. Used only on the install step. Callers pass it
+          GitHub Packages. Used on the install step and, when image_smoke
+          is true, as BuildKit secret NODE_AUTH_TOKEN. Callers pass it
           through the secrets: map; secrets: inherit is forbidden.
         required: false
 
@@ -257,6 +258,7 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
@@ -275,10 +277,47 @@ jobs:
             echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
             exit 1
           fi
+          # node_auth_token reaches the build only as a BuildKit secret
+          # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
+          # build arg, so it is not written to the image (#38).
+          secret_args=()
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            secret_args=(--secret "id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN")
+          fi
           docker buildx build --platform linux/arm64 --load \
+            "${secret_args[@]}" \
             -t app-verify-smoke:local \
             -f "$dockerfile" \
             "$context"
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            saved="${RUNNER_TEMP}/app-verify-smoke.tar"
+            docker save -o "$saved" app-verify-smoke:local
+            # Inline on purpose (see above). The token value is read from the
+            # environment and never printed.
+            # BEGIN image-secret-check
+            if ! python3 -I -c '
+          import gzip, os, sys, tarfile
+          needle = os.environ["NODE_AUTH_TOKEN"].encode()
+          def blobs(path):
+              with tarfile.open(path) as outer:
+                  for member in outer:
+                      if member.isfile():
+                          yield member.name, outer.extractfile(member).read()
+          for name, data in blobs(sys.argv[1]):
+              if data[:2] == b"\x1f\x8b":
+                  data = gzip.decompress(data)
+              elif data[:4] == b"\x28\xb5\x2f\xfd":
+                  sys.exit(f"cannot inspect zstd blob {name}")
+              if needle in data:
+                  sys.exit(f"node_auth_token value found in {name}")
+          ' "$saved"; then
+              echo "::error::the image must not contain the node_auth_token value (see the line above)."
+              exit 1
+            fi
+            # END image-secret-check
+            rm -f "$saved"
+            echo "OK node_auth_token value is in no image layer or config"
+          fi
           arch="$(docker image inspect app-verify-smoke:local --format '{{.Architecture}}')"
           if [ "$arch" != arm64 ]; then
             echo "::error::image architecture is ${arch}, expected arm64"
@@ -503,6 +542,7 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
@@ -521,10 +561,47 @@ jobs:
             echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
             exit 1
           fi
+          # node_auth_token reaches the build only as a BuildKit secret
+          # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
+          # build arg, so it is not written to the image (#38).
+          secret_args=()
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            secret_args=(--secret "id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN")
+          fi
           docker buildx build --platform linux/arm64 --load \
+            "${secret_args[@]}" \
             -t app-verify-smoke:local \
             -f "$dockerfile" \
             "$context"
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            saved="${RUNNER_TEMP}/app-verify-smoke.tar"
+            docker save -o "$saved" app-verify-smoke:local
+            # Inline on purpose (see above). The token value is read from the
+            # environment and never printed.
+            # BEGIN image-secret-check
+            if ! python3 -I -c '
+          import gzip, os, sys, tarfile
+          needle = os.environ["NODE_AUTH_TOKEN"].encode()
+          def blobs(path):
+              with tarfile.open(path) as outer:
+                  for member in outer:
+                      if member.isfile():
+                          yield member.name, outer.extractfile(member).read()
+          for name, data in blobs(sys.argv[1]):
+              if data[:2] == b"\x1f\x8b":
+                  data = gzip.decompress(data)
+              elif data[:4] == b"\x28\xb5\x2f\xfd":
+                  sys.exit(f"cannot inspect zstd blob {name}")
+              if needle in data:
+                  sys.exit(f"node_auth_token value found in {name}")
+          ' "$saved"; then
+              echo "::error::the image must not contain the node_auth_token value (see the line above)."
+              exit 1
+            fi
+            # END image-secret-check
+            rm -f "$saved"
+            echo "OK node_auth_token value is in no image layer or config"
+          fi
           arch="$(docker image inspect app-verify-smoke:local --format '{{.Architecture}}')"
           if [ "$arch" != arm64 ]; then
             echo "::error::image architecture is ${arch}, expected arm64"

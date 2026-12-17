@@ -90,7 +90,7 @@ pnpm and Node versions from `setup-pnpm-node`.
 
 | Secret | Required | Notes |
 | --- | --- | --- |
-| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step only |
+| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step and, with `image_smoke`, to BuildKit secret `NODE_AUTH_TOKEN` on the smoke build |
 
 Callers pass it through the `secrets:` map. `secrets: inherit` is
 forbidden.
@@ -112,7 +112,25 @@ when `REDIS_URL` is set.
 
 When `image_smoke` is true, the job sets up QEMU and buildx, runs
 `docker buildx build --platform linux/arm64 --load`, and asserts the
-image architecture is `arm64`. No registry login, no push, no secrets.
+image architecture is `arm64`. No registry login and no push.
+
+When the caller passes `node_auth_token`, the build gets it as BuildKit
+secret `NODE_AUTH_TOKEN` (`--secret id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN`),
+never as a build arg, so a Dockerfile can install private `@singleton-sd`
+packages:
+
+```dockerfile
+RUN --mount=type=secret,id=NODE_AUTH_TOKEN,required=false \
+    NODE_AUTH_TOKEN="$(cat /run/secrets/NODE_AUTH_TOKEN 2>/dev/null || true)" \
+    pnpm install --frozen-lockfile
+```
+
+The job then saves the image and fails if the token value appears in any
+layer or the image config (gzip and plain layers; a zstd layer fails the
+check because it cannot be read). Without `node_auth_token` the build and
+the job are unchanged. `self-test` `app-verify-secret` builds
+[`Dockerfile.secret`](../tests/fixtures/app-nest/Dockerfile.secret), which
+fails unless the secret is mounted.
 
 ### Caller example
 

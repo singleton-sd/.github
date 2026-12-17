@@ -4,6 +4,10 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `app-verify.yml` passes `node_auth_token` to the `image_smoke` build as
+  BuildKit secret `NODE_AUTH_TOKEN` (#38), so a Dockerfile that installs
+  private `@singleton-sd` packages builds. The job then fails if the token
+  value is in any image layer or the config. No change without the secret.
 - Added reusable `lib-publish.yml` (#26): releases one or more
   `@singleton-sd` packages to GitHub Packages at one shared version and one
   `vX.Y.Z` tag. Plan/build/pack runs with read tokens only, the
