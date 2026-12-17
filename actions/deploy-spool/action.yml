@@ -1,0 +1,86 @@
+# Deploy by digest through the coolify-1 spool hook (rules/deploys.md;
+# ADR-025 D6; FR-IMG-03). Runs in the caller's job on the repo-scoped
+# self-hosted runner, so the caller keeps runs-on, environment and
+# concurrency. Holds no Coolify token: the root hook does the deploy.
+# Request schema 2 (decision 2A on #27): one request lists every service.
+name: deploy spool
+description: >-
+  Write one schema-2 deploy request (image digest plus the Coolify services
+  to restart, or a db-migrate request) into the runner's spool and wait for
+  the host hook's status. Only "deployed" (or "migrated") passes.
+inputs:
+  app:
+    description: >-
+      string (required). App name; the spool is /opt/gha-runner-<app>/deploy-spool
+      unless spool_dir is set.
+    required: true
+  digest:
+    description: string (required). Image digest, sha256:<64 hex> (from app-image).
+    required: true
+  services:
+    description: >-
+      string (required for kind deploy). Coolify services to restart, comma
+      or newline separated, for example "api,worker". Names use [a-z0-9-].
+    required: false
+    default: ""
+  kind:
+    description: string (optional). deploy (default) or db-migrate (no services).
+    required: false
+    default: "deploy"
+  spool_dir:
+    description: string (optional). Spool directory override.
+    required: false
+    default: ""
+  status_dir:
+    description: >-
+      string (optional). Where the hook writes <request_id>.json. Default
+      <spool_dir>/status. UNVERIFIED until the hook contract (engineering#26).
+    required: false
+    default: ""
+  timeout_seconds:
+    description: string (optional). How long to wait for a final state.
+    required: false
+    default: "900"
+  dry_run:
+    description: >-
+      string (optional). "true" or "false". When true, validate and write the
+      request to the runner temp directory only. Nothing reaches the spool.
+      Allowed on any ref.
+    required: false
+    default: "false"
+outputs:
+  state:
+    description: Final hook state (deployed, migrated, dry_run, or the failure state)
+    value: ${{ steps.spool.outputs.state }}
+  request_file:
+    description: Path of the request written on dry_run
+    value: ${{ steps.spool.outputs.request_file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Send the spool request and wait
+      id: spool
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+        DIGEST: ${{ inputs.digest }}
+        SERVICES: ${{ inputs.services }}
+        KIND: ${{ inputs.kind }}
+        SPOOL_DIR: ${{ inputs.spool_dir }}
+        STATUS_DIR: ${{ inputs.status_dir }}
+        TIMEOUT_SECONDS: ${{ inputs.timeout_seconds }}
+        DRY_RUN: ${{ inputs.dry_run }}
+        ACTION_REF: ${{ github.action_ref }}
+        WORKFLOW_REF: ${{ github.workflow_ref }}
+        HEAD_SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+        if [[ ! "${TIMEOUT_SECONDS}" =~ ^[0-9]{1,5}$ ]]; then
+          echo "::error::timeout_seconds must be a whole number of seconds."
+          exit 1
+        fi
+        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
+        echo "- Caller workflow ref: \`${WORKFLOW_REF}\` at \`${HEAD_SHA}\`" >> "${GITHUB_STEP_SUMMARY}"
+        # exec: a cancel signals this process, so Python can withdraw the request.
+        exec python3 -I "${REPO_ROOT}/scripts/deploy-spool.py"
