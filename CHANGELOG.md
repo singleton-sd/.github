@@ -12,6 +12,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `ghcr.io/<owner>/<image>:<sha>` with `skopeo --preserve-digests` in a job
   with `packages: write` and no build. Outputs the digest for
   `deploy-spool`. Input guard: `scripts/app-image-guard.sh`.
+- Added reusable `lib-publish.yml` (#26): releases one or more
+  `@singleton-sd` packages to GitHub Packages at one shared version and one
+  `vX.Y.Z` tag. Plan/build/pack runs with read tokens only, the
+  `singleton-release` App token pushes the bump commit and tag atomically,
+  and `GITHUB_TOKEN` publishes the tarballs in a job with no install. Majors
+  are never automatic (`major: true` on `workflow_dispatch` only);
+  `force_release` covers `<p>-db` migration releases. The planner,
+  `scripts/lib-release.mjs`, comes from config-kit's `scripts/release.mjs`
+  and is tested by `scripts/lib-release.test.mjs` (including a real git
+  push to a local remote). `self-test` runs a two-package `dry_run`.
 - `setup-pnpm-node` accepts a `mise.toml` that names Node (`[tools] node = "22"`,
   `node = { version = "22" }` or `[tools.node] version = "22"`) on runners with
   Python older than 3.11, which have no `tomllib`. Before, such a file was

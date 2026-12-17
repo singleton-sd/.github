@@ -1,0 +1,520 @@
+# Reusable library release for @singleton-sd packages on GitHub Packages
+# (ADR-025, D-ST-2, D-ST-3; FR-LIB-01..06). Callers pin @v1, never @main.
+#
+# Three jobs so no write-capable token exists while pnpm install or any
+# package code runs (NFR-03):
+#   plan     contents/packages read: plan the version, install, build, test,
+#            pack every package at that version. No write token.
+#   tag      App token: commit the version bump and push it with an annotated
+#            vX.Y.Z tag (atomic). No install, no package code.
+#   publish  GITHUB_TOKEN packages: write: publish the packed tarballs. No
+#            checkout, no install. GitHub Packages rejects App tokens.
+#
+# Callers set their own concurrency group (cancel-in-progress: false) so two
+# merges never race; see docs/lib.md.
+name: Lib publish
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: Workspace root (holds pnpm-lock.yaml) relative to the repository root
+        type: string
+        default: "."
+      packages:
+        description: >-
+          Package folders relative to working_directory, one per line or comma
+          separated. All are released at one shared version and one tag.
+        type: string
+        default: "."
+      build_script:
+        description: Root package.json script run before packing; empty skips
+        type: string
+        default: build
+      test_script:
+        description: Root package.json script run before packing; empty skips
+        type: string
+        default: test
+      force_release:
+        description: >-
+          Release a patch even when no fix/feat/perf commit landed since the
+          last tag (for example a <p>-db whose migrations list changed, DBT-11)
+        type: boolean
+        default: false
+      major:
+        description: >-
+          Release the next major. Only accepted on workflow_dispatch, after a
+          Pato-approved ticket (rules/ci.md). Majors are never automatic.
+        type: boolean
+        default: false
+      tag_prefix:
+        description: >-
+          Tag prefix. Callers keep 'v'. self-test passes a fixture prefix
+          because this repository has its own v1.x.y tags.
+        type: string
+        default: v
+      dry_run:
+        description: >-
+          Plan, build, test and pack, and list the tarballs. No commit, tag,
+          token or package is pushed. Allowed on any ref.
+        type: boolean
+        default: false
+    secrets:
+      RELEASE_APP_PRIVATE_KEY:
+        description: singleton-release App private key (App ID from vars.RELEASE_APP_ID). Required unless dry_run.
+        required: false
+      node_auth_token:
+        description: >-
+          Optional read token for private @singleton-sd dependencies on GitHub
+          Packages, used on install and registry lookups only. Defaults to
+          GITHUB_TOKEN (packages: read).
+        required: false
+    outputs:
+      version:
+        description: Released version (empty when nothing was released)
+        value: ${{ jobs.plan.outputs.version }}
+      tag:
+        description: Release tag (empty when nothing was released)
+        value: ${{ jobs.plan.outputs.tag }}
+      packed:
+        description: Number of packages packed for publishing (0 when nothing was released)
+        value: ${{ jobs.plan.outputs.publish_count }}
+
+permissions: {}
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      kind: ${{ steps.plan.outputs.kind }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      source_sha: ${{ steps.plan.outputs.source_sha }}
+      needs_bump_commit: ${{ steps.plan.outputs.needs_bump_commit }}
+      needs_tag: ${{ steps.plan.outputs.needs_tag }}
+      publish_count: ${{ steps.plan.outputs.publish_count }}
+      publish_names: ${{ steps.plan.outputs.publish_names }}
+      artifact: ${{ steps.plan.outputs.artifact }}
+    steps:
+      - name: Refuse refs other than main
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "${DRY_RUN}" != "true" ] && [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::lib-publish only releases from main (ref is ${GITHUB_REF}). Use dry_run: true elsewhere."
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Check out shared actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Validate inputs
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          BUILD_SCRIPT: ${{ inputs.build_script }}
+          TEST_SCRIPT: ${{ inputs.test_script }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/workspace-path.sh"
+          check_workspace_path working_directory "${WORKING_DIRECTORY}"
+          for pair in "build_script=${BUILD_SCRIPT}" "test_script=${TEST_SCRIPT}"; do
+            value="${pair#*=}"
+            if [ -n "${value}" ] && [[ ! "${value}" =~ ^[A-Za-z0-9:_-]+$ ]]; then
+              echo "::error::${pair%%=*} must match ^[A-Za-z0-9:_-]+\$ or be empty."
+              exit 1
+            fi
+          done
+
+      # BEGIN generated-nested-pins
+      # Generated by: node scripts/lint-contract.mjs --write-lock. Do not edit.
+      # Nested composite pins so this workflow's actions.lock list covers
+      # GitHub job-setup expansion. if: github.run_attempt == 0 never runs.
+      - name: Lock nested pin actions/setup-node
+        if: ${{ github.run_attempt == 0 }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Lock nested pin pnpm/action-setup
+        if: ${{ github.run_attempt == 0 }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: package.json
+          run_install: false
+      # END generated-nested-pins
+
+      - name: Set up pnpm and Node
+        uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
+        with:
+          working_directory: ${{ inputs.working_directory }}
+
+      # Package scripts must not see the helper checkout. Composite post-steps
+      # still resolve its path, so it is restored at the end (as app-verify).
+      - name: Move shared actions checkout aside
+        run: |
+          set -euo pipefail
+          src="${GITHUB_WORKSPACE}/.github-workflows-src"
+          dest="${RUNNER_TEMP}/github-workflows-src"
+          rm -rf "${dest}"
+          cp -a "${src}" "${dest}"
+          rm -rf "${src}"
+
+      # Read-only registry config for planning and install. The token stays in
+      # the environment; the file holds only the ${NODE_AUTH_TOKEN} reference.
+      - name: Configure GitHub Packages read access
+        run: |
+          set -euo pipefail
+          npmrc="${RUNNER_TEMP}/lib-publish-read.npmrc"
+          umask 077
+          printf '%s\n' '@singleton-sd:registry=https://npm.pkg.github.com' \
+            "//npm.pkg.github.com/:_authToken=\${NODE_AUTH_TOKEN}" > "${npmrc}"
+          echo "NPM_CONFIG_USERCONFIG=${npmrc}" >> "${GITHUB_ENV}"
+
+      - name: Plan release
+        id: plan
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          PACKAGES: ${{ inputs.packages }}
+          FORCE_RELEASE: ${{ inputs.force_release }}
+          MAJOR: ${{ inputs.major }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || github.token }}
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          node "${RUNNER_TEMP}/github-workflows-src/scripts/lib-release.mjs" plan
+          # One artifact per working directory and package list, so two calls
+          # in one caller run never overwrite each other.
+          key="$(printf '%s\n%s\n%s' "${WORKING_DIRECTORY}" "${PACKAGES}" "${TAG_PREFIX}" | sha256sum | cut -c1-12)"
+          echo "artifact=lib-publish-${key}" >> "${GITHUB_OUTPUT}"
+
+      - name: Check out the commit to release
+        if: ${{ steps.plan.outputs.kind == 'release' }}
+        env:
+          SOURCE_SHA: ${{ steps.plan.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "${SOURCE_SHA}" ]; then
+            echo "Retry: packing from the existing tag commit ${SOURCE_SHA}."
+            git checkout --detach "${SOURCE_SHA}"
+          fi
+
+      - name: Set the release version (not committed)
+        if: ${{ steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          PACKAGES: ${{ steps.plan.outputs.publish_dirs }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          node "${RUNNER_TEMP}/github-workflows-src/scripts/lib-release.mjs" apply
+
+      - name: Install dependencies
+        if: ${{ steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || github.token }}
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          pnpm install --frozen-lockfile
+
+      - name: Build
+        if: ${{ steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' && inputs.build_script != '' }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.build_script }}
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          pnpm run "${SCRIPT}"
+
+      - name: Test
+        if: ${{ steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' && inputs.test_script != '' }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.test_script }}
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          pnpm run "${SCRIPT}"
+
+      - name: Pack
+        if: ${{ steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          PUBLISH_DIRS: ${{ steps.plan.outputs.publish_dirs }}
+          PUBLISH_COUNT: ${{ steps.plan.outputs.publish_count }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          EXPECTED_NAMES: ${{ steps.plan.outputs.publish_names }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/lib-pack"
+          rm -rf "${out}"
+          mkdir -p "${out}"
+          root="$(pwd)/${WORKING_DIRECTORY}"
+          while IFS= read -r dir; do
+            [ -n "${dir}" ] || continue
+            (cd "${root}/${dir}" && pnpm pack --pack-destination "${out}")
+          done <<< "${PUBLISH_DIRS}"
+          shopt -s nullglob
+          files=( "${out}"/*.tgz )
+          if [ "${#files[@]}" -ne "${PUBLISH_COUNT}" ]; then
+            echo "::error::Expected ${PUBLISH_COUNT} tarballs, found ${#files[@]}."
+            exit 1
+          fi
+          # Same check the publish job makes, here so a bad tarball fails
+          # before the tag job pushes anything. The publish job re-checks
+          # with a fresh helper checkout: caller code ran in this job.
+          node "${RUNNER_TEMP}/github-workflows-src/scripts/lib-publish-verify.mjs" "${out}" \
+            | while IFS=$'\t' read -r _file spec; do echo "Packed ${spec}"; done
+
+      - name: Upload tarballs
+        if: ${{ !inputs.dry_run && steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.plan.outputs.artifact }}
+          path: ${{ runner.temp }}/lib-pack/*.tgz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          KIND: ${{ steps.plan.outputs.kind }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          SOURCE_SHA: ${{ steps.plan.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## lib-publish: plan"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\` (caller \`${GITHUB_SHA}\`)"
+            echo "- dry_run: \`${DRY_RUN}\`"
+            echo "- Plan: \`${KIND:-not reached}\` ${TAG:+, tag \`${TAG}\` from \`${SOURCE_SHA}\`}"
+            echo
+            echo "| Tarball |"
+            echo "| --- |"
+            if [ -d "${RUNNER_TEMP}/lib-pack" ]; then
+              for file in "${RUNNER_TEMP}"/lib-pack/*.tgz; do
+                if [ -e "${file}" ]; then echo "| \`$(basename "${file}")\` |"; fi
+              done
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Restore shared actions checkout
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          src="${GITHUB_WORKSPACE}/.github-workflows-src"
+          dest="${RUNNER_TEMP}/github-workflows-src"
+          if [ -d "${dest}" ] && [ ! -e "${src}" ]; then
+            cp -a "${dest}" "${src}"
+          fi
+
+  tag:
+    name: tag
+    needs: plan
+    if: >-
+      ${{ !inputs.dry_run && needs.plan.outputs.kind == 'release' &&
+      (needs.plan.outputs.needs_tag == 'true' || needs.plan.outputs.needs_bump_commit == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Require singleton-release App credentials
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Tagging is only allowed from main (ref is ${GITHUB_REF})."
+            exit 1
+          fi
+          if [ -z "${RELEASE_APP_ID}" ] || [ -z "${RELEASE_APP_PRIVATE_KEY}" ]; then
+            echo "::error::Set vars.RELEASE_APP_ID and pass secrets.RELEASE_APP_PRIVATE_KEY. Never fall back to GITHUB_TOKEN."
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.source_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Check out shared actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Create singleton-release App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Configure git identity and App HTTPS auth
+        env:
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          slug="${APP_SLUG:-singleton-release}"
+          git config user.name "${slug}[bot]"
+          git config user.email "${slug}[bot]@users.noreply.github.com"
+          encoded="$(printf '%s' "x-access-token:${GH_TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${encoded}"
+          git config --local --unset-all http.https://github.com/.extraheader || true
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ${encoded}"
+
+      - name: Commit, tag and push
+        id: tag
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          PACKAGES: ${{ inputs.packages }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+          NEEDS_BUMP_COMMIT: ${{ needs.plan.outputs.needs_bump_commit }}
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-release.mjs" tag
+
+      - name: Forget App git credentials
+        if: ${{ always() }}
+        run: git config --local --unset-all http.https://github.com/.extraheader || true
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_SHA: ${{ steps.tag.outputs.release_sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## lib-publish: tag"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- Tag \`${TAG}\` at \`${RELEASE_SHA:-not pushed}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  publish:
+    name: publish
+    needs: [plan, tag]
+    if: >-
+      ${{ always() && !inputs.dry_run && needs.plan.result == 'success' &&
+      needs.plan.outputs.kind == 'release' && needs.plan.outputs.publish_count != '0' &&
+      (needs.tag.result == 'success' || needs.tag.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+      # No caller code runs in this job, so this repository's helper is safe
+      # to check out here.
+      - name: Check out shared helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Download tarballs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.plan.outputs.artifact }}
+          path: ${{ runner.temp }}/lib-pack
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: "@singleton-sd"
+
+      - name: Publish to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          EXPECTED_NAMES: ${{ needs.plan.outputs.publish_names }}
+        run: |
+          set -euo pipefail
+          # Exactly the planned package set, at VERSION, with no publishConfig
+          # that could redirect npm publish (caller pack code made these).
+          checked="${RUNNER_TEMP}/lib-publish-checked.tsv"
+          node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-publish-verify.mjs" \
+            "${RUNNER_TEMP}/lib-pack" > "${checked}"
+          while IFS=$'\t' read -r file spec; do
+            if [ "$(npm view "${spec}" version --registry https://npm.pkg.github.com 2>/dev/null || true)" = "${VERSION}" ]; then
+              echo "Skip ${spec}: already published."
+              echo "- \`${spec}\` already published (skipped)" >> "${RUNNER_TEMP}/published.md"
+              continue
+            fi
+            # GitHub Packages has no Trusted Publishing; GITHUB_TOKEN is the only option (D-ST-3).
+            npm publish "${file}" --ignore-scripts --registry https://npm.pkg.github.com
+            echo "- \`${spec}\` published" >> "${RUNNER_TEMP}/published.md"
+          done < "${checked}"
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## lib-publish: publish"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            if [ -f "${RUNNER_TEMP}/published.md" ]; then cat "${RUNNER_TEMP}/published.md"; fi
+          } >> "${GITHUB_STEP_SUMMARY}"
