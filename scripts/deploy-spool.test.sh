@@ -148,8 +148,10 @@ set -e
 echo "OK timeout and cancel withdraw the request"
 
 # Two legs of one matrix job (same run, attempt and job) get different ids.
-env "${base[@]}" GITHUB_REF=refs/pull/3/merge DRY_RUN=true RUNNER_TEMP="$TMP/leg1" sh -c 'mkdir -p "$RUNNER_TEMP" && python3 -I "$0"' "$CLIENT" >/dev/null
-env "${base[@]}" GITHUB_REF=refs/pull/3/merge DRY_RUN=true RUNNER_TEMP="$TMP/leg2" sh -c 'mkdir -p "$RUNNER_TEMP" && python3 -I "$0"' "$CLIENT" >/dev/null
+mkdir -p "$TMP/leg1"
+env "${base[@]}" GITHUB_REF=refs/pull/3/merge DRY_RUN=true RUNNER_TEMP="$TMP/leg1" python3 -I "$CLIENT" >/dev/null
+mkdir -p "$TMP/leg2"
+env "${base[@]}" GITHUB_REF=refs/pull/3/merge DRY_RUN=true RUNNER_TEMP="$TMP/leg2" python3 -I "$CLIENT" >/dev/null
 python3 -I - "$TMP/leg1/deploy-spool-request.json" "$TMP/leg2/deploy-spool-request.json" <<'PY' || fail "matrix legs share a request_id"
 import json, sys
 a, b = (json.load(open(p))["request_id"] for p in sys.argv[1:])
@@ -189,7 +191,8 @@ assert not os.path.exists(final)
 os.unlink(c.own_path(spool, "mine"))
 assert not [n for n in os.listdir(spool) if n.startswith(".")], os.listdir(spool)
 PY
-grep -q '^        exec python3 -I "${REPO_ROOT}/scripts/deploy-spool.py"$' "$ROOT/actions/deploy-spool/action.yml" || fail "action.yml must exec python so a cancel reaches it"
+exec_line="        exec python3 -I \"\${REPO_ROOT}/scripts/deploy-spool.py\""
+grep -qxF -- "$exec_line" "$ROOT/actions/deploy-spool/action.yml" || fail "action.yml must exec python so a cancel reaches it"
 echo "OK withdraw leaves claimed and other requests alone"
 
 # A request from someone else still waiting blocks this one, untouched.
