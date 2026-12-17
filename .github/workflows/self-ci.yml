@@ -60,7 +60,7 @@ jobs:
         run: node --check scripts/app-config-apply.mjs
 
       - name: Run Node tests
-        run: node --test scripts/smoke-live.test.mjs scripts/lint-contract.test.mjs scripts/check-caller-contract.test.mjs scripts/gitleaks-log-opts.test.mjs scripts/summarize-gitleaks.test.mjs scripts/summarize-actionlint.test.mjs scripts/app-config-apply.test.mjs scripts/assert-helper-gone.test.mjs scripts/lib-release.test.mjs scripts/lib-publish-verify.test.mjs
+        run: node --test scripts/smoke-live.test.mjs scripts/lint-contract.test.mjs scripts/check-caller-contract.test.mjs scripts/gitleaks-log-opts.test.mjs scripts/summarize-gitleaks.test.mjs scripts/summarize-actionlint.test.mjs scripts/app-config-apply.test.mjs scripts/assert-helper-gone.test.mjs scripts/lib-release.test.mjs scripts/lib-publish-verify.test.mjs scripts/pages-env-apply.test.mjs
 
       - name: Verify actions.lock
         env:
@@ -162,6 +162,12 @@ jobs:
       - name: Test app-verify input guard
         run: bash scripts/app-verify-guard.test.sh
 
+      - name: Test pages-build-app input guard
+        run: bash scripts/pages-build-app-guard.test.sh
+
+      - name: Test dist-inside-check
+        run: bash scripts/dist-inside-check.test.sh
+
       - name: Test deploy-spool client (fake hook)
         run: bash scripts/deploy-spool.test.sh
 
@@ -195,5 +201,6 @@ jobs:
             .github/workflows/pages-build-app-config.yml
             .github/workflows/app-verify.yml
             .github/workflows/lib-publish.yml
+            .github/workflows/pages-build-app.yml
             workflow-templates
             actions
