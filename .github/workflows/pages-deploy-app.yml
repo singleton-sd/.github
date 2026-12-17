@@ -204,8 +204,18 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id }}
           DRY_RUN: ${{ inputs.dry_run }}
           WRANGLER_SEND_METRICS: "false"
+          # No OIDC minting from wrangler's process tree: with these blank it
+          # cannot log back in to Azure as the CI identity.
+          ACTIONS_ID_TOKEN_REQUEST_URL: ""
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
         run: |
           set -euo pipefail
+          # Checked before the dry_run exit, so self-test (which grants
+          # id-token: write) proves the blanking above works.
+          if [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo "::error::An OIDC request token is visible to wrangler."
+            exit 1
+          fi
           if [[ ! "${CLOUDFLARE_ACCOUNT_ID}" =~ ^[0-9a-f]{32}$ ]]; then
             echo "::error::account_id must be 32 lower-case hex characters."
             exit 1

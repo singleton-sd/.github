@@ -128,7 +128,9 @@ Two jobs, neither runs caller code:
    (static files only, ADR-026 D1). It then reads the Cloudflare token from
    Key Vault over OIDC (`actions/azure-oidc-login`) and runs
    `wrangler pages deploy` from an empty directory, so no `wrangler.toml` or
-   `.env` is read. The `*.pages.dev` URL goes to the job summary.
+   `.env` is read. Before wrangler runs, the job logs out of Azure and
+   blanks the OIDC request variables, so wrangler cannot sign back in to
+   Azure. The `*.pages.dev` URL goes to the job summary.
 
 Pinned wrangler running with the token is the one stated exception in
 `rules/ci.md` (Pato, 18 Dec 2026). Dependabot opens security updates for
