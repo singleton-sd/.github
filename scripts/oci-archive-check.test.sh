@@ -15,7 +15,7 @@ fail() {
 # make_archive OUT ARCH REVISION LAYER_TEXT [index-manifests]
 make_archive() {
   python3 -I - "$@" <<'PY'
-import bz2, gzip, hashlib, io, json, lzma, sys, tarfile
+import bz2, gzip, hashlib, io, json, lzma, sys, tarfile, zipfile
 import base64
 out, arch, revision, layer_text = sys.argv[1:5]
 manifests_count = int(sys.argv[5]) if len(sys.argv) > 5 else 1
@@ -40,7 +40,21 @@ if kind == "nested-xz":
     payload = lzma.compress(tar_of("cache/.npmrc", b"_authToken=" + payload))
 if kind == "nested-bz2":
     payload = bz2.compress(b"_authToken=" + payload)
+if kind == "zip":
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("lib/.npmrc", b"_authToken=" + payload)
+    payload = zbuf.getvalue()
+if kind == "bzh-text":
+    payload = b"BZh9 is not bzip2 " + payload
+if kind == "corrupt-gz":
+    payload = b"\x1f\x8b\x08\x00" + b"not deflate data " * 64
+if kind == "deep":
+    for _ in range(9):
+        payload = gzip.compress(payload)
 layer_bytes = gzip.compress(tar_of("app/file.bin", payload))
+if kind == "corrupt-layer":
+    layer_bytes = b"\x1f\x8b\x08\x00" + b"not deflate data " * 64
 if kind == "zstd":
     layer_bytes = b"\x28\xb5\x2f\xfd" + b"\0" * 64
 layer = add(layer_bytes)
@@ -104,6 +118,23 @@ expect fail "build secret appears in 1 blob" env TOKEN=s3cr3t-token-value python
 
 make_archive "$TMP/nested-bz2.tar" arm64 "$SHA" "s3cr3t-token-value" 1 nested-bz2
 expect fail "build secret appears in 1 blob" env TOKEN=s3cr3t-token-value python3 -I "$CHECK" "$TMP/nested-bz2.tar" --arch arm64 --revision "$SHA" --secret-env TOKEN
+
+expect fail "build secret appears in 1 blob" env TOKEN=$'s3cr3t-token-value\n' python3 -I "$CHECK" "$TMP/leak.tar" --arch arm64 --revision "$SHA" --secret-env TOKEN
+
+make_archive "$TMP/zip.tar" arm64 "$SHA" "s3cr3t-token-value" 1 zip
+expect fail "build secret appears in 1 blob" env TOKEN=s3cr3t-token-value python3 -I "$CHECK" "$TMP/zip.tar" --arch arm64 --revision "$SHA" --secret-env TOKEN
+
+make_archive "$TMP/bzh.tar" arm64 "$SHA" "s3cr3t-token-value" 1 bzh-text
+expect fail "build secret appears in 1 blob" env TOKEN=s3cr3t-token-value python3 -I "$CHECK" "$TMP/bzh.tar" --arch arm64 --revision "$SHA" --secret-env TOKEN
+
+make_archive "$TMP/corrupt-gz.tar" arm64 "$SHA" "x" 1 corrupt-gz
+expect ok "corrupt gzip content in a layer" env TOKEN=s3cr3t-token-value python3 -I "$CHECK" "$TMP/corrupt-gz.tar" --arch arm64 --revision "$SHA" --secret-env TOKEN
+
+make_archive "$TMP/corrupt-layer.tar" arm64 "$SHA" "x" 1 corrupt-layer
+expect fail "cannot scan for the build secret: corrupt gzip" env TOKEN=s3cr3t-token-value python3 -I "$CHECK" "$TMP/corrupt-layer.tar" --arch arm64 --revision "$SHA" --secret-env TOKEN
+
+make_archive "$TMP/deep.tar" arm64 "$SHA" "hello" 1 deep
+expect fail "nested more than 8 levels deep" env TOKEN=s3cr3t-token-value python3 -I "$CHECK" "$TMP/deep.tar" --arch arm64 --revision "$SHA" --secret-env TOKEN
 
 make_archive "$TMP/zstd.tar" arm64 "$SHA" "x" 1 zstd
 expect fail "cannot scan for the build secret: zstd" env TOKEN=s3cr3t-token-value python3 -I "$CHECK" "$TMP/zstd.tar" --arch arm64 --revision "$SHA" --secret-env TOKEN

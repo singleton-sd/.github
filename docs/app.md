@@ -151,13 +151,15 @@ nest-service-template and the services made from it).
 
 No write-capable token exists while the Dockerfile runs.
 
-The secret scan walks every layer file by file and opens gzip, xz, bzip2,
-tar and zip files inside it (a `.tgz`, an `npm pack`, a `.tar.xz`). It also
-searches the token's base64 at every byte offset, which catches
-`_auth=base64(user:token)`. The build exports with
-`compression=gzip,force-compression=true`, so base-image layers published as
-zstd are recompressed to gzip; zstd content that is still found fails the
-build because the standard library cannot read it.
+The secret scan streams every layer file by file and opens gzip, xz, bzip2,
+tar and zip files inside it (a `.tgz`, an `npm pack`, a `.tar.xz`), up to 8
+levels deep. It searches the token as given and with whitespace stripped, and
+its base64 at every byte offset, which catches `_auth=base64(user:token)`. The
+build exports with `compression=gzip,force-compression=true`, so base-image
+layers published as zstd are recompressed to gzip. The check fails closed on
+zstd files, deeper nesting, a zip over 64 MiB, a zip compression method Python
+cannot read, and an image that unpacks past 32 GiB. A corrupt file inside a
+layer is searched as far as it decodes, with a warning; a corrupt layer fails.
 
 The `build` job outputs the archive's sha256, and `push` refuses an archive
 with a different hash: any job in the caller's run can upload an artifact
