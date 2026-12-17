@@ -291,13 +291,25 @@ jobs:
             "$context"
           if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
             saved="${RUNNER_TEMP}/app-verify-smoke.tar"
+            # The tar may hold the token if the check fails: remove it on
+            # every exit.
+            trap 'rm -f "$saved"' EXIT
             docker save -o "$saved" app-verify-smoke:local
             # Inline on purpose (see above). The token value is read from the
             # environment and never printed.
             # BEGIN image-secret-check
             if ! python3 -I -c '
-          import gzip, os, sys, tarfile
-          needle = os.environ["NODE_AUTH_TOKEN"].encode()
+          import base64, gzip, os, sys, tarfile
+          token = os.environ["NODE_AUTH_TOKEN"].encode()
+          # The raw value, plus its base64 at each of the three byte offsets
+          # (an .npmrc _auth is base64 of "user:token"); edge groups that
+          # depend on the neighbouring bytes are dropped.
+          needles = [token]
+          for pad in range(3):
+              enc = base64.b64encode(b"\0" * pad + token)
+              core = enc[4 if pad else 0:-4]
+              if len(core) >= 16:
+                  needles.append(core)
           def blobs(path):
               with tarfile.open(path) as outer:
                   for member in outer:
@@ -308,14 +320,13 @@ jobs:
                   data = gzip.decompress(data)
               elif data[:4] == b"\x28\xb5\x2f\xfd":
                   sys.exit(f"cannot inspect zstd blob {name}")
-              if needle in data:
+              if any(n in data for n in needles):
                   sys.exit(f"node_auth_token value found in {name}")
           ' "$saved"; then
               echo "::error::the image must not contain the node_auth_token value (see the line above)."
               exit 1
             fi
             # END image-secret-check
-            rm -f "$saved"
             echo "OK node_auth_token value is in no image layer or config"
           fi
           arch="$(docker image inspect app-verify-smoke:local --format '{{.Architecture}}')"
@@ -575,13 +586,25 @@ jobs:
             "$context"
           if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
             saved="${RUNNER_TEMP}/app-verify-smoke.tar"
+            # The tar may hold the token if the check fails: remove it on
+            # every exit.
+            trap 'rm -f "$saved"' EXIT
             docker save -o "$saved" app-verify-smoke:local
             # Inline on purpose (see above). The token value is read from the
             # environment and never printed.
             # BEGIN image-secret-check
             if ! python3 -I -c '
-          import gzip, os, sys, tarfile
-          needle = os.environ["NODE_AUTH_TOKEN"].encode()
+          import base64, gzip, os, sys, tarfile
+          token = os.environ["NODE_AUTH_TOKEN"].encode()
+          # The raw value, plus its base64 at each of the three byte offsets
+          # (an .npmrc _auth is base64 of "user:token"); edge groups that
+          # depend on the neighbouring bytes are dropped.
+          needles = [token]
+          for pad in range(3):
+              enc = base64.b64encode(b"\0" * pad + token)
+              core = enc[4 if pad else 0:-4]
+              if len(core) >= 16:
+                  needles.append(core)
           def blobs(path):
               with tarfile.open(path) as outer:
                   for member in outer:
@@ -592,14 +615,13 @@ jobs:
                   data = gzip.decompress(data)
               elif data[:4] == b"\x28\xb5\x2f\xfd":
                   sys.exit(f"cannot inspect zstd blob {name}")
-              if needle in data:
+              if any(n in data for n in needles):
                   sys.exit(f"node_auth_token value found in {name}")
           ' "$saved"; then
               echo "::error::the image must not contain the node_auth_token value (see the line above)."
               exit 1
             fi
             # END image-secret-check
-            rm -f "$saved"
             echo "OK node_auth_token value is in no image layer or config"
           fi
           arch="$(docker image inspect app-verify-smoke:local --format '{{.Architecture}}')"

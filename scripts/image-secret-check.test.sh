@@ -63,4 +63,12 @@ d="$tmp/cfg"; mkdir -p "$d"; printf '{"env":["T=%s"]}' "$token" > "$d/config.jso
 tar -C "$d" -cf "$tmp/leak-cfg.tar" config.json
 expect leak-config fail "$tmp/leak-cfg.tar" "node_auth_token value found in config.json"
 
+# Token stored base64-encoded, as in an .npmrc _auth line ("user:token"),
+# at each byte offset.
+for user in u us usr; do
+  auth="$(printf '%s:%s' "$user" "$token" | base64 -w0)"
+  make_image "$tmp/leak-b64-$user.tar" "_auth=${auth}" gzip
+  expect "leak-base64-$user" fail "$tmp/leak-b64-$user.tar" "node_auth_token value found in blob"
+done
+
 echo "OK image-secret-check: $pass cases"
