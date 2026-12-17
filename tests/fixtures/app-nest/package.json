@@ -8,7 +8,11 @@
     "lint": "node scripts/lint.mjs",
     "format:check": "node scripts/format-check.mjs",
     "build": "tsc -p tsconfig.json",
-    "test": "tsc -p tsconfig.json && node --test dist/app.service.spec.js"
+    "test": "tsc -p tsconfig.json && node --test dist/app.service.spec.js",
+    "test:none": "EXPECT_SERVICES=none pnpm run test",
+    "test:redis": "EXPECT_SERVICES=redis pnpm run test",
+    "test:postgres": "EXPECT_SERVICES=postgres pnpm run test",
+    "test:postgres-redis": "EXPECT_SERVICES=postgres,redis pnpm run test"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

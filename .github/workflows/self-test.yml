@@ -1215,11 +1215,14 @@ jobs:
     uses: ./.github/workflows/app-verify.yml # zizmor: ignore[self-repository]
     with:
       working_directory: tests/fixtures/app-nest
+      test_script: test:redis
       redis: true
       audit: true
       image_smoke: true
       concurrency_group: full
 
+  # postgres omitted: the default path must start no service container
+  # (test:none fails if DATABASE_URL is set or 5432/6379 accept connections).
   app-verify-min:
     name: app-verify-min
     permissions:
@@ -1233,10 +1236,44 @@ jobs:
       format_check: false
       build: false
       test: true
+      test_script: test:none
       redis: false
       audit: false
       image_smoke: false
       concurrency_group: min
+
+  app-verify-postgres:
+    name: app-verify-postgres
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/app-verify.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: tests/fixtures/app-nest
+      typecheck: false
+      lint: false
+      format_check: false
+      build: false
+      test_script: test:postgres
+      postgres: true
+      concurrency_group: postgres
+
+  app-verify-postgres-redis:
+    name: app-verify-postgres-redis
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/app-verify.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: tests/fixtures/app-nest
+      typecheck: false
+      lint: false
+      format_check: false
+      build: false
+      test_script: test:postgres-redis
+      redis: true
+      postgres: true
+      concurrency_group: postgres-redis
 
   app-verify-dot:
     name: app-verify-dot
@@ -1519,6 +1556,8 @@ jobs:
         app-config-read-fail,
         app-verify-full,
         app-verify-min,
+        app-verify-postgres,
+        app-verify-postgres-redis,
         app-verify-dot,
         app-verify-fail,
         lib-publish-dry-run,
@@ -1556,6 +1595,8 @@ jobs:
           APPCONFIG_FAIL: ${{ needs.app-config-read-fail.result }}
           APP_VERIFY_FULL: ${{ needs.app-verify-full.result }}
           APP_VERIFY_MIN: ${{ needs.app-verify-min.result }}
+          APP_VERIFY_POSTGRES: ${{ needs.app-verify-postgres.result }}
+          APP_VERIFY_POSTGRES_REDIS: ${{ needs.app-verify-postgres-redis.result }}
           APP_VERIFY_DOT: ${{ needs.app-verify-dot.result }}
           APP_VERIFY_FAIL: ${{ needs.app-verify-fail.result }}
           LIB_DRY: ${{ needs.lib-publish-dry-run.result }}
@@ -1570,7 +1611,7 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}"; do
+          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != success ]; then
