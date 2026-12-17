@@ -160,11 +160,12 @@ buildx's OCI exporter writes gzip by default.
 ### Read token (BuildKit secret)
 
 The read token reaches the build only as the BuildKit secret
-`node_auth_token`. The Dockerfile mounts it for the install step:
+`NODE_AUTH_TOKEN` (the same id as `app-verify.yml`'s image smoke, so one
+Dockerfile serves both). The Dockerfile mounts it for the install step:
 
 ```dockerfile
-RUN --mount=type=secret,id=node_auth_token \
-    NODE_AUTH_TOKEN="$(cat /run/secrets/node_auth_token)" pnpm install --frozen-lockfile
+RUN --mount=type=secret,id=NODE_AUTH_TOKEN \
+    NODE_AUTH_TOKEN="$(cat /run/secrets/NODE_AUTH_TOKEN)" pnpm install --frozen-lockfile
 ```
 
 It defaults to `GITHUB_TOKEN` (`packages: read`). Pass `node_auth_token` only
@@ -197,7 +198,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      actions: read
 ```
 
 The deploy job then passes `needs.image.outputs.digest` to

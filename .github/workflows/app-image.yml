@@ -40,8 +40,9 @@ on:
       node_auth_token:
         description: >-
           Read token for private @singleton-sd packages, passed to the build
-          only as the BuildKit secret id node_auth_token
-          (RUN --mount=type=secret,id=node_auth_token). Defaults to
+          only as the BuildKit secret id NODE_AUTH_TOKEN
+          (RUN --mount=type=secret,id=NODE_AUTH_TOKEN), the same id as
+          app-verify's image_smoke. Defaults to
           GITHUB_TOKEN (packages: read).
         required: false
     outputs:
@@ -130,7 +131,7 @@ jobs:
             --sbom=false \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
-            --secret id=node_auth_token,env=NODE_AUTH_TOKEN \
+            --secret id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN \
             --output "type=oci,dest=${RUNNER_TEMP}/image.tar,name=${REPOSITORY}:${GITHUB_SHA}" \
             -f "${base}/${DOCKERFILE}" \
             "${base}/${CONTEXT}"
@@ -179,7 +180,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      actions: read
       packages: write
     outputs:
       digest: ${{ steps.push.outputs.digest }}
