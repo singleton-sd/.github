@@ -8,8 +8,8 @@ Do not change consumer repositories from here.
 A new reusable workflow or composite action belongs in its area under
 `docs/<area>.md`. Reserved areas stay stubs until **two callers** exist.
 Do not add `deploy` (beyond Pages), `db`, or `infra` workflows
-until that bar is met. `app-verify.yml` and `lib-publish.yml` exist;
-`app-image.yml` still waits. Config reads use
+until that bar is met. `app-verify.yml`, `lib-publish.yml` and
+`app-image.yml` exist. Config reads use
 [`actions/app-config-read`](../actions/app-config-read/README.md).
 
 ## Contract

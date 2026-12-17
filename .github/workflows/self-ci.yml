@@ -168,6 +168,12 @@ jobs:
       - name: Test dist-inside-check
         run: bash scripts/dist-inside-check.test.sh
 
+      - name: Test app-image input guard
+        run: bash scripts/app-image-guard.test.sh
+
+      - name: Test OCI archive check
+        run: bash scripts/oci-archive-check.test.sh
+
       - name: Test workspace path confinement
         run: bash scripts/workspace-path.test.sh
 
@@ -199,5 +205,6 @@ jobs:
             .github/workflows/app-verify.yml
             .github/workflows/lib-publish.yml
             .github/workflows/pages-build-app.yml
+            .github/workflows/app-image.yml
             workflow-templates
             actions
