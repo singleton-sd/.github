@@ -8,10 +8,12 @@
  * publisher trusts nothing in them: the set of package names must be exactly
  * the planned set, every version must be VERSION, and publishConfig may only
  * name GitHub Packages (a packed registry, tag or other key could redirect
- * or retarget `npm publish`). Prints "<file>\t<name>@<version>" per tarball.
+ * or retarget `npm publish`). Prints "<file>\t<name>@<version>\t<integrity>"
+ * per tarball; integrity is npm's dist.integrity (sha512 of the tarball).
  */
 import { execFileSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -95,6 +97,8 @@ export function checkEntries(entries, file) {
   if (manifests !== 1) throw new Error(`${file}: expected one package/package.json, found ${manifests}.`);
 }
 
+export const tarballIntegrity = (bytes) => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+
 function readManifest(file) {
   const list = execFileSync('tar', ['-tzf', file], { encoding: 'utf8' }).split('\n').filter(Boolean);
   checkEntries(list, path.basename(file));
@@ -112,5 +116,7 @@ if (isCli) {
     return { file: name, ...checkManifest(readManifest(file), name), path: file };
   });
   checkSet(entries, process.env.EXPECTED_NAMES, process.env.VERSION);
-  for (const entry of entries) process.stdout.write(`${entry.path}\t${entry.name}@${entry.version}\n`);
+  for (const entry of entries) {
+    process.stdout.write(`${entry.path}\t${entry.name}@${entry.version}\t${tarballIntegrity(readFileSync(entry.path))}\n`);
+  }
 }

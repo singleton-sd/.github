@@ -4,6 +4,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `lib-publish.yml` keeps a recovery record and checks existing versions
+  (#41). The tag job attaches `lib-publish.json` (release commit, folders,
+  tarball sha512 per package) to the tag's GitHub Release. The new
+  `resume_tag` dispatch input finishes a recorded release from its commit
+  and folders after the artifact has expired or packages have moved. A
+  version already on the registry counts as published only when its
+  `dist.integrity` matches the record, or the freshly packed tarball when
+  there is no record; otherwise the run fails. `lib-publish-verify.mjs`
+  prints a third column, the tarball integrity.
 - Added reusable `db-migrate.yml` (#28; the `db` area opened 18 Dec 2026). It
   sends a `<p>-db` migrate image, built by `app-image.yml` and passed by
   digest, through `actions/deploy-spool` with `kind: db-migrate` on the

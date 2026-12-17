@@ -13,16 +13,27 @@
  *   plan     read tags, commits and the registry; write the plan to GITHUB_OUTPUT
  *   apply    write VERSION into every package.json (local only, no commit)
  *   tag      write VERSION, commit, tag and atomically push (App token job)
+ *   record   create the tag's GitHub Release with the lib-publish.json
+ *            recovery record (App token job, #41)
+ *
+ * The record (#41, engineering#139 B) lists each package's name, folder and
+ * tarball integrity. A version already on the registry is checked against
+ * it (or, without a record, against the freshly packed tarball): equal is
+ * published, different fails. resume_tag republishes from a record.
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_REGISTRY = 'https://npm.pkg.github.com';
 const VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)$/;
 const PACKAGE_DIR_RE = /^[A-Za-z0-9._@+/-]+$/;
+const INTEGRITY_RE = /^sha512-[A-Za-z0-9+/]{86}==$/;
+const SHA_RE = /^[0-9a-f]{40}$/;
+export const RECORD_ASSET = 'lib-publish.json';
 
 /** @typedef {'major' | 'minor' | 'patch'} Increment */
 
@@ -205,6 +216,7 @@ export function planRelease({
       needsBumpCommit: false,
       needsTag: !tagSha,
       publish: missingAt(version),
+      members: names,
       retry,
     };
   };
@@ -238,9 +250,11 @@ export function planRelease({
   // A re-run after a partial publish: finish the latest tag first (FR-LIB-05).
   if (missingFromTag(latest).length > 0) {
     const retry = retryFrom(latest, true);
+    const atTag = packages.filter((pkg) => existedAtTag(tagNameFor(latest, tagPrefix), pkg)).map((pkg) => pkg.name);
     return {
       ...retry,
       publish: retry.publish.filter((name) => missingFromTag(latest).includes(name)),
+      members: atTag,
       ...(dispatchRequest ? { pendingRequest: true } : {}),
     };
   }
@@ -261,7 +275,132 @@ export function planRelease({
     needsBumpCommit: next !== current,
     needsTag: true,
     publish: names,
+    members: names,
     increment,
+  };
+}
+
+/**
+ * Decide, per member of the release, what the publish job does (#41 part 2).
+ * registryIntegrity(name, version) is the registry's dist.integrity, or null
+ * when that version is not there. A record entry is the integrity this
+ * release packed; without one the plan packs the package and compares.
+ * @returns {{publish: string[], verify: Record<string, string>, skipped: string[]}}
+ */
+export function resolvePublishSet({ members, version, registryIntegrity, record = null }) {
+  const publish = [];
+  const verify = {};
+  const skipped = [];
+  for (const name of members) {
+    const existing = registryIntegrity(name, version);
+    if (!existing) {
+      publish.push(name);
+      continue;
+    }
+    const entry = record?.packages.find((pkg) => pkg.name === name);
+    if (!entry) {
+      verify[name] = existing;
+      continue;
+    }
+    if (entry.integrity !== existing) {
+      throw new Error(
+        `${name}@${version} on the registry (${existing}) is not the tarball ${record.tag} recorded ` +
+          `(${entry.integrity}). Something else published this version: release a new version instead.`,
+      );
+    }
+    skipped.push(name);
+  }
+  return { publish, verify, skipped };
+}
+
+/** Parse and check a lib-publish.json recovery record for one tag. */
+export function parseRecord(text, { tag, tagPrefix = 'v' }) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(`${RECORD_ASSET} for ${tag} is not JSON.`);
+  }
+  const fail = (why) => {
+    throw new Error(`${RECORD_ASSET} for ${tag}: ${why}`);
+  };
+  if (!data || typeof data !== 'object' || Array.isArray(data)) fail('not an object.');
+  if (data.schema !== 1) fail(`schema must be 1, not ${JSON.stringify(data.schema)}.`);
+  if (data.tag !== tag) fail(`tag is ${JSON.stringify(data.tag)}.`);
+  if (typeof data.version !== 'string' || tagNameFor(data.version, tagPrefix) !== tag) fail('version does not match the tag.');
+  if (typeof data.release_sha !== 'string' || !SHA_RE.test(data.release_sha)) fail('release_sha is not a commit SHA.');
+  if (typeof data.working_directory !== 'string' || data.working_directory === '') fail('working_directory is missing.');
+  if (!Array.isArray(data.packages) || data.packages.length === 0) fail('packages is empty.');
+  const dirs = parsePackageDirs(data.packages.map((pkg) => pkg?.dir).join('\n'));
+  const packages = data.packages.map((pkg, i) => {
+    if (typeof pkg.name !== 'string' || !/^@singleton-sd\/[a-z0-9][a-z0-9._-]*$/.test(pkg.name)) {
+      fail(`package ${i} name ${JSON.stringify(pkg.name)} is not an @singleton-sd/ package.`);
+    }
+    if (typeof pkg.integrity !== 'string' || !INTEGRITY_RE.test(pkg.integrity)) {
+      fail(`${pkg.name} integrity is not sha512.`);
+    }
+    return { name: pkg.name, dir: dirs[i], integrity: pkg.integrity };
+  });
+  if (new Set(packages.map((pkg) => pkg.name)).size !== packages.length) fail('a package is listed twice.');
+  return {
+    tag,
+    version: data.version,
+    releaseSha: data.release_sha,
+    workingDirectory: data.working_directory,
+    packages,
+  };
+}
+
+export function formatRecord({ tag, version, releaseSha, workingDirectory, packages }) {
+  return `${JSON.stringify(
+    {
+      schema: 1,
+      tag,
+      version,
+      release_sha: releaseSha,
+      working_directory: workingDirectory,
+      packages: packages.map(({ name, dir, integrity }) => ({ name, dir, integrity })),
+    },
+    null,
+    2,
+  )}\n`;
+}
+
+/**
+ * resume_tag: finish exactly the release a record describes, from its
+ * commit, whatever the current package list says (#41 part 1).
+ */
+export function planResume({ record, packages, tagSha, registryIntegrity }) {
+  if (tagSha !== record.releaseSha) {
+    throw new Error(`Tag ${record.tag} points at ${tagSha ?? 'nothing'}, but its record says ${record.releaseSha}.`);
+  }
+  for (const entry of record.packages) {
+    const pkg = packages.find((candidate) => candidate.dir === entry.dir);
+    if (!pkg || pkg.name !== entry.name) {
+      throw new Error(`${entry.dir}/package.json at ${record.tag} is not ${entry.name}.`);
+    }
+    if (parseVersion(pkg.version) !== record.version) {
+      throw new Error(`${entry.name} is at ${pkg.version} in ${record.tag}, expected ${record.version}.`);
+    }
+  }
+  const set = resolvePublishSet({
+    members: record.packages.map((pkg) => pkg.name),
+    version: record.version,
+    registryIntegrity,
+    record,
+  });
+  return {
+    kind: 'release',
+    version: record.version,
+    tag: record.tag,
+    sourceSha: record.releaseSha,
+    needsBumpCommit: false,
+    needsTag: false,
+    publish: set.publish,
+    members: record.packages.map((pkg) => pkg.name),
+    retry: true,
+    resume: true,
+    set,
   };
 }
 
@@ -338,6 +477,38 @@ export function packageIsPublished(name, version, registry = DEFAULT_REGISTRY, e
   }
 }
 
+/** dist.integrity of name@version, or null when that version is not there. */
+export function registryIntegrity(name, version, registry = DEFAULT_REGISTRY, exec = run) {
+  let out;
+  try {
+    out = exec('npm', ['view', `${name}@${version}`, 'dist.integrity', '--registry', registry]);
+  } catch (error) {
+    if (isNpmNotFoundError(error)) return null;
+    throw error;
+  }
+  if (out === '') return null; // the package exists, this version does not
+  if (!INTEGRITY_RE.test(out)) throw new Error(`${name}@${version}: unexpected dist.integrity ${JSON.stringify(out)}.`);
+  return out;
+}
+
+/**
+ * The lib-publish.json text attached to the tag's GitHub Release, or null
+ * when there is no release or no such asset. gh reads GH_TOKEN.
+ */
+export function fetchRecordText(repo, tag, exec = run) {
+  let release;
+  try {
+    release = JSON.parse(exec('gh', ['api', `repos/${repo}/releases/tags/${encodeURIComponent(tag)}`]));
+  } catch (error) {
+    if (/HTTP 404|Not Found/.test(npmErrorText(error))) return null;
+    throw error;
+  }
+  const asset = (release.assets ?? []).find((item) => item.name === RECORD_ASSET);
+  if (!asset) return null;
+  if (!Number.isInteger(asset.id)) throw new Error(`Release ${tag}: asset id is invalid.`);
+  return exec('gh', ['api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${asset.id}`]);
+}
+
 export function getCommitMessages(sinceTag, git = runGit) {
   const out = git(['log', sinceTag ? `${sinceTag}..HEAD` : 'HEAD', '--format=%B%x1e']);
   return out
@@ -375,9 +546,51 @@ function commandPlan(env) {
   const dryRun = truthy(env.DRY_RUN);
   if (!dryRun) assertMainRef(env.GITHUB_REF);
   const root = process.cwd();
-  const packages = readPackages(root, parsePackageDirs(env.PACKAGES));
   const registry = env.REGISTRY || DEFAULT_REGISTRY;
   const tagPrefix = checkTagPrefix(env.TAG_PREFIX || 'v');
+  const lookupIntegrity = (name, version) => {
+    try {
+      return registryIntegrity(name, version, registry);
+    } catch (error) {
+      // dry_run must not need registry access (self-test, pull requests).
+      if (!dryRun) throw error;
+      console.log(`::warning::dry_run: could not look up ${name}@${version}; treating it as unpublished.`);
+      return null;
+    }
+  };
+  const lookupRecord = (tag) => {
+    let text;
+    try {
+      text = fetchRecordText(env.GITHUB_REPOSITORY, tag);
+    } catch (error) {
+      if (!dryRun) throw error;
+      console.log(`::warning::dry_run: could not read the ${tag} release; treating it as having no record.`);
+      return null;
+    }
+    return text === null ? null : parseRecord(text, { tag, tagPrefix });
+  };
+
+  const resumeTag = env.RESUME_TAG || '';
+  if (resumeTag) {
+    if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch') throw new Error('resume_tag is only accepted on workflow_dispatch.');
+    if (truthy(env.MAJOR) || truthy(env.FORCE_RELEASE)) throw new Error('resume_tag cannot be combined with major or force_release.');
+    if (!versionsFromTags([resumeTag], tagPrefix).length) throw new Error(`resume_tag '${resumeTag}' is not a ${tagPrefix}X.Y.Z tag.`);
+    const record = lookupRecord(resumeTag);
+    if (!record) {
+      throw new Error(`Release ${resumeTag} has no ${RECORD_ASSET}: it predates recovery records. Publish it by hand from the tag.`);
+    }
+    if (record.workingDirectory !== (env.WORKING_DIRECTORY || '.')) {
+      throw new Error(`${resumeTag} was released from working_directory '${record.workingDirectory}', not '${env.WORKING_DIRECTORY || '.'}'.`);
+    }
+    const tagSha = tagCommitFor(runGit)(resumeTag);
+    // Plan from the release commit: the record's folders, not today's list.
+    runGit(['checkout', '--quiet', '--detach', record.releaseSha]);
+    const packages = readPackages(root, record.packages.map((pkg) => pkg.dir));
+    const plan = planResume({ record, packages, tagSha, registryIntegrity: lookupIntegrity });
+    return writePlan(plan, packages, plan.set, dryRun);
+  }
+
+  const packages = readPackages(root, parsePackageDirs(env.PACKAGES));
   const tagList = runGit(['tag', '--list', `${tagPrefix}*`]);
   const tags = tagList ? tagList.split('\n').filter(Boolean) : [];
   const latest = versionsFromTags(tags, tagPrefix).at(-1) ?? null;
@@ -387,16 +600,7 @@ function commandPlan(env) {
     messages: getCommitMessages(latest ? tagNameFor(latest, tagPrefix) : null),
     headMessage: runGit(['log', '-1', '--format=%B']),
     headSha: runGit(['rev-parse', 'HEAD']),
-    isPublished: (name, version) => {
-      try {
-        return packageIsPublished(name, version, registry);
-      } catch (error) {
-        // dry_run must not need registry access (self-test, pull requests).
-        if (!dryRun) throw error;
-        console.log(`::warning::dry_run: could not look up ${name}@${version}; treating it as unpublished.`);
-        return false;
-      }
-    },
+    isPublished: (name, version) => lookupIntegrity(name, version) !== null,
     tagCommit: tagCommitFor(runGit),
     major: truthy(env.MAJOR),
     eventName: env.GITHUB_EVENT_NAME,
@@ -417,7 +621,25 @@ function commandPlan(env) {
     setOutput('publish_count', '0');
     return;
   }
-  const dirs = packages.filter((pkg) => plan.publish.includes(pkg.name)).map((pkg) => pkg.dir);
+  const set = resolvePublishSet({
+    members: plan.members,
+    version: plan.version,
+    registryIntegrity: lookupIntegrity,
+    record: plan.needsTag ? null : lookupRecord(plan.tag),
+  });
+  return writePlan(plan, packages, set, dryRun);
+}
+
+function writePlan(plan, packages, set, dryRun) {
+  // Packages already on the registry without a record are packed too, so the
+  // plan job can compare them before anything is tagged (#41 part 2).
+  const toPack = [...set.publish, ...Object.keys(set.verify)];
+  const selected = packages.filter((pkg) => toPack.includes(pkg.name));
+  const dirs = selected.map((pkg) => pkg.dir);
+  for (const name of set.skipped) console.log(`${name}@${plan.version} is on the registry as recorded: skipped.`);
+  for (const name of Object.keys(set.verify)) {
+    console.log(`${name}@${plan.version} is already on the registry with no record: packing it to compare.`);
+  }
   console.log(
     `${dryRun ? 'Dry-run' : 'Planned'} ${plan.tag} for ${packages.map((p) => p.name).join(', ')}` +
       `${plan.first ? ' [first release]' : ''}${plan.retry ? ' [retry]' : ''}; ` +
@@ -435,11 +657,105 @@ function commandPlan(env) {
   setOutput('needs_bump_commit', plan.needsBumpCommit ? 'true' : 'false');
   setOutput('needs_tag', plan.needsTag ? 'true' : 'false');
   setOutput('publish_dirs', dirs.join('\n'));
-  setOutput(
-    'publish_names',
-    packages.filter((pkg) => plan.publish.includes(pkg.name)).map((pkg) => pkg.name).join(','),
-  );
+  setOutput('publish_names', selected.map((pkg) => pkg.name).join(','));
   setOutput('publish_count', String(dirs.length));
+  setOutput('verify', JSON.stringify(set.verify));
+  // Folder per member, for the record the tag job writes.
+  setOutput(
+    'members',
+    JSON.stringify(packages.filter((pkg) => plan.members.includes(pkg.name)).map(({ name, dir }) => ({ name, dir }))),
+  );
+}
+
+/**
+ * Plan job, after pack: fail when a version already on the registry is not
+ * the tarball just packed; print the record's packages (name, dir,
+ * integrity) for the tag job. CHECKED is lib-publish-verify.mjs output.
+ */
+export function checkPacked({ checked, verify, members }) {
+  const integrityOf = new Map();
+  for (const line of checked.split('\n').filter(Boolean)) {
+    const [, spec, integrity] = line.split('\t');
+    integrityOf.set(spec.slice(0, spec.lastIndexOf('@')), integrity);
+  }
+  for (const [name, existing] of Object.entries(verify)) {
+    const packed = integrityOf.get(name);
+    if (packed !== existing) {
+      throw new Error(
+        `${name} is already on the registry at this version with different contents (${existing}, packed ` +
+          `${packed ?? 'nothing'}). It was published outside this release: release a new version instead.`,
+      );
+    }
+  }
+  return members
+    .filter((member) => integrityOf.has(member.name))
+    .map((member) => ({ ...member, integrity: integrityOf.get(member.name) }));
+}
+
+function commandCheckPacked(env) {
+  const packages = checkPacked({
+    checked: readFileSync(env.CHECKED, 'utf8'),
+    verify: JSON.parse(env.VERIFY || '{}'),
+    members: JSON.parse(env.MEMBERS || '[]'),
+  });
+  setOutput('record_packages', JSON.stringify(packages));
+}
+
+/**
+ * Tag job: create the tag's GitHub Release with lib-publish.json, or leave
+ * an existing record alone when it matches. gh reads GH_TOKEN (App token).
+ */
+export function recordRelease(env, exec = run) {
+  assertMainRef(env.GITHUB_REF);
+  const version = requireVersion(env);
+  const tagPrefix = checkTagPrefix(env.TAG_PREFIX || 'v');
+  const tag = tagNameFor(version, tagPrefix);
+  if (env.TAG !== tag) throw new Error(`TAG ${env.TAG} does not match VERSION ${version}.`);
+  if (!SHA_RE.test(env.RELEASE_SHA ?? '')) throw new Error('RELEASE_SHA is invalid.');
+  const members = JSON.parse(env.MEMBERS || '[]');
+  const packages = JSON.parse(env.RECORD_PACKAGES || '[]');
+  const missing = members.filter((member) => !packages.some((pkg) => pkg.name === member.name));
+  if (missing.length > 0) {
+    throw new Error(`No packed integrity for ${missing.map((m) => m.name).join(', ')}: cannot write the record.`);
+  }
+  const text = formatRecord({
+    tag,
+    version,
+    releaseSha: env.RELEASE_SHA,
+    workingDirectory: env.WORKING_DIRECTORY || '.',
+    packages,
+  });
+  const record = parseRecord(text, { tag, tagPrefix }); // the same checks a resume makes
+  const existing = fetchRecordText(env.GITHUB_REPOSITORY, tag, exec);
+  if (existing !== null) {
+    const old = parseRecord(existing, { tag, tagPrefix });
+    if (old.releaseSha !== record.releaseSha || JSON.stringify(old.packages) !== JSON.stringify(record.packages)) {
+      throw new Error(`Release ${tag} already has a different ${RECORD_ASSET}. Refusing to replace it.`);
+    }
+    console.log(`Release ${tag} already has this ${RECORD_ASSET}.`);
+    return;
+  }
+  const dir = mkdtempSync(path.join(tmpdir(), 'lib-publish-record-'));
+  try {
+    const file = path.join(dir, RECORD_ASSET);
+    writeFileSync(file, text);
+    let hasRelease = true;
+    try {
+      exec('gh', ['release', 'view', tag, '--repo', env.GITHUB_REPOSITORY, '--json', 'tagName']);
+    } catch {
+      hasRelease = false;
+    }
+    if (!hasRelease) {
+      exec('gh', [
+        'release', 'create', tag, '--repo', env.GITHUB_REPOSITORY, '--verify-tag', '--title', tag,
+        '--notes', `Published by lib-publish. ${RECORD_ASSET} is the recovery record (resume_tag).`,
+      ]);
+    }
+    exec('gh', ['release', 'upload', tag, file, '--repo', env.GITHUB_REPOSITORY]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  console.log(`Release ${tag}: ${RECORD_ASSET} attached.`);
 }
 
 function requireVersion(env) {
@@ -469,6 +785,21 @@ function commandTag(env, git = runGit) {
   const packages = readPackages(process.cwd(), parsePackageDirs(env.PACKAGES));
   let releaseSha = sourceSha;
   const refs = [];
+  // A re-run of this job (for example after the record step failed) finds
+  // its own bump already tagged: the tag's commit is the release commit for
+  // VERSION on top of SOURCE_SHA. Keep it instead of making a second bump.
+  const tagged = tagCommitFor(git)(tag);
+  const alreadyBumped =
+    truthy(env.NEEDS_BUMP_COMMIT) &&
+    tagged !== null &&
+    git(['rev-parse', `${tagged}^`]) === sourceSha &&
+    git(['log', '-1', '--format=%s', tagged]) === formatReleaseCommitMessage(version);
+  if (alreadyBumped) {
+    git(['merge-base', '--is-ancestor', tagged, 'origin/main']);
+    console.log(`${tag} already tags this release's bump commit ${tagged}: nothing to push.`);
+    setOutput('release_sha', tagged);
+    return;
+  }
   if (truthy(env.NEEDS_BUMP_COMMIT)) {
     writeVersions(packages, version);
     git(['add', '--', ...packages.map((pkg) => path.relative(process.cwd(), pkg.file))]);
@@ -494,7 +825,9 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   if (command === 'plan') return commandPlan(env);
   if (command === 'apply') return commandApply(env);
   if (command === 'tag') return commandTag(env);
-  throw new Error(`Unknown command '${command ?? ''}'. Use plan, apply or tag.`);
+  if (command === 'check-packed') return commandCheckPacked(env);
+  if (command === 'record') return recordRelease(env);
+  throw new Error(`Unknown command '${command ?? ''}'. Use plan, apply, tag, check-packed or record.`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

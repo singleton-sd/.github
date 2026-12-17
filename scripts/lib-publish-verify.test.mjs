@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -72,7 +73,11 @@ test('CLI reads real tarballs', () => {
     env: { PATH: process.env.PATH, EXPECTED_NAMES: '@singleton-sd/a,@singleton-sd/b', VERSION: '0.1.0' },
     encoding: 'utf8',
   });
-  assert.match(out, /a\.tgz\t@singleton-sd\/a@0\.1\.0\n.*b\.tgz\t@singleton-sd\/b@0\.1\.0\n$/s);
+  assert.match(out, /a\.tgz\t@singleton-sd\/a@0\.1\.0\tsha512-\S+\n.*b\.tgz\t@singleton-sd\/b@0\.1\.0\tsha512-\S+\n$/s);
+  // The third column is npm's dist.integrity of the tarball bytes (#41).
+  const first = out.split('\n')[0].split('\t');
+  assert.equal(first[2], `sha512-${createHash('sha512').update(readFileSync(first[0])).digest('base64')}`);
+  assert.match(first[2], /^sha512-[A-Za-z0-9+/]{86}==$/);
   // A second top folder with another manifest is refused.
   const evil = path.join(dir, 'evil');
   mkdirSync(path.join(evil, 'package'), { recursive: true });
