@@ -129,7 +129,7 @@ Two jobs, neither runs caller code:
    Key Vault over OIDC (`actions/azure-oidc-login`) and runs
    `wrangler pages deploy` from an empty directory, so no `wrangler.toml` or
    `.env` is read. Before wrangler runs, the job logs out of Azure and
-   blanks the OIDC request variables, so wrangler cannot sign back in to
+   unsets the OIDC request variables, so wrangler cannot sign back in to
    Azure. The `*.pages.dev` URL goes to the job summary.
 
 Pinned wrangler running with the token is the one stated exception in

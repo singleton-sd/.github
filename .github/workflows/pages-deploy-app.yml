@@ -204,16 +204,16 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id }}
           DRY_RUN: ${{ inputs.dry_run }}
           WRANGLER_SEND_METRICS: "false"
-          # No OIDC minting from wrangler's process tree: with these blank it
-          # cannot log back in to Azure as the CI identity.
-          ACTIONS_ID_TOKEN_REQUEST_URL: ""
-          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
         run: |
           set -euo pipefail
-          # Checked before the dry_run exit, so self-test (which grants
-          # id-token: write) proves the blanking above works.
-          if [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
-            echo "::error::An OIDC request token is visible to wrangler."
+          # No OIDC minting from wrangler's process tree, so it cannot sign
+          # back in to Azure as the CI identity. Step env cannot blank these
+          # (the runner sets them again), so unset them in this shell; a child
+          # process proves it. Before the dry_run exit, so self-test (which
+          # grants id-token: write) covers it.
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          if env | grep -q '^ACTIONS_ID_TOKEN_REQUEST_'; then
+            echo "::error::An OIDC request variable is still visible to wrangler."
             exit 1
           fi
           if [[ ! "${CLOUDFLARE_ACCOUNT_ID}" =~ ^[0-9a-f]{32}$ ]]; then
