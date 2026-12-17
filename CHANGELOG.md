@@ -12,6 +12,12 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `ghcr.io/<owner>/<image>:<sha>` with `skopeo --preserve-digests` in a job
   with `packages: write` and no build. Outputs the digest for
   `deploy-spool`. Input guard: `scripts/app-image-guard.sh`.
+- Added composite `actions/deploy-spool` (part of #27): writes one
+  schema-2 spool request (image digest plus every Coolify service to
+  restart, or `kind: db-migrate`) and waits for the hook's status; only
+  `deployed` or `migrated` passes, and failed services are named. Client:
+  `scripts/deploy-spool.py`, tested against a fake hook by
+  `scripts/deploy-spool.test.sh`. Real deploys need engineering#26.
 - Added reusable `lib-publish.yml` (#26): releases one or more
   `@singleton-sd` packages to GitHub Packages at one shared version and one
   `vX.Y.Z` tag. Plan/build/pack runs with read tokens only, the
