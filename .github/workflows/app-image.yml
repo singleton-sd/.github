@@ -66,6 +66,7 @@ jobs:
     outputs:
       image: ${{ steps.guard.outputs.repository }}
       artifact: ${{ steps.guard.outputs.artifact }}
+      archive_sha256: ${{ steps.check.outputs.sha256 }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,11 +133,12 @@ jobs:
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
             --secret id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN \
-            --output "type=oci,dest=${RUNNER_TEMP}/image.tar,name=${REPOSITORY}:${GITHUB_SHA}" \
+            --output "type=oci,dest=${RUNNER_TEMP}/image.tar,name=${REPOSITORY}:${GITHUB_SHA},compression=gzip,force-compression=true" \
             -f "${base}/${DOCKERFILE}" \
             "${base}/${CONTEXT}"
 
       - name: Check architecture, revision label and secret
+        id: check
         env:
           NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || github.token }}
         run: |
@@ -144,6 +146,10 @@ jobs:
           python3 -I "${RUNNER_TEMP}/github-workflows-src/scripts/oci-archive-check.py" \
             "${RUNNER_TEMP}/image.tar" --arch arm64 --revision "${GITHUB_SHA}" \
             --secret-env NODE_AUTH_TOKEN
+          # push re-checks this hash: any job in the caller's run could
+          # upload an artifact under the same name.
+          sum="$(sha256sum "${RUNNER_TEMP}/image.tar" | cut -d' ' -f1)"
+          echo "sha256=${sum}" >> "${GITHUB_OUTPUT}"
 
       - name: Upload image archive
         if: ${{ !inputs.dry_run }}
@@ -202,9 +208,20 @@ jobs:
         id: push
         env:
           REPOSITORY: ${{ needs.build.outputs.image }}
+          ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Push only the archive the build job checked.
+          if [[ ! "${ARCHIVE_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::build did not report the archive sha256"
+            exit 1
+          fi
+          got="$(sha256sum "${RUNNER_TEMP}/image/image.tar" | cut -d' ' -f1)"
+          if [ "${got}" != "${ARCHIVE_SHA256}" ]; then
+            echo "::error::image archive sha256 ${got} is not the one build checked (${ARCHIVE_SHA256}); refusing to push."
+            exit 1
+          fi
           skopeo --version
           auth="${RUNNER_TEMP}/ghcr-auth.json"
           trap 'rm -f "${auth}"' EXIT

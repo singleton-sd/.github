@@ -151,11 +151,17 @@ nest-service-template and the services made from it).
 
 No write-capable token exists while the Dockerfile runs.
 
-The secret scan walks every layer file by file and opens gzip, tar and zip
-files inside it (a `.tgz`, an `npm pack`). It also searches the token's
-base64 at every byte offset, which catches `_auth=base64(user:token)`. A zstd
-layer cannot be scanned with the standard library, so it fails the build;
-buildx's OCI exporter writes gzip by default.
+The secret scan walks every layer file by file and opens gzip, xz, bzip2,
+tar and zip files inside it (a `.tgz`, an `npm pack`, a `.tar.xz`). It also
+searches the token's base64 at every byte offset, which catches
+`_auth=base64(user:token)`. The build exports with
+`compression=gzip,force-compression=true`, so base-image layers published as
+zstd are recompressed to gzip; zstd content that is still found fails the
+build because the standard library cannot read it.
+
+The `build` job outputs the archive's sha256, and `push` refuses an archive
+with a different hash: any job in the caller's run can upload an artifact
+under the same name.
 
 ### Read token (BuildKit secret)
 

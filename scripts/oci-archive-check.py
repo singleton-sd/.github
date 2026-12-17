@@ -15,9 +15,11 @@ Exit 1 with ::error:: lines on any failure. Standard library only.
 """
 import argparse
 import base64
+import bz2
 import gzip
 import io
 import json
+import lzma
 import os
 import sys
 import tarfile
@@ -87,9 +89,9 @@ class Unscannable(Exception):
 
 
 def scan_bytes(data, needles, depth=0):
-    """Raw bytes, then nested gzip, tar and zip content (a .tgz, an npm pack,
-    a jar). zstd/bzip2/xz cannot be scanned with the standard library here,
-    so they fail closed."""
+    """Raw bytes, then nested gzip, xz, bzip2, tar and zip content (a .tgz,
+    an npm pack, a jar, a .tar.xz). zstd cannot be read with the standard
+    library, so it fails closed."""
     if contains(data, needles):
         return True
     if depth >= MAX_DEPTH:
@@ -99,6 +101,16 @@ def scan_bytes(data, needles, depth=0):
             return scan_bytes(gzip.decompress(data), needles, depth + 1)
         except (OSError, EOFError) as exc:
             raise Unscannable(f"corrupt gzip content ({exc})") from exc
+    if data[:6] == b"\xfd7zXZ\x00":
+        try:
+            return scan_bytes(lzma.decompress(data), needles, depth + 1)
+        except lzma.LZMAError as exc:
+            raise Unscannable(f"corrupt xz content ({exc})") from exc
+    if data[:3] == b"BZh":
+        try:
+            return scan_bytes(bz2.decompress(data), needles, depth + 1)
+        except (OSError, ValueError):
+            pass  # "BZh" text that is not bzip2: raw bytes were scanned above
     if data[:4] == b"\x28\xb5\x2f\xfd":
         raise Unscannable("zstd content")
     if data[:4] == b"PK\x03\x04":

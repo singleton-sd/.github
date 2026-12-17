@@ -15,7 +15,7 @@ fail() {
 # make_archive OUT ARCH REVISION LAYER_TEXT [index-manifests]
 make_archive() {
   python3 -I - "$@" <<'PY'
-import gzip, hashlib, io, json, sys, tarfile
+import bz2, gzip, hashlib, io, json, lzma, sys, tarfile
 import base64
 out, arch, revision, layer_text = sys.argv[1:5]
 manifests_count = int(sys.argv[5]) if len(sys.argv) > 5 else 1
@@ -36,6 +36,10 @@ if kind == "b64-user":
     payload = b"_auth=" + base64.b64encode(b"x:" + payload) + b"\n"
 if kind == "nested-tgz":
     payload = gzip.compress(tar_of("package/.npmrc", b"//npm.pkg.github.com/:_authToken=" + payload))
+if kind == "nested-xz":
+    payload = lzma.compress(tar_of("cache/.npmrc", b"_authToken=" + payload))
+if kind == "nested-bz2":
+    payload = bz2.compress(b"_authToken=" + payload)
 layer_bytes = gzip.compress(tar_of("app/file.bin", payload))
 if kind == "zstd":
     layer_bytes = b"\x28\xb5\x2f\xfd" + b"\0" * 64
@@ -94,6 +98,12 @@ expect fail "build secret appears in 1 blob" env TOKEN=s3cr3t-token-value python
 
 make_archive "$TMP/nested.tar" arm64 "$SHA" "s3cr3t-token-value" 1 nested-tgz
 expect fail "build secret appears in 1 blob" env TOKEN=s3cr3t-token-value python3 -I "$CHECK" "$TMP/nested.tar" --arch arm64 --revision "$SHA" --secret-env TOKEN
+
+make_archive "$TMP/nested-xz.tar" arm64 "$SHA" "s3cr3t-token-value" 1 nested-xz
+expect fail "build secret appears in 1 blob" env TOKEN=s3cr3t-token-value python3 -I "$CHECK" "$TMP/nested-xz.tar" --arch arm64 --revision "$SHA" --secret-env TOKEN
+
+make_archive "$TMP/nested-bz2.tar" arm64 "$SHA" "s3cr3t-token-value" 1 nested-bz2
+expect fail "build secret appears in 1 blob" env TOKEN=s3cr3t-token-value python3 -I "$CHECK" "$TMP/nested-bz2.tar" --arch arm64 --revision "$SHA" --secret-env TOKEN
 
 make_archive "$TMP/zstd.tar" arm64 "$SHA" "x" 1 zstd
 expect fail "cannot scan for the build secret: zstd" env TOKEN=s3cr3t-token-value python3 -I "$CHECK" "$TMP/zstd.tar" --arch arm64 --revision "$SHA" --secret-env TOKEN
