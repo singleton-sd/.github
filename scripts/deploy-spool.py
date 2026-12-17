@@ -22,6 +22,7 @@ Exit 0 only on the kind's success state. Standard library only.
 import json
 import os
 import re
+import secrets
 import signal
 import sys
 import tempfile
@@ -39,6 +40,10 @@ FINAL_FAILURES = {"refused", "failed", "rolled_back", "rollback_failed", "failed
 
 class SpoolError(Exception):
     pass
+
+
+class SpoolBusy(SpoolError):
+    """Another request is waiting; this run wrote nothing."""
 
 
 def parse_services(raw):
@@ -89,9 +94,10 @@ def build_request(env):
         "repo": repo,
         "sha": sha,
         "digest": digest,
-        # Unique per run attempt, kind and job, so a migrate job and a
-        # deploy job in one run never read each other's status file.
-        "request_id": f"{run_id}-{attempt}-{kind}-{job.lower()}",
+        # Run attempt, kind and job for people reading the spool; the
+        # random suffix keeps matrix legs and repeated reusable-workflow
+        # calls with the same job key from reading each other's status.
+        "request_id": f"{run_id}-{attempt}-{kind}-{job.lower()}-{secrets.token_hex(4)}",
         "run_id": run_id,
     }
     if kind == "deploy":
@@ -106,7 +112,7 @@ def write_request(spool_dir, request):
         raise SpoolError(f"spool directory {spool_dir} does not exist (is this the repo-scoped runner?).")
     final = os.path.join(spool_dir, "request.json")
     if os.path.exists(final):
-        raise SpoolError("request.json is already waiting in the spool: another deploy has not been picked up.")
+        raise SpoolBusy("request.json is already waiting in the spool: another deploy has not been picked up.")
     fd, tmp = tempfile.mkstemp(prefix=".request-", suffix=".json", dir=spool_dir)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -118,7 +124,7 @@ def write_request(spool_dir, request):
         try:
             os.link(tmp, final)
         except FileExistsError as exc:
-            raise SpoolError("request.json is already waiting in the spool: another deploy has not been picked up.") from exc
+            raise SpoolBusy("request.json is already waiting in the spool: another deploy has not been picked up.") from exc
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -126,16 +132,27 @@ def write_request(spool_dir, request):
 
 
 def withdraw_request(spool_dir, request_id):
-    """Remove request.json if the hook has not picked up this request yet,
-    so a timed-out or cancelled run does not block the next deploy."""
+    """Take back request.json if the hook has not claimed it yet, so a
+    timed-out or cancelled run does not block the next deploy. The hook
+    claims a request by renaming request.json away before it acts, so a
+    rename here either wins (unclaimed) or finds nothing (claimed)."""
     final = os.path.join(spool_dir, "request.json")
-    data = read_status(final)
+    taken = os.path.join(spool_dir, f".withdrawn-{request_id}.json")
+    try:
+        os.rename(final, taken)
+    except FileNotFoundError:
+        return
+    data = read_status(taken)
     if data is not None and data.get("request_id") == request_id:
-        try:
-            os.unlink(final)
-            print(f"Withdrew request {request_id}: the hook had not picked it up.")
-        except FileNotFoundError:
-            pass
+        os.unlink(taken)
+        print(f"Withdrew request {request_id}: the hook had not claimed it.")
+        return
+    # Another run's request: put it back.
+    try:
+        os.link(taken, final)
+        os.unlink(taken)
+    except FileExistsError:
+        print(f"::warning::another run's request was moved to {taken} and could not be put back.")
 
 
 def read_status(path):
@@ -178,6 +195,8 @@ def failed_services(data):
         if not isinstance(name, str) or not isinstance(value, dict):
             continue
         state = value.get("state") or value.get("status") or ""
+        if not isinstance(state, str):
+            state = ""  # unknown shape: judged by "ready" alone
         if value.get("ready") is False or state in FINAL_FAILURES or state == "not_ready":
             detail = value.get("detail") or value.get("error") or state or "not ready"
             failed.append(f"{clean(name)} ({clean(detail)})")
@@ -244,22 +263,27 @@ def main(env=None):
 
     spool = env.get("SPOOL_DIR") or f"/opt/gha-runner-{env['APP']}/deploy-spool"
     status_dir = env.get("STATUS_DIR") or os.path.join(spool, "status")
-    write_request(spool, request)
-    print(f"Request {request['request_id']} written to {spool}/request.json")
     timeout = int(env.get("TIMEOUT_SECONDS") or "900")
     poll = int(env.get("POLL_SECONDS") or "5")
 
     def on_signal(signum, _frame):
         raise SpoolError(f"cancelled (signal {signum})")
 
+    # Handlers go in before the request is written, and any exit after that
+    # (cancel, Ctrl-C, a bug) withdraws it: withdraw only takes back this
+    # run's own request.
     previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
+        write_request(spool, request)
+        print(f"Request {request['request_id']} written to {spool}/request.json")
         state, data = wait_for_status(
             os.path.join(status_dir, f"{request['request_id']}.json"), kind, request["request_id"], timeout, poll
         )
         if state == "timeout":
             withdraw_request(spool, request["request_id"])
-    except SpoolError:
+    except SpoolBusy:
+        raise  # nothing of ours was written
+    except BaseException:
         withdraw_request(spool, request["request_id"])
         raise
     finally:

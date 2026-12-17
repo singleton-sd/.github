@@ -36,11 +36,11 @@ expect_fail() {
 # AC1: dry_run writes the request it would send, with exactly those services.
 out="$(env "${base[@]}" GITHUB_REF=refs/pull/3/merge DRY_RUN=true python3 -I "$CLIENT")"
 python3 -I - "$TMP/deploy-spool-request.json" "$DIGEST" <<'PY' || fail "dry_run request"
-import json, sys
+import json, re, sys
 r = json.load(open(sys.argv[1]))
 assert r["schema"] == 2 and r["kind"] == "deploy", r
 assert r["services"] == ["api", "ops"], r
-assert r["digest"] == sys.argv[2] and r["request_id"] == "42-1-deploy-job", r
+assert r["digest"] == sys.argv[2] and re.fullmatch(r"42-1-deploy-job-[0-9a-f]{8}", r["request_id"]), r
 PY
 echo "OK dry_run request names api,ops and the digest"
 [ ! -e "$TMP/spool" ] || fail "dry_run touched a spool"
@@ -146,6 +146,41 @@ set -e
 [ "$code" -ne 0 ] || fail "cancelled run passed"
 [ ! -e "$TMP/spool/request.json" ] || fail "cancel left request.json behind"
 echo "OK timeout and cancel withdraw the request"
+
+# Two legs of one matrix job (same run, attempt and job) get different ids.
+env "${base[@]}" GITHUB_REF=refs/pull/3/merge DRY_RUN=true RUNNER_TEMP="$TMP/leg1" sh -c 'mkdir -p "$RUNNER_TEMP" && python3 -I "$0"' "$CLIENT" >/dev/null
+env "${base[@]}" GITHUB_REF=refs/pull/3/merge DRY_RUN=true RUNNER_TEMP="$TMP/leg2" sh -c 'mkdir -p "$RUNNER_TEMP" && python3 -I "$0"' "$CLIENT" >/dev/null
+python3 -I - "$TMP/leg1/deploy-spool-request.json" "$TMP/leg2/deploy-spool-request.json" <<'PY' || fail "matrix legs share a request_id"
+import json, sys
+a, b = (json.load(open(p))["request_id"] for p in sys.argv[1:])
+assert a != b, (a, b)
+PY
+echo "OK matrix legs get distinct request ids"
+
+# A per-service state of an unexpected type does not crash a good deploy.
+fake_hook '{"state": "deployed", "services": {"api": {"state": ["ok"]}, "ops": {"status": {"x": 1}}}}'
+out="$(env "${base[@]}" SPOOL_DIR="$TMP/spool" GITHUB_RUN_ATTEMPT=11 python3 -I "$CLIENT" 2>&1)" || fail "odd service state failed the deploy: $out"
+wait
+echo "OK odd per-service state shapes are tolerated"
+
+# A request the hook already claimed (renamed away) is not withdrawn.
+python3 -I -B - "$TMP/spool" "$CLIENT" <<'PY' || fail "withdraw touched a claimed request"
+import importlib.util, json, os, sys
+spool, client = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("c", client); c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
+mine = os.path.join(spool, "claimed.json")
+json.dump({"request_id": "mine"}, open(mine, "w"))
+c.withdraw_request(spool, "mine")
+assert os.path.exists(mine)
+os.unlink(mine)
+other = os.path.join(spool, "request.json")
+json.dump({"request_id": "other"}, open(other, "w"))
+c.withdraw_request(spool, "mine")
+assert json.load(open(other))["request_id"] == "other"
+assert not [n for n in os.listdir(spool) if n.startswith(".withdrawn-")]
+os.unlink(other)
+PY
+echo "OK withdraw leaves claimed and other requests alone"
 
 # A request from someone else still waiting blocks this one, untouched.
 printf '{"request_id": "other"}\n' > "$TMP/spool/request.json"

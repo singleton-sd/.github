@@ -14,19 +14,23 @@ needs engineering#63. Pending Singleton CTO approval under the rule of two (#27)
 ```json
 {"schema":2,"kind":"deploy","repo":"singleton-sd/<app>","sha":"<40 hex>",
  "digest":"sha256:<64 hex>","services":["api","worker"],
- "request_id":"<run_id>-<attempt>-<kind>-<job>","run_id":"<run_id>"}
+ "request_id":"<run_id>-<attempt>-<kind>-<job>-<8 hex>","run_id":"<run_id>"}
 ```
 
 - `services`: every Coolify service of the repo to restart together (`api`
   plus any of `ops`, `mcp`, `worker`, `bff`; D-ST-1). Names use `[a-z0-9-]`.
 - `kind: db-migrate` (decision 3A on #28): no `services`. The hook runs the
   `<p>-db` migrate image with a migration role; only `migrated` passes.
-- `request_id` is unique per run attempt, kind and job, so a migrate job and
-  a deploy job in one run never read each other's status.
+- `request_id` names the run attempt, kind and job, plus a random suffix, so
+  a migrate job and a deploy job, matrix legs, or two calls of one reusable
+  workflow in a run never read each other's status.
 - The request is written to a temp file in the spool, then hard-linked to
   `request.json`, which never overwrites: a pending `request.json` fails the
-  step. On timeout or cancel, the client removes its own `request.json` if the
-  hook has not picked it up, so the next deploy is not blocked.
+  step. On timeout or cancel, the client takes back its own `request.json` by
+  renaming it, so the next deploy is not blocked.
+- **The hook must claim a request by atomically renaming `request.json` away
+  (for example to `processing/<request_id>.json`) before it acts on it.** A
+  `request.json` still at its path is unclaimed and may be withdrawn.
 
 ## Status
 
