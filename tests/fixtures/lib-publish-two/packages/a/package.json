@@ -1,0 +1,17 @@
+{
+  "name": "@singleton-sd/lib-publish-fixture-a",
+  "version": "0.1.0",
+  "description": "self-test fixture for lib-publish.yml; never published",
+  "license": "UNLICENSED",
+  "files": [
+    "dist"
+  ],
+  "main": "dist/index.js",
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node -e \"require('node:fs').statSync('dist/index.js')\""
+  }
+}
