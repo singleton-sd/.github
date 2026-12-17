@@ -92,7 +92,7 @@ pnpm and Node versions from `setup-pnpm-node`.
 
 | Secret | Required | Notes |
 | --- | --- | --- |
-| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step only |
+| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step and, with `image_smoke`, to BuildKit secret `NODE_AUTH_TOKEN` on the smoke build (default there: `GITHUB_TOKEN`, not for fork pull requests) |
 
 Callers pass it through the `secrets:` map. `secrets: inherit` is
 forbidden.
@@ -144,7 +144,31 @@ on its port); plain `test` checks only the URLs that are set.
 
 When `image_smoke` is true, the job sets up QEMU and buildx, runs
 `docker buildx build --platform linux/arm64 --load`, and asserts the
-image architecture is `arm64`. No registry login, no push, no secrets.
+image architecture is `arm64`. No registry login and no push.
+
+The build gets `node_auth_token`, or `GITHUB_TOKEN` (`packages: read`) when
+the caller passes none and the run is not a fork pull request (a fork's code
+ran in earlier steps and must not see a token), as BuildKit secret `NODE_AUTH_TOKEN` (`--secret id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN`),
+never as a build arg, so a Dockerfile can install private `@singleton-sd`
+packages:
+
+```dockerfile
+RUN --mount=type=secret,id=NODE_AUTH_TOKEN,required=false \
+    NODE_AUTH_TOKEN="$(cat /run/secrets/NODE_AUTH_TOKEN 2>/dev/null || true)" \
+    pnpm install --frozen-lockfile
+```
+
+The job then saves the image and fails if the token value appears in any
+layer file or the image config: the raw value, the value without trailing
+whitespace, or its base64 (as in an `.npmrc` `_auth` line). Layers are read
+as gzip, zstd (through the `zstd` command, for the containerd image store)
+or plain tar; a zstd layer that cannot be decompressed fails the check.
+Files compressed inside a layer (a `.tgz`, a zip) are not opened, so a token
+inside one is not caught; `app-image.yml` opens those. On a leak the image is
+also removed from the runner's Docker. This is the same default as
+`app-image.yml`, so one Dockerfile serves both. `self-test` `app-verify-secret` builds
+[`Dockerfile.secret`](../tests/fixtures/app-nest/Dockerfile.secret), which
+fails unless the secret is mounted.
 
 ### Caller example
 

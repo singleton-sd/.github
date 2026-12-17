@@ -180,6 +180,9 @@ jobs:
       - name: Test deploy-spool client (fake hook)
         run: bash scripts/deploy-spool.test.sh
 
+      - name: Test app-verify image secret check
+        run: bash scripts/image-secret-check.test.sh
+
       - name: Test workspace path confinement
         run: bash scripts/workspace-path.test.sh
 

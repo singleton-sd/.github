@@ -97,7 +97,9 @@ on:
       node_auth_token:
         description: >-
           Optional NODE_AUTH_TOKEN for private @singleton-sd packages from
-          GitHub Packages. Used only on the install step. Callers pass it
+          GitHub Packages. Used on the install step and, when image_smoke
+          is true, as BuildKit secret NODE_AUTH_TOKEN (default there:
+          GITHUB_TOKEN, except for fork pull requests). Callers pass it
           through the secrets: map; secrets: inherit is forbidden.
         required: false
 
@@ -274,6 +276,9 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
+          # Default GITHUB_TOKEN only when the code is this repo's own: a fork
+          # PR's code ran in earlier steps and must not see a token here.
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || ((github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token) || '' }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
@@ -292,10 +297,99 @@ jobs:
             echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
             exit 1
           fi
+          # node_auth_token reaches the build only as a BuildKit secret
+          # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
+          # build arg, so it is not written to the image (#38).
+          secret_args=()
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            secret_args=(--secret "id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN")
+          fi
           docker buildx build --platform linux/arm64 --load \
+            "${secret_args[@]}" \
             -t app-verify-smoke:local \
             -f "$dockerfile" \
             "$context"
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            saved="${RUNNER_TEMP}/app-verify-smoke.tar"
+            # The tar may hold the token if the check fails: remove it on
+            # every exit.
+            trap 'rm -f "$saved"' EXIT
+            docker save -o "$saved" app-verify-smoke:local
+            # Inline on purpose (see above). The token value is read from the
+            # environment and never printed.
+            # BEGIN image-secret-check
+            if ! python3 -I -c '
+          import base64, gzip, os, shutil, subprocess, sys, tarfile, threading
+          raw = os.environ["NODE_AUTH_TOKEN"].encode()
+          # The raw and the whitespace-stripped value (a secret saved from a
+          # file often ends in a newline), plus the base64 of each at the three
+          # byte offsets (an .npmrc _auth is base64 of "user:token"); edge
+          # groups that depend on the neighbouring bytes are dropped.
+          needles = []
+          for token in {raw, raw.strip()}:
+              if token:
+                  needles.append(token)
+              for pad in range(3):
+                  enc = base64.b64encode(b"\0" * pad + token)
+                  core = enc[4 if pad else 0:-4]
+                  if len(core) >= 16:
+                      needles.append(core)
+          keep = max(len(n) for n in needles) - 1
+          def found(stream):
+              # Read in 1 MiB chunks, keeping an overlap so a match across a
+              # chunk boundary is still seen; never hold a whole layer.
+              tail = b""
+              while True:
+                  chunk = stream.read(1 << 20)
+                  if not chunk:
+                      return False
+                  window = tail + chunk
+                  if any(n in window for n in needles):
+                      return True
+                  tail = window[-keep:]
+          with tarfile.open(sys.argv[1]) as outer:
+              for member in outer:
+                  if not member.isfile():
+                      continue
+                  handle = outer.extractfile(member)
+                  head = handle.read(4)
+                  handle.seek(0)
+                  if head[:4] == b"\x28\xb5\x2f\xfd":
+                      # containerd image store: blobs stay as pulled, so stream
+                      # zstd through the zstd CLI (on ubuntu-latest).
+                      if not shutil.which("zstd"):
+                          sys.exit(f"cannot inspect zstd blob {member.name}: no zstd command")
+                      proc = subprocess.Popen(["zstd", "-dcq"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                      def pump(src=handle, dst=proc.stdin):
+                          try:
+                              shutil.copyfileobj(src, dst, 1 << 20)
+                          except BrokenPipeError:
+                              pass
+                          finally:
+                              try:
+                                  dst.close()
+                              except BrokenPipeError:
+                                  pass
+                      feeder = threading.Thread(target=pump, daemon=True)
+                      feeder.start()
+                      if found(proc.stdout):
+                          proc.kill()
+                          sys.exit(f"node_auth_token value found in {member.name}")
+                      feeder.join()
+                      if proc.wait() != 0:
+                          sys.exit(f"cannot inspect zstd blob {member.name}: zstd failed")
+                      continue
+                  stream = gzip.GzipFile(fileobj=handle) if head[:2] == b"\x1f\x8b" else handle
+                  if found(stream):
+                      sys.exit(f"node_auth_token value found in {member.name}")
+          ' "$saved"; then
+              echo "::error::the image must not contain the node_auth_token value (see the line above)."
+              docker image rm -f app-verify-smoke:local >/dev/null 2>&1 || true
+              exit 1
+            fi
+            # END image-secret-check
+            echo "OK node_auth_token value is in no image layer or config"
+          fi
           arch="$(docker image inspect app-verify-smoke:local --format '{{.Architecture}}')"
           if [ "$arch" != arm64 ]; then
             echo "::error::image architecture is ${arch}, expected arm64"
@@ -532,6 +626,9 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
+          # Default GITHUB_TOKEN only when the code is this repo's own: a fork
+          # PR's code ran in earlier steps and must not see a token here.
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || ((github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token) || '' }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
@@ -550,10 +647,99 @@ jobs:
             echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
             exit 1
           fi
+          # node_auth_token reaches the build only as a BuildKit secret
+          # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
+          # build arg, so it is not written to the image (#38).
+          secret_args=()
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            secret_args=(--secret "id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN")
+          fi
           docker buildx build --platform linux/arm64 --load \
+            "${secret_args[@]}" \
             -t app-verify-smoke:local \
             -f "$dockerfile" \
             "$context"
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            saved="${RUNNER_TEMP}/app-verify-smoke.tar"
+            # The tar may hold the token if the check fails: remove it on
+            # every exit.
+            trap 'rm -f "$saved"' EXIT
+            docker save -o "$saved" app-verify-smoke:local
+            # Inline on purpose (see above). The token value is read from the
+            # environment and never printed.
+            # BEGIN image-secret-check
+            if ! python3 -I -c '
+          import base64, gzip, os, shutil, subprocess, sys, tarfile, threading
+          raw = os.environ["NODE_AUTH_TOKEN"].encode()
+          # The raw and the whitespace-stripped value (a secret saved from a
+          # file often ends in a newline), plus the base64 of each at the three
+          # byte offsets (an .npmrc _auth is base64 of "user:token"); edge
+          # groups that depend on the neighbouring bytes are dropped.
+          needles = []
+          for token in {raw, raw.strip()}:
+              if token:
+                  needles.append(token)
+              for pad in range(3):
+                  enc = base64.b64encode(b"\0" * pad + token)
+                  core = enc[4 if pad else 0:-4]
+                  if len(core) >= 16:
+                      needles.append(core)
+          keep = max(len(n) for n in needles) - 1
+          def found(stream):
+              # Read in 1 MiB chunks, keeping an overlap so a match across a
+              # chunk boundary is still seen; never hold a whole layer.
+              tail = b""
+              while True:
+                  chunk = stream.read(1 << 20)
+                  if not chunk:
+                      return False
+                  window = tail + chunk
+                  if any(n in window for n in needles):
+                      return True
+                  tail = window[-keep:]
+          with tarfile.open(sys.argv[1]) as outer:
+              for member in outer:
+                  if not member.isfile():
+                      continue
+                  handle = outer.extractfile(member)
+                  head = handle.read(4)
+                  handle.seek(0)
+                  if head[:4] == b"\x28\xb5\x2f\xfd":
+                      # containerd image store: blobs stay as pulled, so stream
+                      # zstd through the zstd CLI (on ubuntu-latest).
+                      if not shutil.which("zstd"):
+                          sys.exit(f"cannot inspect zstd blob {member.name}: no zstd command")
+                      proc = subprocess.Popen(["zstd", "-dcq"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                      def pump(src=handle, dst=proc.stdin):
+                          try:
+                              shutil.copyfileobj(src, dst, 1 << 20)
+                          except BrokenPipeError:
+                              pass
+                          finally:
+                              try:
+                                  dst.close()
+                              except BrokenPipeError:
+                                  pass
+                      feeder = threading.Thread(target=pump, daemon=True)
+                      feeder.start()
+                      if found(proc.stdout):
+                          proc.kill()
+                          sys.exit(f"node_auth_token value found in {member.name}")
+                      feeder.join()
+                      if proc.wait() != 0:
+                          sys.exit(f"cannot inspect zstd blob {member.name}: zstd failed")
+                      continue
+                  stream = gzip.GzipFile(fileobj=handle) if head[:2] == b"\x1f\x8b" else handle
+                  if found(stream):
+                      sys.exit(f"node_auth_token value found in {member.name}")
+          ' "$saved"; then
+              echo "::error::the image must not contain the node_auth_token value (see the line above)."
+              docker image rm -f app-verify-smoke:local >/dev/null 2>&1 || true
+              exit 1
+            fi
+            # END image-secret-check
+            echo "OK node_auth_token value is in no image layer or config"
+          fi
           arch="$(docker image inspect app-verify-smoke:local --format '{{.Architecture}}')"
           if [ "$arch" != arm64 ]; then
             echo "::error::image architecture is ${arch}, expected arm64"
@@ -790,6 +976,9 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
+          # Default GITHUB_TOKEN only when the code is this repo's own: a fork
+          # PR's code ran in earlier steps and must not see a token here.
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || ((github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token) || '' }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
@@ -808,10 +997,99 @@ jobs:
             echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
             exit 1
           fi
+          # node_auth_token reaches the build only as a BuildKit secret
+          # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
+          # build arg, so it is not written to the image (#38).
+          secret_args=()
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            secret_args=(--secret "id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN")
+          fi
           docker buildx build --platform linux/arm64 --load \
+            "${secret_args[@]}" \
             -t app-verify-smoke:local \
             -f "$dockerfile" \
             "$context"
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            saved="${RUNNER_TEMP}/app-verify-smoke.tar"
+            # The tar may hold the token if the check fails: remove it on
+            # every exit.
+            trap 'rm -f "$saved"' EXIT
+            docker save -o "$saved" app-verify-smoke:local
+            # Inline on purpose (see above). The token value is read from the
+            # environment and never printed.
+            # BEGIN image-secret-check
+            if ! python3 -I -c '
+          import base64, gzip, os, shutil, subprocess, sys, tarfile, threading
+          raw = os.environ["NODE_AUTH_TOKEN"].encode()
+          # The raw and the whitespace-stripped value (a secret saved from a
+          # file often ends in a newline), plus the base64 of each at the three
+          # byte offsets (an .npmrc _auth is base64 of "user:token"); edge
+          # groups that depend on the neighbouring bytes are dropped.
+          needles = []
+          for token in {raw, raw.strip()}:
+              if token:
+                  needles.append(token)
+              for pad in range(3):
+                  enc = base64.b64encode(b"\0" * pad + token)
+                  core = enc[4 if pad else 0:-4]
+                  if len(core) >= 16:
+                      needles.append(core)
+          keep = max(len(n) for n in needles) - 1
+          def found(stream):
+              # Read in 1 MiB chunks, keeping an overlap so a match across a
+              # chunk boundary is still seen; never hold a whole layer.
+              tail = b""
+              while True:
+                  chunk = stream.read(1 << 20)
+                  if not chunk:
+                      return False
+                  window = tail + chunk
+                  if any(n in window for n in needles):
+                      return True
+                  tail = window[-keep:]
+          with tarfile.open(sys.argv[1]) as outer:
+              for member in outer:
+                  if not member.isfile():
+                      continue
+                  handle = outer.extractfile(member)
+                  head = handle.read(4)
+                  handle.seek(0)
+                  if head[:4] == b"\x28\xb5\x2f\xfd":
+                      # containerd image store: blobs stay as pulled, so stream
+                      # zstd through the zstd CLI (on ubuntu-latest).
+                      if not shutil.which("zstd"):
+                          sys.exit(f"cannot inspect zstd blob {member.name}: no zstd command")
+                      proc = subprocess.Popen(["zstd", "-dcq"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                      def pump(src=handle, dst=proc.stdin):
+                          try:
+                              shutil.copyfileobj(src, dst, 1 << 20)
+                          except BrokenPipeError:
+                              pass
+                          finally:
+                              try:
+                                  dst.close()
+                              except BrokenPipeError:
+                                  pass
+                      feeder = threading.Thread(target=pump, daemon=True)
+                      feeder.start()
+                      if found(proc.stdout):
+                          proc.kill()
+                          sys.exit(f"node_auth_token value found in {member.name}")
+                      feeder.join()
+                      if proc.wait() != 0:
+                          sys.exit(f"cannot inspect zstd blob {member.name}: zstd failed")
+                      continue
+                  stream = gzip.GzipFile(fileobj=handle) if head[:2] == b"\x1f\x8b" else handle
+                  if found(stream):
+                      sys.exit(f"node_auth_token value found in {member.name}")
+          ' "$saved"; then
+              echo "::error::the image must not contain the node_auth_token value (see the line above)."
+              docker image rm -f app-verify-smoke:local >/dev/null 2>&1 || true
+              exit 1
+            fi
+            # END image-secret-check
+            echo "OK node_auth_token value is in no image layer or config"
+          fi
           arch="$(docker image inspect app-verify-smoke:local --format '{{.Architecture}}')"
           if [ "$arch" != arm64 ]; then
             echo "::error::image architecture is ${arch}, expected arm64"
@@ -1057,6 +1335,9 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
+          # Default GITHUB_TOKEN only when the code is this repo's own: a fork
+          # PR's code ran in earlier steps and must not see a token here.
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || ((github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token) || '' }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
@@ -1075,10 +1356,99 @@ jobs:
             echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
             exit 1
           fi
+          # node_auth_token reaches the build only as a BuildKit secret
+          # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
+          # build arg, so it is not written to the image (#38).
+          secret_args=()
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            secret_args=(--secret "id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN")
+          fi
           docker buildx build --platform linux/arm64 --load \
+            "${secret_args[@]}" \
             -t app-verify-smoke:local \
             -f "$dockerfile" \
             "$context"
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            saved="${RUNNER_TEMP}/app-verify-smoke.tar"
+            # The tar may hold the token if the check fails: remove it on
+            # every exit.
+            trap 'rm -f "$saved"' EXIT
+            docker save -o "$saved" app-verify-smoke:local
+            # Inline on purpose (see above). The token value is read from the
+            # environment and never printed.
+            # BEGIN image-secret-check
+            if ! python3 -I -c '
+          import base64, gzip, os, shutil, subprocess, sys, tarfile, threading
+          raw = os.environ["NODE_AUTH_TOKEN"].encode()
+          # The raw and the whitespace-stripped value (a secret saved from a
+          # file often ends in a newline), plus the base64 of each at the three
+          # byte offsets (an .npmrc _auth is base64 of "user:token"); edge
+          # groups that depend on the neighbouring bytes are dropped.
+          needles = []
+          for token in {raw, raw.strip()}:
+              if token:
+                  needles.append(token)
+              for pad in range(3):
+                  enc = base64.b64encode(b"\0" * pad + token)
+                  core = enc[4 if pad else 0:-4]
+                  if len(core) >= 16:
+                      needles.append(core)
+          keep = max(len(n) for n in needles) - 1
+          def found(stream):
+              # Read in 1 MiB chunks, keeping an overlap so a match across a
+              # chunk boundary is still seen; never hold a whole layer.
+              tail = b""
+              while True:
+                  chunk = stream.read(1 << 20)
+                  if not chunk:
+                      return False
+                  window = tail + chunk
+                  if any(n in window for n in needles):
+                      return True
+                  tail = window[-keep:]
+          with tarfile.open(sys.argv[1]) as outer:
+              for member in outer:
+                  if not member.isfile():
+                      continue
+                  handle = outer.extractfile(member)
+                  head = handle.read(4)
+                  handle.seek(0)
+                  if head[:4] == b"\x28\xb5\x2f\xfd":
+                      # containerd image store: blobs stay as pulled, so stream
+                      # zstd through the zstd CLI (on ubuntu-latest).
+                      if not shutil.which("zstd"):
+                          sys.exit(f"cannot inspect zstd blob {member.name}: no zstd command")
+                      proc = subprocess.Popen(["zstd", "-dcq"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                      def pump(src=handle, dst=proc.stdin):
+                          try:
+                              shutil.copyfileobj(src, dst, 1 << 20)
+                          except BrokenPipeError:
+                              pass
+                          finally:
+                              try:
+                                  dst.close()
+                              except BrokenPipeError:
+                                  pass
+                      feeder = threading.Thread(target=pump, daemon=True)
+                      feeder.start()
+                      if found(proc.stdout):
+                          proc.kill()
+                          sys.exit(f"node_auth_token value found in {member.name}")
+                      feeder.join()
+                      if proc.wait() != 0:
+                          sys.exit(f"cannot inspect zstd blob {member.name}: zstd failed")
+                      continue
+                  stream = gzip.GzipFile(fileobj=handle) if head[:2] == b"\x1f\x8b" else handle
+                  if found(stream):
+                      sys.exit(f"node_auth_token value found in {member.name}")
+          ' "$saved"; then
+              echo "::error::the image must not contain the node_auth_token value (see the line above)."
+              docker image rm -f app-verify-smoke:local >/dev/null 2>&1 || true
+              exit 1
+            fi
+            # END image-secret-check
+            echo "OK node_auth_token value is in no image layer or config"
+          fi
           arch="$(docker image inspect app-verify-smoke:local --format '{{.Architecture}}')"
           if [ "$arch" != arm64 ]; then
             echo "::error::image architecture is ${arch}, expected arm64"
