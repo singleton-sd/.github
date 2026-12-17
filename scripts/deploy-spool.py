@@ -107,47 +107,60 @@ def build_request(env):
     return request
 
 
+def own_path(spool_dir, request_id):
+    """This run's private hard link to the request it wrote: request.json is
+    ours while it is the same inode."""
+    return os.path.join(spool_dir, f".request-{request_id}.json")
+
+
 def write_request(spool_dir, request):
     if not os.path.isdir(spool_dir):
         raise SpoolError(f"spool directory {spool_dir} does not exist (is this the repo-scoped runner?).")
     final = os.path.join(spool_dir, "request.json")
     if os.path.exists(final):
         raise SpoolBusy("request.json is already waiting in the spool: another deploy has not been picked up.")
-    fd, tmp = tempfile.mkstemp(prefix=".request-", suffix=".json", dir=spool_dir)
+    mine = own_path(spool_dir, request["request_id"])
+    fd = os.open(mine, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(request, handle, sort_keys=True)
+        handle.write("\n")
+    # link() never overwrites: a request written between the check above
+    # and now makes this fail instead of being silently replaced.
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(request, handle, sort_keys=True)
-            handle.write("\n")
-        os.chmod(tmp, 0o600)
-        # link() never overwrites: a request written between the check above
-        # and now makes this fail instead of being silently replaced.
-        try:
-            os.link(tmp, final)
-        except FileExistsError as exc:
-            raise SpoolBusy("request.json is already waiting in the spool: another deploy has not been picked up.") from exc
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        os.link(mine, final)
+    except FileExistsError as exc:
+        os.unlink(mine)
+        raise SpoolBusy("request.json is already waiting in the spool: another deploy has not been picked up.") from exc
     return final
 
 
+def same_file(a, b):
+    try:
+        x, y = os.stat(a), os.stat(b)
+    except FileNotFoundError:
+        return False
+    return (x.st_dev, x.st_ino) == (y.st_dev, y.st_ino)
+
+
 def withdraw_request(spool_dir, request_id):
-    """Take back request.json if the hook has not claimed it yet, so a
-    timed-out or cancelled run does not block the next deploy. The hook
-    claims a request by renaming request.json away before it acts, so a
-    rename here either wins (unclaimed) or finds nothing (claimed)."""
+    """Take back request.json if it is still this run's request (the hook
+    has not claimed it), so a timed-out or cancelled run does not block the
+    next deploy. The hook claims a request by renaming request.json away;
+    another run's request.json is a different inode and is never moved."""
     final = os.path.join(spool_dir, "request.json")
+    mine = own_path(spool_dir, request_id)
+    if not same_file(final, mine):
+        return
     taken = os.path.join(spool_dir, f".withdrawn-{request_id}.json")
     try:
         os.rename(final, taken)
     except FileNotFoundError:
-        return
-    data = read_status(taken)
-    if data is not None and data.get("request_id") == request_id:
+        return  # claimed between the check and the rename
+    if same_file(taken, mine):
         os.unlink(taken)
         print(f"Withdrew request {request_id}: the hook had not claimed it.")
         return
-    # Another run's request: put it back.
+    # request.json changed between the check and the rename: put it back.
     try:
         os.link(taken, final)
         os.unlink(taken)
@@ -222,6 +235,11 @@ def wait_for_status(path, kind, request_id, timeout, poll, clock=time.monotonic,
         sleep(poll)
 
 
+def ignore_signals():
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, signal.SIG_IGN)
+
+
 def set_output(name, value):
     path = os.environ.get("GITHUB_OUTPUT")
     if path:
@@ -280,13 +298,19 @@ def main(env=None):
             os.path.join(status_dir, f"{request['request_id']}.json"), kind, request["request_id"], timeout, poll
         )
         if state == "timeout":
+            ignore_signals()
             withdraw_request(spool, request["request_id"])
     except SpoolBusy:
         raise  # nothing of ours was written
     except BaseException:
+        ignore_signals()  # a second signal must not interrupt the withdraw
         withdraw_request(spool, request["request_id"])
         raise
     finally:
+        try:
+            os.unlink(own_path(spool, request["request_id"]))
+        except FileNotFoundError:
+            pass
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     set_output("state", state)

@@ -163,23 +163,33 @@ out="$(env "${base[@]}" SPOOL_DIR="$TMP/spool" GITHUB_RUN_ATTEMPT=11 python3 -I 
 wait
 echo "OK odd per-service state shapes are tolerated"
 
-# A request the hook already claimed (renamed away) is not withdrawn.
-python3 -I -B - "$TMP/spool" "$CLIENT" <<'PY' || fail "withdraw touched a claimed request"
+# Withdraw takes back only this run's own unclaimed request.
+python3 -I -B - "$TMP/spool" "$CLIENT" <<'PY' || fail "withdraw touched a request that is not ours"
 import importlib.util, json, os, sys
 spool, client = sys.argv[1:]
 spec = importlib.util.spec_from_file_location("c", client); c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
-mine = os.path.join(spool, "claimed.json")
-json.dump({"request_id": "mine"}, open(mine, "w"))
+final = os.path.join(spool, "request.json")
+# Claimed by the hook (renamed away): left alone.
+c.write_request(spool, {"request_id": "mine"})
+claimed = os.path.join(spool, "claimed.json"); os.rename(final, claimed)
 c.withdraw_request(spool, "mine")
-assert os.path.exists(mine)
-os.unlink(mine)
-other = os.path.join(spool, "request.json")
-json.dump({"request_id": "other"}, open(other, "w"))
+assert os.path.exists(claimed); os.unlink(claimed); os.unlink(c.own_path(spool, "mine"))
+# Claimed, then another run wrote request.json: never moved.
+c.write_request(spool, {"request_id": "mine"})
+os.rename(final, claimed)
+json.dump({"request_id": "other"}, open(final, "w"))
+ino = os.stat(final).st_ino
 c.withdraw_request(spool, "mine")
-assert json.load(open(other))["request_id"] == "other"
-assert not [n for n in os.listdir(spool) if n.startswith(".withdrawn-")]
-os.unlink(other)
+assert os.stat(final).st_ino == ino and json.load(open(final))["request_id"] == "other"
+os.unlink(final); os.unlink(claimed); os.unlink(c.own_path(spool, "mine"))
+# Unclaimed own request: withdrawn.
+c.write_request(spool, {"request_id": "mine"})
+c.withdraw_request(spool, "mine")
+assert not os.path.exists(final)
+os.unlink(c.own_path(spool, "mine"))
+assert not [n for n in os.listdir(spool) if n.startswith(".")], os.listdir(spool)
 PY
+grep -q '^        exec python3 -I "${REPO_ROOT}/scripts/deploy-spool.py"$' "$ROOT/actions/deploy-spool/action.yml" || fail "action.yml must exec python so a cancel reaches it"
 echo "OK withdraw leaves claimed and other requests alone"
 
 # A request from someone else still waiting blocks this one, untouched.

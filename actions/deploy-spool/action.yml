@@ -82,4 +82,5 @@ runs:
         fi
         REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
         echo "- Caller workflow ref: \`${WORKFLOW_REF}\` at \`${HEAD_SHA}\`" >> "${GITHUB_STEP_SUMMARY}"
-        python3 -I "${REPO_ROOT}/scripts/deploy-spool.py"
+        # exec: a cancel signals this process, so Python can withdraw the request.
+        exec python3 -I "${REPO_ROOT}/scripts/deploy-spool.py"

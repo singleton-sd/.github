@@ -26,8 +26,9 @@ needs engineering#63. Pending Singleton CTO approval under the rule of two (#27)
   workflow in a run never read each other's status.
 - The request is written to a temp file in the spool, then hard-linked to
   `request.json`, which never overwrites: a pending `request.json` fails the
-  step. On timeout or cancel, the client takes back its own `request.json` by
-  renaming it, so the next deploy is not blocked.
+  step. The client keeps a private hard link to its request, so on timeout or
+  cancel it takes back `request.json` only while it is still that same file,
+  and the next deploy is not blocked. Another run's request is never moved.
 - **The hook must claim a request by atomically renaming `request.json` away
   (for example to `processing/<request_id>.json`) before it acts on it.** A
   `request.json` still at its path is unclaimed and may be withdrawn.
