@@ -4,6 +4,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- Added reusable `db-migrate.yml` (#28; the `db` area opened 18 Dec 2026). It
+  sends a `<p>-db` migrate image, built by `app-image.yml` and passed by
+  digest, through `actions/deploy-spool` with `kind: db-migrate` on the
+  repo's own runner; only `migrated` passes, and no database credential is
+  on the runner. A live run refuses anything but a push to `main`
+  (`scripts/db-migrate-guard.sh`). Live runs wait for engineering#63;
+  self-test exercises `dry_run`.
 - `lib-publish.yml` has a new optional `redis` input (default `false`,
   #42). It starts the same digest-pinned Redis image as `app-verify.yml`,
   waits until it is healthy, and sets `REDIS_URL` for the test step only.

@@ -1,0 +1,133 @@
+# Reusable db migrate step (area db, opened 18 Dec 2026: ADR-011 amendment,
+# ADR-025 Amendments 3 and 7; D-DT-1 A; FR-DBW-01/02; #28). Callers pin @v1.
+#
+# The runner never holds a database credential (rules/deploys.md). A <p>-db
+# repo's deploy.yml builds its migrate image with app-image.yml@v1, then calls
+# this workflow with the digest. This job runs on the repo's own runner and
+# sends one schema-2 request through actions/deploy-spool with
+# kind: db-migrate; the root hook runs the image with the <p>_migrator role
+# from Key Vault, and only "migrated" passes (engineering#63).
+#
+# A reusable workflow can't call app-image.yml by a local ./ path (that
+# resolves against the caller), so the caller runs the two jobs.
+name: DB migrate
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: >-
+          JSON list of runner labels for the spool job, for example
+          '["self-hosted", "leasemate-db"]'. Live runs need the <p>-db repo's
+          own repo-scoped runner (rules/deploys.md). A dry run can use
+          '["ubuntu-latest"]'.
+        type: string
+        required: true
+      digest:
+        description: >-
+          Migrate image digest (sha256:...) from app-image.yml's digest
+          output. Required unless dry_run; empty on dry_run uses an all-zero
+          placeholder, since app-image pushes nothing then.
+        type: string
+        default: ""
+      app:
+        description: >-
+          Spool name: /opt/gha-runner-<app>/deploy-spool. Empty uses the
+          caller's repository name, lower-cased (for example leasemate-db).
+        type: string
+        default: ""
+      timeout_seconds:
+        description: >-
+          How long to wait for the hook's final state, 1 to 1500 seconds (the
+          job stops at 30 minutes)
+        type: number
+        default: 900
+      dry_run:
+        description: >-
+          Validate and write the request to the runner temp directory only;
+          nothing reaches the spool or the database. Allowed on any ref.
+        type: boolean
+        default: false
+    outputs:
+      state:
+        description: Final hook state (migrated, dry_run, or the failure state)
+        value: ${{ jobs.migrate.outputs.state }}
+      request:
+        description: The request JSON as written (dry_run only)
+        value: ${{ jobs.migrate.outputs.request }}
+
+permissions: {}
+
+jobs:
+  migrate:
+    name: migrate
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      state: ${{ steps.spool.outputs.state }}
+      request: ${{ steps.request.outputs.json }}
+    steps:
+      - name: Check out shared action and scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Validate inputs
+        id: guard
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          APP: ${{ inputs.app }}
+          DIGEST: ${{ inputs.digest }}
+          TIMEOUT_SECONDS: ${{ inputs.timeout_seconds }}
+        run: |
+          set -euo pipefail
+          bash .github-workflows-src/scripts/db-migrate-guard.sh >> "${GITHUB_OUTPUT}"
+
+      - name: Send the db-migrate request and wait
+        id: spool
+        # The caller-workspace copy checked out above at job.workflow_sha,
+        # not the caller's repo: ./ resolves against the caller workspace.
+        uses: ./.github-workflows-src/actions/deploy-spool # zizmor: ignore[self-repository]
+        with:
+          app: ${{ steps.guard.outputs.app }}
+          digest: ${{ steps.guard.outputs.digest }}
+          kind: db-migrate
+          timeout_seconds: ${{ inputs.timeout_seconds }}
+          dry_run: ${{ inputs.dry_run }}
+
+      - name: Expose the dry-run request
+        id: request
+        if: ${{ inputs.dry_run }}
+        env:
+          REQUEST_FILE: ${{ steps.spool.outputs.request_file }}
+        run: |
+          set -euo pipefail
+          json="$(python3 -I -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True, separators=(",", ":")))' "${REQUEST_FILE}")"
+          echo "json=${json}" >> "${GITHUB_OUTPUT}"
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          APP: ${{ steps.guard.outputs.app }}
+          STATE: ${{ steps.spool.outputs.state }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## db-migrate"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\` (caller \`${GITHUB_SHA}\`)"
+            echo "- Spool: \`${APP:-not resolved}\`"
+            echo "- Result: \`${STATE:-not reached}\`"
+            echo "- dry_run: \`${DRY_RUN}\`"
+            # TODO(engineering#63): list applied migrations or the failed file
+            # once the hook's status format for db-migrate is fixed.
+          } >> "${GITHUB_STEP_SUMMARY}"

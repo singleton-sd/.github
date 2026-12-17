@@ -1552,6 +1552,56 @@ jobs:
             exit 1
           fi
 
+  db-migrate-dry-run:
+    name: db-migrate-dry-run
+    # No digest: app-image pushes nothing on dry_run, so the all-zero
+    # placeholder is used (#28).
+    permissions:
+      contents: read
+    uses: ./.github/workflows/db-migrate.yml # zizmor: ignore[self-repository]
+    with:
+      runs_on: '["ubuntu-latest"]'
+      app: db-migrate-self-test
+      dry_run: true
+
+  db-migrate-dry-run-digest:
+    name: db-migrate-dry-run-digest
+    permissions:
+      contents: read
+    uses: ./.github/workflows/db-migrate.yml # zizmor: ignore[self-repository]
+    with:
+      runs_on: '["ubuntu-latest"]'
+      digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      dry_run: true
+
+  db-migrate-dry-run-check:
+    name: db-migrate-dry-run-check
+    needs: [db-migrate-dry-run, db-migrate-dry-run-digest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: db-migrate requests, no services, right digest and spool
+        env:
+          STATE_A: ${{ needs.db-migrate-dry-run.outputs.state }}
+          REQUEST_A: ${{ needs.db-migrate-dry-run.outputs.request }}
+          STATE_B: ${{ needs.db-migrate-dry-run-digest.outputs.state }}
+          REQUEST_B: ${{ needs.db-migrate-dry-run-digest.outputs.request }}
+        run: |
+          set -euo pipefail
+          test "${STATE_A}" = dry_run
+          test "${STATE_B}" = dry_run
+          python3 -I - <<'PY'
+          import json, os
+          for key, digest in (("REQUEST_A", "0" * 64), ("REQUEST_B", "b" * 64)):
+              r = json.loads(os.environ[key])
+              assert r["schema"] == 2 and r["kind"] == "db-migrate", r
+              assert "services" not in r, r
+              assert r["digest"] == "sha256:" + digest, r
+              assert r["repo"] == os.environ["GITHUB_REPOSITORY"], r
+              print("OK", key, json.dumps(r, sort_keys=True))
+          PY
+
   app-verify-secret:
     name: app-verify-secret
     permissions:
@@ -1614,6 +1664,9 @@ jobs:
         deploy-spool-dry-run,
         app-verify-secret,
         lib-publish-redis,
+        db-migrate-dry-run,
+        db-migrate-dry-run-digest,
+        db-migrate-dry-run-check,
       ]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1655,10 +1708,13 @@ jobs:
           DEPLOY_SPOOL_DRY: ${{ needs.deploy-spool-dry-run.result }}
           APP_VERIFY_SECRET: ${{ needs.app-verify-secret.result }}
           LIB_REDIS: ${{ needs.lib-publish-redis.result }}
+          DB_MIGRATE_DRY: ${{ needs.db-migrate-dry-run.result }}
+          DB_MIGRATE_DIGEST: ${{ needs.db-migrate-dry-run-digest.result }}
+          DB_MIGRATE_CHECK: ${{ needs.db-migrate-dry-run-check.result }}
         run: |
           set -euo pipefail
           failed=0
-          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}"; do
+          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}" "db-migrate-dry-run:${DB_MIGRATE_DRY}" "db-migrate-dry-run-digest:${DB_MIGRATE_DIGEST}" "db-migrate-dry-run-check:${DB_MIGRATE_CHECK}"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != success ]; then
