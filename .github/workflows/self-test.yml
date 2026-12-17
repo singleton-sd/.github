@@ -1277,8 +1277,9 @@ jobs:
       concurrency_group: secret
     secrets:
       # Dockerfile.secret fails without the mount; the job then checks the
-      # value is in no image layer (#38).
-      node_auth_token: ${{ github.token }}
+      # value is in no image layer (#38). github.token reaches a reusable
+      # workflow's secrets: map empty, so pass secrets.GITHUB_TOKEN.
+      node_auth_token: ${{ secrets.GITHUB_TOKEN }}
 
   app-verify-fail:
     name: app-verify-fail

@@ -126,8 +126,12 @@ RUN --mount=type=secret,id=NODE_AUTH_TOKEN,required=false \
 ```
 
 The job then saves the image and fails if the token value appears in any
-layer or the image config (gzip and plain layers; a zstd layer fails the
-check because it cannot be read). Without `node_auth_token` the build and
+layer file or the image config: the raw value, the value without trailing
+whitespace, or its base64 (as in an `.npmrc` `_auth` line). Layers are read
+as gzip or plain tar; a zstd layer fails the check because it cannot be read.
+Files compressed inside a layer (a `.tgz`, a zip) are not opened, so a token
+inside one is not caught; `app-image.yml` opens those. On a leak the image is
+also removed from the runner's Docker. Without `node_auth_token` the build and
 the job are unchanged. `self-test` `app-verify-secret` builds
 [`Dockerfile.secret`](../tests/fixtures/app-nest/Dockerfile.secret), which
 fails unless the secret is mounted.

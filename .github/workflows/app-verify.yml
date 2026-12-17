@@ -300,30 +300,48 @@ jobs:
             # BEGIN image-secret-check
             if ! python3 -I -c '
           import base64, gzip, os, sys, tarfile
-          token = os.environ["NODE_AUTH_TOKEN"].encode()
-          # The raw value, plus its base64 at each of the three byte offsets
-          # (an .npmrc _auth is base64 of "user:token"); edge groups that
-          # depend on the neighbouring bytes are dropped.
-          needles = [token]
-          for pad in range(3):
-              enc = base64.b64encode(b"\0" * pad + token)
-              core = enc[4 if pad else 0:-4]
-              if len(core) >= 16:
-                  needles.append(core)
-          def blobs(path):
-              with tarfile.open(path) as outer:
-                  for member in outer:
-                      if member.isfile():
-                          yield member.name, outer.extractfile(member).read()
-          for name, data in blobs(sys.argv[1]):
-              if data[:2] == b"\x1f\x8b":
-                  data = gzip.decompress(data)
-              elif data[:4] == b"\x28\xb5\x2f\xfd":
-                  sys.exit(f"cannot inspect zstd blob {name}")
-              if any(n in data for n in needles):
-                  sys.exit(f"node_auth_token value found in {name}")
+          raw = os.environ["NODE_AUTH_TOKEN"].encode()
+          # The raw and the whitespace-stripped value (a secret saved from a
+          # file often ends in a newline), plus the base64 of each at the three
+          # byte offsets (an .npmrc _auth is base64 of "user:token"); edge
+          # groups that depend on the neighbouring bytes are dropped.
+          needles = []
+          for token in {raw, raw.strip()}:
+              if token:
+                  needles.append(token)
+              for pad in range(3):
+                  enc = base64.b64encode(b"\0" * pad + token)
+                  core = enc[4 if pad else 0:-4]
+                  if len(core) >= 16:
+                      needles.append(core)
+          keep = max(len(n) for n in needles) - 1
+          def found(stream):
+              # Read in 1 MiB chunks, keeping an overlap so a match across a
+              # chunk boundary is still seen; never hold a whole layer.
+              tail = b""
+              while True:
+                  chunk = stream.read(1 << 20)
+                  if not chunk:
+                      return False
+                  window = tail + chunk
+                  if any(n in window for n in needles):
+                      return True
+                  tail = window[-keep:]
+          with tarfile.open(sys.argv[1]) as outer:
+              for member in outer:
+                  if not member.isfile():
+                      continue
+                  handle = outer.extractfile(member)
+                  head = handle.read(4)
+                  handle.seek(0)
+                  if head[:4] == b"\x28\xb5\x2f\xfd":
+                      sys.exit(f"cannot inspect zstd blob {member.name}")
+                  stream = gzip.GzipFile(fileobj=handle) if head[:2] == b"\x1f\x8b" else handle
+                  if found(stream):
+                      sys.exit(f"node_auth_token value found in {member.name}")
           ' "$saved"; then
               echo "::error::the image must not contain the node_auth_token value (see the line above)."
+              docker image rm -f app-verify-smoke:local >/dev/null 2>&1 || true
               exit 1
             fi
             # END image-secret-check
@@ -595,30 +613,48 @@ jobs:
             # BEGIN image-secret-check
             if ! python3 -I -c '
           import base64, gzip, os, sys, tarfile
-          token = os.environ["NODE_AUTH_TOKEN"].encode()
-          # The raw value, plus its base64 at each of the three byte offsets
-          # (an .npmrc _auth is base64 of "user:token"); edge groups that
-          # depend on the neighbouring bytes are dropped.
-          needles = [token]
-          for pad in range(3):
-              enc = base64.b64encode(b"\0" * pad + token)
-              core = enc[4 if pad else 0:-4]
-              if len(core) >= 16:
-                  needles.append(core)
-          def blobs(path):
-              with tarfile.open(path) as outer:
-                  for member in outer:
-                      if member.isfile():
-                          yield member.name, outer.extractfile(member).read()
-          for name, data in blobs(sys.argv[1]):
-              if data[:2] == b"\x1f\x8b":
-                  data = gzip.decompress(data)
-              elif data[:4] == b"\x28\xb5\x2f\xfd":
-                  sys.exit(f"cannot inspect zstd blob {name}")
-              if any(n in data for n in needles):
-                  sys.exit(f"node_auth_token value found in {name}")
+          raw = os.environ["NODE_AUTH_TOKEN"].encode()
+          # The raw and the whitespace-stripped value (a secret saved from a
+          # file often ends in a newline), plus the base64 of each at the three
+          # byte offsets (an .npmrc _auth is base64 of "user:token"); edge
+          # groups that depend on the neighbouring bytes are dropped.
+          needles = []
+          for token in {raw, raw.strip()}:
+              if token:
+                  needles.append(token)
+              for pad in range(3):
+                  enc = base64.b64encode(b"\0" * pad + token)
+                  core = enc[4 if pad else 0:-4]
+                  if len(core) >= 16:
+                      needles.append(core)
+          keep = max(len(n) for n in needles) - 1
+          def found(stream):
+              # Read in 1 MiB chunks, keeping an overlap so a match across a
+              # chunk boundary is still seen; never hold a whole layer.
+              tail = b""
+              while True:
+                  chunk = stream.read(1 << 20)
+                  if not chunk:
+                      return False
+                  window = tail + chunk
+                  if any(n in window for n in needles):
+                      return True
+                  tail = window[-keep:]
+          with tarfile.open(sys.argv[1]) as outer:
+              for member in outer:
+                  if not member.isfile():
+                      continue
+                  handle = outer.extractfile(member)
+                  head = handle.read(4)
+                  handle.seek(0)
+                  if head[:4] == b"\x28\xb5\x2f\xfd":
+                      sys.exit(f"cannot inspect zstd blob {member.name}")
+                  stream = gzip.GzipFile(fileobj=handle) if head[:2] == b"\x1f\x8b" else handle
+                  if found(stream):
+                      sys.exit(f"node_auth_token value found in {member.name}")
           ' "$saved"; then
               echo "::error::the image must not contain the node_auth_token value (see the line above)."
+              docker image rm -f app-verify-smoke:local >/dev/null 2>&1 || true
               exit 1
             fi
             # END image-secret-check

@@ -71,4 +71,16 @@ for user in u us usr; do
   expect "leak-base64-$user" fail "$tmp/leak-b64-$user.tar" "node_auth_token value found in blob"
 done
 
+# Token saved with a trailing newline, written to the image without it.
+run_check_nl() { NODE_AUTH_TOKEN="$token"$'\n' saved="$1" bash "$tmp/check.sh" 2>&1; }
+make_image "$tmp/leak-nl.tar" "_authToken=${token}" gzip
+set +e; out="$(run_check_nl "$tmp/leak-nl.tar")"; code=$?; set -e
+[ "$code" -ne 0 ] && [[ "$out" == *"node_auth_token value found in blob"* ]] || { echo "FAIL trailing-newline token not found: $out"; exit 1; }
+pass=$((pass+1))
+
+# A match split across the 1 MiB read boundary (the layer tar header is 512 bytes).
+pad="$(head -c $(( (1 << 20) - 512 - 10 )) /dev/zero | tr '\0' 'a')"
+make_image "$tmp/leak-boundary.tar" "${pad}${token}" plain
+expect leak-boundary fail "$tmp/leak-boundary.tar" "node_auth_token value found in blob"
+
 echo "OK image-secret-check: $pass cases"
