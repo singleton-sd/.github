@@ -4,6 +4,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `lib-publish.yml` has a new optional `redis` input (default `false`,
+  #42). It starts the same digest-pinned Redis image as `app-verify.yml`,
+  waits until it is healthy, and sets `REDIS_URL` for the test step only.
+  `scripts/redis-image-pin.test.sh` fails if the two pins drift. Self-test
+  job `lib-publish-redis` pings it from the fixture's `test:redis` script.
 - `app-verify.yml` has a new optional `postgres` input (default `false`,
   #44). It starts a digest-pinned, health-checked `postgres:17.12-alpine`
   service container and sets `DATABASE_URL` for the test step only. Jobs

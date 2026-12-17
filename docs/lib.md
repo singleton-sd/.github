@@ -56,6 +56,7 @@ only those `package.json` files).
 | `packages` | `.` | Package folders relative to `working_directory`, one per line or comma separated. No `..`, no absolute paths |
 | `build_script` | `build` | Root script run before packing; empty skips |
 | `test_script` | `test` | Root script run before packing; empty skips |
+| `redis` | `false` | Starts Redis (the image `app-verify.yml` uses, pinned by digest) on `127.0.0.1:6379` and sets `REDIS_URL=redis://127.0.0.1:6379` for the `test_script` step only. Runs only when a release is planned and `test_script` is not empty |
 | `force_release` | `false` | Patch release even without a fix/feat/perf commit |
 | `major` | `false` | Only accepted on `workflow_dispatch` |
 | `tag_prefix` | `v` | Keep `v`. Only `self-test` changes it, because this repo has its own `v1.x.y` tags |

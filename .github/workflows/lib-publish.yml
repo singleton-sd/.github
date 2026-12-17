@@ -35,6 +35,14 @@ on:
         description: Root package.json script run before packing; empty skips
         type: string
         default: test
+      redis:
+        description: >-
+          Start Redis (the image app-verify.yml uses, pinned by digest) for
+          the test step and set REDIS_URL=redis://127.0.0.1:6379, as
+          app-verify.yml does with redis: true. No token is present while
+          it runs.
+        type: boolean
+        default: false
       force_release:
         description: >-
           Release a patch even when no fix/feat/perf commit landed since the
@@ -249,11 +257,34 @@ jobs:
           cd "${WORKING_DIRECTORY}"
           pnpm run "${SCRIPT}"
 
+      # A docker run, not services:, so the plan job stays one job: GitHub
+      # cannot skip a services: entry, and a second plan job would have to
+      # repeat every step. Same image digest as app-verify.yml (keep in step).
+      - name: Start Redis for tests
+        if: ${{ inputs.redis && steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' && inputs.test_script != '' }}
+        run: |
+          set -euo pipefail
+          docker run -d --name lib-publish-redis -p 127.0.0.1:6379:6379 \
+            --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 15 \
+            redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe >/dev/null
+          for _ in $(seq 1 30); do
+            status="$(docker inspect -f '{{.State.Health.Status}}' lib-publish-redis)"
+            if [ "${status}" = healthy ]; then
+              echo "OK Redis healthy on 127.0.0.1:6379"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs lib-publish-redis | tail -n 20
+          echo "::error::Redis did not become healthy within 60 seconds."
+          exit 1
+
       - name: Test
         if: ${{ steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' && inputs.test_script != '' }}
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           SCRIPT: ${{ inputs.test_script }}
+          REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
         run: |
           set -euo pipefail
           cd "${WORKING_DIRECTORY}"
