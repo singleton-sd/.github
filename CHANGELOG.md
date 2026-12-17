@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- Added reusable `pages-deploy-app.yml` (#32; ADR-026 amendment 18 Dec
+  2026). It deploys one or more `pages-build-app.yml` outputs to Cloudflare
+  Pages with wrangler pinned in `tools/wrangler` (lockfile,
+  `npm ci --ignore-scripts`, installed before the token is read). Production
+  on `production_branch`, `pr-<n>` previews for same-repo pull requests,
+  fork pull requests skipped. The token comes from Key Vault over OIDC; the
+  output must have `index.html` and no `_worker.js`. Self-test covers
+  `dry_run`; the live test waits for engineering#147.
 - `lib-publish.yml` keeps a recovery record and checks existing versions
   (#41). The tag job attaches `lib-publish.json` (release commit, folders,
   tarball sha512 per package) to the tag's GitHub Release. The new

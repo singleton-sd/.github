@@ -1,0 +1,8 @@
+{
+  "name": "pages-deploy-app-wrangler",
+  "private": true,
+  "description": "Pinned wrangler for .github/workflows/pages-deploy-app.yml (#32). Installed with npm ci --ignore-scripts before the Cloudflare token is read.",
+  "dependencies": {
+    "wrangler": "4.173.1"
+  }
+}

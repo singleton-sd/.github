@@ -7,6 +7,7 @@ Reusable marketing GitHub Pages pipeline. Callers pin `@v1`.
 | [`pages-build.yml`](../.github/workflows/pages-build.yml) | Install, format, lint, test, Turnstile check, build, SEO/a11y, write `dist/.nojekyll`, upload artifact. `contents: read` only. |
 | [`pages-build-app-config.yml`](../.github/workflows/pages-build-app-config.yml) | Same as `pages-build.yml`, then read public prefixes from Azure App Configuration (`id-token: write`) |
 | [`pages-build-app.yml`](../.github/workflows/pages-build-app.yml) | React app frontends (ADR-026 D3): install with GitHub Packages read, App Configuration `PUBLIC_*`, build, the app's own e2e, upload artifact for the Cloudflare Pages deploy (#32). No marketing checks, no `.nojekyll`. |
+| [`pages-deploy-app.yml`](../.github/workflows/pages-deploy-app.yml) | Deploy one or more `pages-build-app.yml` outputs to Cloudflare Pages with pinned wrangler (ADR-026 D4, #32): production on the production branch, `pr-<n>` previews for same-repo PRs, fork PRs skipped |
 | [`pages-deploy.yml`](../.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production or preview. `dry_run: true` skips the token and push. |
 | [`pages-smoke.yml`](../.github/workflows/pages-smoke.yml) | Check out this reusable workflow's own repo and SHA and run [`scripts/smoke-live.mjs`](../scripts/smoke-live.mjs) against the live URL |
 
@@ -85,9 +86,70 @@ jobs:
     uses: singleton-sd/.github/.github/workflows/pages-build-app.yml@v1
     with:
       working_directory: "."
-  # deploy: the Cloudflare Pages deploy workflow (#32, name TODO, CTO approval)
+  deploy:
+    needs: build
+    permissions:
+      contents: read
+      id-token: write
+    uses: singleton-sd/.github/.github/workflows/pages-deploy-app.yml@v1
+    with:
+      projects: |
+        backoffice-fe=${{ needs.build.outputs.artifact_name }}
 ```
 
 `self-test.yml` builds [`tests/fixtures/pages-app/`](../tests/fixtures/pages-app/)
 with `app_config: false`. Its build and e2e scripts fail if
 `NODE_AUTH_TOKEN` or an OIDC request token reaches them.
+
+## App deploys: `pages-deploy-app.yml`
+
+Deploys `pages-build-app.yml` outputs to Cloudflare Pages (ADR-026 D4 and
+its 18 Dec 2026 amendment, #32). One caller run can deploy several Pages
+projects: `projects` takes one `<pages-project>=<artifact-name>` per line
+(at most 10), deployed as a matrix (`fail-fast: false`).
+
+When it deploys ([`scripts/pages-deploy-app-plan.mjs`](../scripts/pages-deploy-app-plan.mjs)):
+
+| Trigger | Result |
+| --- | --- |
+| `push` or `workflow_dispatch` on `production_branch` | Production deploy |
+| `pull_request` from the same repository | Preview on branch `pr-<number>` |
+| `pull_request` from a fork | Skipped (no token reaches fork code paths) |
+| Anything else | Fails, unless `dry_run` (preview plan on branch `dry-run`) |
+
+Two jobs, neither runs caller code:
+
+1. `plan` (`contents: read`): validates `projects` and picks the mode.
+2. `deploy` (`contents: read`, `id-token: write`): checks out this
+   repository at the workflow's own SHA, runs `npm ci --ignore-scripts` on
+   [`tools/wrangler`](../tools/wrangler/package.json) (exact versions and
+   integrity from the lockfile) **before** any token exists, downloads the
+   artifact, requires `index.html` at its root and refuses `_worker.js`
+   (static files only, ADR-026 D1). It then reads the Cloudflare token from
+   Key Vault over OIDC (`actions/azure-oidc-login`) and runs
+   `wrangler pages deploy` from an empty directory, so no `wrangler.toml` or
+   `.env` is read. Before wrangler runs, the job logs out of Azure and
+   unsets the OIDC request variables, so wrangler cannot sign back in to
+   Azure. The `*.pages.dev` URL goes to the job summary.
+
+Pinned wrangler running with the token is the one stated exception in
+`rules/ci.md` (Pato, 18 Dec 2026). Dependabot opens security updates for
+`tools/wrangler`; a version bump regenerates the lockfile in a reviewed PR.
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `projects` | (required) | `<pages-project>=<artifact-name>` per line |
+| `production_branch` | `main` | Production branch of every listed Pages project |
+| `account_id` | Singleton account | `platform:GHA_CLOUDFLARE_ACCOUNT_ID` (engineering#20); not a secret |
+| `key_vault_name` | `ssd-global-kv-prod-ae` | Holds the token |
+| `token_secret_name` | `cloudflare-pages-api-token` | Pages Edit on one account |
+| `client_id`, `tenant_id`, `subscription_id` | shared CI identity | As `app-config-read`; not secrets |
+| `dry_run` | `false` | Plan, download, check, install wrangler, print the commands; no Azure login, no token, nothing deployed |
+
+Callers grant `contents: read` and `id-token: write`. The CI identity needs
+a federated credential for the caller repo and *get* on the token secret
+only (engineering#147).
+
+`self-test.yml` (`pages-deploy-app-dry-run`) deploys two projects with
+`dry_run: true`: the `pages-build-app` fixture and a second tiny site. A
+live deploy test waits for engineering#147.
