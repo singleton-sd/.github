@@ -189,7 +189,9 @@ jobs:
       - name: Install dependencies
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
+          # No token on a fork's pull request (#61): pnpm install runs the
+          # fork's lifecycle scripts, whatever the caller passes.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token || '' }}
         run: |
           set -euo pipefail
           cd "$WORKING_DIRECTORY"
@@ -276,9 +278,9 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
-          # Default GITHUB_TOKEN only when the code is this repo's own: a fork
-          # PR's code ran in earlier steps and must not see a token here.
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || ((github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token) || '' }}
+          # No token at all on a fork's pull request (#61): its Dockerfile
+          # could read the BuildKit secret, whatever the caller passes.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
@@ -539,7 +541,9 @@ jobs:
       - name: Install dependencies
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
+          # No token on a fork's pull request (#61): pnpm install runs the
+          # fork's lifecycle scripts, whatever the caller passes.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token || '' }}
         run: |
           set -euo pipefail
           cd "$WORKING_DIRECTORY"
@@ -626,9 +630,9 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
-          # Default GITHUB_TOKEN only when the code is this repo's own: a fork
-          # PR's code ran in earlier steps and must not see a token here.
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || ((github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token) || '' }}
+          # No token at all on a fork's pull request (#61): its Dockerfile
+          # could read the BuildKit secret, whatever the caller passes.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
@@ -889,7 +893,9 @@ jobs:
       - name: Install dependencies
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
+          # No token on a fork's pull request (#61): pnpm install runs the
+          # fork's lifecycle scripts, whatever the caller passes.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token || '' }}
         run: |
           set -euo pipefail
           cd "$WORKING_DIRECTORY"
@@ -976,9 +982,9 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
-          # Default GITHUB_TOKEN only when the code is this repo's own: a fork
-          # PR's code ran in earlier steps and must not see a token here.
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || ((github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token) || '' }}
+          # No token at all on a fork's pull request (#61): its Dockerfile
+          # could read the BuildKit secret, whatever the caller passes.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
@@ -1248,7 +1254,9 @@ jobs:
       - name: Install dependencies
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
+          # No token on a fork's pull request (#61): pnpm install runs the
+          # fork's lifecycle scripts, whatever the caller passes.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token || '' }}
         run: |
           set -euo pipefail
           cd "$WORKING_DIRECTORY"
@@ -1335,9 +1343,9 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
-          # Default GITHUB_TOKEN only when the code is this repo's own: a fork
-          # PR's code ran in earlier steps and must not see a token here.
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || ((github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token) || '' }}
+          # No token at all on a fork's pull request (#61): its Dockerfile
+          # could read the BuildKit secret, whatever the caller passes.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
         run: |
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"

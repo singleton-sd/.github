@@ -218,7 +218,7 @@ jobs:
           TAG_PREFIX: ${{ inputs.tag_prefix }}
           DRY_RUN: ${{ inputs.dry_run }}
           RESUME_TAG: ${{ inputs.resume_tag }}
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || github.token }}
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
           # Read-only (contents: read): the release record for retries and resume_tag.
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -256,7 +256,7 @@ jobs:
         if: ${{ steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' }}
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || github.token }}
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
         run: |
           set -euo pipefail
           cd "${WORKING_DIRECTORY}"

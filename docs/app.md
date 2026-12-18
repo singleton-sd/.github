@@ -92,7 +92,7 @@ pnpm and Node versions from `setup-pnpm-node`.
 
 | Secret | Required | Notes |
 | --- | --- | --- |
-| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step and, with `image_smoke`, to BuildKit secret `NODE_AUTH_TOKEN` on the smoke build (default there: `GITHUB_TOKEN`, not for fork pull requests) |
+| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step and, with `image_smoke`, to BuildKit secret `NODE_AUTH_TOKEN` on the smoke build (default there: `GITHUB_TOKEN`). Never on a fork's pull request, whatever the caller passes (#61): install fails there if the project needs a private package |
 
 Callers pass it through the `secrets:` map. `secrets: inherit` is
 forbidden.
@@ -147,8 +147,8 @@ When `image_smoke` is true, the job sets up QEMU and buildx, runs
 image architecture is `arm64`. No registry login and no push.
 
 The build gets `node_auth_token`, or `GITHUB_TOKEN` (`packages: read`) when
-the caller passes none and the run is not a fork pull request (a fork's code
-ran in earlier steps and must not see a token), as BuildKit secret `NODE_AUTH_TOKEN` (`--secret id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN`),
+the caller passes none. On a fork's pull request it gets no token at all,
+whatever the caller passes (#61: the fork's Dockerfile could read it), as BuildKit secret `NODE_AUTH_TOKEN` (`--secret id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN`),
 never as a build arg, so a Dockerfile can install private `@singleton-sd`
 packages:
 
@@ -233,7 +233,8 @@ RUN --mount=type=secret,id=NODE_AUTH_TOKEN \
 ```
 
 It defaults to `GITHUB_TOKEN` (`packages: read`). Pass `node_auth_token` only
-when the packages need another read token.
+when the packages need another read token. On a fork's pull request the build
+gets no token at all, whatever the caller passes (#61).
 
 ### Inputs
 

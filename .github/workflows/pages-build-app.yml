@@ -210,7 +210,9 @@ jobs:
       - name: Fetch dependencies
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || github.token }}
+          # No token on a fork's pull request (#61): a fork's .npmrc can send
+          # ${NODE_AUTH_TOKEN} to another registry host, even with --ignore-scripts.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
         run: |
           set -euo pipefail
           cd "$WORKING_DIRECTORY"

@@ -48,7 +48,8 @@ Two jobs:
    applies the values from job 1 (each key checked against the prefixes
    again, and the key count must match what job 1 read, so a dropped job
    output fails), deletes this repository's helpers, fetches dependencies
-   with `node_auth_token` or the job's `GITHUB_TOKEN` and `--ignore-scripts`,
+   with `node_auth_token` or the job's `GITHUB_TOKEN` (none on a fork's pull
+   request, #61: its `.npmrc` could send the token elsewhere) and `--ignore-scripts`,
    runs the install scripts offline without the token, runs `build_script`,
    installs `playwright_browsers` and runs `e2e_script`, checks (inline) that
    `dist_path` and its symlinks stay inside the workspace, and uploads the
