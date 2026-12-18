@@ -5,7 +5,9 @@
  *   node autofix-plan.mjs gate   EVENT, REPO, PR_HEAD_REPO, PR_HEAD_SHA,
  *                                PR_HEAD_REF, GITHUB_SHA, GITHUB_REF_NAME,
  *                                DRY_RUN, WORKING_DIRECTORY, CI_WORKFLOW
- *   node autofix-plan.mjs loop   HEAD_AUTHOR_EMAIL, HEAD_SUBJECT
+ *   node autofix-plan.mjs loop   HEAD_AUTHOR_EMAIL, HEAD_SUBJECT,
+ *                                CI_WORKFLOW_PATH (optional)
+ *   node autofix-plan.mjs dispatch  CI_WORKFLOW_PATH
  *
  * gate: a same-repo pull_request runs on the PR head. A fork PR is skipped
  * (no write token ever reaches fork code). Any other event is skipped,
@@ -13,9 +15,13 @@
  * exercise it on main.
  * loop: skip when the head commit is already an autofix commit by
  * github-actions[bot], so there is at most one autofix commit per head.
+ * It then runs the dispatch check when CI_WORKFLOW_PATH is set.
+ * dispatch: skip when the PR head's ci_workflow file is missing or has no
+ * workflow_dispatch trigger (#54). The push would land, but starting CI on
+ * it would fail with 422 and leave the new head without checks.
  * Writes run, reason, head_sha, head_ref to GITHUB_OUTPUT.
  */
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -68,11 +74,76 @@ export function gate(env) {
   return { run: false, reason: `event ${event || '(empty)'}: autofix runs on pull_request only`, head_sha: '', head_ref: '' };
 }
 
+/** Drop a YAML comment: '#' at line start or after whitespace, outside quotes. */
+function stripComment(line) {
+  let quote = '';
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (quote) {
+      if (c === quote) quote = '';
+    } else if (c === '"' || c === "'") {
+      quote = c;
+    } else if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+const unquote = (v) => v.trim().replace(/^(["'])(.*)\1$/, '$2');
+
+/**
+ * True when the workflow's top-level `on:` names workflow_dispatch, in any of
+ * GitHub's forms: a scalar, a flow list, a flow map, a block list or a block
+ * map. Mentions in comments, descriptions or other keys do not count.
+ */
+export function hasWorkflowDispatch(text) {
+  const lines = String(text).split(/\r?\n/).map(stripComment);
+  const start = lines.findIndex((l) => /^(on|"on"|'on')\s*:/.test(l));
+  if (start < 0) return false;
+  const inline = lines[start].replace(/^(on|"on"|'on')\s*:/, '').trim();
+  if (inline) {
+    const body = inline.replace(/^[[{]|[\]}]$/g, '');
+    return body
+      .split(',')
+      .map((part) => unquote(part.split(':')[0]))
+      .includes('workflow_dispatch');
+  }
+  let indent = -1;
+  for (const line of lines.slice(start + 1)) {
+    if (!line.trim()) continue;
+    const lead = line.length - line.trimStart().length;
+    if (lead === 0) break; // next top-level key
+    if (indent < 0) indent = lead;
+    if (lead !== indent) continue; // deeper: a trigger's own settings
+    const item = line.trim().replace(/^-\s*/, '');
+    if (unquote(item.split(':')[0]) === 'workflow_dispatch') return true;
+  }
+  return false;
+}
+
+export function dispatch(env) {
+  const file = env.CI_WORKFLOW_PATH ?? '';
+  if (!file) return { run: true, reason: 'no ci_workflow: no dispatch check' };
+  if (!existsSync(file)) {
+    return { run: false, reason: `${path.basename(file)} is not on this branch: merge the base branch into the PR` };
+  }
+  if (!hasWorkflowDispatch(readFileSync(file, 'utf8'))) {
+    return {
+      run: false,
+      reason: `${path.basename(file)} on this branch has no workflow_dispatch trigger: merge the base branch into the PR, or add workflow_dispatch to it`,
+    };
+  }
+  return { run: true, reason: `${path.basename(file)} has workflow_dispatch` };
+}
+
 export function loop(env) {
   const isBot = (env.HEAD_AUTHOR_EMAIL ?? '') === BOT_EMAIL;
   const isAutofix = (env.HEAD_SUBJECT ?? '') === AUTOFIX_SUBJECT;
   if (isBot && isAutofix) return { run: false, reason: 'head is already an autofix commit' };
-  return { run: true, reason: 'head is not an autofix commit' };
+  const d = dispatch(env);
+  if (!d.run) return d;
+  return { run: true, reason: `head is not an autofix commit; ${d.reason}` };
 }
 
 function setOutput(name, value) {
@@ -82,8 +153,10 @@ function setOutput(name, value) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   try {
     const mode = process.argv[2];
-    const result = mode === 'gate' ? gate(process.env) : mode === 'loop' ? loop(process.env) : null;
-    if (!result) throw new Error('usage: autofix-plan.mjs gate|loop');
+    const modes = { gate, loop, dispatch };
+    const result = modes[mode] ? modes[mode](process.env) : null;
+    if (!result) throw new Error('usage: autofix-plan.mjs gate|loop|dispatch');
+    if (!result.run && mode !== 'gate') console.log(`::notice::autofix skipped: ${result.reason}`);
     console.log(`${result.run ? 'run' : 'skip'}: ${result.reason}`);
     for (const [k, v] of Object.entries(result)) setOutput(k, String(v));
   } catch (error) {

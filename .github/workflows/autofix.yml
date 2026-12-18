@@ -3,7 +3,8 @@
 # pull_request (opened, synchronize, reopened).
 #
 # Two jobs, so no write token exists while caller code runs (rules/ci.md):
-#   fix   (contents: read): checks out the PR head, installs, runs the
+#   fix   (contents: read, packages: read; its own token only, #56):
+#         checks out the PR head, installs, runs the
 #         caller's fix commands, and uploads the change as a patch.
 #   push  (contents: write, actions: write): no install, no caller code. A
 #         fresh checkout of the same head applies the patch, refuses
@@ -17,8 +18,8 @@
 # branch moved while the fix ran, the push is rejected and nothing is done;
 # the new head gets its own run.
 #
-# Callers grant contents: write and actions: write (GitHub checks nested-job
-# permissions at parse time) and own concurrency, for example
+# Callers grant contents: write, actions: write and packages: read (GitHub
+# checks nested-job permissions at parse time), pass no secrets, and own concurrency, for example
 #   concurrency: { group: autofix-${{ github.event.pull_request.number }}, cancel-in-progress: true }
 name: Autofix lint and format
 
@@ -55,8 +56,10 @@ on:
     secrets:
       node_auth_token:
         description: >-
-          Optional NODE_AUTH_TOKEN for private @singleton-sd packages, used
-          only by the install step of the read-only fix job.
+          Not accepted (#56). Passing it fails the run: a caller token can
+          carry the call job's contents/actions write scopes. The install
+          uses the fix job's own read-only token. Kept declared only so a
+          caller that still passes it gets a clear error; removed in v2.
         required: false
     outputs:
       changed:
@@ -73,8 +76,11 @@ jobs:
     name: fix
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Read-only. Its own github.token (contents: read, packages: read) is
+    # the only token the install sees (#56).
     permissions:
       contents: read
+      packages: read
     outputs:
       run: ${{ steps.gate.outputs.run == 'true' && steps.loop.outputs.run == 'true' }}
       changed: ${{ steps.patch.outputs.changed || 'false' }}
@@ -82,6 +88,14 @@ jobs:
       head_ref: ${{ steps.gate.outputs.head_ref }}
       artifact: ${{ steps.patch.outputs.artifact }}
     steps:
+      - name: Refuse a caller-passed token
+        env:
+          PASSED: ${{ secrets.node_auth_token }}
+        run: |
+          if [ -z "${PASSED}" ]; then exit 0; fi
+          echo "::error::autofix no longer accepts node_auth_token (#56): remove it from the call. The install uses the fix job's own read-only token; private @singleton-sd packages need the caller repo in their Actions access list."
+          exit 1
+
       - name: Check out shared scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,14 +125,21 @@ jobs:
           persist-credentials: false
           path: caller
 
-      - name: Loop guard
+      # Loop guard, then (#54) the PR head's ci_workflow must have a
+      # workflow_dispatch trigger, or the dispatch after a push would fail
+      # and leave the new head without checks.
+      - name: Loop guard and dispatch check
         id: loop
         if: ${{ steps.gate.outputs.run == 'true' }}
+        env:
+          CI_WORKFLOW: ${{ inputs.ci_workflow }}
         run: |
           set -euo pipefail
           HEAD_AUTHOR_EMAIL="$(git -C caller log -1 --format=%ae)"
           HEAD_SUBJECT="$(git -C caller log -1 --format=%s)"
-          export HEAD_AUTHOR_EMAIL HEAD_SUBJECT
+          CI_WORKFLOW_PATH=""
+          if [ -n "${CI_WORKFLOW}" ]; then CI_WORKFLOW_PATH="caller/.github/workflows/${CI_WORKFLOW}"; fi
+          export HEAD_AUTHOR_EMAIL HEAD_SUBJECT CI_WORKFLOW_PATH
           node .github-workflows-src/scripts/autofix-plan.mjs loop
 
       # BEGIN generated-nested-pins
@@ -159,11 +180,21 @@ jobs:
           cp -a "$src" "$dest"
           rm -rf "$src"
 
+      # Proof on every run that the install token cannot write: deleting a
+      # branch that does not exist answers 403 for a read-only token and 422
+      # for a token with contents: write. Nothing is written.
+      - name: Check the install token is read-only
+        if: ${{ steps.loop.outputs.run == 'true' }}
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: bash "${RUNNER_TEMP}/github-workflows-src/scripts/token-write-probe.sh" 403
+
       - name: Install dependencies
         if: ${{ steps.loop.outputs.run == 'true' }}
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           cd "caller/${WORKING_DIRECTORY}"
@@ -328,10 +359,23 @@ jobs:
               commit --no-verify -q -m 'style: autofix lint and format'
           git log -1 --format='Commit %H on %P'
 
+      # Same check as the fix job, on this job's own checkout of the head.
+      - name: Dispatch check
+        id: dispatch-check
+        env:
+          CI_WORKFLOW: ${{ inputs.ci_workflow }}
+        run: |
+          set -euo pipefail
+          CI_WORKFLOW_PATH=""
+          if [ -n "${CI_WORKFLOW}" ]; then CI_WORKFLOW_PATH="caller/.github/workflows/${CI_WORKFLOW}"; fi
+          export CI_WORKFLOW_PATH
+          node .github-workflows-src/scripts/autofix-plan.mjs dispatch
+
       # No force: if the branch moved since the fix ran, the push is
       # rejected and the new head gets its own autofix run.
       - name: Push
         id: push
+        if: ${{ steps.dispatch-check.outputs.run == 'true' }}
         env:
           HEAD_REF: ${{ needs.fix.outputs.head_ref }}
           TOKEN: ${{ github.token }}

@@ -9,10 +9,29 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   with a private `@singleton-sd/*` dependency (db-template's
   `test/image.test.ts`) gets the same token as install. On a fork's pull
   request the test step gets none (same guard as `image_smoke`'s default);
-  the install step is unchanged and has no such guard yet (#61). `app-verify.yml` has no
-  default there (the caller passes it, as for install); `lib-publish.yml`
-  keeps its `GITHUB_TOKEN` default, as for install. The `image_smoke` check
+  the install step is unchanged and has no such guard yet (#61).
+  `app-verify.yml` has no default there (the caller passes it, as for
+  install); `lib-publish.yml` keeps its `GITHUB_TOKEN` default, as for
+  install. The `image_smoke` check
   that the value is in no image layer or config is unchanged.
+- `autofix.yml` skips, with a notice and no push, when the PR head's
+  `ci_workflow` file is missing or has no `workflow_dispatch` trigger
+  (#54). Before, a branch cut before the caller adopted autofix got the
+  autofix commit pushed, the dispatch failed with 422, and the new head had
+  no checks. The trigger is parsed from the top-level `on:` in any form;
+  mentions in comments or other keys do not count. The push job checks
+  again before it pushes.
+- **Security, breaking for every `autofix.yml` caller:** `autofix.yml` no
+  longer accepts `node_auth_token` (#56). A caller's `secrets.GITHUB_TOKEN`
+  carried the call job's `contents: write`/`actions: write` into the fix
+  job's `pnpm install`. The fix job now installs with its own read-only
+  token (`contents: read`, `packages: read`) and proves it on every run with
+  a write probe that must answer 403 (`scripts/token-write-probe.sh`; a
+  self-test job proves a write token answers 422). A passed
+  `node_auth_token` fails the run. Every caller must also grant
+  `packages: read` on the autofix call job (GitHub refuses the call
+  otherwise) and pass no secrets. The input is removed in v2 (Pato, 18 Dec
+  2026: fix on v1 now).
 - Added reusable `autofix.yml` (#49; Pato, decision card "Auto-fix", 18 Dec
   2026). On same-repo pull requests a read-only job runs the caller's fix
   commands (default eslint `--fix`, prettier `--write`) and uploads a patch;
