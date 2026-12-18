@@ -180,9 +180,9 @@ jobs:
           cp -a "$src" "$dest"
           rm -rf "$src"
 
-      # Proof on every run that the install token cannot write: a ref
-      # create with a deliberately invalid body answers 403 for a read-only
-      # token and 422 for a token with contents: write. Nothing is written.
+      # Proof on every run that the install token cannot write: deleting a
+      # branch that does not exist answers 403 for a read-only token and 422
+      # for a token with contents: write. Nothing is written.
       - name: Check the install token is read-only
         if: ${{ steps.loop.outputs.run == 'true' }}
         env:

@@ -35,5 +35,9 @@ check "read token where write expected" 1 403 422
 : > "$tmp/log"
 check "server error retried then fails" 1 500 403
 [ "$(wc -l < "$tmp/log")" -eq 3 ] || { echo "FAIL: expected 3 attempts"; exit 1; }
-grep -q -- '-d {"ref":"refs/heads/autofix probe: invalid","sha":"0"}' "$tmp/log" || { echo "FAIL: probe body changed"; exit 1; }
+grep -Eq -- '-X DELETE .*/repos/o/r/git/refs/heads/autofix-write-probe-absent-local-0-[0-9a-f]{16}$' "$tmp/log" || { echo "FAIL: probe request changed"; cat "$tmp/log"; exit 1; }
+# Retries reuse one name; a new run gets a new one.
+[ "$(sort -u "$tmp/log" | wc -l)" -eq 1 ] || { echo "FAIL: retries changed the probe ref"; exit 1; }
+check "second run" 0 403 403
+[ "$(sort -u "$tmp/log" | wc -l)" -eq 2 ] || { echo "FAIL: probe ref not unique per run"; exit 1; }
 echo "OK token-write-probe: ${pass} cases"

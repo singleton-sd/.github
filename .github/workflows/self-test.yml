@@ -1693,7 +1693,7 @@ jobs:
 
   # The #56 probe tells the two tokens apart: autofix's fix job expects 403
   # (read-only); this job holds contents: write and must get 422. Nothing is
-  # written (the request body is invalid).
+  # written (it deletes a branch that does not exist).
   token-write-probe:
     name: token-write-probe
     runs-on: ubuntu-latest
