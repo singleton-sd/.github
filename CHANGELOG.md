@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Breaking for every `lib-publish.yml` caller:** the recovery record
+  `lib-publish.json` is written by a new `record` job instead of the tag
+  job (#58, Pato, engineering#146 B). The call job must now grant
+  `contents: write` (GitHub refuses the call otherwise). The `record` job is
+  the only one with it, uses `GITHUB_TOKEN`, and checks out no caller code;
+  the App token now only pushes the release commit and tag. `publish` waits
+  for `record`. The Release is now made by `github-actions[bot]`, so it no
+  longer starts `release` workflows.
 - Added reusable `autofix.yml` (#49; Pato, decision card "Auto-fix", 18 Dec
   2026). On same-repo pull requests a read-only job runs the caller's fix
   commands (default eslint `--fix`, prettier `--write`) and uploads a patch;

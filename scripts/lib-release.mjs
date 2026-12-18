@@ -14,7 +14,7 @@
  *   apply    write VERSION into every package.json (local only, no commit)
  *   tag      write VERSION, commit, tag and atomically push (App token job)
  *   record   create the tag's GitHub Release with the lib-publish.json
- *            recovery record (App token job, #41)
+ *            recovery record (record job, GITHUB_TOKEN contents: write; #41, #58)
  *
  * The record (#41, engineering#139 B) lists each package's name, folder and
  * tarball integrity. A version already on the registry is checked against
@@ -702,8 +702,9 @@ function commandCheckPacked(env) {
 }
 
 /**
- * Tag job: create the tag's GitHub Release with lib-publish.json, or leave
- * an existing record alone when it matches. gh reads GH_TOKEN (App token).
+ * Record job: create the tag's GitHub Release with lib-publish.json, or leave
+ * an existing record alone when it matches. gh reads GH_TOKEN (the record
+ * job's GITHUB_TOKEN, contents: write; #58).
  */
 export function recordRelease(env, exec = run) {
   assertMainRef(env.GITHUB_REF);
