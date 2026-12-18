@@ -312,4 +312,6 @@ jobs:
 
 The caller's `ci.yml` needs `workflow_dispatch:` next to `pull_request:`. On the dispatched run `github.event.pull_request` is empty, so jobs that read it must handle that.
 
+**A `pull_request` run waiting for approval after an autofix push is expected (#53). Do not approve it.** On the first live run (nest-service-template PR #41, autofix commit 6942f68) the push also created a `CI` run with event `pull_request`, actor `github-actions[bot]` and conclusion `action_required`, with no jobs (run 50196038323), next to the dispatched `workflow_dispatch` run on the same commit, which passed (run 50196021494). While it sits on the head, GitHub shows the PR as `unstable`. The dispatched run is the real check for that commit. Approving the held run would run the caller's `pull_request` jobs a second time, outside the autofix design. Whether a repository setting removes the held run without loosening approval for fork pull requests is still being tested on a caller (#53); until then, leave it pending.
+
 `self-test.yml` runs [`tests/fixtures/autofix-app/`](../tests/fixtures/autofix-app/) with `dry_run`: a dirty run, where `scripts/fix.mjs` fixes seeded double quotes and one command exits non-zero, must report `changed`; a clean run must not. A live push is first proven by the template adoption (nest-service-template#38).
