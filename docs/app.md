@@ -233,7 +233,8 @@ RUN --mount=type=secret,id=NODE_AUTH_TOKEN \
 ```
 
 It defaults to `GITHUB_TOKEN` (`packages: read`). Pass `node_auth_token` only
-when the packages need another read token.
+when the packages need another read token. On a fork's pull request the build
+gets no token at all, whatever the caller passes (#61).
 
 ### Inputs
 

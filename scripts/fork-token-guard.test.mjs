@@ -1,5 +1,5 @@
 // #61: wherever caller code runs with a read token (app-verify install and
-// image smoke, lib-publish plan and install), a fork's pull request gets none,
+// image smoke, lib-publish plan and install, app-image build, pages-build-app fetch), a fork's pull request gets none,
 // whatever the caller passes.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -20,6 +20,8 @@ function tokenLines(file) {
 for (const [file, guarded, unguarded] of [
   ['app-verify.yml', 8, 0],
   ['lib-publish.yml', 2, 1],
+  ['app-image.yml', 2, 0],
+  ['pages-build-app.yml', 1, 0],
 ]) {
   test(`${file}: every NODE_AUTH_TOKEN that reaches caller code is fork-guarded`, () => {
     const lines = tokenLines(file);
