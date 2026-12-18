@@ -4,6 +4,7 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- Docs: `autofix.yml` explains the `action_required` `pull_request` run that GitHub holds after an autofix push: it is expected and must not be approved (#53).
 - **Breaking for every `lib-publish.yml` caller:** the recovery record
   `lib-publish.json` is written by a new `record` job instead of the tag
   job (#58, Pato, engineering#146 B). The call job must now grant
