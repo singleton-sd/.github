@@ -1215,14 +1215,22 @@ jobs:
     uses: ./.github/workflows/app-verify.yml # zizmor: ignore[self-repository]
     with:
       working_directory: tests/fixtures/app-nest
-      test_script: test:redis
+      # test:redis-token also checks NODE_AUTH_TOKEN reaches the test step,
+      # and is empty on a fork's pull request (engineering#150).
+      test_script: test:redis-token
+      test_node_auth_token: true
       redis: true
       audit: true
       image_smoke: true
       concurrency_group: full
+    secrets:
+      # github.token reaches a reusable workflow's secrets: map empty.
+      node_auth_token: ${{ secrets.GITHUB_TOKEN }}
 
   # postgres omitted: the default path must start no service container
   # (test:none fails if DATABASE_URL is set or 5432/6379 accept connections).
+  # node_auth_token passed but test_node_auth_token left off: test:none also
+  # fails unless NODE_AUTH_TOKEN is unset on the test step (engineering#150).
   app-verify-min:
     name: app-verify-min
     permissions:
@@ -1241,6 +1249,8 @@ jobs:
       audit: false
       image_smoke: false
       concurrency_group: min
+    secrets:
+      node_auth_token: ${{ secrets.GITHUB_TOKEN }}
 
   app-verify-postgres:
     name: app-verify-postgres
@@ -1437,6 +1447,9 @@ jobs:
       packages: |
         packages/a
         packages/b
+      # Not opted in (test_node_auth_token): test:no-token fails unless
+      # NODE_AUTH_TOKEN is unset on the test step (engineering#150).
+      test_script: "test:no-token"
       tag_prefix: lib-publish-fixture-v
       dry_run: true
 
@@ -1463,7 +1476,9 @@ jobs:
   lib-publish-redis:
     name: lib-publish-redis
     # redis: true starts Redis for the test step; the fixture's test:redis
-    # script fails unless REDIS_URL answers PING (#42).
+    # script fails unless REDIS_URL answers PING (#42). test:redis-token also
+    # fails unless the test step has NODE_AUTH_TOKEN (opted in, default
+    # GITHUB_TOKEN), or, on a fork's pull request, has none (engineering#150).
     permissions:
       contents: write
       packages: write
@@ -1474,7 +1489,8 @@ jobs:
       packages: |
         packages/a
         packages/b
-      test_script: "test:redis"
+      test_script: "test:redis-token"
+      test_node_auth_token: true
       redis: true
       tag_prefix: lib-publish-fixture-v
       dry_run: true

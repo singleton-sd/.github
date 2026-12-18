@@ -1,5 +1,5 @@
-// #61: wherever caller code runs with a read token (app-verify install and
-// image smoke, lib-publish plan and install, app-image build, pages-build-app fetch), a fork's pull request gets none,
+// #61: wherever caller code runs with a read token (app-verify install, test
+// and image smoke, lib-publish plan, install and test (engineering#150), app-image build, pages-build-app fetch), a fork's pull request gets none,
 // whatever the caller passes.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -18,8 +18,8 @@ function tokenLines(file) {
 }
 
 for (const [file, guarded, unguarded] of [
-  ['app-verify.yml', 8, 0],
-  ['lib-publish.yml', 2, 1],
+  ['app-verify.yml', 12, 0],
+  ['lib-publish.yml', 3, 1],
   ['app-image.yml', 2, 0],
   ['pages-build-app.yml', 1, 0],
 ]) {
@@ -32,5 +32,17 @@ for (const [file, guarded, unguarded] of [
     // The only unguarded one is lib-publish's publish job: no caller code,
     // main only, its own github.token.
     for (const l of rest) assert.equal(l.trim(), 'NODE_AUTH_TOKEN: ${{ github.token }}');
+  });
+}
+
+// engineering#150 (Pato, PR #62): the test step gets a token only when the
+// caller opts in with test_node_auth_token.
+for (const [file, count] of [
+  ['app-verify.yml', 4],
+  ['lib-publish.yml', 1],
+]) {
+  test(`${file}: the test step's NODE_AUTH_TOKEN is opt-in`, () => {
+    const gated = tokenLines(file).filter((l) => l.includes(`\${{ ${GUARD}inputs.test_node_auth_token && `));
+    assert.equal(gated.length, count, gated.join('\n'));
   });
 }

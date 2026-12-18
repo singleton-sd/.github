@@ -9,8 +9,9 @@
     "format:check": "node scripts/format-check.mjs",
     "build": "tsc -p tsconfig.json",
     "test": "tsc -p tsconfig.json && node --test dist/app.service.spec.js",
-    "test:none": "EXPECT_SERVICES=none pnpm run test",
+    "test:none": "EXPECT_SERVICES=none EXPECT_NODE_AUTH_TOKEN=empty pnpm run test",
     "test:redis": "EXPECT_SERVICES=redis pnpm run test",
+    "test:redis-token": "EXPECT_SERVICES=redis EXPECT_NODE_AUTH_TOKEN=guarded pnpm run test",
     "test:postgres": "EXPECT_SERVICES=postgres pnpm run test",
     "test:postgres-redis": "EXPECT_SERVICES=postgres,redis pnpm run test"
   },

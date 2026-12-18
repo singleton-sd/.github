@@ -4,6 +4,17 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `app-verify.yml` and `lib-publish.yml` get a `test_node_auth_token` input
+  (default `false`, engineering#150; opt-in by Pato's decision on PR #62).
+  With it set, the test step gets `node_auth_token` as `NODE_AUTH_TOKEN`, so
+  a test that builds an image with a private `@singleton-sd/*` dependency
+  (db-template's `test/image.test.ts`) gets the same token as install.
+  Without it, with no token, or on a fork's pull request, `NODE_AUTH_TOKEN`
+  is unset on the test step, as before. `app-verify.yml` has no default
+  there (the caller passes it, as for install); `lib-publish.yml` uses its
+  `GITHUB_TOKEN` default, as for install. Pass a `packages: read` token
+  only: tests and their dependencies run with it. The `image_smoke` check
+  that the value is in no image layer or config is unchanged.
 - Self-test: `pages-deploy-app-live` deploys to two throwaway Cloudflare
   Pages projects for real (production on `main`, `pr-<n>` on same-repo PRs)
   and smokes them; previews must leave production alone (#51). README
