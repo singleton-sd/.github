@@ -1,0 +1,393 @@
+# Autofix for lint and format problems on pull requests (#49; Pato, decision
+# card "Auto-fix", 18 Dec 2026). Callers pin @v1 and call it from
+# pull_request (opened, synchronize, reopened).
+#
+# Two jobs, so no write token exists while caller code runs (rules/ci.md):
+#   fix   (contents: read): checks out the PR head, installs, runs the
+#         caller's fix commands, and uploads the change as a patch.
+#   push  (contents: write, actions: write): no install, no caller code. A
+#         fresh checkout of the same head applies the patch, refuses
+#         anything a fixer should not touch (scripts/autofix-patch-check.mjs),
+#         commits as github-actions[bot] and pushes without force. A push
+#         made with GITHUB_TOKEN starts no workflow run, so it then starts
+#         ci_workflow with workflow_dispatch on the PR branch.
+#
+# Same-repo PRs only; a fork PR is skipped before any checkout. At most one
+# autofix commit per head: a head that already is one is left alone. If the
+# branch moved while the fix ran, the push is rejected and nothing is done;
+# the new head gets its own run.
+#
+# Callers grant contents: write and actions: write (GitHub checks nested-job
+# permissions at parse time) and own concurrency, for example
+#   concurrency: { group: autofix-${{ github.event.pull_request.number }}, cancel-in-progress: true }
+name: Autofix lint and format
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: Package directory relative to the repository root
+        type: string
+        default: "."
+      fix_commands:
+        description: >-
+          One shell command per line, run in working_directory after the
+          install. Each must fix what it can and may exit non-zero for what it
+          cannot (non-zero exits are reported, not fatal).
+        type: string
+        default: |
+          pnpm exec eslint . --fix
+          pnpm exec prettier --write .
+      ci_workflow:
+        description: >-
+          Caller workflow file (in .github/workflows) to start with
+          workflow_dispatch after an autofix push, so the new head gets
+          checks. It must have a workflow_dispatch trigger. Empty: no
+          dispatch (the new head then has no checks until the next push).
+        type: string
+        default: ci.yml
+      dry_run:
+        description: >-
+          Run the fix and put the diff in the job summary; push nothing.
+          Also allowed on events other than pull_request.
+        type: boolean
+        default: false
+    secrets:
+      node_auth_token:
+        description: >-
+          Optional NODE_AUTH_TOKEN for private @singleton-sd packages, used
+          only by the install step of the read-only fix job.
+        required: false
+    outputs:
+      changed:
+        description: '"true" when the fix commands changed files'
+        value: ${{ jobs.fix.outputs.changed }}
+      pushed:
+        description: '"true" when an autofix commit was pushed'
+        value: ${{ jobs.push.outputs.pushed }}
+
+permissions: {}
+
+jobs:
+  fix:
+    name: fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.gate.outputs.run == 'true' && steps.loop.outputs.run == 'true' }}
+      changed: ${{ steps.patch.outputs.changed || 'false' }}
+      head_sha: ${{ steps.gate.outputs.head_sha }}
+      head_ref: ${{ steps.gate.outputs.head_ref }}
+      artifact: ${{ steps.patch.outputs.artifact }}
+    steps:
+      - name: Check out shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Gate (event, fork, inputs)
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          CI_WORKFLOW: ${{ inputs.ci_workflow }}
+        run: node .github-workflows-src/scripts/autofix-plan.mjs gate
+
+      - name: Check out the PR head
+        if: ${{ steps.gate.outputs.run == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.gate.outputs.head_sha }}
+          persist-credentials: false
+          path: caller
+
+      - name: Loop guard
+        id: loop
+        if: ${{ steps.gate.outputs.run == 'true' }}
+        run: |
+          set -euo pipefail
+          HEAD_AUTHOR_EMAIL="$(git -C caller log -1 --format=%ae)"
+          HEAD_SUBJECT="$(git -C caller log -1 --format=%s)"
+          export HEAD_AUTHOR_EMAIL HEAD_SUBJECT
+          node .github-workflows-src/scripts/autofix-plan.mjs loop
+
+      # BEGIN generated-nested-pins
+      # Generated by: node scripts/lint-contract.mjs --write-lock. Do not edit.
+      # Nested composite pins so this workflow's actions.lock list covers
+      # GitHub job-setup expansion. if: github.run_attempt == 0 never runs.
+      - name: Lock nested pin actions/setup-node
+        if: ${{ github.run_attempt == 0 }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Lock nested pin pnpm/action-setup
+        if: ${{ github.run_attempt == 0 }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: package.json
+          run_install: false
+      # END generated-nested-pins
+
+      - name: Set up pnpm and Node
+        if: ${{ steps.loop.outputs.run == 'true' }}
+        uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
+        with:
+          working_directory: caller/${{ inputs.working_directory }}
+
+      # Composite post-steps still resolve this path, so copy it aside out
+      # of the caller's tree. Caller code can still reach the copy in
+      # RUNNER_TEMP, so the authoritative patch check runs in the push job
+      # from a fresh checkout.
+      - name: Hide shared scripts
+        id: hide-helper
+        if: ${{ steps.loop.outputs.run == 'true' }}
+        run: |
+          set -euo pipefail
+          src="${GITHUB_WORKSPACE}/.github-workflows-src"
+          dest="${RUNNER_TEMP}/github-workflows-src"
+          rm -rf "$dest"
+          cp -a "$src" "$dest"
+          rm -rf "$src"
+
+      - name: Install dependencies
+        if: ${{ steps.loop.outputs.run == 'true' }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
+        run: |
+          set -euo pipefail
+          cd "caller/${WORKING_DIRECTORY}"
+          pnpm install --frozen-lockfile
+          # The patch must hold fixer changes only: generated output that is
+          # not gitignored would otherwise land in the autofix commit.
+          dirty="$(git status --porcelain -- . ':(exclude,glob)**/node_modules/**')"
+          if [ -n "$dirty" ]; then
+            echo "$dirty"
+            echo "::error::The install changed the checkout (above). Gitignore generated output; autofix commits fixer changes only."
+            exit 1
+          fi
+
+      - name: Run fix commands
+        if: ${{ steps.loop.outputs.run == 'true' }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          FIX_COMMANDS: ${{ inputs.fix_commands }}
+        run: |
+          set -euo pipefail
+          cd "caller/${WORKING_DIRECTORY}"
+          ran=0
+          while IFS= read -r cmd || [ -n "$cmd" ]; do
+            cmd="${cmd#"${cmd%%[![:space:]]*}"}"
+            [ -z "$cmd" ] && continue
+            ran=$((ran + 1))
+            echo "::group::${cmd}"
+            # Unfixable problems make linters exit non-zero; the caller's
+            # check-only lint job is the gate for those.
+            if bash -c "$cmd" < /dev/null; then echo "exit 0"; else echo "::notice::'${cmd}' exited $? (unfixable problems are left for the check job)"; fi
+            echo "::endgroup::"
+          done <<< "${FIX_COMMANDS}"
+          if [ "$ran" -eq 0 ]; then
+            echo "::error::fix_commands is empty."
+            exit 1
+          fi
+
+      - name: Build the patch
+        id: patch
+        if: ${{ steps.loop.outputs.run == 'true' }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          # Unique per working_directory, so two autofix calls in one caller
+          # run do not collide on the artifact name.
+          wd_id="$(printf '%s' "${WORKING_DIRECTORY}" | sha256sum | cut -c1-12)"
+          cd caller
+          git add -A -- . ':(exclude,glob)**/node_modules/**'
+          patch="${RUNNER_TEMP}/autofix.patch"
+          git diff --cached --binary > "$patch"
+          if [ ! -s "$patch" ]; then
+            echo "Nothing to fix."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Early report only; the push job checks again on a fresh checkout.
+          PATCH_FILE="$patch" node "${RUNNER_TEMP}/github-workflows-src/scripts/autofix-patch-check.mjs" > "${RUNNER_TEMP}/autofix-files.txt"
+          {
+            echo "changed=true"
+            echo "artifact=autofix-patch-${wd_id}-${RUN_ATTEMPT}"
+            echo "patch=${patch}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload the patch
+        if: ${{ steps.patch.outputs.changed == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.patch.outputs.artifact }}
+          path: ${{ steps.patch.outputs.patch }}
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GATE: ${{ steps.gate.outputs.reason }}
+          LOOP: ${{ steps.loop.outputs.reason }}
+          CHANGED: ${{ steps.patch.outputs.changed }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## autofix: fix"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- Gate: ${GATE:-n/a}; loop guard: ${LOOP:-n/a}"
+            echo "- Changed: ${CHANGED:-false}; dry_run: \`${DRY_RUN}\`"
+            if [ "${CHANGED:-}" = "true" ]; then
+              echo
+              echo "### Changed files"
+              bt=$'\x60'
+              head -n 100 "${RUNNER_TEMP}/autofix-files.txt" | while IFS= read -r f; do echo "- ${bt}${f}${bt}"; done
+              if [ "${DRY_RUN}" = "true" ]; then
+                echo
+                echo "### Diff (first 300 lines)"
+                echo '```diff'
+                head -n 300 "${RUNNER_TEMP}/autofix.patch"
+                echo '```'
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore shared scripts
+        if: ${{ always() && steps.hide-helper.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          rm -rf "${GITHUB_WORKSPACE}/.github-workflows-src"
+          mv "${RUNNER_TEMP}/github-workflows-src" "${GITHUB_WORKSPACE}/.github-workflows-src"
+
+  push:
+    name: push
+    needs: fix
+    if: ${{ needs.fix.outputs.changed == 'true' && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    outputs:
+      pushed: ${{ steps.push.outputs.pushed || 'false' }}
+    steps:
+      - name: Check out shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Check out the PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.fix.outputs.head_sha }}
+          persist-credentials: false
+          path: caller
+
+      - name: Download the patch
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.fix.outputs.artifact }}
+          path: ${{ runner.temp }}/patch
+
+      - name: Apply, check and commit
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          HEAD_REF: ${{ needs.fix.outputs.head_ref }}
+        run: |
+          set -euo pipefail
+          git check-ref-format --branch "${HEAD_REF}" > /dev/null
+          patch="${RUNNER_TEMP}/patch/autofix.patch"
+          cd caller
+          git apply --index --whitespace=nowarn "$patch"
+          PATCH_FILE="$patch" node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/autofix-patch-check.mjs" > "${RUNNER_TEMP}/autofix-files.txt"
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              -c core.hooksPath=/dev/null \
+              commit --no-verify -q -m 'style: autofix lint and format'
+          git log -1 --format='Commit %H on %P'
+
+      # No force: if the branch moved since the fix ran, the push is
+      # rejected and the new head gets its own autofix run.
+      - name: Push
+        id: push
+        env:
+          HEAD_REF: ${{ needs.fix.outputs.head_ref }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd caller
+          auth="$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
+          echo "::add-mask::${auth}"
+          if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+              push origin "HEAD:refs/heads/${HEAD_REF}" 2> "${RUNNER_TEMP}/push.err"; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+            echo "Pushed $(git rev-parse HEAD) to ${HEAD_REF}"
+          elif grep -qE '\[rejected\].*(non-fast-forward|fetch first)' "${RUNNER_TEMP}/push.err" \
+              && ! grep -q 'remote rejected' "${RUNNER_TEMP}/push.err"; then
+            cat "${RUNNER_TEMP}/push.err"
+            echo "::notice::${HEAD_REF} moved while autofix ran; nothing pushed. The new head gets its own run."
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+          else
+            cat "${RUNNER_TEMP}/push.err"
+            echo "::error::push to ${HEAD_REF} failed."
+            exit 1
+          fi
+
+      - name: Start CI on the new head
+        if: ${{ steps.push.outputs.pushed == 'true' && inputs.ci_workflow != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CI_WORKFLOW: ${{ inputs.ci_workflow }}
+          HEAD_REF: ${{ needs.fix.outputs.head_ref }}
+        run: |
+          set -euo pipefail
+          if ! gh api -X POST "repos/${REPO}/actions/workflows/${CI_WORKFLOW}/dispatches" -f "ref=${HEAD_REF}"; then
+            echo "::error::Could not start ${CI_WORKFLOW} on ${HEAD_REF}. It needs a workflow_dispatch trigger; the autofix commit is pushed but has no checks yet."
+            exit 1
+          fi
+          echo "Started ${CI_WORKFLOW} on ${HEAD_REF}"
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          HEAD_REF: ${{ needs.fix.outputs.head_ref }}
+          PUSHED: ${{ steps.push.outputs.pushed }}
+          CI_WORKFLOW: ${{ inputs.ci_workflow }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## autofix: push"
+            echo
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- Branch: \`${HEAD_REF}\`; pushed: ${PUSHED:-false}; CI dispatched: \`${CI_WORKFLOW:-none}\`"
+            if [ -s "${RUNNER_TEMP}/autofix-files.txt" ]; then
+              echo
+              echo "### Changed files"
+              bt=$'\x60'
+              head -n 100 "${RUNNER_TEMP}/autofix-files.txt" | while IFS= read -r f; do echo "- ${bt}${f}${bt}"; done
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
