@@ -4,6 +4,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `autofix.yml` skips, with a notice and no push, when the PR head's
+  `ci_workflow` file is missing or has no `workflow_dispatch` trigger
+  (#54). Before, a branch cut before the caller adopted autofix got the
+  autofix commit pushed, the dispatch failed with 422, and the new head had
+  no checks. The trigger is parsed from the top-level `on:` in any form;
+  mentions in comments or other keys do not count. The push job checks
+  again before it pushes.
 - **Security, breaking for every `autofix.yml` caller:** `autofix.yml` no
   longer accepts `node_auth_token` (#56). A caller's `secrets.GITHUB_TOKEN`
   carried the call job's `contents: write`/`actions: write` into the fix

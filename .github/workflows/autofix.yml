@@ -125,14 +125,21 @@ jobs:
           persist-credentials: false
           path: caller
 
-      - name: Loop guard
+      # Loop guard, then (#54) the PR head's ci_workflow must have a
+      # workflow_dispatch trigger, or the dispatch after a push would fail
+      # and leave the new head without checks.
+      - name: Loop guard and dispatch check
         id: loop
         if: ${{ steps.gate.outputs.run == 'true' }}
+        env:
+          CI_WORKFLOW: ${{ inputs.ci_workflow }}
         run: |
           set -euo pipefail
           HEAD_AUTHOR_EMAIL="$(git -C caller log -1 --format=%ae)"
           HEAD_SUBJECT="$(git -C caller log -1 --format=%s)"
-          export HEAD_AUTHOR_EMAIL HEAD_SUBJECT
+          CI_WORKFLOW_PATH=""
+          if [ -n "${CI_WORKFLOW}" ]; then CI_WORKFLOW_PATH="caller/.github/workflows/${CI_WORKFLOW}"; fi
+          export HEAD_AUTHOR_EMAIL HEAD_SUBJECT CI_WORKFLOW_PATH
           node .github-workflows-src/scripts/autofix-plan.mjs loop
 
       # BEGIN generated-nested-pins
@@ -352,10 +359,23 @@ jobs:
               commit --no-verify -q -m 'style: autofix lint and format'
           git log -1 --format='Commit %H on %P'
 
+      # Same check as the fix job, on this job's own checkout of the head.
+      - name: Dispatch check
+        id: dispatch-check
+        env:
+          CI_WORKFLOW: ${{ inputs.ci_workflow }}
+        run: |
+          set -euo pipefail
+          CI_WORKFLOW_PATH=""
+          if [ -n "${CI_WORKFLOW}" ]; then CI_WORKFLOW_PATH="caller/.github/workflows/${CI_WORKFLOW}"; fi
+          export CI_WORKFLOW_PATH
+          node .github-workflows-src/scripts/autofix-plan.mjs dispatch
+
       # No force: if the branch moved since the fix ran, the push is
       # rejected and the new head gets its own autofix run.
       - name: Push
         id: push
+        if: ${{ steps.dispatch-check.outputs.run == 'true' }}
         env:
           HEAD_REF: ${{ needs.fix.outputs.head_ref }}
           TOKEN: ${{ github.token }}
