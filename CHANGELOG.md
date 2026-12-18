@@ -4,6 +4,12 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Security:** `app-verify.yml` (install and image smoke, all four job
+  copies) and `lib-publish.yml` (plan and install) give no token on a
+  fork's pull request, whatever the caller passes as `node_auth_token`
+  (#61). `pnpm install` and the smoke build run the fork's own scripts and
+  Dockerfile. A fork PR whose project needs a private package now fails
+  install (callers that guard already behaved this way).
 - Docs: `autofix.yml` explains the `action_required` `pull_request` run that GitHub holds after an autofix push: it is expected and must not be approved (#53).
 - **Breaking for every `lib-publish.yml` caller:** the recovery record
   `lib-publish.json` is written by a new `record` job instead of the tag
