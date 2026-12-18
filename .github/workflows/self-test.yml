@@ -1751,6 +1751,51 @@ jobs:
             fi
           done
 
+  # db-template-sync (engineering#162): only the paths that need no App.
+  # This repo is not db-template and has no App credential, so the first call
+  # must skip; the second passes placeholder IDs and non-key strings with
+  # dry_run, which must stop in the check job (no token minted, no action).
+  db-template-sync-skip:
+    name: db-template-sync-skip
+    permissions: {}
+    uses: ./.github/workflows/db-template-sync.yml # zizmor: ignore[self-repository]
+
+  db-template-sync-dry-run:
+    name: db-template-sync-dry-run
+    permissions: {}
+    uses: ./.github/workflows/db-template-sync.yml # zizmor: ignore[self-repository]
+    with:
+      source_app_id: "101"
+      target_app_id: "202"
+      dry_run: true
+    secrets:
+      source_app_private_key: not-a-private-key
+      target_app_private_key: not-a-private-key
+
+  db-template-sync-check:
+    name: db-template-sync-check
+    needs: [db-template-sync-skip, db-template-sync-dry-run]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the reported states
+        env:
+          SKIP_STATE: ${{ needs.db-template-sync-skip.outputs.state }}
+          DRY_STATE: ${{ needs.db-template-sync-dry-run.outputs.state }}
+          DRY_BEHIND: ${{ needs.db-template-sync-dry-run.outputs.behind }}
+        run: |
+          set -euo pipefail
+          if [ "${SKIP_STATE}" != skipped ]; then
+            echo "::error::no credential: state '${SKIP_STATE}', want skipped"
+            exit 1
+          fi
+          if [ "${DRY_STATE}" != dry_run ] || [ -n "${DRY_BEHIND}" ]; then
+            echo "::error::dry run: state '${DRY_STATE}' behind '${DRY_BEHIND}', want dry_run and no sync job"
+            exit 1
+          fi
+          echo "OK skipped without credential; dry run stopped before any token"
+
   # autofix (#49) with dry_run: no push job. The dirty run seeds double
   # quotes that scripts/fix.mjs fixes, plus a command that exits non-zero
   # (unfixable problems must not fail the run). The clean run changes
@@ -1927,6 +1972,9 @@ jobs:
         autofix-no-dispatch,
         autofix-check,
         token-write-probe,
+        db-template-sync-skip,
+        db-template-sync-dry-run,
+        db-template-sync-check,
         app-image-dry-run,
         app-image-fail,
         deploy-spool-dry-run,
@@ -1988,10 +2036,13 @@ jobs:
           AUTOFIX_CHECK: ${{ needs.autofix-check.result }}
           AUTOFIX_NO_DISPATCH: ${{ needs.autofix-no-dispatch.result }}
           TOKEN_PROBE: ${{ needs.token-write-probe.result }}
+          DB_SYNC_SKIP: ${{ needs.db-template-sync-skip.result }}
+          DB_SYNC_DRY: ${{ needs.db-template-sync-dry-run.result }}
+          DB_SYNC_CHECK: ${{ needs.db-template-sync-check.result }}
         run: |
           set -euo pipefail
           failed=0
-          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}" "db-migrate-dry-run:${DB_MIGRATE_DRY}" "db-migrate-dry-run-digest:${DB_MIGRATE_DIGEST}" "db-migrate-dry-run-check:${DB_MIGRATE_CHECK}" "pages-deploy-app-site:${PAGES_DEPLOY_SITE}" "pages-deploy-app-dry-run:${PAGES_DEPLOY_DRY}" "pages-deploy-app-live:${PAGES_DEPLOY_LIVE}" "pages-deploy-app-live-check:${PAGES_DEPLOY_LIVE_CHECK}" "autofix-dirty:${AUTOFIX_DIRTY}" "autofix-clean:${AUTOFIX_CLEAN}" "autofix-check:${AUTOFIX_CHECK}" "autofix-no-dispatch:${AUTOFIX_NO_DISPATCH}" "token-write-probe:${TOKEN_PROBE}"; do
+          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}" "db-migrate-dry-run:${DB_MIGRATE_DRY}" "db-migrate-dry-run-digest:${DB_MIGRATE_DIGEST}" "db-migrate-dry-run-check:${DB_MIGRATE_CHECK}" "pages-deploy-app-site:${PAGES_DEPLOY_SITE}" "pages-deploy-app-dry-run:${PAGES_DEPLOY_DRY}" "pages-deploy-app-live:${PAGES_DEPLOY_LIVE}" "pages-deploy-app-live-check:${PAGES_DEPLOY_LIVE_CHECK}" "autofix-dirty:${AUTOFIX_DIRTY}" "autofix-clean:${AUTOFIX_CLEAN}" "autofix-check:${AUTOFIX_CHECK}" "autofix-no-dispatch:${AUTOFIX_NO_DISPATCH}" "token-write-probe:${TOKEN_PROBE}" "db-template-sync-skip:${DB_SYNC_SKIP}" "db-template-sync-dry-run:${DB_SYNC_DRY}" "db-template-sync-check:${DB_SYNC_CHECK}"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != success ]; then

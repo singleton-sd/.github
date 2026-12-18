@@ -75,3 +75,75 @@ Outputs: `state` (`migrated`, `dry_run` or the failure state) and `request`
 
 TODO (engineering#63): the job summary will list the migrations applied, or
 the failed file, once the hook's status format for `db-migrate` is fixed.
+
+## db-template-sync.yml
+
+Template sync for `<p>-db` copies of `singleton-sd/db-template` (D-DT-9,
+engineering#162). It is the only place the third-party
+`AndreasAugustin/actions-template-sync` runs, under the rules/ci.md
+"Template sync" exception (amended in engineering#167).
+
+- **check** (no token): skips with a step summary in db-template itself and
+  while either App ID or private key is missing. A `dry_run` call also stops
+  here. Writes the workflow ref and SHA.
+- **sync** (`contents: read`, no `id-token`) runs only these steps:
+  1. Check out the copy.
+  2. Mint the source token: read App, `contents: read` on db-template only.
+  3. Compare `.template-version` with the newest db-template `vX.Y.Z` tag.
+  4. Mint the target token: write App, `contents`, `pull-requests` and
+     `workflows` write on this copy only.
+  5. Run the action, as the last step. It uses `-X theirs` and keeps the
+     files listed in `.github/.templatesyncignore`.
+
+  Each private key goes only to its own mint step. No install, no hooks,
+  no tags.
+
+The two App private keys live in Key Vault (the source of truth) and are
+copied to repo-level secrets on each copy, as with `RELEASE_APP_PRIVATE_KEY`
+(Pato, 19 Dec 2026, 8:22 AM AEDT, engineering#162). The App IDs, secret
+names and Key Vault secret names are TODO until engineering#157 records them.
+
+### Caller (`<p>-db/.github/workflows/template-sync.yml`)
+
+```yaml
+name: Template sync
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  sync:
+    permissions:
+      contents: read
+    uses: singleton-sd/.github/.github/workflows/db-template-sync.yml@v1
+    with:
+      source_app_id: ${{ vars.TODO_READ_APP_ID }}    # engineering#157
+      target_app_id: ${{ vars.TODO_WRITE_APP_ID }}   # engineering#157
+    secrets:
+      source_app_private_key: ${{ secrets.TODO_READ_APP_PRIVATE_KEY }}
+      target_app_private_key: ${{ secrets.TODO_WRITE_APP_PRIVATE_KEY }}
+```
+
+Never `secrets: inherit`. Before the first sync, the copy needs:
+- a `template_sync` label (the target token has no `issues: write`);
+- a `.template-version` file (`X.Y.Z`; `0.0.0` for a copy made before the
+  first template tag);
+- the write App installed on the copy.
+
+### Inputs
+
+| Input | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `source_app_id` | string | `""` | Read App ID. Empty skips. |
+| `target_app_id` | string | `""` | Write App ID. Empty skips. |
+| `dry_run` | boolean | `false` | Check only: no token, no action. |
+
+Secrets (both optional; a missing one skips): `source_app_private_key`,
+`target_app_private_key`. Outputs: `state` (`sync`, `dry_run` or
+`skipped`) and `behind` (`true` when the action ran).
+
+`self-test.yml` covers the skip path (no credentials) and the dry-run path
+(placeholder IDs and non-key strings; it stops in the check job).
+`scripts/db-template-sync-check.test.sh` covers the db-template self-skip,
+missing credentials and bad App IDs. A live run waits for the two Apps
+(engineering#157) and the direct-push audit (db-template#51).
+

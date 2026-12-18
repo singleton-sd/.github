@@ -138,6 +138,9 @@ jobs:
       - name: Test Azure Key Vault read
         run: bash scripts/azure-kv-read.test.sh
 
+      - name: Test db-template-sync check
+        run: bash scripts/db-template-sync-check.test.sh
+
       - name: Test Azure OIDC policy guard
         run: bash scripts/check-azure-oidc-policy.test.sh
 

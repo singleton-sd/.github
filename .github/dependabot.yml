@@ -7,9 +7,17 @@ updates:
     schedule:
       interval: weekly
     groups:
+      # rules/ci.md Template sync: the write-token action gets its own group;
+      # Pato reviews and merges every bump after reading the diff between the
+      # two SHAs. Agents do not merge it.
+      template-sync:
+        patterns:
+          - "AndreasAugustin/actions-template-sync"
       github-actions:
         patterns:
           - "*"
+        exclude-patterns:
+          - "AndreasAugustin/actions-template-sync"
 
   - package-ecosystem: npm
     directory: /
