@@ -34,3 +34,15 @@ for (const [file, guarded, unguarded] of [
     for (const l of rest) assert.equal(l.trim(), 'NODE_AUTH_TOKEN: ${{ github.token }}');
   });
 }
+
+// engineering#150 (Pato, PR #62): the test step gets a token only when the
+// caller opts in with test_node_auth_token.
+for (const [file, count] of [
+  ['app-verify.yml', 4],
+  ['lib-publish.yml', 1],
+]) {
+  test(`${file}: the test step's NODE_AUTH_TOKEN is opt-in`, () => {
+    const gated = tokenLines(file).filter((l) => l.includes(`\${{ ${GUARD}inputs.test_node_auth_token && `));
+    assert.equal(gated.length, count, gated.join('\n'));
+  });
+}

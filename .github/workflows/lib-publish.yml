@@ -37,6 +37,15 @@ on:
         description: Root package.json script run before packing; empty skips
         type: string
         default: test
+      test_node_auth_token:
+        description: >-
+          Give the test step NODE_AUTH_TOKEN (node_auth_token, default
+          GITHUB_TOKEN), for tests that build an image with a private
+          @singleton-sd dependency (engineering#150). Off by default: test
+          code and its dependencies then run with no token. Never on a
+          fork's pull request.
+        type: boolean
+        default: false
       redis:
         description: >-
           Start Redis (the image app-verify.yml uses, pinned by digest) for
@@ -84,8 +93,9 @@ on:
       node_auth_token:
         description: >-
           Optional read token for private @singleton-sd dependencies on GitHub
-          Packages, used on install, registry lookups and the test step;
-          never on a fork's pull request. Defaults to GITHUB_TOKEN
+          Packages, used on install, registry lookups and (only with
+          test_node_auth_token: true) the test step; never on a fork's pull
+          request. Defaults to GITHUB_TOKEN
           (packages: read).
         required: false
     outputs:
@@ -300,15 +310,16 @@ jobs:
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           SCRIPT: ${{ inputs.test_script }}
-          # Same value as install, for tests that build an image with a private
-          # dependency (engineering#150); not for a fork's pull request (dry_run).
-          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
+          # Only with test_node_auth_token: true (opt-in, engineering#150), the
+          # same value as install; never on a fork's pull request (dry_run).
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && inputs.test_node_auth_token && (secrets.node_auth_token || github.token) || '' }}
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
         run: |
           set -euo pipefail
           # Without redis: true, leave REDIS_URL unset (not empty), as before #42.
           if [ -z "${REDIS_URL}" ]; then unset REDIS_URL; fi
-          # No token (a fork's pull request): unset, not empty (engineering#150).
+          # No token (not opted in, or a fork's pull request): unset, not empty
+          # (engineering#150).
           if [ -z "${NODE_AUTH_TOKEN}" ]; then unset NODE_AUTH_TOKEN; fi
           cd "${WORKING_DIRECTORY}"
           pnpm run "${SCRIPT}"

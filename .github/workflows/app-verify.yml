@@ -51,6 +51,15 @@ on:
         description: package.json script name for test
         type: string
         default: test
+      test_node_auth_token:
+        description: >-
+          Give the test step node_auth_token as NODE_AUTH_TOKEN, for tests
+          that build an image with a private @singleton-sd dependency
+          (engineering#150). Off by default: test code and its dependencies
+          then run with no token. Never on a fork's pull request; pass a
+          packages: read token only.
+        type: boolean
+        default: false
       audit:
         description: Run pnpm audit --prod after install
         type: boolean
@@ -98,7 +107,8 @@ on:
         description: >-
           Optional NODE_AUTH_TOKEN for private @singleton-sd packages from
           GitHub Packages. Used on the install step, on the test step
-          and, when image_smoke is true, as BuildKit secret
+          (only with test_node_auth_token: true) and, when image_smoke is
+          true, as BuildKit secret
           NODE_AUTH_TOKEN (default there: GITHUB_TOKEN). Never on a fork's
           pull request. Callers pass it through the
           secrets: map; secrets: inherit is forbidden.
@@ -243,9 +253,9 @@ jobs:
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           SCRIPT: ${{ inputs.test_script }}
-          # Same value as install, for tests that build an image with a private
-          # dependency (engineering#150); not for a fork's pull request.
-          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token || '' }}
+          # Only with test_node_auth_token: true (opt-in, engineering#150), the
+          # same value as install; never on a fork's pull request.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && inputs.test_node_auth_token && secrets.node_auth_token || '' }}
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
@@ -256,8 +266,8 @@ jobs:
           if [ -z "$DATABASE_URL" ]; then
             unset DATABASE_URL
           fi
-          # Same for NODE_AUTH_TOKEN with no token (none passed, or a fork's
-          # pull request): unset, as before engineering#150.
+          # Same for NODE_AUTH_TOKEN with no token (not opted in, none passed,
+          # or a fork's pull request): unset, as before engineering#150.
           if [ -z "$NODE_AUTH_TOKEN" ]; then
             unset NODE_AUTH_TOKEN
           fi
@@ -603,9 +613,9 @@ jobs:
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           SCRIPT: ${{ inputs.test_script }}
-          # Same value as install, for tests that build an image with a private
-          # dependency (engineering#150); not for a fork's pull request.
-          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token || '' }}
+          # Only with test_node_auth_token: true (opt-in, engineering#150), the
+          # same value as install; never on a fork's pull request.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && inputs.test_node_auth_token && secrets.node_auth_token || '' }}
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
@@ -616,8 +626,8 @@ jobs:
           if [ -z "$DATABASE_URL" ]; then
             unset DATABASE_URL
           fi
-          # Same for NODE_AUTH_TOKEN with no token (none passed, or a fork's
-          # pull request): unset, as before engineering#150.
+          # Same for NODE_AUTH_TOKEN with no token (not opted in, none passed,
+          # or a fork's pull request): unset, as before engineering#150.
           if [ -z "$NODE_AUTH_TOKEN" ]; then
             unset NODE_AUTH_TOKEN
           fi
@@ -963,9 +973,9 @@ jobs:
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           SCRIPT: ${{ inputs.test_script }}
-          # Same value as install, for tests that build an image with a private
-          # dependency (engineering#150); not for a fork's pull request.
-          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token || '' }}
+          # Only with test_node_auth_token: true (opt-in, engineering#150), the
+          # same value as install; never on a fork's pull request.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && inputs.test_node_auth_token && secrets.node_auth_token || '' }}
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
@@ -976,8 +986,8 @@ jobs:
           if [ -z "$DATABASE_URL" ]; then
             unset DATABASE_URL
           fi
-          # Same for NODE_AUTH_TOKEN with no token (none passed, or a fork's
-          # pull request): unset, as before engineering#150.
+          # Same for NODE_AUTH_TOKEN with no token (not opted in, none passed,
+          # or a fork's pull request): unset, as before engineering#150.
           if [ -z "$NODE_AUTH_TOKEN" ]; then
             unset NODE_AUTH_TOKEN
           fi
@@ -1332,9 +1342,9 @@ jobs:
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           SCRIPT: ${{ inputs.test_script }}
-          # Same value as install, for tests that build an image with a private
-          # dependency (engineering#150); not for a fork's pull request.
-          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token || '' }}
+          # Only with test_node_auth_token: true (opt-in, engineering#150), the
+          # same value as install; never on a fork's pull request.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && inputs.test_node_auth_token && secrets.node_auth_token || '' }}
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
@@ -1345,8 +1355,8 @@ jobs:
           if [ -z "$DATABASE_URL" ]; then
             unset DATABASE_URL
           fi
-          # Same for NODE_AUTH_TOKEN with no token (none passed, or a fork's
-          # pull request): unset, as before engineering#150.
+          # Same for NODE_AUTH_TOKEN with no token (not opted in, none passed,
+          # or a fork's pull request): unset, as before engineering#150.
           if [ -z "$NODE_AUTH_TOKEN" ]; then
             unset NODE_AUTH_TOKEN
           fi

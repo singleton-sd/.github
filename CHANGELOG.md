@@ -4,16 +4,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
-- `app-verify.yml` and `lib-publish.yml` pass `node_auth_token` to the test
-  step as `NODE_AUTH_TOKEN` (engineering#150), so a test that builds an image
-  with a private `@singleton-sd/*` dependency (db-template's
-  `test/image.test.ts`) gets the same token as install. On a fork's pull
-  request, or when no token is passed, `NODE_AUTH_TOKEN` is unset on the
-  test step, not empty (same guard as install, #61). Pass a `packages: read`
-  token only: tests and their dependencies run with it.
-  `app-verify.yml` has no default there (the caller passes it, as for
-  install); `lib-publish.yml` keeps its `GITHUB_TOKEN` default, as for
-  install. The `image_smoke` check
+- `app-verify.yml` and `lib-publish.yml` get a `test_node_auth_token` input
+  (default `false`, engineering#150; opt-in by Pato's decision on PR #62).
+  With it set, the test step gets `node_auth_token` as `NODE_AUTH_TOKEN`, so
+  a test that builds an image with a private `@singleton-sd/*` dependency
+  (db-template's `test/image.test.ts`) gets the same token as install.
+  Without it, with no token, or on a fork's pull request, `NODE_AUTH_TOKEN`
+  is unset on the test step, as before. `app-verify.yml` has no default
+  there (the caller passes it, as for install); `lib-publish.yml` uses its
+  `GITHUB_TOKEN` default, as for install. Pass a `packages: read` token
+  only: tests and their dependencies run with it. The `image_smoke` check
   that the value is in no image layer or config is unchanged.
 - **Security:** `app-verify.yml` (install and image smoke, all four job
   copies), `lib-publish.yml` (plan and install), `app-image.yml` (build and

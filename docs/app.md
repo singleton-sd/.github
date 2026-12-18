@@ -76,6 +76,7 @@ passes `secrets.node_auth_token`.
 | `format_script` | `format:check` | |
 | `build_script` | `build` | |
 | `test_script` | `test` | |
+| `test_node_auth_token` | `false` | Opt-in (engineering#150): give the test step `node_auth_token` as `NODE_AUTH_TOKEN`, for a test that builds an image with a private dependency. Off: the test step has no token. Never on a fork's pull request |
 | `audit` | `false` | `pnpm audit --prod` |
 | `redis` | `false` | Redis service container; sets `REDIS_URL=redis://127.0.0.1:6379` for the test step |
 | `postgres` | `false` | Postgres service container; sets `DATABASE_URL=postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test` for the test step |
@@ -92,7 +93,7 @@ pnpm and Node versions from `setup-pnpm-node`.
 
 | Secret | Required | Notes |
 | --- | --- | --- |
-| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step, on the test step (no default there: a test that builds an image with a private dependency needs the caller to pass it) and, with `image_smoke`, to BuildKit secret `NODE_AUTH_TOKEN` on the smoke build (default there: `GITHUB_TOKEN`). Never on a fork's pull request, whatever the caller passes (#61): install fails there if the project needs a private package. The test step runs your tests and their dependencies with it, so pass a token with `packages: read` only |
+| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step, on the test step (only with `test_node_auth_token: true`, and no default there) and, with `image_smoke`, to BuildKit secret `NODE_AUTH_TOKEN` on the smoke build (default there: `GITHUB_TOKEN`). Never on a fork's pull request, whatever the caller passes (#61): install fails there if the project needs a private package. With `test_node_auth_token: true` your tests and their dependencies run with it, so pass a token with `packages: read` only |
 
 Callers pass it through the `secrets:` map. `secrets: inherit` is
 forbidden.
