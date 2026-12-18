@@ -4,6 +4,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- Self-test: `pages-deploy-app-live` deploys to two throwaway Cloudflare
+  Pages projects for real (production on `main`, `pr-<n>` on same-repo PRs)
+  and smokes them; previews must leave production alone (#51). README
+  statuses: `pages-build-app.yml` active (ADR-026 D3 approved), and
+  `db-migrate.yml` live runs wait only for the first `<p>-db` repo.
 - **Security:** `app-verify.yml` (install and image smoke, all four job
   copies), `lib-publish.yml` (plan and install), `app-image.yml` (build and
   its secret scan) and `pages-build-app.yml` (dependency fetch) give no

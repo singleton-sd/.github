@@ -152,5 +152,12 @@ a federated credential for the caller repo and *get* on the token secret
 only (engineering#147).
 
 `self-test.yml` (`pages-deploy-app-dry-run`) deploys two projects with
-`dry_run: true`: the `pages-build-app` fixture and a second tiny site. A
-live deploy test waits for engineering#147.
+`dry_run: true`: the `pages-build-app` fixture and a second tiny site.
+`pages-deploy-app-live` (#51) deploys a one-page site to the throwaway
+projects `ssd-selftest-a` and `ssd-selftest-b` for real, logging in with the
+dedicated Entra app `ssd-gha-pages-deploy-prod` (repo variables
+`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`; engineering#147):
+production on a push to `main`, `pr-<n>` on a same-repo PR. Then
+`pages-deploy-app-live-check` smokes each URL for this run's commit and, on a
+PR, checks that production does not serve it. Fork PRs deploy nothing;
+Dependabot PRs run dry (no OIDC login).
