@@ -16,6 +16,7 @@ Callers (rule of two, Singleton CTO approval on #26): `nest-lib`/`nest-kit`,
 | --- | --- | --- |
 | `plan` | `contents: read`, `packages: read` | Refuse refs other than `main` (unless `dry_run`), plan the version, set it in every listed `package.json` (not committed), `pnpm install --frozen-lockfile`, build, test, `pnpm pack` each package, check every tarball is `@singleton-sd/*@<version>` |
 | `tag` | `singleton-release` App token (`contents: write` on this repo only) | Commit `chore(release): vX.Y.Z` touching only the listed `package.json` files, annotated tag, one `git push --atomic`. No install, no package code |
+| `record` | `GITHUB_TOKEN` `contents: write` | Create the tag's GitHub Release with the recovery record `lib-publish.json` (#58). Checks out this repository's helper only: no caller checkout, no install, no caller code |
 | `publish` | `GITHUB_TOKEN` `packages: write` | Download the tarballs; check (with this repository's helper, never caller code) that they are exactly the planned packages at the planned version and that every entry sits under `package/` and any `publishConfig` holds only `registry` (GitHub Packages), `access`, `tag`, `provenance`, `directory`, `executableFiles` or `linkDirectory` (the plan job runs the same check before tagging); skip every `name@version` already on the registry; `npm publish --ignore-scripts --registry https://npm.pkg.github.com` the rest. No caller checkout, no install |
 
 No write-capable token exists while `pnpm install` or package code runs
@@ -43,13 +44,16 @@ only those `package.json` files).
   release commit is honoured. When the latest tag is still partial, the run
   finishes that tag first and warns that the request was not handled:
   dispatch again once it is green.
-- **Recovery record (#41, Pato, engineering#139 B).** After pushing a tag,
-  the tag job creates its GitHub Release with the asset `lib-publish.json`:
-  the version, the release commit, `working_directory`, and each package's
-  name, folder and tarball `integrity` (sha512). It uses the App token,
-  which already has `contents: write`, in a job that runs no caller code.
-  The plan job only reads releases. If that step fails, re-run the failed
-  tag job: an existing tag is left alone and a matching record is kept.
+- **Recovery record (#41, Pato, engineering#139 B; moved by #58,
+  engineering#146 B).** After the tag job pushes a tag, the `record` job
+  creates its GitHub Release with the asset `lib-publish.json`: the
+  version, the release commit, `working_directory`, and each package's
+  name, folder and tarball `integrity` (sha512). It is the only job with
+  `contents: write` (`GITHUB_TOKEN`), and it checks out no caller code. The
+  plan job only reads releases. If it fails, re-run the failed jobs: the
+  tag is kept and a matching record is left alone. `publish` waits for it.
+  The Release is made by `github-actions[bot]`, so it starts no `release`
+  workflows.
 - **Resume an old release.** A partial release older than the 1-day
   artifact, or one whose packages have moved since, is finished with
   `workflow_dispatch` and `resume_tag: vX.Y.Z`. The plan checks out the
@@ -83,7 +87,7 @@ only those `package.json` files).
 | Secret | Required | Notes |
 | --- | --- | --- |
 | `RELEASE_APP_PRIVATE_KEY` | unless `dry_run` | App ID comes from the caller's `vars.RELEASE_APP_ID` |
-| `node_auth_token` | no | Read token for private `@singleton-sd` dependencies, as `NODE_AUTH_TOKEN` on install and the test step (test step: not for fork pull requests); defaults to `GITHUB_TOKEN` (`packages: read`) |
+| `node_auth_token` | no | Read token for private `@singleton-sd` dependencies, as `NODE_AUTH_TOKEN` on plan, install and the test step; defaults to `GITHUB_TOKEN` (`packages: read`). Never reaches the plan, install or test step on a fork's pull request (a `dry_run` there), whatever the caller passes (#61) |
 
 Outputs: `version`, `tag`, `packed` (empty / `0` when nothing was released).
 
@@ -112,7 +116,7 @@ jobs:
   release:
     uses: singleton-sd/.github/.github/workflows/lib-publish.yml@v1
     permissions:
-      contents: read
+      contents: write
       packages: write
       actions: read
     with:
@@ -124,9 +128,9 @@ jobs:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 ```
 
-The caller grants the union of the job permissions (`packages: write` is
-used by the `publish` job only; GitHub checks nested permissions at parse
-time). The repo needs the `singleton-release` App installed with
+The caller grants the union of the job permissions (`contents: write` is
+used by the `record` job only and `packages: write` by the `publish` job
+only; GitHub checks nested permissions at parse time). The repo needs the `singleton-release` App installed with
 `vars.RELEASE_APP_ID` and `secrets.RELEASE_APP_PRIVATE_KEY` (`rules/repos.md`),
 and the App must be allowed to push the release commit to `main`.
 

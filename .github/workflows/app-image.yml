@@ -122,18 +122,24 @@ jobs:
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
           REPOSITORY: ${{ steps.guard.outputs.repository }}
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || github.token }}
+          # No token on a fork's pull request (#61): its Dockerfile could read
+          # the BuildKit secret, whatever the caller passes.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
         run: |
           set -euo pipefail
           base="${WORKING_DIRECTORY:-.}"
           base="${base%/}"
+          secret_args=()
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            secret_args=(--secret "id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN")
+          fi
           docker buildx build \
             --platform linux/arm64 \
             --provenance=false \
             --sbom=false \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
-            --secret id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN \
+            "${secret_args[@]}" \
             --output "type=oci,dest=${RUNNER_TEMP}/image.tar,name=${REPOSITORY}:${GITHUB_SHA},compression=gzip,force-compression=true" \
             -f "${base}/${DOCKERFILE}" \
             "${base}/${CONTEXT}"
@@ -141,7 +147,9 @@ jobs:
       - name: Check architecture, revision label and secret
         id: check
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token || github.token }}
+          # No token on a fork's pull request (#61): its Dockerfile could read
+          # the BuildKit secret, whatever the caller passes.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
         run: |
           set -euo pipefail
           python3 -I "${RUNNER_TEMP}/github-workflows-src/scripts/oci-archive-check.py" \

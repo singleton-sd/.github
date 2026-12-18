@@ -1431,9 +1431,10 @@ jobs:
   lib-publish-dry-run:
     name: lib-publish-dry-run
     # GitHub checks nested job permissions at parse time, so the caller
-    # grants the publish job's packages: write even though dry_run skips it.
+    # grants the record job's contents: write and the publish job's
+    # packages: write even though dry_run skips both.
     permissions:
-      contents: read
+      contents: write
       packages: write
       actions: read
     uses: ./.github/workflows/lib-publish.yml # zizmor: ignore[self-repository]
@@ -1472,7 +1473,7 @@ jobs:
     # fails unless the test step has NODE_AUTH_TOKEN (default GITHUB_TOKEN),
     # or, on a fork's pull request, has none (engineering#150).
     permissions:
-      contents: read
+      contents: write
       packages: write
       actions: read
     uses: ./.github/workflows/lib-publish.yml # zizmor: ignore[self-repository]

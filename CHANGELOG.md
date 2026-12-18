@@ -8,12 +8,28 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   step as `NODE_AUTH_TOKEN` (engineering#150), so a test that builds an image
   with a private `@singleton-sd/*` dependency (db-template's
   `test/image.test.ts`) gets the same token as install. On a fork's pull
-  request the test step gets none (same guard as `image_smoke`'s default);
-  the install step is unchanged and has no such guard yet (#61).
+  request the test step gets none (same guard as install, #61).
   `app-verify.yml` has no default there (the caller passes it, as for
   install); `lib-publish.yml` keeps its `GITHUB_TOKEN` default, as for
   install. The `image_smoke` check
   that the value is in no image layer or config is unchanged.
+- **Security:** `app-verify.yml` (install and image smoke, all four job
+  copies), `lib-publish.yml` (plan and install), `app-image.yml` (build and
+  its secret scan) and `pages-build-app.yml` (dependency fetch) give no
+  token on a fork's pull request, whatever the caller passes as
+  `node_auth_token` (#61). `pnpm install` and the image builds run the
+  fork's own scripts and Dockerfile, and a fork's `.npmrc` can send
+  `${NODE_AUTH_TOKEN}` to another host even with `--ignore-scripts`. A fork PR whose project needs a private package now fails
+  install (callers that guard already behaved this way).
+- Docs: `autofix.yml` explains the `action_required` `pull_request` run that GitHub holds after an autofix push: it is expected and must not be approved (#53).
+- **Breaking for every `lib-publish.yml` caller:** the recovery record
+  `lib-publish.json` is written by a new `record` job instead of the tag
+  job (#58, Pato, engineering#146 B). The call job must now grant
+  `contents: write` (GitHub refuses the call otherwise). The `record` job is
+  the only one with it, uses `GITHUB_TOKEN`, and checks out no caller code;
+  the App token now only pushes the release commit and tag. `publish` waits
+  for `record`. The Release is now made by `github-actions[bot]`, so it no
+  longer starts `release` workflows.
 - `autofix.yml` skips, with a notice and no push, when the PR head's
   `ci_workflow` file is missing or has no `workflow_dispatch` trigger
   (#54). Before, a branch cut before the caller adopted autofix got the

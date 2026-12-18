@@ -92,7 +92,7 @@ pnpm and Node versions from `setup-pnpm-node`.
 
 | Secret | Required | Notes |
 | --- | --- | --- |
-| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step, on the test step (not for fork pull requests, and no default: a test that builds an image with a private dependency needs the caller to pass it) and, with `image_smoke`, to BuildKit secret `NODE_AUTH_TOKEN` on the smoke build (default there: `GITHUB_TOKEN`, not for fork pull requests) |
+| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step, on the test step (no default there: a test that builds an image with a private dependency needs the caller to pass it) and, with `image_smoke`, to BuildKit secret `NODE_AUTH_TOKEN` on the smoke build (default there: `GITHUB_TOKEN`). Never on a fork's pull request, whatever the caller passes (#61): install fails there if the project needs a private package |
 
 Callers pass it through the `secrets:` map. `secrets: inherit` is
 forbidden.
@@ -147,8 +147,8 @@ When `image_smoke` is true, the job sets up QEMU and buildx, runs
 image architecture is `arm64`. No registry login and no push.
 
 The build gets `node_auth_token`, or `GITHUB_TOKEN` (`packages: read`) when
-the caller passes none and the run is not a fork pull request (a fork's code
-ran in earlier steps and must not see a token), as BuildKit secret `NODE_AUTH_TOKEN` (`--secret id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN`),
+the caller passes none. On a fork's pull request it gets no token at all,
+whatever the caller passes (#61: the fork's Dockerfile could read it), as BuildKit secret `NODE_AUTH_TOKEN` (`--secret id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN`),
 never as a build arg, so a Dockerfile can install private `@singleton-sd`
 packages:
 
@@ -233,7 +233,8 @@ RUN --mount=type=secret,id=NODE_AUTH_TOKEN \
 ```
 
 It defaults to `GITHUB_TOKEN` (`packages: read`). Pass `node_auth_token` only
-when the packages need another read token.
+when the packages need another read token. On a fork's pull request the build
+gets no token at all, whatever the caller passes (#61).
 
 ### Inputs
 
@@ -311,5 +312,7 @@ jobs:
 ```
 
 The caller's `ci.yml` needs `workflow_dispatch:` next to `pull_request:`. On the dispatched run `github.event.pull_request` is empty, so jobs that read it must handle that.
+
+**A `pull_request` run waiting for approval after an autofix push is expected (#53). Do not approve it.** On the first live run (nest-service-template PR #41, autofix commit 6942f68) the push also created a `CI` run with event `pull_request`, actor `github-actions[bot]` and conclusion `action_required`, with no jobs (run 50196038323), next to the dispatched `workflow_dispatch` run on the same commit, which passed (run 50196021494). While it sits on the head, GitHub shows the PR as `unstable`. The dispatched run is the real check for that commit. Approving the held run would run the caller's `pull_request` jobs a second time, outside the autofix design. Whether a repository setting removes the held run without loosening approval for fork pull requests is still being tested on a caller (#53); until then, leave it pending.
 
 `self-test.yml` runs [`tests/fixtures/autofix-app/`](../tests/fixtures/autofix-app/) with `dry_run`: a dirty run, where `scripts/fix.mjs` fixes seeded double quotes and one command exits non-zero, must report `changed`; a clean run must not. A live push is first proven by the template adoption (nest-service-template#38).
