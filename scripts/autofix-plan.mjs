@@ -8,8 +8,9 @@
  *   node autofix-plan.mjs loop   HEAD_AUTHOR_EMAIL, HEAD_SUBJECT
  *
  * gate: a same-repo pull_request runs on the PR head. A fork PR is skipped
- * (no write token ever reaches fork code). Any other event runs only with
- * dry_run, on the pushed commit, so self-test can exercise it on main.
+ * (no write token ever reaches fork code). Any other event is skipped,
+ * unless dry_run, which runs on the pushed commit so self-test can
+ * exercise it on main.
  * loop: skip when the head commit is already an autofix commit by
  * github-actions[bot], so there is at most one autofix commit per head.
  * Writes run, reason, head_sha, head_ref to GITHUB_OUTPUT.
@@ -62,7 +63,9 @@ export function gate(env) {
     const ref = REF_RE.test(env.GITHUB_REF_NAME ?? '') ? env.GITHUB_REF_NAME : 'dry-run';
     return { run: true, reason: `dry_run on ${event || 'unknown event'}`, head_sha: sha, head_ref: ref };
   }
-  throw new Error(`autofix runs on pull_request only (event ${event || '(empty)'}); other events need dry_run.`);
+  // Not an error: callers often keep autofix in the ci.yml that autofix
+  // itself dispatches, or that also runs on push. Nothing is written here.
+  return { run: false, reason: `event ${event || '(empty)'}: autofix runs on pull_request only`, head_sha: '', head_ref: '' };
 }
 
 export function loop(env) {

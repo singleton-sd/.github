@@ -273,7 +273,7 @@ Fixes lint and format problems on a pull request and pushes the fix, instead of 
 
 Two jobs, so no write token exists while caller code runs (`rules/ci.md`):
 
-1. `fix` (`contents: read`): skips fork PRs before any checkout ([`scripts/autofix-plan.mjs`](../scripts/autofix-plan.mjs)), and skips a head that is already an autofix commit by `github-actions[bot]` (at most one per head). Otherwise it checks out the PR head, installs with `node_auth_token` (the install must leave the checkout clean: gitignore generated output), runs each line of `fix_commands` in `working_directory` (a non-zero exit is reported, not fatal), and uploads the staged change as a patch. Without `dry_run`, any other event than `pull_request` fails.
+1. `fix` (`contents: read`): skips fork PRs before any checkout ([`scripts/autofix-plan.mjs`](../scripts/autofix-plan.mjs)), and skips a head that is already an autofix commit by `github-actions[bot]` (at most one per head). Otherwise it checks out the PR head, installs with `node_auth_token` (the install must leave the checkout clean: gitignore generated output), runs each line of `fix_commands` in `working_directory` (a non-zero exit is reported, not fatal), and uploads the staged change as a patch. Any other event than `pull_request` is skipped without `dry_run`, so autofix can sit in the same `ci.yml` it dispatches.
 2. `push` (`contents: write`, `actions: write`; skipped on `dry_run` or no change): a fresh checkout of the same head applies the patch, and [`scripts/autofix-patch-check.mjs`](../scripts/autofix-patch-check.mjs) refuses:
    - deletes, renames, mode or type changes, symlinks and binaries;
    - anything under `.github/`, and `.git*` control files;

@@ -16,9 +16,11 @@ test('a fork pull request is skipped before any checkout', () => {
   assert.equal(gate({ ...pr, PR_HEAD_REPO: 'evil/r', DRY_RUN: 'true' }).run, false);
 });
 
-test('other events need dry_run', () => {
+test('other events are skipped unless dry_run', () => {
   for (const event of ['push', 'workflow_dispatch', 'pull_request_target', '']) {
-    assert.throws(() => gate({ EVENT: event, GITHUB_SHA: sha, DRY_RUN: 'false' }), /pull_request only/, event);
+    const g = gate({ EVENT: event, GITHUB_SHA: sha, DRY_RUN: 'false' });
+    assert.equal(g.run, false, event);
+    assert.match(g.reason, /pull_request only/, event);
   }
   const d = gate({ EVENT: 'push', GITHUB_SHA: sha, GITHUB_REF_NAME: 'main', DRY_RUN: 'true' });
   assert.deepEqual([d.run, d.head_sha, d.head_ref], [true, sha, 'main']);
