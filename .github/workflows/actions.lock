@@ -26,6 +26,10 @@ workflows:
         - 'azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906'
     '.github/workflows/db-migrate.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+    '.github/workflows/db-template-sync.yml':
+        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+        - 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc'
+        - 'andreasaugustin/actions-template-sync@6e1d0089686f8940604fc15baae62367bf6ee860'
     '.github/workflows/lib-publish.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc'
@@ -112,6 +116,11 @@ dependencies:
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
+    'andreasaugustin/actions-template-sync@6e1d0089686f8940604fc15baae62367bf6ee860':
+        ref: 'v2.6.0'
+        commit: 'sha1-6e1d0089686f8940604fc15baae62367bf6ee860'
+        owner_id: 8027933
+        repo_id: 264810161
     'azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906':
         ref: 'v3.1.0'
         commit: 'sha1-a641126d1b8aa4d1fa005f4f92df94a3a4c4c906'

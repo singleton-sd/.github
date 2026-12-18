@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- New `db-template-sync.yml` (area `db`, engineering#162). It opens a PR in a
+  `<p>-db` copy that merges the newest db-template release through the
+  pinned `AndreasAugustin/actions-template-sync` v2.6.0. Tokens come from
+  the read and write Apps via the pinned `actions/create-github-app-token`;
+  the keys are repo secrets copied from Key Vault, and the job has no
+  `id-token`. Skips in db-template and without the credentials. Self-test
+  covers the skip and dry-run paths. Dependabot puts the action in its own
+  `template-sync` group (Pato reviews every bump).
 - `app-verify.yml` and `lib-publish.yml` get a `test_node_auth_token` input
   (default `false`, engineering#150; opt-in by Pato's decision on PR #62).
   With it set, the test step gets `node_auth_token` as `NODE_AUTH_TOKEN`, so

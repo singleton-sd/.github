@@ -1,0 +1,222 @@
+# Reusable template sync for <p>-db copies of singleton-sd/db-template
+# (engineering#162, D-DT-9; rules/ci.md "Template sync" exception, amended
+# engineering#167). Callers pin @v1 from a thin workflow in the copy.
+#
+# check  no token, no caller checkout: skips with a step summary in
+#        db-template itself and while either App ID or private key is
+#        missing; dry_run stops here too. Writes the workflow ref and SHA.
+# sync   only the steps rules/ci.md lists, in order: checkout (read-only
+#        GITHUB_TOKEN), mint the source token (read App, contents: read on
+#        db-template only), tag check, mint the target token (write App,
+#        contents/pull-requests/workflows write on this copy only), then the
+#        pinned AndreasAugustin/actions-template-sync as the last step. No
+#        id-token, so nothing in the job can reach Key Vault; each private
+#        key goes only to its mint step. No install, no hooks, no tags.
+#
+# The two private keys live in Key Vault (source of truth) and are copied
+# to repo-level secrets on each copy, like RELEASE_APP_PRIVATE_KEY
+# (Pato, 19 Dec 2026, 8:22 AM AEDT, engineering#162). App and secret names
+# are TODO until engineering#157 records them.
+name: DB template sync
+
+on:
+  workflow_call:
+    inputs:
+      source_app_id:
+        description: >-
+          App ID of the read App (installed on singleton-sd/db-template only).
+          Not a secret. Empty skips the sync with a step summary.
+        type: string
+        default: ""
+      target_app_id:
+        description: >-
+          App ID of the write App (installed on the <p>-db copies only). Not a
+          secret. Empty skips the sync with a step summary.
+        type: string
+        default: ""
+      dry_run:
+        description: >-
+          Check the inputs and credentials and write the summary; mint no
+          token and never run the sync action.
+        type: boolean
+        default: false
+    secrets:
+      source_app_private_key:
+        description: Private key of the read App (repo secret copied from Key Vault)
+        required: false
+      target_app_private_key:
+        description: Private key of the write App (repo secret copied from Key Vault)
+        required: false
+    outputs:
+      state:
+        description: sync, dry_run or skipped (from the check job)
+        value: ${{ jobs.check.outputs.state }}
+      behind:
+        description: true when a newer db-template release was found and the sync action ran
+        value: ${{ jobs.sync.outputs.behind }}
+
+permissions: {}
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      state: ${{ steps.check.outputs.state }}
+      repo_name: ${{ steps.check.outputs.repo_name }}
+    steps:
+      - name: Check out shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Copy of the template? Credentials set?
+        id: check
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_APP_ID: ${{ inputs.source_app_id }}
+          TARGET_APP_ID: ${{ inputs.target_app_id }}
+          HAS_SOURCE_KEY: ${{ secrets.source_app_private_key != '' }}
+          HAS_TARGET_KEY: ${{ secrets.target_app_private_key != '' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          out="$(bash .github-workflows-src/scripts/db-template-sync-check.sh)"
+          printf '%s\n' "${out}" >> "${GITHUB_OUTPUT}"
+          # From GITHUB_REPOSITORY: a schedule event's payload has no
+          # repository object, so github.event.repository.name is empty there.
+          echo "repo_name=${REPOSITORY#*/}" >> "${GITHUB_OUTPUT}"
+          state="$(sed -n 's/^state=//p' <<< "${out}")"
+          reason="$(sed -n 's/^reason=//p' <<< "${out}")"
+          if [ "${state}" != sync ]; then
+            echo "::notice::${reason}"
+          fi
+          {
+            echo "## DB template sync: ${state}"
+            echo
+            echo "${reason}"
+            echo
+            echo "- Source: \`singleton-sd/db-template\` (newest \`vX.Y.Z\` tag)"
+            echo "- workflow_ref: \`${WORKFLOW_REF}\`"
+            echo "- workflow sha: \`${WORKFLOW_SHA}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  sync:
+    name: sync
+    needs: check
+    if: ${{ needs.check.outputs.state == 'sync' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    concurrency:
+      group: db-template-sync-${{ github.repository }}
+      cancel-in-progress: false
+    outputs:
+      behind: ${{ steps.version.outputs.behind }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          persist-credentials: false
+
+      - name: Mint the source token (read App, db-template only)
+        id: source-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ inputs.source_app_id }}
+          private-key: ${{ secrets.source_app_private_key }}
+          owner: singleton-sd
+          repositories: db-template
+          permission-contents: read
+
+      # The action cannot tell a synced tag from a new one (--squash keeps the
+      # template's commits out of this history), so a second run would open a
+      # PR that reverts this copy's later edits. Sync only when the newest
+      # template tag is newer than .template-version.
+      - name: Newer template release?
+        id: version
+        env:
+          GH_TOKEN: ${{ steps.source-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -f .template-version ]; then
+            echo "::error::.template-version is missing; a copy made before the first template tag uses 0.0.0"
+            exit 1
+          fi
+          have="$(tr -d '[:space:]' < .template-version)"
+          if ! [[ "${have}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::.template-version must be X.Y.Z (got '${have}'); a copy made before the first template tag uses 0.0.0"
+            exit 1
+          fi
+          tags="$(gh api --paginate 'repos/singleton-sd/db-template/tags?per_page=100' --jq '.[].name')"
+          newest="$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "${tags}" | sort -V | tail -n 1 || true)"
+          if [ -z "${newest}" ]; then
+            msg="db-template has no release tag yet: nothing to sync."
+          elif [ "$(printf '%s\n%s\n' "v${have}" "${newest}" | sort -V | tail -n 1)" = "v${have}" ]; then
+            msg=".template-version ${have} is already at the newest template release ${newest}: nothing to sync."
+          else
+            echo "behind=true" >> "${GITHUB_OUTPUT}"
+            echo "Syncing ${have} -> ${newest}."
+            { echo "## DB template sync"; echo; echo "Opening a sync PR: ${have} -> ${newest}."; } >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+          echo "behind=false" >> "${GITHUB_OUTPUT}"
+          echo "::notice::${msg}"
+          { echo "## DB template sync skipped"; echo; echo "${msg}"; } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Mint the target token (write App, this copy only)
+        id: target-token
+        if: ${{ steps.version.outputs.behind == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ inputs.target_app_id }}
+          private-key: ${{ secrets.target_app_private_key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ needs.check.outputs.repo_name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      # -X theirs: copy and template share no history (--squash keeps it that
+      # way), so every differing file conflicts. Files a copy owns are listed
+      # in its .github/.templatesyncignore and kept; everything else takes the
+      # template's side, so review the whole diff of every sync PR. The
+      # template_sync label must exist in the copy beforehand (the target
+      # token has no issues: write).
+      - name: Open the sync PR
+        if: ${{ steps.version.outputs.behind == 'true' }}
+        uses: AndreasAugustin/actions-template-sync@6e1d0089686f8940604fc15baae62367bf6ee860 # v2.6.0
+        with:
+          source_repo_path: singleton-sd/db-template
+          upstream_branch: main
+          source_gh_token: ${{ steps.source-token.outputs.token }}
+          target_gh_token: ${{ steps.target-token.outputs.token }}
+          is_sync_to_latest_semver: true
+          is_include_prerelease: false
+          is_with_tags: false
+          is_allow_hooks: false
+          is_force_deletion: false
+          pr_labels: template_sync
+          git_remote_pull_params: --allow-unrelated-histories --squash --strategy=recursive -X theirs
+          # The action reads .github/<this> when it exists (src/sync_template.sh
+          # at v2.6.0), so this finds the copy's .github/.templatesyncignore.
+          template_sync_ignore_file_path: .templatesyncignore
+          pr_title: 'chore(template): sync db-template ${TEMPLATE_GIT_HASH}'
+          pr_commit_msg: 'chore(template): merge db-template changes'
+          pr_body: |
+            Template sync from `${SOURCE_REPO}` at `${TEMPLATE_GIT_HASH}`, the newest release tag (D-DT-9).
+
+            Before merging (db-template README, "Updating a copy"):
+            - [ ] `.template-version` in this PR is the new template version. Read every db-template CHANGELOG section after your old version, up to and including it (https://github.com/singleton-sd/db-template/releases).
+            - [ ] Each `Copy:` line in those sections is applied in this PR (the sync skips the files in `.github/.templatesyncignore`).
+            - [ ] The diff overwrites none of this copy's own edits outside those files (the merge takes the template's side).
+            - [ ] No conflict markers: `git grep -nE '^(<<<<<<<|>>>>>>>) '` prints nothing.
