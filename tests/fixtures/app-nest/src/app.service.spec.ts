@@ -117,8 +117,8 @@ test("Postgres select 1", async (t) => {
 // engineering#150: EXPECT_NODE_AUTH_TOKEN (set by the test:* package scripts)
 // says what the test step must get: "guarded" means NODE_AUTH_TOKEN is set,
 // except on a fork's pull request (read here from the event payload), where
-// it must be empty; "empty" means it must be empty. Unset, no check. The
-// value is never printed, only whether it is set.
+// it must be unset; "empty" means it must be unset (the workflow unsets an
+// empty value). Unset, no check. The value is never printed, only its state.
 test("NODE_AUTH_TOKEN on the test step", (t) => {
   const want = process.env.EXPECT_NODE_AUTH_TOKEN;
   if (want === undefined) {
@@ -133,7 +133,8 @@ test("NODE_AUTH_TOKEN on the test step", (t) => {
     const head = event.pull_request?.head?.repo?.full_name;
     fork = event.pull_request != null && head !== process.env.GITHUB_REPOSITORY;
   }
-  const expectSet = want === "guarded" && !fork;
-  const isSet = Boolean(process.env.NODE_AUTH_TOKEN);
-  assert.equal(isSet, expectSet, `NODE_AUTH_TOKEN must be ${expectSet ? "set" : "empty"} (fork pull request: ${fork})`);
+  const expected = want === "guarded" && !fork ? "set" : "unset";
+  const value = process.env.NODE_AUTH_TOKEN;
+  const state = value === undefined ? "unset" : value === "" ? "empty" : "set";
+  assert.equal(state, expected, `NODE_AUTH_TOKEN must be ${expected} (fork pull request: ${fork})`);
 });

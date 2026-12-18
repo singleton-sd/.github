@@ -308,6 +308,8 @@ jobs:
           set -euo pipefail
           # Without redis: true, leave REDIS_URL unset (not empty), as before #42.
           if [ -z "${REDIS_URL}" ]; then unset REDIS_URL; fi
+          # No token (a fork's pull request): unset, not empty (engineering#150).
+          if [ -z "${NODE_AUTH_TOKEN}" ]; then unset NODE_AUTH_TOKEN; fi
           cd "${WORKING_DIRECTORY}"
           pnpm run "${SCRIPT}"
 

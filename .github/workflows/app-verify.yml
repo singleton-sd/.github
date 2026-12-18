@@ -256,6 +256,11 @@ jobs:
           if [ -z "$DATABASE_URL" ]; then
             unset DATABASE_URL
           fi
+          # Same for NODE_AUTH_TOKEN with no token (none passed, or a fork's
+          # pull request): unset, as before engineering#150.
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            unset NODE_AUTH_TOKEN
+          fi
           cd "$WORKING_DIRECTORY"
           pnpm run "$SCRIPT"
 
@@ -611,6 +616,11 @@ jobs:
           if [ -z "$DATABASE_URL" ]; then
             unset DATABASE_URL
           fi
+          # Same for NODE_AUTH_TOKEN with no token (none passed, or a fork's
+          # pull request): unset, as before engineering#150.
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            unset NODE_AUTH_TOKEN
+          fi
           cd "$WORKING_DIRECTORY"
           pnpm run "$SCRIPT"
 
@@ -965,6 +975,11 @@ jobs:
           # empty: dotenv and ?? fallbacks treat an empty value as set.
           if [ -z "$DATABASE_URL" ]; then
             unset DATABASE_URL
+          fi
+          # Same for NODE_AUTH_TOKEN with no token (none passed, or a fork's
+          # pull request): unset, as before engineering#150.
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            unset NODE_AUTH_TOKEN
           fi
           cd "$WORKING_DIRECTORY"
           pnpm run "$SCRIPT"
@@ -1329,6 +1344,11 @@ jobs:
           # empty: dotenv and ?? fallbacks treat an empty value as set.
           if [ -z "$DATABASE_URL" ]; then
             unset DATABASE_URL
+          fi
+          # Same for NODE_AUTH_TOKEN with no token (none passed, or a fork's
+          # pull request): unset, as before engineering#150.
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            unset NODE_AUTH_TOKEN
           fi
           cd "$WORKING_DIRECTORY"
           pnpm run "$SCRIPT"

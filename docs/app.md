@@ -92,7 +92,7 @@ pnpm and Node versions from `setup-pnpm-node`.
 
 | Secret | Required | Notes |
 | --- | --- | --- |
-| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step, on the test step (no default there: a test that builds an image with a private dependency needs the caller to pass it) and, with `image_smoke`, to BuildKit secret `NODE_AUTH_TOKEN` on the smoke build (default there: `GITHUB_TOKEN`). Never on a fork's pull request, whatever the caller passes (#61): install fails there if the project needs a private package |
+| `node_auth_token` | no | Mapped to `NODE_AUTH_TOKEN` on the install step, on the test step (no default there: a test that builds an image with a private dependency needs the caller to pass it) and, with `image_smoke`, to BuildKit secret `NODE_AUTH_TOKEN` on the smoke build (default there: `GITHUB_TOKEN`). Never on a fork's pull request, whatever the caller passes (#61): install fails there if the project needs a private package. The test step runs your tests and their dependencies with it, so pass a token with `packages: read` only |
 
 Callers pass it through the `secrets:` map. `secrets: inherit` is
 forbidden.
