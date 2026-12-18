@@ -141,6 +141,9 @@ jobs:
       - name: Test db-template-sync check
         run: bash scripts/db-template-sync-check.test.sh
 
+      - name: Test Pages app output check
+        run: bash scripts/pages-app-output-check.test.sh
+
       - name: Test Azure OIDC policy guard
         run: bash scripts/check-azure-oidc-policy.test.sh
 

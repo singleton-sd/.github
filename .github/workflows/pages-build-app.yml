@@ -2,6 +2,8 @@
 # Reads private @singleton-sd packages from GitHub Packages and PUBLIC_*
 # values from Azure App Configuration, builds, runs the app's own e2e and
 # uploads the output for the Cloudflare Pages deploy workflow (#32).
+# With functions: true it also compiles the ADR-033 /api/bff proxy Function
+# (#66); otherwise the output is static files only (ADR-026 D1).
 #
 # Callers grant contents: read, packages: read and id-token: write, even with
 # app_config: false: GitHub validates nested-job permissions at parse time.
@@ -58,6 +60,14 @@ on:
         description: Name of the uploaded build output artifact
         type: string
         default: pages-app-dist
+      functions:
+        description: >-
+          Compile the caller's functions/ folder (the ADR-033 /api/bff proxy
+          only) into <dist>/_worker.js with the pinned wrangler, and write a
+          _routes.json that routes only /api/bff/* to it. Off: static files
+          only. Pair with functions: true on pages-deploy-app (#66).
+        type: boolean
+        default: false
     secrets:
       node_auth_token:
         description: >-
@@ -187,6 +197,20 @@ jobs:
           APP_CONFIG_KEY_PREFIXES: ${{ inputs.app_config_key_prefixes }}
         run: node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/pages-env-apply.mjs"
 
+      # Before any caller code runs. The compiled worker is checked again by
+      # pages-deploy-app with its own copy of the check, so a build job that
+      # tampers with these copies only breaks its own output.
+      - name: Install pinned wrangler for Functions
+        if: ${{ inputs.functions }}
+        run: |
+          set -euo pipefail
+          dest="${RUNNER_TEMP}/pages-functions"
+          mkdir -p "${dest}/wrangler"
+          cp .github-workflows-src/tools/wrangler/package.json .github-workflows-src/tools/wrangler/package-lock.json "${dest}/wrangler/"
+          cp .github-workflows-src/scripts/pages-app-output-check.sh "${dest}/"
+          npm ci --ignore-scripts --no-audit --no-fund --prefix "${dest}/wrangler"
+          "${dest}/wrangler/node_modules/.bin/wrangler" --version
+
       # Install, build and e2e must not see or change this repository's
       # helpers. Delete them; the last step checks them out again by SHA for
       # composite post-steps, so nothing caller code touched is reused.
@@ -258,6 +282,33 @@ jobs:
           cd "$WORKING_DIRECTORY"
           pnpm run "$SCRIPT"
 
+      # No token in this step. Compiles only the caller's functions/ folder;
+      # the check then refuses any route other than /api/bff/* (rules/ci.md,
+      # ADR-026 Amendment 19 Dec 2026).
+      - name: Compile the /api/bff Function
+        if: ${{ inputs.functions }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          DIST_PATH: ${{ inputs.dist_path }}
+          WRANGLER_SEND_METRICS: "false"
+          WRANGLER_HIDE_BANNER: "true"
+        run: |
+          set -euo pipefail
+          tools="${RUNNER_TEMP}/pages-functions"
+          cd "$WORKING_DIRECTORY"
+          if [ ! -d functions ]; then
+            echo "::error::functions is true, but ${WORKING_DIRECTORY}/functions does not exist."
+            exit 1
+          fi
+          if [ -e "${DIST_PATH}/_worker.js" ] || [ -e "${DIST_PATH}/_routes.json" ]; then
+            echo "::error::The build already wrote _worker.js or _routes.json; pages-build-app writes them from functions/."
+            exit 1
+          fi
+          "${tools}/wrangler/node_modules/.bin/wrangler" pages functions build functions \
+            --outdir "${DIST_PATH}/_worker.js" \
+            --output-routes-path "${DIST_PATH}/_routes.json"
+          SITE="${DIST_PATH}" FUNCTIONS=true bash "${tools}/pages-app-output-check.sh"
+
       - name: Check build output stays in the workspace
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
@@ -313,6 +364,7 @@ jobs:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
           APP_CONFIG: ${{ inputs.app_config }}
           ARTIFACT_NAME: ${{ inputs.artifact_name }}
+          FUNCTIONS: ${{ inputs.functions }}
         run: |
           set -euo pipefail
           {
@@ -322,6 +374,7 @@ jobs:
             echo "- workflow_sha: \`${WORKFLOW_SHA}\`"
             echo "- app_config: \`${APP_CONFIG}\`"
             echo "- artifact: \`${ARTIFACT_NAME}\`"
+            echo "- functions (/api/bff only): \`${FUNCTIONS}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Caller code could have created this path (a planted .git config can
