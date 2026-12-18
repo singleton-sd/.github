@@ -1650,13 +1650,15 @@ jobs:
     permissions:
       contents: write
       actions: write
+      packages: read
     uses: ./.github/workflows/autofix.yml # zizmor: ignore[self-repository]
     with:
       working_directory: tests/fixtures/autofix-app
       fix_commands: |
         node scripts/fix.mjs
         exit 3
-      ci_workflow: ""
+      # Has a real workflow_dispatch trigger (#54); dry_run never dispatches.
+      ci_workflow: self-release.yml
       dry_run: true
 
   autofix-clean:
@@ -1664,6 +1666,7 @@ jobs:
     permissions:
       contents: write
       actions: write
+      packages: read
     uses: ./.github/workflows/autofix.yml # zizmor: ignore[self-repository]
     with:
       working_directory: tests/fixtures/autofix-app
@@ -1671,9 +1674,54 @@ jobs:
       ci_workflow: ""
       dry_run: true
 
+  # #54: the head's ci_workflow has no workflow_dispatch trigger
+  # (autofix.yml only mentions it in comments), so the run skips before the
+  # install and changes nothing.
+  autofix-no-dispatch:
+    name: autofix-no-dispatch
+    permissions:
+      contents: write
+      actions: write
+      packages: read
+    uses: ./.github/workflows/autofix.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: tests/fixtures/autofix-app
+      fix_commands: |
+        node scripts/fix.mjs
+      ci_workflow: autofix.yml
+      dry_run: true
+
+  # The #56 probe tells the two tokens apart: autofix's fix job expects 403
+  # (read-only); this job holds contents: write and must get 422. Nothing is
+  # written (it deletes a branch that does not exist).
+  token-write-probe:
+    name: token-write-probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A write token answers 422 (a fork PR's read token, 403)
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          expect=422
+          # Fork PRs and Dependabot PRs get a read-only token whatever the
+          # job requests.
+          if [ "${GITHUB_EVENT_NAME}" = pull_request ] && [ "${HEAD_REPO}" != "${GITHUB_REPOSITORY}" ]; then expect=403; fi
+          if [ "${GITHUB_ACTOR}" = "dependabot[bot]" ]; then expect=403; fi
+          bash scripts/token-write-probe.sh "$expect"
+
   autofix-check:
     name: autofix-check
-    needs: [autofix-dirty, autofix-clean]
+    needs: [autofix-dirty, autofix-clean, autofix-no-dispatch]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -1683,6 +1731,7 @@ jobs:
           DIRTY_CHANGED: ${{ needs.autofix-dirty.outputs.changed }}
           DIRTY_PUSHED: ${{ needs.autofix-dirty.outputs.pushed }}
           CLEAN_CHANGED: ${{ needs.autofix-clean.outputs.changed }}
+          NO_DISPATCH_CHANGED: ${{ needs.autofix-no-dispatch.outputs.changed }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
@@ -1690,12 +1739,14 @@ jobs:
           if [ "${GITHUB_EVENT_NAME}" = pull_request ] && [ "${HEAD_REPO}" != "${GITHUB_REPOSITORY}" ]; then
             test "${DIRTY_CHANGED}" = false
             test "${CLEAN_CHANGED}" = false
+            test "${NO_DISPATCH_CHANGED}" = false
             echo "OK autofix skipped on a fork pull request"
             exit 0
           fi
           test "${DIRTY_CHANGED}" = true
           test "${DIRTY_PUSHED:-false}" != true
           test "${CLEAN_CHANGED}" = false
+          test "${NO_DISPATCH_CHANGED}" = false
           echo "OK autofix dry runs"
 
   app-verify-secret:
@@ -1759,7 +1810,9 @@ jobs:
         pages-deploy-app-dry-run,
         autofix-dirty,
         autofix-clean,
+        autofix-no-dispatch,
         autofix-check,
+        token-write-probe,
         app-image-dry-run,
         app-image-fail,
         deploy-spool-dry-run,
@@ -1817,10 +1870,12 @@ jobs:
           AUTOFIX_DIRTY: ${{ needs.autofix-dirty.result }}
           AUTOFIX_CLEAN: ${{ needs.autofix-clean.result }}
           AUTOFIX_CHECK: ${{ needs.autofix-check.result }}
+          AUTOFIX_NO_DISPATCH: ${{ needs.autofix-no-dispatch.result }}
+          TOKEN_PROBE: ${{ needs.token-write-probe.result }}
         run: |
           set -euo pipefail
           failed=0
-          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}" "db-migrate-dry-run:${DB_MIGRATE_DRY}" "db-migrate-dry-run-digest:${DB_MIGRATE_DIGEST}" "db-migrate-dry-run-check:${DB_MIGRATE_CHECK}" "pages-deploy-app-site:${PAGES_DEPLOY_SITE}" "pages-deploy-app-dry-run:${PAGES_DEPLOY_DRY}" "autofix-dirty:${AUTOFIX_DIRTY}" "autofix-clean:${AUTOFIX_CLEAN}" "autofix-check:${AUTOFIX_CHECK}"; do
+          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}" "db-migrate-dry-run:${DB_MIGRATE_DRY}" "db-migrate-dry-run-digest:${DB_MIGRATE_DIGEST}" "db-migrate-dry-run-check:${DB_MIGRATE_CHECK}" "pages-deploy-app-site:${PAGES_DEPLOY_SITE}" "pages-deploy-app-dry-run:${PAGES_DEPLOY_DRY}" "autofix-dirty:${AUTOFIX_DIRTY}" "autofix-clean:${AUTOFIX_CLEAN}" "autofix-check:${AUTOFIX_CHECK}" "autofix-no-dispatch:${AUTOFIX_NO_DISPATCH}" "token-write-probe:${TOKEN_PROBE}"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != success ]; then
