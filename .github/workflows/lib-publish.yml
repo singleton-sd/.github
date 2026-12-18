@@ -1,12 +1,14 @@
 # Reusable library release for @singleton-sd packages on GitHub Packages
 # (ADR-025, D-ST-2, D-ST-3; FR-LIB-01..06). Callers pin @v1, never @main.
 #
-# Three jobs so no write-capable token exists while pnpm install or any
+# Four jobs so no write-capable token exists while pnpm install or any
 # package code runs (NFR-03):
 #   plan     contents/packages read: plan the version, install, build, test,
 #            pack every package at that version. No write token.
 #   tag      App token: commit the version bump and push it with an annotated
 #            vX.Y.Z tag (atomic). No install, no package code.
+#   record   GITHUB_TOKEN contents: write: the tag's GitHub Release with the
+#            lib-publish.json recovery record (#58). No caller checkout.
 #   publish  GITHUB_TOKEN packages: write: publish the packed tarballs. No
 #            checkout, no install. GitHub Packages rejects App tokens.
 #
@@ -410,6 +412,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      release_sha: ${{ steps.tag.outputs.release_sha }}
     steps:
       - name: Require singleton-release App credentials
         env:
@@ -486,23 +490,6 @@ jobs:
           cd "${WORKING_DIRECTORY}"
           node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-release.mjs" tag
 
-      # #41 part 1: the recovery record resume_tag reads, on the tag's GitHub
-      # Release. The App token (contents: write) is the only writer; no caller
-      # code runs in this job. A re-run of this job finishes a missing record.
-      - name: Attach the recovery record
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          TAG_PREFIX: ${{ inputs.tag_prefix }}
-          VERSION: ${{ needs.plan.outputs.version }}
-          TAG: ${{ needs.plan.outputs.tag }}
-          RELEASE_SHA: ${{ steps.tag.outputs.release_sha }}
-          MEMBERS: ${{ needs.plan.outputs.members }}
-          RECORD_PACKAGES: ${{ needs.plan.outputs.record_packages }}
-        run: |
-          set -euo pipefail
-          node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-release.mjs" record
-
       - name: Forget App git credentials
         if: ${{ always() }}
         run: git config --local --unset-all http.https://github.com/.extraheader || true
@@ -524,13 +511,55 @@ jobs:
             echo "- Tag \`${TAG}\` at \`${RELEASE_SHA:-not pushed}\`"
           } >> "${GITHUB_STEP_SUMMARY}"
 
+  # #41 part 1, moved here by #58 (Pato, engineering#146 B): the recovery
+  # record resume_tag reads, on the tag's GitHub Release. The only job with
+  # contents: write. It checks out this repository's helper only, never the
+  # caller, and runs no caller code. If it fails, re-run the failed jobs:
+  # the tag is kept and a matching record is left alone.
+  record:
+    name: record
+    needs: [plan, tag]
+    if: ${{ !inputs.dry_run && needs.tag.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Check out shared helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Attach the recovery record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_SHA: ${{ needs.tag.outputs.release_sha }}
+          MEMBERS: ${{ needs.plan.outputs.members }}
+          RECORD_PACKAGES: ${{ needs.plan.outputs.record_packages }}
+        run: |
+          set -euo pipefail
+          node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-release.mjs" record
+
   publish:
     name: publish
-    needs: [plan, tag]
+    needs: [plan, tag, record]
     if: >-
       ${{ always() && !inputs.dry_run && needs.plan.result == 'success' &&
       needs.plan.outputs.kind == 'release' && needs.plan.outputs.publish_count != '0' &&
-      (needs.tag.result == 'success' || needs.tag.result == 'skipped') }}
+      (needs.tag.result == 'success' || needs.tag.result == 'skipped') &&
+      (needs.record.result == 'success' || needs.record.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
