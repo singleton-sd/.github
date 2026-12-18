@@ -125,8 +125,10 @@ Two jobs, neither runs caller code:
    repository at the workflow's own SHA, runs `npm ci --ignore-scripts` on
    [`tools/wrangler`](../tools/wrangler/package.json) (exact versions and
    integrity from the lockfile) **before** any token exists, downloads the
-   artifact, requires `index.html` at its root and refuses `_worker.js`
-   (static files only, ADR-026 D1). It then reads the Cloudflare token from
+   artifact and checks it with
+   [`scripts/pages-app-output-check.sh`](../scripts/pages-app-output-check.sh):
+   `index.html` at its root, and no `_worker.js` (static files only, ADR-026
+   D1) unless `functions: true` (below). It then reads the Cloudflare token from
    Key Vault over OIDC (`actions/azure-oidc-login`) and runs
    `wrangler pages deploy` from an empty directory, so no `wrangler.toml` or
    `.env` is read. Before wrangler runs, the job logs out of Azure and
@@ -146,10 +148,59 @@ Pinned wrangler running with the token is the one stated exception in
 | `token_secret_name` | `cloudflare-pages-api-token` | Pages Edit on one account |
 | `client_id`, `tenant_id`, `subscription_id` | shared CI identity | As `app-config-read`; not secrets |
 | `dry_run` | `false` | Plan, download, check, install wrangler, print the commands; no Azure login, no token, nothing deployed |
+| `functions` | `false` | Accept the ADR-033 `/api/bff` proxy Function in every listed output (see below) |
 
 Callers grant `contents: read` and `id-token: write`. The CI identity needs
 a federated credential for the caller repo and *get* on the token secret
 only (engineering#147).
+
+### The `/api/bff` Function (`functions: true`, #66)
+
+App frontends ship static files only, with one exception (ADR-026 Amendment,
+19 Dec 2026; `rules/ci.md`; engineering#171): the ADR-033 same-origin proxy
+`functions/api/bff/[[path]].ts` (react-app-template#20). Both workflows take
+an opt-in `functions` input that is off by default:
+
+- **`pages-build-app.yml` with `functions: true`.** It installs the pinned
+  wrangler from `tools/wrangler` (`--ignore-scripts`) before any caller code
+  runs. After build and e2e, with no token, it runs
+  `wrangler pages functions build functions --outdir <dist>/_worker.js --output-routes-path <dist>/_routes.json`
+  in `working_directory`. It then requires `_routes.json` to include exactly
+  `["/api/bff/*"]`, so every other path stays a static file. The build fails
+  if `functions/` is missing, or if the caller's build already wrote
+  `_worker.js` or `_routes.json`.
+- **`pages-deploy-app.yml` with `functions: true`.** It accepts a
+  `_worker.js` directory (with `index.js`) only together with that
+  `_routes.json`. Anything else is refused: a single-file `_worker.js`, a
+  symlink, or a route other than `/api/bff/*`. The deploy job still runs no
+  caller code: wrangler uploads the worker from an empty directory.
+- **Off (the default).** Any `_worker.js` is refused, as before.
+
+The proxy's secret (`BFF_ORIGIN_VERIFY_SECRET`) and `BFF_ORIGIN` are set on
+the Cloudflare Pages **Production** environment only, never Preview, because
+`pr-<n>` previews run the PR's own Function code. These workflows don't set
+them (owner TODO in ADR-026).
+
+```yaml
+  build:
+    uses: singleton-sd/.github/.github/workflows/pages-build-app.yml@v1
+    with:
+      functions: true
+  deploy:
+    needs: build
+    uses: singleton-sd/.github/.github/workflows/pages-deploy-app.yml@v1
+    with:
+      functions: true
+      projects: |
+        leasemate-fe=${{ needs.build.outputs.artifact_name }}
+```
+
+`self-test.yml` covers this with
+[`tests/fixtures/pages-app-functions/`](../tests/fixtures/pages-app-functions/):
+- `pages-build-app-functions` compiles the fixture;
+- `pages-build-app-functions-check` checks the worker and routes, and that the
+  same output is refused with the opt-in off;
+- `pages-deploy-app-functions-dry-run` accepts it with `functions: true`.
 
 `self-test.yml` (`pages-deploy-app-dry-run`) deploys two projects with
 `dry_run: true`: the `pages-build-app` fixture and a second tiny site.

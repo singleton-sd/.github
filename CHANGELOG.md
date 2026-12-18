@@ -4,6 +4,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `pages-build-app.yml` and `pages-deploy-app.yml` get an opt-in `functions`
+  input (default `false`, #66; ADR-026 Amendment 19 Dec 2026, engineering#171).
+  With it, the build compiles the caller's `functions/` folder with the
+  pinned wrangler into `_worker.js`, plus a `_routes.json` that must include
+  only `/api/bff/*` (the ADR-033 proxy). The deploy accepts that worker and
+  nothing else. With it off, any `_worker.js` is still refused. The new
+  `scripts/pages-app-output-check.sh` holds the shared check.
 - New `db-template-sync.yml` (area `db`, engineering#162). It opens a PR in a
   `<p>-db` copy that merges the newest db-template release through the
   pinned `AndreasAugustin/actions-template-sync` v2.6.0. Tokens come from
