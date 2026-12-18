@@ -97,10 +97,11 @@ on:
       node_auth_token:
         description: >-
           Optional NODE_AUTH_TOKEN for private @singleton-sd packages from
-          GitHub Packages. Used on the install step and, when image_smoke
-          is true, as BuildKit secret NODE_AUTH_TOKEN (default there:
-          GITHUB_TOKEN, except for fork pull requests). Callers pass it
-          through the secrets: map; secrets: inherit is forbidden.
+          GitHub Packages. Used on the install step, on the test step
+          (not for fork pull requests) and, when image_smoke is true, as
+          BuildKit secret NODE_AUTH_TOKEN (default there: GITHUB_TOKEN,
+          except for fork pull requests). Callers pass it through the
+          secrets: map; secrets: inherit is forbidden.
         required: false
 
 permissions: {}
@@ -240,6 +241,9 @@ jobs:
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           SCRIPT: ${{ inputs.test_script }}
+          # Same value as install, for tests that build an image with a private
+          # dependency (engineering#150); not for a fork's pull request.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token || '' }}
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
@@ -590,6 +594,9 @@ jobs:
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           SCRIPT: ${{ inputs.test_script }}
+          # Same value as install, for tests that build an image with a private
+          # dependency (engineering#150); not for a fork's pull request.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token || '' }}
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
@@ -940,6 +947,9 @@ jobs:
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           SCRIPT: ${{ inputs.test_script }}
+          # Same value as install, for tests that build an image with a private
+          # dependency (engineering#150); not for a fork's pull request.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token || '' }}
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
@@ -1299,6 +1309,9 @@ jobs:
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           SCRIPT: ${{ inputs.test_script }}
+          # Same value as install, for tests that build an image with a private
+          # dependency (engineering#150); not for a fork's pull request.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token || '' }}
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}

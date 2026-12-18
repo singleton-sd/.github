@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
 import test from "node:test";
@@ -112,4 +112,28 @@ test("Postgres select 1", async (t) => {
   assert.equal(result.error, undefined, `psql did not run: ${result.error?.message}`);
   assert.equal(result.status, 0, `psql failed: ${result.stderr}`);
   assert.equal(result.stdout.trim(), "1");
+});
+
+// engineering#150: EXPECT_NODE_AUTH_TOKEN (set by the test:* package scripts)
+// says what the test step must get: "guarded" means NODE_AUTH_TOKEN is set,
+// except on a fork's pull request (read here from the event payload), where
+// it must be empty; "empty" means it must be empty. Unset, no check. The
+// value is never printed, only whether it is set.
+test("NODE_AUTH_TOKEN on the test step", (t) => {
+  const want = process.env.EXPECT_NODE_AUTH_TOKEN;
+  if (want === undefined) {
+    t.skip("EXPECT_NODE_AUTH_TOKEN is not set");
+    return;
+  }
+  assert.ok(want === "guarded" || want === "empty", `EXPECT_NODE_AUTH_TOKEN is ${want}, expected guarded or empty`);
+  let fork = false;
+  const eventPath = process.env.GITHUB_EVENT_PATH;
+  if (eventPath) {
+    const event = JSON.parse(readFileSync(eventPath, "utf8"));
+    const head = event.pull_request?.head?.repo?.full_name;
+    fork = event.pull_request != null && head !== process.env.GITHUB_REPOSITORY;
+  }
+  const expectSet = want === "guarded" && !fork;
+  const isSet = Boolean(process.env.NODE_AUTH_TOKEN);
+  assert.equal(isSet, expectSet, `NODE_AUTH_TOKEN must be ${expectSet ? "set" : "empty"} (fork pull request: ${fork})`);
 });

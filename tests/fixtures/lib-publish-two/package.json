@@ -5,6 +5,7 @@
   "scripts": {
     "build": "pnpm -r run build",
     "test": "pnpm -r run test",
-    "test:redis": "node redis-ping.mjs"
+    "test:redis": "node redis-ping.mjs",
+    "test:redis-token": "node token-check.mjs && node redis-ping.mjs"
   }
 }

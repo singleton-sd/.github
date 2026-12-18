@@ -82,7 +82,8 @@ on:
       node_auth_token:
         description: >-
           Optional read token for private @singleton-sd dependencies on GitHub
-          Packages, used on install and registry lookups only. Defaults to
+          Packages, used on install, registry lookups and the test step
+          (the test step not for fork pull requests). Defaults to
           GITHUB_TOKEN (packages: read).
         required: false
     outputs:
@@ -297,6 +298,9 @@ jobs:
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           SCRIPT: ${{ inputs.test_script }}
+          # Same value as install, for tests that build an image with a private
+          # dependency (engineering#150); not for a fork's pull request (dry_run).
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
         run: |
           set -euo pipefail

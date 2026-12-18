@@ -83,7 +83,7 @@ only those `package.json` files).
 | Secret | Required | Notes |
 | --- | --- | --- |
 | `RELEASE_APP_PRIVATE_KEY` | unless `dry_run` | App ID comes from the caller's `vars.RELEASE_APP_ID` |
-| `node_auth_token` | no | Read token for private `@singleton-sd` dependencies; defaults to `GITHUB_TOKEN` (`packages: read`) |
+| `node_auth_token` | no | Read token for private `@singleton-sd` dependencies, as `NODE_AUTH_TOKEN` on install and the test step (test step: not for fork pull requests); defaults to `GITHUB_TOKEN` (`packages: read`) |
 
 Outputs: `version`, `tag`, `packed` (empty / `0` when nothing was released).
 

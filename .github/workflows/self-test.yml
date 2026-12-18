@@ -1215,14 +1215,20 @@ jobs:
     uses: ./.github/workflows/app-verify.yml # zizmor: ignore[self-repository]
     with:
       working_directory: tests/fixtures/app-nest
-      test_script: test:redis
+      # test:redis-token also checks NODE_AUTH_TOKEN reaches the test step,
+      # and is empty on a fork's pull request (engineering#150).
+      test_script: test:redis-token
       redis: true
       audit: true
       image_smoke: true
       concurrency_group: full
+    secrets:
+      # github.token reaches a reusable workflow's secrets: map empty.
+      node_auth_token: ${{ secrets.GITHUB_TOKEN }}
 
   # postgres omitted: the default path must start no service container
   # (test:none fails if DATABASE_URL is set or 5432/6379 accept connections).
+  # No node_auth_token: test:none also fails if NODE_AUTH_TOKEN is set.
   app-verify-min:
     name: app-verify-min
     permissions:
@@ -1462,7 +1468,9 @@ jobs:
   lib-publish-redis:
     name: lib-publish-redis
     # redis: true starts Redis for the test step; the fixture's test:redis
-    # script fails unless REDIS_URL answers PING (#42).
+    # script fails unless REDIS_URL answers PING (#42). test:redis-token also
+    # fails unless the test step has NODE_AUTH_TOKEN (default GITHUB_TOKEN),
+    # or, on a fork's pull request, has none (engineering#150).
     permissions:
       contents: read
       packages: write
@@ -1473,7 +1481,7 @@ jobs:
       packages: |
         packages/a
         packages/b
-      test_script: "test:redis"
+      test_script: "test:redis-token"
       redis: true
       tag_prefix: lib-publish-fixture-v
       dry_run: true
