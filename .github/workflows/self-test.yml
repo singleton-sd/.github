@@ -1757,12 +1757,18 @@ jobs:
   # dry_run, which must stop in the check job (no token minted, no action).
   db-template-sync-skip:
     name: db-template-sync-skip
-    permissions: {}
+    # The called sync job asks for contents: read; a caller grant below that
+    # fails the whole run at startup, even when the job would be skipped.
+    permissions:
+      contents: read
     uses: ./.github/workflows/db-template-sync.yml # zizmor: ignore[self-repository]
 
   db-template-sync-dry-run:
     name: db-template-sync-dry-run
-    permissions: {}
+    # The called sync job asks for contents: read; a caller grant below that
+    # fails the whole run at startup, even when the job would be skipped.
+    permissions:
+      contents: read
     uses: ./.github/workflows/db-template-sync.yml # zizmor: ignore[self-repository]
     with:
       source_app_id: "101"
