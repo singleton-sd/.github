@@ -156,6 +156,9 @@ jobs:
       - name: Test App Configuration list
         run: bash scripts/app-config-list.test.sh
 
+      - name: token-write-probe tests
+        run: bash scripts/token-write-probe.test.sh
+
       - name: Test public_* input overrides
         run: bash scripts/apply-public-input-overrides.test.sh
 

@@ -49,3 +49,52 @@ test('the loop guard skips only an autofix commit by the bot', () => {
   assert.equal(loop({ HEAD_AUTHOR_EMAIL: 'dev@example.com', HEAD_SUBJECT: AUTOFIX_SUBJECT }).run, true);
   assert.equal(loop({ HEAD_AUTHOR_EMAIL: BOT_EMAIL, HEAD_SUBJECT: 'chore: bump' }).run, true);
 });
+
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { dispatch, hasWorkflowDispatch } from './autofix-plan.mjs';
+
+test('hasWorkflowDispatch reads every on: form and ignores mentions elsewhere', () => {
+  const yes = [
+    'on: workflow_dispatch\n',
+    'on: [push, workflow_dispatch]\n',
+    "on: ['pull_request', \"workflow_dispatch\"]\n",
+    'on: { workflow_dispatch: {}, push: {} }\n',
+    '"on":\n  push:\n  workflow_dispatch:\n',
+    'on:\n  pull_request:\n    types: [opened]\n  workflow_dispatch:\n    inputs:\n      x:\n        type: string\n',
+    'on:\n  - push\n  - workflow_dispatch\n',
+    'name: ci\non:\n  workflow_dispatch: # manual\njobs: {}\n',
+  ];
+  const no = [
+    'on: push\n',
+    'on:\n  pull_request:\n# workflow_dispatch:\njobs: {}\n',
+    'on:\n  workflow_call:\n    inputs:\n      workflow_dispatch:\n        type: string\n',
+    'on:\n  push:\njobs:\n  workflow_dispatch:\n    runs-on: x\n',
+    'name: "workflow_dispatch"\non: [push]\n',
+    'jobs: {}\n',
+  ];
+  for (const t of yes) assert.equal(hasWorkflowDispatch(t), true, t);
+  for (const t of no) assert.equal(hasWorkflowDispatch(t), false, t);
+});
+
+test('the repo\'s own workflows: real trigger vs mention in comments', () => {
+  const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..', '.github', 'workflows');
+  assert.equal(hasWorkflowDispatch(readFileSync(path.join(root, 'self-release.yml'), 'utf8')), true);
+  assert.equal(hasWorkflowDispatch(readFileSync(path.join(root, 'autofix.yml'), 'utf8')), false);
+  assert.equal(hasWorkflowDispatch(readFileSync(path.join(root, 'self-ci.yml'), 'utf8')), false);
+});
+
+test('dispatch and loop skip when ci_workflow lacks workflow_dispatch or is missing', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'autofix-ci-'));
+  const ok = path.join(dir, 'ok.yml');
+  const bad = path.join(dir, 'bad.yml');
+  writeFileSync(ok, 'on:\n  pull_request:\n  workflow_dispatch:\n');
+  writeFileSync(bad, 'on:\n  pull_request:\n');
+  assert.equal(dispatch({ CI_WORKFLOW_PATH: ok }).run, true);
+  assert.match(dispatch({ CI_WORKFLOW_PATH: bad }).reason, /no workflow_dispatch trigger/);
+  assert.match(dispatch({ CI_WORKFLOW_PATH: path.join(dir, 'gone.yml') }).reason, /not on this branch/);
+  assert.equal(dispatch({}).run, true);
+  assert.equal(loop({ HEAD_AUTHOR_EMAIL: 'dev@example.com', HEAD_SUBJECT: 'x', CI_WORKFLOW_PATH: bad }).run, false);
+  assert.equal(loop({ HEAD_AUTHOR_EMAIL: 'dev@example.com', HEAD_SUBJECT: 'x', CI_WORKFLOW_PATH: ok }).run, true);
+});
