@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- Added reusable `autofix.yml` (#49; Pato, decision card "Auto-fix", 18 Dec
+  2026). On same-repo pull requests a read-only job runs the caller's fix
+  commands (default eslint `--fix`, prettier `--write`) and uploads a patch;
+  a separate job with `contents: write` and no caller code checks the patch
+  (no `.github/`, deletes, mode changes, symlinks, binaries, or paths
+  outside `working_directory`), commits `style: autofix lint and format`,
+  pushes without force and starts the caller's CI with `workflow_dispatch`.
+  Fork PRs are skipped and an autofix head is never fixed again.
 - Added reusable `pages-deploy-app.yml` (#32; ADR-026 amendment 18 Dec
   2026). It deploys one or more `pages-build-app.yml` outputs to Cloudflare
   Pages with wrangler pinned in `tools/wrangler` (lockfile,

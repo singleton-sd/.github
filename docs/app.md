@@ -266,3 +266,49 @@ jobs:
 
 The deploy job then passes `needs.image.outputs.digest` to
 `actions/deploy-spool` on the repo-scoped runner (`rules/deploys.md`).
+
+## autofix.yml
+
+Fixes lint and format problems on a pull request and pushes the fix, instead of only failing (#49; Pato, decision card "Auto-fix", 18 Dec 2026). The caller's check-only lint and format jobs (`app-verify.yml`) stay the final gate: problems with no fixer are left for them.
+
+Two jobs, so no write token exists while caller code runs (`rules/ci.md`):
+
+1. `fix` (`contents: read`): skips fork PRs before any checkout ([`scripts/autofix-plan.mjs`](../scripts/autofix-plan.mjs)), and skips a head that is already an autofix commit by `github-actions[bot]` (at most one per head). Otherwise it checks out the PR head, installs with `node_auth_token` (the install must leave the checkout clean: gitignore generated output), runs each line of `fix_commands` in `working_directory` (a non-zero exit is reported, not fatal), and uploads the staged change as a patch. Without `dry_run`, any other event than `pull_request` fails.
+2. `push` (`contents: write`, `actions: write`; skipped on `dry_run` or no change): a fresh checkout of the same head applies the patch, and [`scripts/autofix-patch-check.mjs`](../scripts/autofix-patch-check.mjs) refuses:
+   - deletes, renames, mode or type changes, symlinks and binaries;
+   - anything under `.github/`, and `.git*` control files;
+   - anything outside `working_directory`;
+   - more than 500 files or a patch over 2 MiB.
+
+   It then commits `style: autofix lint and format` as `github-actions[bot]` (no hooks) and pushes without force. If the branch moved meanwhile, the push is rejected, nothing is done, and the new head gets its own run. A push with `GITHUB_TOKEN` starts no workflow, so the job then starts `ci_workflow` with `workflow_dispatch` on the PR branch; the checks attach to the new head commit.
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `working_directory` | `.` | `.` or a plain relative path (`apps/api`); the patch must stay inside it |
+| `fix_commands` | `pnpm exec eslint . --fix` and `pnpm exec prettier --write .` | One command per line |
+| `ci_workflow` | `ci.yml` | Must have a `workflow_dispatch` trigger; empty skips the dispatch |
+| `dry_run` | `false` | Diff in the job summary, nothing pushed; allowed on any event |
+
+Outputs: `changed`, `pushed`. Secret `node_auth_token` (optional), used only by the install in the read-only job; never `secrets: inherit`.
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions: {}
+jobs:
+  autofix:
+    permissions:
+      contents: write
+      actions: write
+    concurrency:
+      group: autofix-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    uses: singleton-sd/.github/.github/workflows/autofix.yml@v1
+    with:
+      ci_workflow: ci.yml
+```
+
+The caller's `ci.yml` needs `workflow_dispatch:` next to `pull_request:`. On the dispatched run `github.event.pull_request` is empty, so jobs that read it must handle that.
+
+`self-test.yml` runs [`tests/fixtures/autofix-app/`](../tests/fixtures/autofix-app/) with `dry_run`: a dirty run, where `scripts/fix.mjs` fixes seeded double quotes and one command exits non-zero, must report `changed`; a clean run must not. A live push is first proven by the template adoption (nest-service-template#38).
