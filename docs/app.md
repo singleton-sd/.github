@@ -273,7 +273,7 @@ Fixes lint and format problems on a pull request and pushes the fix, instead of 
 
 Two jobs, so no write token exists while caller code runs (`rules/ci.md`):
 
-1. `fix` (`contents: read`): skips fork PRs before any checkout ([`scripts/autofix-plan.mjs`](../scripts/autofix-plan.mjs)), and skips a head that is already an autofix commit by `github-actions[bot]` (at most one per head). Otherwise it checks out the PR head, installs with `node_auth_token` (the install must leave the checkout clean: gitignore generated output), runs each line of `fix_commands` in `working_directory` (a non-zero exit is reported, not fatal), and uploads the staged change as a patch. Any other event than `pull_request` is skipped without `dry_run`, so autofix can sit in the same `ci.yml` it dispatches.
+1. `fix` (`contents: read`, `packages: read`): skips fork PRs before any checkout ([`scripts/autofix-plan.mjs`](../scripts/autofix-plan.mjs)), and skips a head that is already an autofix commit by `github-actions[bot]` (at most one per head). Otherwise it checks out the PR head, checks that its own token is read-only (a write probe with an invalid body must answer 403, `scripts/token-write-probe.sh`), installs with that token only (the install must leave the checkout clean: gitignore generated output), runs each line of `fix_commands` in `working_directory` (a non-zero exit is reported, not fatal), and uploads the staged change as a patch. Any other event than `pull_request` is skipped without `dry_run`, so autofix can sit in the same `ci.yml` it dispatches.
 2. `push` (`contents: write`, `actions: write`; skipped on `dry_run` or no change): a fresh checkout of the same head applies the patch, and [`scripts/autofix-patch-check.mjs`](../scripts/autofix-patch-check.mjs) refuses:
    - deletes, renames, mode or type changes, symlinks and binaries;
    - anything under `.github/`, and `.git*` control files;
@@ -289,7 +289,7 @@ Two jobs, so no write token exists while caller code runs (`rules/ci.md`):
 | `ci_workflow` | `ci.yml` | Must have a `workflow_dispatch` trigger; empty skips the dispatch |
 | `dry_run` | `false` | Diff in the job summary, nothing pushed; allowed on any event |
 
-Outputs: `changed`, `pushed`. Secret `node_auth_token` (optional), used only by the install in the read-only job; never `secrets: inherit`.
+Outputs: `changed`, `pushed`. Since v1.11.0 (#56) the call job must grant `packages: read` too, or GitHub refuses the call. **Pass no secrets** (#56): a passed `node_auth_token` fails the run, because a caller's `secrets.GITHUB_TOKEN` carries the call job's `contents`/`actions` write scopes into the install. Private `@singleton-sd` packages install with the fix job's own read-only token, so each package's "Manage Actions access" must include the caller repo. The `node_auth_token` input is removed in v2.
 
 ```yaml
 on:
@@ -301,6 +301,7 @@ jobs:
     permissions:
       contents: write
       actions: write
+      packages: read
     concurrency:
       group: autofix-${{ github.event.pull_request.number }}
       cancel-in-progress: true

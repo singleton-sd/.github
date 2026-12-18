@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Tests for token-write-probe.sh (#56) with a stub curl on PATH.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/bin"
+cat > "$tmp/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$STUB_LOG"
+printf '%s' "$STUB_CODE"
+STUB
+cat > "$tmp/bin/sleep" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+chmod +x "$tmp/bin/curl" "$tmp/bin/sleep"
+
+run() { # code expect -> exit status
+  STUB_CODE="$1" STUB_LOG="$tmp/log" PATH="$tmp/bin:$PATH" TOKEN=t REPO=o/r \
+    bash "$here/token-write-probe.sh" "$2" > "$tmp/out" 2>&1
+}
+
+pass=0
+check() { # desc expected-status code expect
+  local st=0
+  run "$3" "$4" || st=$?
+  if [ "$st" -ne "$2" ]; then echo "FAIL: $1 (exit $st)"; cat "$tmp/out"; exit 1; fi
+  pass=$((pass + 1))
+}
+check "read token, expect 403" 0 403 403
+check "write token, expect 422" 0 422 422
+check "write token where read-only expected" 1 422 403
+check "read token where write expected" 1 403 422
+: > "$tmp/log"
+check "server error retried then fails" 1 500 403
+[ "$(wc -l < "$tmp/log")" -eq 3 ] || { echo "FAIL: expected 3 attempts"; exit 1; }
+grep -q -- '-d {"ref":"refs/heads/autofix probe: invalid","sha":"0"}' "$tmp/log" || { echo "FAIL: probe body changed"; exit 1; }
+echo "OK token-write-probe: ${pass} cases"

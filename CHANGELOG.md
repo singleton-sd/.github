@@ -4,6 +4,17 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Security, breaking for every `autofix.yml` caller:** `autofix.yml` no
+  longer accepts `node_auth_token` (#56). A caller's `secrets.GITHUB_TOKEN`
+  carried the call job's `contents: write`/`actions: write` into the fix
+  job's `pnpm install`. The fix job now installs with its own read-only
+  token (`contents: read`, `packages: read`) and proves it on every run with
+  a write probe that must answer 403 (`scripts/token-write-probe.sh`; a
+  self-test job proves a write token answers 422). A passed
+  `node_auth_token` fails the run. Every caller must also grant
+  `packages: read` on the autofix call job (GitHub refuses the call
+  otherwise) and pass no secrets. The input is removed in v2 (Pato, 18 Dec
+  2026: fix on v1 now).
 - Added reusable `autofix.yml` (#49; Pato, decision card "Auto-fix", 18 Dec
   2026). On same-repo pull requests a read-only job runs the caller's fix
   commands (default eslint `--fix`, prettier `--write`) and uploads a patch;
