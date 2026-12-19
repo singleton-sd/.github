@@ -4,6 +4,10 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- Runner allowlist (.github#70 close-out): removed the job-kit `image`,
+  sync-kit `image`/`publish` and template-wide `image-test` entries. Those
+  jobs now run on `singleton-ci-docker`. Only tts-api `publish` stays,
+  until its publish-only runner exists (#102).
 - `release-version.yml` (first caller feedback, react-app-template#27):
   `release_type: auto` means "commit types decide", so a
   `workflow_dispatch` choice needs no empty option (actionlint rejects
