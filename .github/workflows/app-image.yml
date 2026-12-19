@@ -14,6 +14,14 @@ name: App image
 on:
   workflow_call:
     inputs:
+      docker_runs_on:
+        description: >-
+          JSON list of runner labels for build and push. Empty (the default)
+          picks singleton-ci-docker ([self-hosted, linux, arm64,
+          singleton-ci-docker]) when the event says the repo is private, and
+          ubuntu-latest otherwise (.github#70).
+        type: string
+        default: ""
       working_directory:
         description: App directory relative to the repository root
         type: string
@@ -58,7 +66,7 @@ permissions: {}
 jobs:
   build:
     name: build
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -106,15 +114,28 @@ jobs:
       # The binfmt and BuildKit images are pinned by digest: the BuildKit
       # daemon receives the read token as a build secret.
       - name: Set up QEMU
+        # Native arm64 runners build linux/arm64 without emulation.
+        if: ${{ runner.arch != 'ARM64' }}
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 # latest, 16 Dec 2026
           platforms: arm64
 
       - name: Set up Docker Buildx
+        if: ${{ runner.environment != 'self-hosted' }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c # buildx-stable-1, 16 Dec 2026
+
+      # singleton-ci-docker refuses privileged containers, so the
+      # docker-container driver cannot start BuildKit there. The docker driver
+      # uses the engine's own BuildKit, whose cache the post-job hook prunes
+      # (.github#70). Its OCI export needs the containerd image store.
+      - name: Set up Docker Buildx (docker driver)
+        if: ${{ runner.environment == 'self-hosted' }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: docker
 
       - name: Build linux/arm64 OCI archive
         env:
@@ -192,7 +213,7 @@ jobs:
     name: push
     needs: build
     if: ${{ !inputs.dry_run }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 15
     permissions:
       packages: write
@@ -229,6 +250,10 @@ jobs:
           got="$(sha256sum "${RUNNER_TEMP}/image/image.tar" | cut -d' ' -f1)"
           if [ "${got}" != "${ARCHIVE_SHA256}" ]; then
             echo "::error::image archive sha256 ${got} is not the one build checked (${ARCHIVE_SHA256}); refusing to push."
+            exit 1
+          fi
+          if ! command -v skopeo >/dev/null 2>&1; then
+            echo "::error::skopeo is not installed on this runner (.github#70)."
             exit 1
           fi
           skopeo --version
