@@ -80,6 +80,15 @@ jobs:
         run: |
           set -euo pipefail
           tool="${GITHUB_WORKSPACE}/.github-workflows-src/release/commitlint"
+          # from/to reach git as a range; refuse anything git could read as
+          # an option (a dispatch input could carry "--output=...").
+          for pair in "from=${FROM}" "to=${TO}"; do
+            value="${pair#*=}"
+            if [ -n "${value}" ] && [[ ! "${value}" =~ ^[A-Za-z0-9][A-Za-z0-9._/~^-]*$ ]]; then
+              echo "::error::${pair%%=*} must be a commit SHA or ref name (got '${value}')."
+              exit 1
+            fi
+          done
           if [ -z "${FROM}" ] || [ "${FROM}" = "0000000000000000000000000000000000000000" ]; then
             echo "No base commit (new branch or manual run without from:); linting ${TO} only."
             FROM="$(git rev-parse "${TO}^" 2>/dev/null || true)"
