@@ -1,0 +1,16 @@
+{
+  "name": "singleton-sd-commitlint",
+  "private": true,
+  "type": "module",
+  "description": "commitlint for commitlint.yml: the shared commit types that pick the release bump in release-version.yml.",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
