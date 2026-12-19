@@ -25,3 +25,10 @@ jobs:
     steps:
       - name: Say hello
         run: echo hello
+
+  singleton-ci-docker:
+    runs-on: [self-hosted, linux, arm64, singleton-ci-docker]
+    permissions: {}
+    steps:
+      - name: Say hello
+        run: echo hello

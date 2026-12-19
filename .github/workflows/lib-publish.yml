@@ -19,6 +19,15 @@ name: Lib publish
 on:
   workflow_call:
     inputs:
+      docker_runs_on:
+        description: >-
+          JSON list of runner labels for the jobs that need Docker (services:,
+          docker run, buildx). Empty (the default) picks singleton-ci-docker
+          ([self-hosted, linux, arm64, singleton-ci-docker], a runner with a
+          Docker engine in an isolated container) when the event says the repo
+          is private, and ubuntu-latest otherwise (.github#70).
+        type: string
+        default: ""
       runs_on:
         description: >-
           JSON list of runner labels for the jobs that need no Docker and hold
@@ -26,8 +35,8 @@ on:
           picks singleton-ci ([self-hosted, linux, arm64, singleton-ci]) when
           the event says the repo is private, and ubuntu-latest otherwise
           (public repos, and schedule runs, whose event has no repository)
-          (.github#70). Jobs that need Docker (buildx, services:, docker run)
-          or hold a write token stay on ubuntu-latest whatever this says.
+          (.github#70). Jobs that need Docker follow docker_runs_on; jobs
+          that hold a write token stay on ubuntu-latest whatever this says.
         type: string
         default: ""
       working_directory:
@@ -125,7 +134,7 @@ permissions: {}
 jobs:
   plan:
     name: plan
-    runs-on: ${{ fromJSON(inputs.redis && '["ubuntu-latest"]' || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON(inputs.redis && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     permissions:
       contents: read

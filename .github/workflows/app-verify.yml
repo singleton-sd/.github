@@ -7,6 +7,15 @@ name: App verify
 on:
   workflow_call:
     inputs:
+      docker_runs_on:
+        description: >-
+          JSON list of runner labels for the jobs that need Docker (services:,
+          docker run, buildx). Empty (the default) picks singleton-ci-docker
+          ([self-hosted, linux, arm64, singleton-ci-docker], a runner with a
+          Docker engine in an isolated container) when the event says the repo
+          is private, and ubuntu-latest otherwise (.github#70).
+        type: string
+        default: ""
       runs_on:
         description: >-
           JSON list of runner labels for the jobs that need no Docker and hold
@@ -14,8 +23,8 @@ on:
           picks singleton-ci ([self-hosted, linux, arm64, singleton-ci]) when
           the event says the repo is private, and ubuntu-latest otherwise
           (public repos, and schedule runs, whose event has no repository)
-          (.github#70). Jobs that need Docker (buildx, services:, docker run)
-          or hold a write token stay on ubuntu-latest whatever this says.
+          (.github#70). Jobs that need Docker follow docker_runs_on; jobs
+          that hold a write token stay on ubuntu-latest whatever this says.
         type: string
         default: ""
       working_directory:
@@ -131,7 +140,7 @@ jobs:
   verify:
     name: verify
     if: ${{ !inputs.redis && !inputs.postgres }}
-    runs-on: ${{ fromJSON(inputs.image_smoke && '["ubuntu-latest"]' || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON(inputs.image_smoke && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify
@@ -295,7 +304,8 @@ jobs:
           pnpm audit --prod
 
       - name: Set up QEMU
-        if: ${{ inputs.image_smoke }}
+        # Native arm64 runners build linux/arm64 without emulation.
+        if: ${{ inputs.image_smoke && runner.arch != 'ARM64' }}
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
@@ -498,7 +508,7 @@ jobs:
   verify-redis:
     name: verify-redis
     if: ${{ inputs.redis && !inputs.postgres }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify-redis
@@ -655,7 +665,8 @@ jobs:
           pnpm audit --prod
 
       - name: Set up QEMU
-        if: ${{ inputs.image_smoke }}
+        # Native arm64 runners build linux/arm64 without emulation.
+        if: ${{ inputs.image_smoke && runner.arch != 'ARM64' }}
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
@@ -853,7 +864,7 @@ jobs:
   verify-postgres:
     name: verify-postgres
     if: ${{ inputs.postgres && !inputs.redis }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify-postgres
@@ -1015,7 +1026,8 @@ jobs:
           pnpm audit --prod
 
       - name: Set up QEMU
-        if: ${{ inputs.image_smoke }}
+        # Native arm64 runners build linux/arm64 without emulation.
+        if: ${{ inputs.image_smoke && runner.arch != 'ARM64' }}
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
@@ -1213,7 +1225,7 @@ jobs:
   verify-postgres-redis:
     name: verify-postgres-redis
     if: ${{ inputs.postgres && inputs.redis }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify-postgres-redis
@@ -1384,7 +1396,8 @@ jobs:
           pnpm audit --prod
 
       - name: Set up QEMU
-        if: ${{ inputs.image_smoke }}
+        # Native arm64 runners build linux/arm64 without emulation.
+        if: ${{ inputs.image_smoke && runner.arch != 'ARM64' }}
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx

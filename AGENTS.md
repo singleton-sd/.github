@@ -31,7 +31,9 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
 - CI jobs that need no Docker and hold no write token default to the
   `singleton-ci` runner (`[self-hosted, linux, arm64, singleton-ci]`) in
   private repos and to `ubuntu-latest` in public ones, with a `runs_on`
-  override (.github#70). Jobs that need Docker or hold a write token stay on
+  override (.github#70). Jobs that need Docker (`services:`, `docker run`,
+  buildx) default to `singleton-ci-docker` in private repos, with a
+  `docker_runs_on` override. Jobs that hold a write token stay on
   `ubuntu-latest`. This repo is public: its own
   `self-ci`, `self-test` and `self-release` stay on GitHub-hosted runners.
 - Do not add community health files or `profile/` without the owner's
