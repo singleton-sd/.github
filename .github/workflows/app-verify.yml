@@ -100,6 +100,13 @@ on:
           on the job.
         type: boolean
         default: false
+      docker:
+        description: >-
+          The verify job needs a Docker engine (Testcontainers, docker compose,
+          docker run). Sends it to singleton-ci-docker in private repos
+          (docker_runs_on overrides), like image_smoke (.github#70).
+        type: boolean
+        default: false
       image_smoke:
         description: >-
           Build a linux/arm64 image locally with QEMU and buildx and assert
@@ -138,7 +145,7 @@ jobs:
   verify:
     name: verify
     if: ${{ !inputs.redis && !inputs.postgres }}
-    runs-on: ${{ fromJSON(inputs.image_smoke && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON((inputs.image_smoke || inputs.docker) && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify
