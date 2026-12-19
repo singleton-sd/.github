@@ -4,15 +4,24 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
-- Docker jobs in private repos move to the Docker runner `singleton-ci-docker`
-  (`[self-hosted, linux, arm64, singleton-ci-docker]`, a Docker engine in an
-  isolated container on coolify-1; .github#70): the `app-verify.yml` services
-  variants, `verify` with `image_smoke`, and `lib-publish.yml` `plan` with
-  `redis`. Public callers keep `ubuntu-latest`. New `docker_runs_on` input on
-  both workflows overrides it. QEMU setup is skipped on ARM64 runners, which
-  build `linux/arm64` natively. `security-scan.yml` accepts the
-  `singleton-ci-docker` label in actionlint. `app-image.yml` and every job
-  that holds a write token stay on `ubuntu-latest`.
+- All shared-workflow CI in private repos moves to the `coolify-1` runners
+  (.github#70; Pato, 19 Dec 2026, 3:24 PM AEDT). Public callers keep
+  `ubuntu-latest`.
+  - Docker jobs go to `singleton-ci-docker`
+    (`[self-hosted, linux, arm64, singleton-ci-docker]`, a Docker engine in
+    an unprivileged Incus container that wipes containers, volumes, networks
+    and the workspace after every job): the `app-verify.yml` services
+    variants, `verify` with `image_smoke`, and `lib-publish.yml` `plan` with
+    `redis`. New `docker_runs_on` input on both workflows overrides it.
+    `app-image.yml` follows in its own PR, once skopeo and BuildKit are
+    confirmed on that runner.
+  - Write-token jobs go to `singleton-ci` with the rest: `autofix.yml` `push`,
+    `lib-publish.yml` `tag`, `record` and `publish`, `db-template-sync.yml`
+    `sync`.
+  - QEMU setup is skipped on ARM64 runners, which build `linux/arm64`
+    natively. lib-publish removes its Redis container before and after the
+    tests. `security-scan.yml` accepts the `singleton-ci-docker` label in
+    actionlint, and its runner policy also checks a hosted `docker_runs_on`.
 
 - `security-scan.yml` gains a runner policy check (.github#70). In a
   private repo, a pull request that adds a job on a GitHub-hosted runner

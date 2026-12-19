@@ -28,13 +28,11 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
 - Any workflow or action that reads Key Vault uses `actions/azure-oidc-login`
   (OIDC), logs secret names only, and never adds `AZURE_CLIENT_SECRET` or
   `AZURE_CREDENTIALS`. Do not send CI to the `singleton-oracle` deploy runners.
-- CI jobs that need no Docker and hold no write token default to the
-  `singleton-ci` runner (`[self-hosted, linux, arm64, singleton-ci]`) in
-  private repos and to `ubuntu-latest` in public ones, with a `runs_on`
-  override (.github#70). Jobs that need Docker (`services:`, `docker run`,
-  buildx) default to `singleton-ci-docker` in private repos, with a
-  `docker_runs_on` override. Jobs that hold a write token stay on
-  `ubuntu-latest`. This repo is public: its own
+- In private repos, shared-workflow jobs run on the `coolify-1` runners
+  (.github#70; Pato, 19 Dec 2026): jobs that need no Docker, write-token jobs
+  included, on `singleton-ci` (`runs_on` override); jobs that need Docker
+  (`services:`, `docker run`, buildx) on `singleton-ci-docker`
+  (`docker_runs_on` override). Public repos stay on `ubuntu-latest`. This repo is public: its own
   `self-ci`, `self-test` and `self-release` stay on GitHub-hosted runners.
 - Do not add community health files or `profile/` without the owner's
   approval; they become org-wide defaults.
