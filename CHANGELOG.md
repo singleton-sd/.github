@@ -14,6 +14,10 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `release/semantic`'s lockfile with `--ignore-scripts` before the token
   exists; caller release config is refused, npm lifecycle scripts, git hooks
   and husky are off. The first release of a repo with no tag is 0.x.
+- `lib-publish.yml` (engineering#189, reported by db-lib): with
+  `docker: true` the test step sets `TESTCONTAINERS_RYUK_DISABLED=true`.
+  singleton-ci-docker refuses bind mounts, and Ryuk bind-mounts
+  `docker.sock`.
 - Docs (#81 follow-up): ordinary CI runs on coolify-1 in private repos, not
   ubuntu-latest; `docs/security.md` sends Docker jobs to
   `singleton-ci-docker`, not the allow-list.
