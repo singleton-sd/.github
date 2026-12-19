@@ -353,8 +353,11 @@ jobs:
           # non-root image user could not read what COPY brings in. Give the
           # context the modes a hosted checkout has (.github#70). chmod -R
           # does not follow symlinks it meets.
-          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
-            chmod -R a+rX "$context"
+          # Files the runner user does not own (left by a container the tests
+          # ran) keep their modes: a warning, not a failure.
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] \
+            && ! chmod -R a+rX "$context" 2>/dev/null; then
+            echo "::warning::Some build-context files are not owned by the runner user; their modes were left as they are."
           fi
           # node_auth_token reaches the build only as a BuildKit secret
           # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
@@ -726,8 +729,11 @@ jobs:
           # non-root image user could not read what COPY brings in. Give the
           # context the modes a hosted checkout has (.github#70). chmod -R
           # does not follow symlinks it meets.
-          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
-            chmod -R a+rX "$context"
+          # Files the runner user does not own (left by a container the tests
+          # ran) keep their modes: a warning, not a failure.
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] \
+            && ! chmod -R a+rX "$context" 2>/dev/null; then
+            echo "::warning::Some build-context files are not owned by the runner user; their modes were left as they are."
           fi
           # node_auth_token reaches the build only as a BuildKit secret
           # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
@@ -1099,8 +1105,11 @@ jobs:
           # non-root image user could not read what COPY brings in. Give the
           # context the modes a hosted checkout has (.github#70). chmod -R
           # does not follow symlinks it meets.
-          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
-            chmod -R a+rX "$context"
+          # Files the runner user does not own (left by a container the tests
+          # ran) keep their modes: a warning, not a failure.
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] \
+            && ! chmod -R a+rX "$context" 2>/dev/null; then
+            echo "::warning::Some build-context files are not owned by the runner user; their modes were left as they are."
           fi
           # node_auth_token reaches the build only as a BuildKit secret
           # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
@@ -1481,8 +1490,11 @@ jobs:
           # non-root image user could not read what COPY brings in. Give the
           # context the modes a hosted checkout has (.github#70). chmod -R
           # does not follow symlinks it meets.
-          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
-            chmod -R a+rX "$context"
+          # Files the runner user does not own (left by a container the tests
+          # ran) keep their modes: a warning, not a failure.
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] \
+            && ! chmod -R a+rX "$context" 2>/dev/null; then
+            echo "::warning::Some build-context files are not owned by the runner user; their modes were left as they are."
           fi
           # node_auth_token reaches the build only as a BuildKit secret
           # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
