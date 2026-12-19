@@ -316,6 +316,11 @@ jobs:
       - name: Set up Docker Buildx
         if: ${{ inputs.image_smoke }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # singleton-ci-docker refuses privileged containers, so the
+          # docker-container driver cannot start BuildKit there; the docker
+          # driver uses the engine's own BuildKit (.github#70).
+          driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
 
       - name: Arm64 image smoke (no publish)
         if: ${{ inputs.image_smoke }}
@@ -343,6 +348,13 @@ jobs:
           ' "${GITHUB_WORKSPACE}" "$dockerfile" "$context"; then
             echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
             exit 1
+          fi
+          # The coolify-1 runners check out with umask 077 (files 0600), so a
+          # non-root image user could not read what COPY brings in. Give the
+          # context the modes a hosted checkout has (.github#70). chmod -R
+          # does not follow symlinks it meets.
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
+            chmod -R a+rX "$context"
           fi
           # node_auth_token reaches the build only as a BuildKit secret
           # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
@@ -677,6 +689,11 @@ jobs:
       - name: Set up Docker Buildx
         if: ${{ inputs.image_smoke }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # singleton-ci-docker refuses privileged containers, so the
+          # docker-container driver cannot start BuildKit there; the docker
+          # driver uses the engine's own BuildKit (.github#70).
+          driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
 
       - name: Arm64 image smoke (no publish)
         if: ${{ inputs.image_smoke }}
@@ -704,6 +721,13 @@ jobs:
           ' "${GITHUB_WORKSPACE}" "$dockerfile" "$context"; then
             echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
             exit 1
+          fi
+          # The coolify-1 runners check out with umask 077 (files 0600), so a
+          # non-root image user could not read what COPY brings in. Give the
+          # context the modes a hosted checkout has (.github#70). chmod -R
+          # does not follow symlinks it meets.
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
+            chmod -R a+rX "$context"
           fi
           # node_auth_token reaches the build only as a BuildKit secret
           # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
@@ -1038,6 +1062,11 @@ jobs:
       - name: Set up Docker Buildx
         if: ${{ inputs.image_smoke }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # singleton-ci-docker refuses privileged containers, so the
+          # docker-container driver cannot start BuildKit there; the docker
+          # driver uses the engine's own BuildKit (.github#70).
+          driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
 
       - name: Arm64 image smoke (no publish)
         if: ${{ inputs.image_smoke }}
@@ -1065,6 +1094,13 @@ jobs:
           ' "${GITHUB_WORKSPACE}" "$dockerfile" "$context"; then
             echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
             exit 1
+          fi
+          # The coolify-1 runners check out with umask 077 (files 0600), so a
+          # non-root image user could not read what COPY brings in. Give the
+          # context the modes a hosted checkout has (.github#70). chmod -R
+          # does not follow symlinks it meets.
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
+            chmod -R a+rX "$context"
           fi
           # node_auth_token reaches the build only as a BuildKit secret
           # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
@@ -1408,6 +1444,11 @@ jobs:
       - name: Set up Docker Buildx
         if: ${{ inputs.image_smoke }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # singleton-ci-docker refuses privileged containers, so the
+          # docker-container driver cannot start BuildKit there; the docker
+          # driver uses the engine's own BuildKit (.github#70).
+          driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
 
       - name: Arm64 image smoke (no publish)
         if: ${{ inputs.image_smoke }}
@@ -1435,6 +1476,13 @@ jobs:
           ' "${GITHUB_WORKSPACE}" "$dockerfile" "$context"; then
             echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
             exit 1
+          fi
+          # The coolify-1 runners check out with umask 077 (files 0600), so a
+          # non-root image user could not read what COPY brings in. Give the
+          # context the modes a hosted checkout has (.github#70). chmod -R
+          # does not follow symlinks it meets.
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
+            chmod -R a+rX "$context"
           fi
           # node_auth_token reaches the build only as a BuildKit secret
           # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a

@@ -33,3 +33,31 @@ case "$plan_line" in
   *) echo "FAIL lib-publish plan must route redis/docker runs to docker_runs_on: $plan_line"; exit 1 ;;
 esac
 echo "runner-routing: lib-publish plan routes redis/docker to docker_runs_on"
+
+# singleton-ci-docker refuses privileged containers: every setup-buildx step in
+# a shared workflow must use the docker driver on self-hosted runners, or not
+# run there (.github#70).
+python3 -I - .github/workflows/*.yml <<'PY'
+import re, sys, yaml
+bad = 0
+for path in sys.argv[1:]:
+    if re.search(r"/self-[a-z-]+\.yml$", path):
+        continue
+    doc = yaml.safe_load(open(path))
+    for job_name, job in (doc.get("jobs") or {}).items():
+        for step in job.get("steps") or []:
+            if "docker/setup-buildx-action@" not in str(step.get("uses", "")):
+                continue
+            cond = str(step.get("if", ""))
+            driver = str((step.get("with") or {}).get("driver", ""))
+            ok = (
+                driver == "docker"
+                or driver == "${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}"
+                or "runner.environment != 'self-hosted'" in cond
+            )
+            if not ok:
+                print(f"FAIL {path} {job_name}: setup-buildx step {step.get('name')!r} would start privileged BuildKit on singleton-ci-docker")
+                bad = 1
+sys.exit(bad)
+PY
+echo "runner-routing: setup-buildx steps use the docker driver on self-hosted runners"

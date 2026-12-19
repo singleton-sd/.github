@@ -4,6 +4,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- Fix (.github#70, found by db-template): `app-verify.yml` `image_smoke`
+  failed on `singleton-ci-docker` at "Set up Docker Buildx", because the
+  runner refuses privileged containers. It now uses the `docker` driver on
+  self-hosted runners, as `app-image.yml` does.
+- On self-hosted runners, `app-verify.yml` (`image_smoke`) and
+  `app-image.yml` run `chmod -R a+rX` on the build context before the build:
+  the coolify-1 runners check out with umask 077, so a non-root image user
+  could not read files copied from the context.
+
 - New `docker` input on `app-verify.yml` and `lib-publish.yml` (.github#70,
   reported by db-lib): `docker: true` sends `verify` (app-verify) or `plan`
   (lib-publish) to `singleton-ci-docker` in private repos, for Testcontainers

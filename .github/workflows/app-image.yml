@@ -116,7 +116,7 @@ jobs:
       # On hosted runners the binfmt and BuildKit images are pinned by
       # digest: the BuildKit daemon receives the read token as a build secret.
       # On self-hosted runners the engine's own BuildKit does the build
-      # (installed and patched by Server, .github#70).
+      # (installed by Server, .github#70).
       - name: Set up QEMU
         # Native arm64 runners build linux/arm64 without emulation.
         if: ${{ runner.arch != 'ARM64' }}
@@ -154,6 +154,13 @@ jobs:
           set -euo pipefail
           base="${WORKING_DIRECTORY:-.}"
           base="${base%/}"
+          # The coolify-1 runners check out with umask 077 (files 0600), so a
+          # non-root image user could not read what COPY brings in. Give the
+          # context the modes a hosted checkout has (.github#70). chmod -R
+          # does not follow symlinks it meets.
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
+            chmod -R a+rX "${base}/${CONTEXT}"
+          fi
           secret_args=()
           if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
             secret_args=(--secret "id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN")
