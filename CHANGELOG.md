@@ -4,6 +4,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `security-scan.yml` gains a runner policy check (.github#70). In a
+  private repo, a pull request that adds a job on a GitHub-hosted runner
+  (`ubuntu-*`, `macos-*`, `windows-*`), or switches one to it, fails unless
+  `scripts/runner-allowlist.json` lists the job with a reason. Hosted jobs
+  that were already there only warn, so existing repos keep passing while
+  they move. Public repos are skipped.
+
 - `self-ci` and `self-test` cancel an older run when a PR gets a new push.
   Runs on `main` are keyed by commit and never cancel, because self-release
   waits on them (#69). README gains "Concurrency in callers": callers own
