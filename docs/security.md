@@ -51,6 +51,7 @@ verified (actionlint 1.7.12, zizmor 1.33.1, gitleaks 8.30.1). It does not use
 | **gitleaks** | PR diff (`base..head`) or push range of the **caller** repo | Any finding | — |
 | **dependency review** | Public `pull_request` only (`actions/dependency-review-action`) | High or worse, when the step runs | Skip line `skipped: private repo` on private callers |
 | **caller contract** | Caller workflow files via `scripts/check-caller-contract.mjs` | Tag/branch-pinned third-party actions, `secrets: inherit`, banned steps with `enforce: true` | Banned steps with `enforce: false` |
+| **runner policy** | Private callers only, via `scripts/check-runner-policy.mjs` (.github#70) | A `pull_request` that adds a job on `ubuntu-*`, `macos-*` or `windows-*`, or switches one to it, unless [`scripts/runner-allowlist.json`](../scripts/runner-allowlist.json) lists it | Hosted jobs that were already there (an image bump included); every hosted job on a push; a runner set by an expression |
 
 Gitleaks runs with `--redact`. The job never uploads a findings report and
 never writes secret values or matched content to the summary or logs. The
@@ -74,7 +75,18 @@ The job summary always includes `workflow_ref`, the caller `sha`, and
 - **gitleaks**: pass (count 0; rules: none)
 - **dependency-review**: skip (count 0; skipped: private repo)
 - **caller-contract**: fail (count 1; rules: secrets-inherit)
+- **runner-policy**: pass (count 0; skipped: not a private repository (or visibility unknown))
 ```
+
+The runner policy wants CI in private repos on the org runner
+`[self-hosted, linux, arm64, singleton-ci]`. That runner has no Docker socket
+and no sudo, so a job that needs either (docker build, `services:`,
+Testcontainers) stays hosted. Add it to `scripts/runner-allowlist.json` with
+`repo`, `workflow`, `job` and a `reason`, in a PR to this repo. `repo: "*"` is
+only for jobs that a template copies into every derived repo. Public repos,
+and runs whose event has no repository (schedule), are skipped. A `runs-on`
+written as an expression only warns. A `runs_on` passed to a shared workflow
+counts like `runs-on`; `[self-hosted, …, ubuntu-…]` is not GitHub-hosted.
 
 `fail` with `fail_on_findings: true` (the default) fails the job. `warn` does
 not. `skip` is not a failure.

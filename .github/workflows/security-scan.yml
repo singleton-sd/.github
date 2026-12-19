@@ -1,5 +1,6 @@
 # Reusable caller security scan. Callers pin @v1, never @main.
-# actionlint, zizmor, gitleaks, dependency review, caller-contract check.
+# actionlint, zizmor, gitleaks, dependency review, caller-contract check,
+# runner policy (private repos, .github#70).
 name: Security scan
 
 on:
@@ -395,6 +396,57 @@ jobs:
               raise SystemExit(1)
           PY
 
+      # .github#70: in a private repo, a PR that adds a GitHub-hosted job fails
+      # unless scripts/runner-allowlist.json lists it with a reason.
+      - name: Runner policy
+        env:
+          SCAN_ROOT: ${{ steps.root.outputs.scan_root }}
+          REPOSITORY: ${{ github.repository }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          results="${RUNNER_TEMP}/security-scan-results/runner-policy"
+          json="${RUNNER_TEMP}/runner-policy.json"
+          set +e
+          node .github-workflows-src/scripts/check-runner-policy.mjs \
+            --root "${SCAN_ROOT}" \
+            --repo "${REPOSITORY}" \
+            --private "${REPO_PRIVATE}" \
+            --base-sha "${BASE_SHA}" \
+            --allowlist .github-workflows-src/scripts/runner-allowlist.json \
+            --json-out "${json}"
+          code=$?
+          set -e
+          python3 -I - "$code" "${json}" "${results}" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          code = int(sys.argv[1])
+          path = Path(sys.argv[2])
+          payload = {}
+          if path.is_file() and path.read_text(encoding="utf8").strip():
+              payload = json.loads(path.read_text(encoding="utf8"))
+          errors = int(payload.get("errorCount") or 0)
+          warnings = int(payload.get("warningCount") or 0)
+          skipped = str(payload.get("skipped") or "")
+          if code not in (0, 1):
+              status, note = "fail", f"exit {code}"
+          elif errors:
+              status, note = "fail", "hosted job added without an allow-list entry"
+          elif skipped:
+              status, note = "pass", f"skipped: {skipped}"
+          else:
+              status, note = ("warn" if warnings else "pass"), ""
+          Path(sys.argv[3]).write_text(
+              f"{status}\n{errors + warnings}\n\n{note}\n", encoding="utf8"
+          )
+          if code not in (0, 1):
+              print(f"::error::runner-policy failed with exit {code}")
+              raise SystemExit(1)
+          PY
+
       - name: Write job summary
         if: ${{ always() }}
         env:
@@ -415,6 +467,7 @@ jobs:
               "gitleaks",
               "dependency-review",
               "caller-contract",
+              "runner-policy",
           ]
           lines = [
               "## Security scan",

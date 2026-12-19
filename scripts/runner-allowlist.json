@@ -1,0 +1,41 @@
+{
+  "$comment": "Jobs in private repos allowed to run on GitHub-hosted runners (.github#70). singleton-ci has no Docker socket and no sudo, so a job that needs either stays hosted. Every entry needs a reason. repo \"*\" matches any private repo and is only for jobs that templates copy into every derived repo.",
+  "jobs": [
+    {
+      "repo": "*",
+      "workflow": "ci.yml",
+      "job": "image-test",
+      "reason": "nest-service-template image build test: docker build needs a Docker socket"
+    },
+    {
+      "repo": "*",
+      "workflow": "publish.yml",
+      "job": "image-test",
+      "reason": "nest-service-template image build test: docker build needs a Docker socket"
+    },
+    {
+      "repo": "singleton-sd/job-kit",
+      "workflow": "ci.yml",
+      "job": "image",
+      "reason": "docker build needs a Docker socket"
+    },
+    {
+      "repo": "singleton-sd/sync-kit",
+      "workflow": "ci.yml",
+      "job": "image",
+      "reason": "docker build needs a Docker socket"
+    },
+    {
+      "repo": "singleton-sd/sync-kit",
+      "workflow": "ci.yml",
+      "job": "publish",
+      "reason": "docker build and push need a Docker socket"
+    },
+    {
+      "repo": "singleton-sd/tts-api",
+      "workflow": "publish.yml",
+      "job": "publish",
+      "reason": "docker build and push need a Docker socket"
+    }
+  ]
+}
