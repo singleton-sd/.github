@@ -173,7 +173,9 @@ jobs:
           fi
           fmt="$(printf '{{%s .}}' json)"
           set +e
-          actionlint -format "${fmt}" "${files[@]}" \
+          # singleton-ci is the org CI runner label (.github#70). Accept it
+          # without each caller needing its own .github/actionlint.yaml.
+          actionlint -format "${fmt}" -ignore '(?i)^label "singleton-ci" is unknown\.' "${files[@]}" \
             >"${RUNNER_TEMP}/actionlint.out" 2>"${RUNNER_TEMP}/actionlint.err"
           code=$?
           set -e

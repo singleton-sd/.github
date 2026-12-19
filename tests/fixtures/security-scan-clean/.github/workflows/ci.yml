@@ -16,3 +16,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+  # .github#70: the org CI runner label must not trip actionlint's
+  # runner-label check in callers that have no .github/actionlint.yaml.
+  singleton-ci:
+    runs-on: [self-hosted, linux, arm64, singleton-ci]
+    permissions: {}
+    steps:
+      - name: Say hello
+        run: echo hello
