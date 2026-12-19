@@ -25,3 +25,12 @@ if [ "$checked" -lt 10 ]; then
 fi
 if [ "$bad" -ne 0 ]; then exit 1; fi
 echo "runner-routing: $checked jobs route by runs_on/docker_runs_on"
+
+# lib-publish plan runs the tests: Redis or a docker: true caller sends it to
+# the Docker runner; tag, record and publish stay on runs_on.
+plan_line="$(awk '/^  plan:/{p=1} p && /^    runs-on:/{print; exit}' .github/workflows/lib-publish.yml)"
+case "$plan_line" in
+  *"fromJSON((inputs.redis || inputs.docker) && (inputs.docker_runs_on"*) ;;
+  *) echo "FAIL lib-publish plan must route redis/docker runs to docker_runs_on: $plan_line"; exit 1 ;;
+esac
+echo "runner-routing: lib-publish plan routes redis/docker to docker_runs_on"

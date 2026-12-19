@@ -79,6 +79,7 @@ only those `package.json` files).
 | `test_script` | `test` | Root script run before packing; empty skips |
 | `test_node_auth_token` | `false` | Opt-in (engineering#150): give the `test_script` step `NODE_AUTH_TOKEN` (`node_auth_token`, default `GITHUB_TOKEN`), for a test that builds an image with a private dependency. Off: the test step has no token. Never on a fork's pull request |
 | `redis` | `false` | Starts Redis (the image `app-verify.yml` uses, pinned by digest) on `127.0.0.1:6379` and sets `REDIS_URL=redis://127.0.0.1:6379` for the `test_script` step only. Runs only when a release is planned and `test_script` is not empty |
+| `docker` | `false` | The `plan` job (which runs `test_script`) needs a Docker engine (Testcontainers). In private repos `plan` then runs on `singleton-ci-docker` (`docker_runs_on` overrides), as with `redis`. `tag`, `record` and `publish` stay on `runs_on` (.github#70) |
 | `force_release` | `false` | Patch release even without a fix/feat/perf commit |
 | `major` | `false` | Only accepted on `workflow_dispatch` |
 | `resume_tag` | `""` | `workflow_dispatch` only: finish the release that tag's `lib-publish.json` records (see Versioning). Not with `major` or `force_release` |

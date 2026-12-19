@@ -64,6 +64,13 @@ on:
           fork's pull request.
         type: boolean
         default: false
+      docker:
+        description: >-
+          The plan job needs a Docker engine (Testcontainers, docker compose,
+          docker run). Sends it to singleton-ci-docker in private repos
+          (docker_runs_on overrides), like redis: true (.github#70).
+        type: boolean
+        default: false
       redis:
         description: >-
           Start Redis (the image app-verify.yml uses, pinned by digest) for
@@ -132,7 +139,7 @@ permissions: {}
 jobs:
   plan:
     name: plan
-    runs-on: ${{ fromJSON(inputs.redis && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON((inputs.redis || inputs.docker) && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     permissions:
       contents: read
