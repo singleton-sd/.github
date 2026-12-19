@@ -4,6 +4,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `security-scan.yml`: actionlint accepts the org CI runner label
+  `singleton-ci` (.github#70), so callers that move jobs to
+  `[self-hosted, linux, arm64, singleton-ci]` don't fail `runner-label`
+  without a `.github/actionlint.yaml` of their own.
+
 - CI jobs that need no Docker and hold no write token now run on the
   `singleton-ci` runner (`[self-hosted, linux, arm64, singleton-ci]`) when
   the event says the caller repo is private (.github#70; Pato, 19 Dec 2026,
