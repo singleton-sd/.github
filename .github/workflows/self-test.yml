@@ -2121,7 +2121,8 @@ jobs:
 
   # .github#110: the release app's federated credentials are main-only. On a
   # push to main the token exchange must succeed; on a same-repo PR (subject
-  # repo:singleton-sd/.github:pull_request) it must fail with AADSTS70021x.
+  # repo:singleton-sd@275041854/.github@1474951541:pull_request, the
+  # immutable-ID format) it must fail with AADSTS70021x.
   # Fork and Dependabot PRs get no OIDC token, so they skip. No secret is read.
   release-oidc-subject:
     name: release-oidc-subject

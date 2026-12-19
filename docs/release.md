@@ -94,8 +94,15 @@ must not be readable from any branch but `main`. A repository secret is
 readable from every pushed branch, so the key moves to Key Vault
 (`ssd-devtools-kv-prod-ae`, secret `github-singleton-release-app-private-key`).
 Only the Entra app `ssd-gha-release-oidc` can read it, and that app's federated
-credentials accept the subject `repo:singleton-sd/<repo>:ref:refs/heads/main`
-and nothing else.
+credentials accept one subject per repository,
+`repo:singleton-sd@275041854/<repo>@<repo id>:ref:refs/heads/main`, and
+nothing else (16 credentials, no wildcards; listed on .github#110). GitHub's
+`use_immutable_subject` is on for these repositories, so the OIDC `sub` names
+the owner and repository by numeric ID as well as by name. A renamed
+repository (new name) or one deleted and re-created (new ID) no longer
+matches its credential.
+A new releasing repository needs its own credential with its repository ID
+(`gh api repos/singleton-sd/<repo> --jq .id`).
 
 [`actions/release-app-token`](../actions/release-app-token/action.yml) mints
 the App token:
