@@ -4,6 +4,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `self-ci` and `self-test` cancel an older run when a PR gets a new push.
+  Runs on `main` are keyed by commit and never cancel, because self-release
+  waits on them (#69). README gains "Concurrency in callers": callers own
+  run-level concurrency; the reusable workflows add none.
+
 - `security-scan.yml`: actionlint accepts the org CI runner label
   `singleton-ci` (.github#70), so callers that move jobs to
   `[self-hosted, linux, arm64, singleton-ci]` don't fail `runner-label`

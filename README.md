@@ -268,6 +268,27 @@ Preview jobs also pass `preview_base_path`, `artifact_name: preview-dist`,
 `mode: preview`, `pages_base_url`, and `preview_action: deploy` (or `remove`
 on `pull_request` closed). Nested site packages pass `working_directory`.
 
+## Concurrency in callers
+
+Callers own run-level concurrency (#69; Pato, 19 Dec 2026, 1:04 PM AEDT).
+The reusable workflows add no run-level group, because a group inside a
+called workflow can cancel or deadlock with the caller's own group. Put this
+at the top of a CI caller:
+
+```yaml
+concurrency:
+  group: ci-yml-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+```
+
+A new push to a PR cancels that PR's older run. Runs on `main` are keyed by
+commit and never cancel, so a release or deploy that waits on them still
+runs. Give each workflow its own literal prefix (`ci-yml-`, `security-yml-`,
+…): two workflows sharing one group cancel each other. Do not use
+`github.workflow` in the group (`lint-contract.mjs` rejects it). Deploy and
+release workflows keep their own groups with `cancel-in-progress: false`. Drop a `push: main` trigger when nothing waits
+on the main run (no release, deploy or required check depends on it).
+
 ## `.nojekyll`
 
 GitHub Pages runs Jekyll over `gh-pages`. Without a root `.nojekyll`, paths
