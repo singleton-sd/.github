@@ -2,8 +2,10 @@
 
 [`actions/azure-oidc-login`](../actions/azure-oidc-login/README.md) logs in to
 Azure with GitHub OIDC (`azure/login`) and optionally reads Key Vault secrets.
-OIDC only: no client secret, log secret names never values. Ordinary CI stays
-on `ubuntu-latest`, not the Oracle self-hosted runner.
+OIDC only: no client secret, log secret names never values. Ordinary CI runs
+on the coolify-1 runners (`singleton-ci`, `singleton-ci-docker`) in private
+repos and on `ubuntu-latest` in public ones, never on the `singleton-oracle`
+deploy runners (.github#70).
 
 Callers that read Key Vault must use this action. A live Azure login is not
 exercised in this repository.
