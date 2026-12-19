@@ -83,3 +83,31 @@ Set the repository variable `RELEASE_APP_ID` and the secret
   `repository` field.
 - `dry_run: true` releases into a throwaway local copy and reports the
   version; nothing is pushed and no token is minted.
+
+## Commit types
+
+`commitlint.yml` lints every commit a pull request adds with
+[`release/commitlint/commitlint.config.mjs`](../release/commitlint/commitlint.config.mjs):
+`build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`,
+`style`, `test`, an optional `(scope)` and `!` for breaking. Merge commits
+are ignored. CI always uses this copy, so a repository cannot loosen it.
+
+```yaml
+jobs:
+  commitlint:
+    permissions:
+      contents: read
+    uses: singleton-sd/.github/.github/workflows/commitlint.yml@v1
+```
+
+For feedback before push, callers add the same rules locally:
+
+```bash
+pnpm add -D @commitlint/cli@21.3.0 @commitlint/config-conventional@21.3.0 husky
+npm pkg set scripts.prepare=husky   # installs the hooks on pnpm install
+cp <this repo>/release/commitlint/commitlint.config.mjs commitlint.config.mjs
+mkdir -p .husky
+echo 'pnpm exec commitlint --edit "$1"' > .husky/commit-msg
+```
+
+The hook can be skipped (`--no-verify`); the CI check cannot.

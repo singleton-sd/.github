@@ -42,3 +42,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 0
+
+  # commitlint.yml's commitlint (#101). Security updates only.
+  - package-ecosystem: npm
+    directory: /release/commitlint
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0

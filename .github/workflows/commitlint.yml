@@ -1,0 +1,117 @@
+# Reusable commit message check (.github#101). Callers pin @v1, never @main.
+#
+# Lints every commit a pull request adds (or a push brings) with the shared
+# rules in release/commitlint/commitlint.config.mjs: the commit type picks
+# the release bump in release-version.yml, so a bad type would skip or
+# mis-size a release. The caller's own commitlint config is never used, so a
+# local edit cannot loosen CI. Callers also add the husky commit-msg hook
+# for local feedback (docs/release.md); the hook can be skipped, this check
+# cannot.
+#
+# commitlint installs from this repository's lockfile with --ignore-scripts;
+# no caller dependency is installed and no caller code runs.
+name: Commitlint
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: >-
+          JSON list of runner labels, for example '["ubuntu-latest"]'. Empty
+          (the default) picks singleton-ci ([self-hosted, linux, arm64,
+          singleton-ci]) when the event says the repo is private, and
+          ubuntu-latest otherwise (.github#70).
+        type: string
+        default: ""
+      working_directory:
+        description: Folder inside the repository to run git from (any folder works; commits are repository-wide)
+        type: string
+        default: "."
+      from:
+        description: >-
+          First commit (exclusive). Empty (the default) uses the pull
+          request base, or the push's previous head.
+        type: string
+        default: ""
+      to:
+        description: Last commit (inclusive). Empty (the default) uses the pull request head, or the pushed head.
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  commitlint:
+    name: commitlint
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out shared commitlint config
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install commitlint (pinned, no scripts)
+        working-directory: .github-workflows-src/release/commitlint
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Lint commits
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          FROM: ${{ inputs.from != '' && inputs.from || github.event.pull_request.base.sha || github.event.before || '' }}
+          TO: ${{ inputs.to != '' && inputs.to || github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          tool="${GITHUB_WORKSPACE}/.github-workflows-src/release/commitlint"
+          # from/to reach git as a range; refuse anything git could read as
+          # an option (a dispatch input could carry "--output=...").
+          for pair in "from=${FROM}" "to=${TO}"; do
+            value="${pair#*=}"
+            if [ -n "${value}" ] && [[ ! "${value}" =~ ^[A-Za-z0-9][A-Za-z0-9._/~^-]*$ ]]; then
+              echo "::error::${pair%%=*} must be a commit SHA or ref name (got '${value}')."
+              exit 1
+            fi
+          done
+          if [ -z "${FROM}" ] || [ "${FROM}" = "0000000000000000000000000000000000000000" ]; then
+            echo "No base commit (new branch or manual run without from:); linting ${TO} only."
+            FROM="$(git rev-parse "${TO}^" 2>/dev/null || true)"
+          fi
+          if [ -n "${FROM}" ]; then
+            node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" \
+              --from "${FROM}" --to "${TO}" --verbose
+          else
+            git log -1 --format=%B "${TO}" |
+              node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" --verbose
+          fi
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## commitlint"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- Rules: release/commitlint/commitlint.config.mjs (types: build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test)"
+          } >> "${GITHUB_STEP_SUMMARY}"

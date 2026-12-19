@@ -4,6 +4,12 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- New `commitlint.yml` and the shared rules in
+  `release/commitlint/commitlint.config.mjs` (.github#101): lint every
+  commit a PR adds (types `build`, `chore`, `ci`, `docs`, `feat`, `fix`,
+  `perf`, `refactor`, `revert`, `style`, `test`; merge commits ignored).
+  CI always uses this copy; callers copy it for a husky `commit-msg` hook.
+
 - New `release-version.yml` (.github#101): semantic-release for templates,
   libs and SDKs. Every merge to the default branch bumps from conventional
   commits (fix/perf patch, feat minor); a breaking commit fails unless a
