@@ -4,6 +4,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `self-release` asks for the `self-ci` and `self-test` check runs by name.
+  It used to read only the first 100 check runs of a commit. Once a commit
+  had 101, `self-ci` fell off that page and no tag was cut (the missing
+  v1.18.0 for #106).
+
 - New `commitlint.yml` and the shared rules in
   `release/commitlint/commitlint.config.mjs` (.github#101): lint every
   commit a PR adds (types `build`, `chore`, `ci`, `docs`, `feat`, `fix`,
