@@ -19,15 +19,22 @@ name: Lib publish
 on:
   workflow_call:
     inputs:
+      docker_runs_on:
+        description: >-
+          JSON list of runner labels for the jobs that need Docker (services:,
+          docker run, buildx). Empty (the default) picks singleton-ci-docker
+          ([self-hosted, linux, arm64, singleton-ci-docker], a runner with a
+          Docker engine in an isolated container) when the event says the repo
+          is private, and ubuntu-latest otherwise (.github#70).
+        type: string
+        default: ""
       runs_on:
         description: >-
-          JSON list of runner labels for the jobs that need no Docker and hold
-          no write token, for example '["ubuntu-latest"]'. Empty (the default)
+          JSON list of runner labels for the jobs that need no Docker, for example '["ubuntu-latest"]'. Empty (the default)
           picks singleton-ci ([self-hosted, linux, arm64, singleton-ci]) when
           the event says the repo is private, and ubuntu-latest otherwise
           (public repos, and schedule runs, whose event has no repository)
-          (.github#70). Jobs that need Docker (buildx, services:, docker run)
-          or hold a write token stay on ubuntu-latest whatever this says.
+          (.github#70). Jobs that need Docker follow docker_runs_on.
         type: string
         default: ""
       working_directory:
@@ -125,7 +132,7 @@ permissions: {}
 jobs:
   plan:
     name: plan
-    runs-on: ${{ fromJSON(inputs.redis && '["ubuntu-latest"]' || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON(inputs.redis && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -301,7 +308,9 @@ jobs:
         if: ${{ inputs.redis && steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' && inputs.test_script != '' }}
         run: |
           set -euo pipefail
-          docker run -d --name lib-publish-redis -p 127.0.0.1:6379:6379 \
+          # Self-hosted Docker runners keep their engine between jobs.
+          docker rm -f lib-publish-redis >/dev/null 2>&1 || true
+          docker run -d --rm --name lib-publish-redis -p 127.0.0.1:6379:6379 \
             --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 15 \
             redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe >/dev/null
           for _ in $(seq 1 30); do
@@ -334,6 +343,11 @@ jobs:
           if [ -z "${NODE_AUTH_TOKEN}" ]; then unset NODE_AUTH_TOKEN; fi
           cd "${WORKING_DIRECTORY}"
           pnpm run "${SCRIPT}"
+
+
+      - name: Stop Redis
+        if: ${{ always() && inputs.redis }}
+        run: docker rm -f lib-publish-redis >/dev/null 2>&1 || true
 
       - name: Pack
         if: ${{ steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' }}
@@ -436,9 +450,10 @@ jobs:
     if: >-
       ${{ !inputs.dry_run && needs.plan.outputs.kind == 'release' &&
       (needs.plan.outputs.needs_tag == 'true' || needs.plan.outputs.needs_bump_commit == 'true') }}
-    # Holds a write token: stays on a fresh GitHub-hosted VM, never on the
-    # shared singleton-ci machine where earlier jobs ran caller code (.github#70).
-    runs-on: ubuntu-latest
+    # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
+    # run it on singleton-ci too (repos are private, the runner wipes HOME,
+    # tokens and _work after every job).
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -550,9 +565,10 @@ jobs:
     name: record
     needs: [plan, tag]
     if: ${{ !inputs.dry_run && needs.tag.result == 'success' }}
-    # Holds a write token: stays on a fresh GitHub-hosted VM, never on the
-    # shared singleton-ci machine where earlier jobs ran caller code (.github#70).
-    runs-on: ubuntu-latest
+    # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
+    # run it on singleton-ci too (repos are private, the runner wipes HOME,
+    # tokens and _work after every job).
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 5
     permissions:
       contents: write
@@ -592,9 +608,10 @@ jobs:
       needs.plan.outputs.kind == 'release' && needs.plan.outputs.publish_count != '0' &&
       (needs.tag.result == 'success' || needs.tag.result == 'skipped') &&
       (needs.record.result == 'success' || needs.record.result == 'skipped') }}
-    # Holds a write token: stays on a fresh GitHub-hosted VM, never on the
-    # shared singleton-ci machine where earlier jobs ran caller code (.github#70).
-    runs-on: ubuntu-latest
+    # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
+    # run it on singleton-ci too (repos are private, the runner wipes HOME,
+    # tokens and _work after every job).
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 15
     permissions:
       actions: read

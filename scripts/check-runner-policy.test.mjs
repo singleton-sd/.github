@@ -147,6 +147,18 @@ test("a new shared-workflow call with a hosted runs_on fails", () => {
   assert.match(result.errors[0], /job verify runs on GitHub-hosted ubuntu-latest/);
 });
 
+test("a new shared-workflow call with a hosted docker_runs_on fails", () => {
+  const root = repo();
+  const base = commit(root);
+  write(root, ".github/workflows/ci.yml", wf(
+    "  verify:\n    uses: singleton-sd/.github/.github/workflows/app-verify.yml@v1\n" +
+    "    with:\n      postgres: true\n      docker_runs_on: '[\"ubuntu-latest\"]'\n"));
+  commit(root);
+  const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", baseSha: base, allowlist: ALLOW });
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /job verify runs on GitHub-hosted ubuntu-latest/);
+});
+
 test("an OS label next to self-hosted is not GitHub-hosted", () => {
   const root = repo();
   const base = commit(root);

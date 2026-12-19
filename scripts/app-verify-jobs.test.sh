@@ -66,17 +66,23 @@ for name, services in want.items():
         errors.append(f"{name}: concurrency group must end with -app-verify-{name}")
     if normal(job) != base:
         errors.append(f"{name}: differs from verify outside name/if/concurrency/services/runs-on")
-    # .github#70: services: needs Docker, which singleton-ci does not have.
+    # .github#70: Docker work (services:, image_smoke) goes to the Docker
+    # runner singleton-ci-docker (or docker_runs_on); everything else to
+    # singleton-ci (or runs_on). Public repos get ubuntu-latest.
     runs_on = str(job.get("runs-on", ""))
-    if services and runs_on != "ubuntu-latest":
-        errors.append(f"{name}: has services, so runs-on must be ubuntu-latest, not {runs_on!r}")
-    if not services and not (
-        runs_on.startswith("${{ fromJSON(inputs.image_smoke && '[\"ubuntu-latest\"]' || (")
-        and "inputs.runs_on" in runs_on
-        and "github.event.repository.private) == 'true'" in runs_on
+    docker = (
+        "inputs.docker_runs_on != '' && inputs.docker_runs_on" in runs_on
+        and '"singleton-ci-docker"' in runs_on
+    )
+    plain = (
+        "inputs.runs_on != '' && inputs.runs_on" in runs_on
         and '"singleton-ci"' in runs_on
-    ):
-        errors.append(f"{name}: runs-on must send image_smoke runs to ubuntu-latest and otherwise follow runs_on / singleton-ci, got {runs_on!r}")
+    )
+    private_check = "github.event.repository.private) == 'true'" in runs_on
+    if services and not (runs_on.startswith("${{ fromJSON((inputs.docker_runs_on") and docker and private_check and not plain):
+        errors.append(f"{name}: has services, so runs-on must follow docker_runs_on / singleton-ci-docker, got {runs_on!r}")
+    if not services and not (runs_on.startswith("${{ fromJSON(inputs.image_smoke && (inputs.docker_runs_on") and docker and plain and private_check):
+        errors.append(f"{name}: runs-on must send image_smoke runs to docker_runs_on / singleton-ci-docker and otherwise follow runs_on / singleton-ci, got {runs_on!r}")
     got = set((job.get("services") or {}).keys())
     if got != services:
         errors.append(f"{name}: services are {sorted(got)}, expected {sorted(services)}")

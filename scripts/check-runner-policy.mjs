@@ -12,7 +12,7 @@
  *   while they move.
  * - Without --base-sha (pushes): every hosted job that isn't allow-listed is
  *   a warning.
- * - A runs_on passed to a shared workflow (`with: runs_on:`) counts like
+ * - A runs_on or docker_runs_on passed to a shared workflow counts like
  *   runs-on. An expression (${{ ... }}) cannot be read and is a warning.
  *
  * Usage:
@@ -110,8 +110,14 @@ function scanJobs(loaded) {
     if ("runs-on" in job) {
       labels = runnerLabels(job["runs-on"]);
     } else if (typeof job.uses === "string" && job.with && typeof job.with === "object") {
-      // A shared workflow called with a hosted runs_on override.
-      labels = withRunsOnLabels(job.with.runs_on);
+      // A shared workflow called with a hosted runs_on or docker_runs_on.
+      const plain = withRunsOnLabels(job.with.runs_on);
+      const docker = withRunsOnLabels(job.with.docker_runs_on);
+      if (plain === null || docker === null) {
+        labels = null;
+      } else {
+        labels = isHosted(plain) ? plain : docker;
+      }
     }
     if (labels === null) {
       unreadable.push(id);

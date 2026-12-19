@@ -24,13 +24,11 @@ on:
     inputs:
       runs_on:
         description: >-
-          JSON list of runner labels for the jobs that need no Docker and hold
-          no write token, for example '["ubuntu-latest"]'. Empty (the default)
+          JSON list of runner labels for the jobs that need no Docker, for example '["ubuntu-latest"]'. Empty (the default)
           picks singleton-ci ([self-hosted, linux, arm64, singleton-ci]) when
           the event says the repo is private, and ubuntu-latest otherwise
           (public repos, and schedule runs, whose event has no repository)
-          (.github#70). Jobs that need Docker (buildx, services:, docker run)
-          or hold a write token stay on ubuntu-latest whatever this says.
+          (.github#70).
         type: string
         default: ""
       source_app_id:
@@ -123,9 +121,10 @@ jobs:
     name: sync
     needs: check
     if: ${{ needs.check.outputs.state == 'sync' }}
-    # Holds a write token: stays on a fresh GitHub-hosted VM, never on the
-    # shared singleton-ci machine where earlier jobs ran caller code (.github#70).
-    runs-on: ubuntu-latest
+    # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
+    # run it on singleton-ci too (repos are private, the runner wipes HOME,
+    # tokens and _work after every job).
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 15
     permissions:
       contents: read
