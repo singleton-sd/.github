@@ -10,13 +10,14 @@ import {
   atomicPushArgs,
   bumpVersion,
   checkTagPrefix,
-  deriveIncrement,
   isNpmNotFoundError,
   nextFreeVersion,
   packageIsPublished,
+  parseDerived,
   parsePackageDirs,
   planRelease,
   readPackages,
+  releaseNotes,
   resolveIncrement,
   sharedVersion,
   versionsFromTags,
@@ -33,7 +34,7 @@ const plan = (over = {}) =>
       { name: B, version: '0.3.1' },
     ],
     tags: ['v0.3.1'],
-    messages: [],
+    derived: null,
     headMessage: 'Merge pull request #1',
     headSha: 'h'.repeat(40),
     isPublished: () => true,
@@ -42,7 +43,7 @@ const plan = (over = {}) =>
   });
 
 test('AC1: fix + feat on two packages plans one minor at one tag', () => {
-  const result = plan({ messages: ['fix: a', 'feat: b'] });
+  const result = plan({ derived: 'minor' });
   assert.equal(result.kind, 'release');
   assert.equal(result.version, '0.4.0');
   assert.equal(result.tag, 'v0.4.0');
@@ -53,13 +54,13 @@ test('AC1: fix + feat on two packages plans one minor at one tag', () => {
 });
 
 test('AC2: feat! is never an automatic major', () => {
-  assert.throws(() => plan({ messages: ['feat!: drop x'] }), /manual|workflow_dispatch/);
-  assert.throws(() => plan({ messages: ['fix: y\n\nBREAKING CHANGE: z'] }), /Majors are never automatic/);
+  assert.throws(() => plan({ derived: 'breaking' }), /manual|workflow_dispatch/);
+  assert.throws(() => plan({ derived: 'breaking' }), /Majors are never automatic/);
 });
 
 test('major only through workflow_dispatch with major: true', () => {
-  assert.throws(() => plan({ messages: ['fix: a'], major: true, eventName: 'push' }), /workflow_dispatch/);
-  const result = plan({ messages: ['feat!: drop x'], major: true, eventName: 'workflow_dispatch' });
+  assert.throws(() => plan({ derived: 'patch', major: true, eventName: 'push' }), /workflow_dispatch/);
+  const result = plan({ derived: 'breaking', major: true, eventName: 'workflow_dispatch' });
   assert.equal(result.version, '1.0.0');
 });
 
@@ -70,7 +71,7 @@ test('AC3: partial publish re-run finishes only the missing package, tag unmoved
       { name: B, version: '0.4.0' },
     ],
     tags: ['v0.3.1', 'v0.4.0'],
-    messages: ['feat: later'],
+    derived: 'minor',
     isPublished: (name, version) => !(name === B && version === '0.4.0'),
     tagCommit: (tag) => (tag === 'v0.4.0' ? 'c'.repeat(40) : null),
   });
@@ -99,8 +100,8 @@ test('the release commit itself re-plans as an idempotent no-op', () => {
 });
 
 test('nothing to release, unless force_release (DBT-11)', () => {
-  assert.equal(plan({ messages: ['docs: readme', 'chore: x'] }).kind, 'empty');
-  const forced = plan({ messages: ['chore: migrations list'], forceRelease: true });
+  assert.equal(plan({ derived: null }).kind, 'empty');
+  const forced = plan({ derived: null, forceRelease: true });
   assert.equal(forced.version, '0.3.2');
 });
 
@@ -113,9 +114,12 @@ test('packages must share one version', () => {
 });
 
 test('helpers', () => {
-  assert.equal(deriveIncrement(['feat: a', 'fix: b']), 'minor');
-  assert.equal(deriveIncrement(['fix: b', 'perf: c']), 'patch');
-  assert.equal(deriveIncrement(['chore(release): v1.0.0', 'docs: x']), null);
+  assert.equal(parseDerived('none'), null);
+  assert.equal(parseDerived('breaking'), 'breaking');
+  assert.throws(() => parseDerived(undefined), /classify step/);
+  assert.throws(() => parseDerived('major'), /patch, minor, breaking or none/);
+  assert.equal(releaseNotes(''), 'Published by lib-publish. lib-publish.json is the recovery record (resume_tag).');
+  assert.match(releaseNotes('## 1.2.0\n\n- feat: x\n'), /^## 1\.2\.0\n\n- feat: x\n\nPublished by lib-publish\./);
   assert.equal(resolveIncrement({ derived: null, forceRelease: false }), null);
   assert.equal(bumpVersion('1.2.3', 'patch'), '1.2.4');
   assert.equal(nextFreeVersion('0.1.0', 'patch', ['v0.1.1']), '0.1.2');
@@ -202,7 +206,7 @@ test('tag_prefix keeps fixture tags apart from this repo v1.x.y tags', () => {
   const result = plan({
     tags: ['v1.9.0', 'fixture-v0.3.1'],
     tagPrefix: 'fixture-v',
-    messages: ['fix: a'],
+    derived: 'patch',
     tagCommit: () => null,
   });
   assert.equal(result.tag, 'fixture-v0.3.2');
@@ -284,7 +288,7 @@ test('tag commits the bump, tags it and pushes both atomically; never moves a ta
 
 test('a package added after the latest tag joins the next version, no retry', () => {
   const result = plan({
-    messages: ['feat: add b'],
+    derived: 'minor',
     isPublished: (name) => name === A,
     existedAtTag: (_tag, pkg) => pkg.name === A,
   });
@@ -315,7 +319,7 @@ test('package.json ahead of the latest tag fails instead of going backwards', ()
           { name: A, version: '0.5.0' },
           { name: B, version: '0.5.0' },
         ],
-        messages: ['fix: x'],
+        derived: 'patch',
       }),
     /ahead of the latest tag v0\.3\.1/,
   );

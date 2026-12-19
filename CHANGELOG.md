@@ -11,6 +11,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   ("Visual polish") is now a clean no-op (`released=false`) rather than a
   failure. The caller example puts `concurrency` on the job.
 
+- `lib-publish.yml` classifies commits and writes release notes with
+  semantic-release's commit-analyzer and release-notes-generator
+  (.github#101). Inputs, outputs, the four-job split, annotated tags and the
+  recovery record are unchanged. A revert that names the reverted commit
+  (`This reverts commit <sha>.`) now releases a patch, and the GitHub
+  Release body carries the notes. The caller's Node must be
+  20.8.1 or later.
+
 - `self-release` asks for the `self-ci` and `self-test` check runs by name.
   It used to read only the first 100 check runs of a commit. Once a commit
   had 101, `self-ci` fell off that page and no tag was cut (the missing

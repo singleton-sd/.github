@@ -104,12 +104,12 @@ test('planResume: from the recorded commit and folders only', () => {
 
 test('planRelease reports the members of the release', () => {
   const base = { packages: [{ name: A, version: '1.0.0' }, { name: B, version: '1.0.0' }], headMessage: 'feat: x', headSha: SHA, tagCommit: () => SHA };
-  assert.deepEqual(planRelease({ ...base, tags: ['v1.0.0'], messages: ['feat: x'], isPublished: () => true }).members, [A, B]);
+  assert.deepEqual(planRelease({ ...base, tags: ['v1.0.0'], derived: 'minor', isPublished: () => true }).members, [A, B]);
   // b was added after v1.0.0: a retry of v1.0.0 covers a only.
   const retry = planRelease({
     ...base,
     tags: ['v1.0.0'],
-    messages: [],
+    derived: null,
     isPublished: (name) => name !== A,
     existedAtTag: (_tag, pkg) => pkg.name === A,
   });
