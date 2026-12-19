@@ -156,6 +156,7 @@ jobs:
       artifact: ${{ steps.plan.outputs.artifact }}
       members: ${{ steps.plan.outputs.members }}
       record_packages: ${{ steps.packed.outputs.record_packages }}
+      notes: ${{ steps.notes.outputs.notes }}
     steps:
       - name: Refuse refs other than main
         env:
@@ -233,6 +234,27 @@ jobs:
           cp -a "${src}" "${dest}"
           rm -rf "${src}"
 
+      # semantic-release decides the bump and writes the notes (.github#101).
+      # Installed from our lockfile with scripts off, outside the caller's
+      # tree, before any caller code runs. No token is involved.
+      - name: Install semantic-release analyzer (pinned, no scripts)
+        working-directory: ${{ runner.temp }}/github-workflows-src/release/semantic
+        env:
+          npm_config_ignore_scripts: 'true'
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Classify commits
+        id: classify
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          node "${RUNNER_TEMP}/github-workflows-src/release/semantic/classify.mjs" classify
+
       # Read-only registry config for planning and install. The token stays in
       # the environment; the file holds only the ${NODE_AUTH_TOKEN} reference.
       - name: Configure GitHub Packages read access
@@ -254,6 +276,7 @@ jobs:
           TAG_PREFIX: ${{ inputs.tag_prefix }}
           DRY_RUN: ${{ inputs.dry_run }}
           RESUME_TAG: ${{ inputs.resume_tag }}
+          DERIVED_INCREMENT: ${{ steps.classify.outputs.increment }}
           NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
           # Read-only (contents: read): the release record for retries and resume_tag.
           GH_TOKEN: ${{ github.token }}
@@ -265,6 +288,19 @@ jobs:
           # in one caller run never overwrite each other.
           key="$(printf '%s\n%s\n%s' "${WORKING_DIRECTORY}" "${PACKAGES}" "${TAG_PREFIX}" | sha256sum | cut -c1-12)"
           echo "artifact=lib-publish-${key}" >> "${GITHUB_OUTPUT}"
+
+      - name: Release notes
+        id: notes
+        if: ${{ steps.plan.outputs.kind == 'release' && steps.plan.outputs.needs_tag == 'true' }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          node "${RUNNER_TEMP}/github-workflows-src/release/semantic/classify.mjs" notes
 
       - name: Check out the commit to release
         if: ${{ steps.plan.outputs.kind == 'release' }}
@@ -608,6 +644,7 @@ jobs:
           RELEASE_SHA: ${{ needs.tag.outputs.release_sha }}
           MEMBERS: ${{ needs.plan.outputs.members }}
           RECORD_PACKAGES: ${{ needs.plan.outputs.record_packages }}
+          NOTES: ${{ needs.plan.outputs.notes }}
         run: |
           set -euo pipefail
           node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-release.mjs" record
