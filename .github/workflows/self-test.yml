@@ -1832,6 +1832,10 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/db-template-sync.yml # zizmor: ignore[self-repository]
+    with:
+      # Exercises the runs_on override (.github#70); the other calls take
+      # the default, which picks ubuntu-latest here because this repo is public.
+      runs_on: '["ubuntu-latest"]'
 
   db-template-sync-dry-run:
     name: db-template-sync-dry-run

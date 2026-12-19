@@ -50,7 +50,7 @@ for redis in (False, True):
 
 def normal(job):
     job = copy.deepcopy(job)
-    for key in ("name", "if", "concurrency", "services"):
+    for key in ("name", "if", "concurrency", "services", "runs-on"):
         job.pop(key, None)
     # The generated nested-pin steps live only in verify (lint-contract).
     job["steps"] = [s for s in job["steps"] if not str(s.get("name", "")).startswith("Lock nested pin ")]
@@ -65,7 +65,18 @@ for name, services in want.items():
     if not str(job.get("concurrency", {}).get("group", "")).endswith(f"-app-verify-{name}"):
         errors.append(f"{name}: concurrency group must end with -app-verify-{name}")
     if normal(job) != base:
-        errors.append(f"{name}: differs from verify outside name/if/concurrency/services")
+        errors.append(f"{name}: differs from verify outside name/if/concurrency/services/runs-on")
+    # .github#70: services: needs Docker, which singleton-ci does not have.
+    runs_on = str(job.get("runs-on", ""))
+    if services and runs_on != "ubuntu-latest":
+        errors.append(f"{name}: has services, so runs-on must be ubuntu-latest, not {runs_on!r}")
+    if not services and not (
+        runs_on.startswith("${{ fromJSON(inputs.image_smoke && '[\"ubuntu-latest\"]' || (")
+        and "inputs.runs_on" in runs_on
+        and "github.event.repository.private) == 'true'" in runs_on
+        and '"singleton-ci"' in runs_on
+    ):
+        errors.append(f"{name}: runs-on must send image_smoke runs to ubuntu-latest and otherwise follow runs_on / singleton-ci, got {runs_on!r}")
     got = set((job.get("services") or {}).keys())
     if got != services:
         errors.append(f"{name}: services are {sorted(got)}, expected {sorted(services)}")
