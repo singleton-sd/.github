@@ -87,6 +87,11 @@ only for jobs that a template copies into every derived repo. Public repos,
 and runs whose event has no repository (schedule), are skipped. A `runs-on`
 written as an expression only warns. A `runs_on` passed to a shared workflow
 counts like `runs-on`; `[self-hosted, …, ubuntu-…]` is not GitHub-hosted.
+A job that can run only in a public repo is skipped: its `if:` is an `&&`
+chain with `github.event.repository.visibility == 'public'` or
+`format('{0}', github.event.repository.private) == 'false'`. Not
+`!github.event.repository.private`: that is true on a schedule run, whose event
+has no repository, so the job would run hosted in a private repo.
 
 `fail` with `fail_on_findings: true` (the default) fails the job. `warn` does
 not. `skip` is not a failure.

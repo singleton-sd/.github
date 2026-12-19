@@ -80,7 +80,7 @@ passes `secrets.node_auth_token`.
 | `audit` | `false` | `pnpm audit --prod` |
 | `redis` | `false` | Redis service container; sets `REDIS_URL=redis://127.0.0.1:6379` for the test step |
 | `postgres` | `false` | Postgres service container; sets `DATABASE_URL=postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test` for the test step |
-| `image_smoke` | `false` | Local `linux/arm64` build with QEMU and buildx. Does not publish |
+| `image_smoke` | `false` | Local `linux/arm64` build with buildx (QEMU only on non-ARM64 runners). In private repos it runs on `singleton-ci-docker`. Does not publish |
 | `docker` | `false` | The `verify` job needs a Docker engine (Testcontainers, docker compose, `docker run`). In private repos it then runs on `singleton-ci-docker` (`docker_runs_on` overrides), as with `image_smoke` (.github#70) |
 | `dockerfile` | `Dockerfile` | Relative to `working_directory` |
 | `context` | `.` | Relative to `working_directory` |

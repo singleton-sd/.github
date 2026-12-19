@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- Runner policy (.github#70, reported by nest-service-template): a hosted
+  job whose `if:` runs it only in public repos
+  (`github.event.repository.visibility == 'public'`, or
+  `format('{0}', github.event.repository.private) == 'false'`, in an `&&`
+  chain) is no longer flagged. `!github.event.repository.private` still is:
+  it is true on schedule runs.
+- Docs: `image_smoke` uses QEMU only on non-ARM64 runners.
+
 - Fix (.github#70, found by db-template): `app-verify.yml` `image_smoke`
   failed on `singleton-ci-docker` at "Set up Docker Buildx", because the
   runner refuses privileged containers. It now uses the `docker` driver on

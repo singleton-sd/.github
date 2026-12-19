@@ -14,6 +14,10 @@
  *   a warning.
  * - A runs_on or docker_runs_on passed to a shared workflow counts like
  *   runs-on. An expression (${{ ... }}) cannot be read and is a warning.
+ * - A job whose if: runs it only in public repositories
+ *   (github.event.repository.visibility == 'public', or
+ *   format('{0}', github.event.repository.private) == 'false', in an &&
+ *   chain) is skipped.
  *
  * Usage:
  *   node scripts/check-runner-policy.mjs --root DIR --repo OWNER/NAME
@@ -95,6 +99,34 @@ function withRunsOnLabels(value) {
   }
 }
 
+// A job whose if: can only be true in a public repository never runs here.
+// Only forms that stay false when the event has no repository (schedule) count:
+// `!github.event.repository.private` is true there, and loose `== false`
+// equals null, so neither exempts a job.
+const PUBLIC_ONLY = new Set([
+  "github.event.repository.visibility == 'public'",
+  "format('{0}', github.event.repository.private) == 'false'",
+]);
+
+/** True when a job's if: is an && chain with a public-only term and no ||. */
+export function publicOnly(condition) {
+  if (typeof condition !== "string") {
+    return false;
+  }
+  let text = condition.trim();
+  const wrapped = /^\$\{\{([\s\S]*)\}\}$/.exec(text);
+  if (wrapped) {
+    text = wrapped[1].trim();
+  }
+  if (text.includes("||") || text.includes("${{")) {
+    return false;
+  }
+  return text
+    .split("&&")
+    .map((term) => term.trim().replace(/\s+/g, " "))
+    .some((term) => PUBLIC_ONLY.has(term));
+}
+
 function scanJobs(loaded) {
   const jobs = loaded && typeof loaded === "object" ? loaded.jobs : null;
   const hosted = new Map();
@@ -103,7 +135,7 @@ function scanJobs(loaded) {
     return { hosted, unreadable };
   }
   for (const [id, job] of Object.entries(jobs)) {
-    if (!job || typeof job !== "object") {
+    if (!job || typeof job !== "object" || publicOnly(job.if)) {
       continue;
     }
     let labels = [];
