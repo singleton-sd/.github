@@ -8,6 +8,12 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: self-test-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # PR pushes cancel the older run. Main runs never cancel: each one feeds
+  # self-release (#69).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions: {}
 
 jobs:
