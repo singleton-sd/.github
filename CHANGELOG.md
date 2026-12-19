@@ -14,6 +14,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `release/semantic`'s lockfile with `--ignore-scripts` before the token
   exists; caller release config is refused, npm lifecycle scripts, git hooks
   and husky are off. The first release of a repo with no tag is 0.x.
+- Fix (engineering#189, found by nest-service-template#52): `app-verify.yml`
+  sets `TESTCONTAINERS_RYUK_DISABLED=true` on its Docker jobs.
+  singleton-ci-docker refuses bind mounts and Ryuk bind-mounts the Docker
+  socket; the runner's post-job wipe removes leftover containers
+  (.github#105).
 - `lib-publish.yml` (engineering#189, reported by db-lib): with
   `docker: true` the test step sets `TESTCONTAINERS_RYUK_DISABLED=true`.
   singleton-ci-docker refuses bind mounts, and Ryuk bind-mounts

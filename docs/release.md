@@ -25,6 +25,11 @@ pushes; it must be on the default branch ruleset bypass list. The first
 release of a repository with no `vX.Y.Z` tag is `0.0.1` or `0.1.0`, never
 `1.0.0`: name a milestone `v1.0.0 ...` for that.
 
+Dependabot titles its PRs `chore(deps): …` or `build(deps): …`, so a
+dependency bump alone does not release. To ship security updates in a
+release, set `commit-message: { prefix: "fix" }` on that ecosystem in the
+caller's `dependabot.yml`.
+
 Agents create and close milestones; they cannot push tags or create Releases
 from cloud sessions, so the workflow does it.
 
