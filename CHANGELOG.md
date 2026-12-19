@@ -4,6 +4,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- The Pages and config workflows move to `singleton-ci` in private repos too
+  (.github#70): `config-read.yml`, `pages-build.yml`,
+  `pages-build-app-config.yml`, `pages-build-app.yml`, `pages-deploy.yml`,
+  `pages-deploy-app.yml` and `pages-smoke.yml` get a `runs_on` input with the
+  same default as the other shared workflows. On a self-hosted runner,
+  `pages-build-app.yml` installs Playwright browsers without `--with-deps`
+  (no sudo there; the host carries the system libraries). New
+  `scripts/runner-routing.test.sh` fails if a shared workflow job skips
+  `runs_on`/`docker_runs_on` (`app-image.yml` excepted until its PR).
+
 - All shared-workflow CI in private repos moves to the `coolify-1` runners
   (.github#70; Pato, 19 Dec 2026, 3:24 PM AEDT). Public callers keep
   `ubuntu-latest`.
