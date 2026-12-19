@@ -310,7 +310,9 @@ jobs:
         if: ${{ inputs.redis && steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' && inputs.test_script != '' }}
         run: |
           set -euo pipefail
-          docker run -d --name lib-publish-redis -p 127.0.0.1:6379:6379 \
+          # Self-hosted Docker runners keep their engine between jobs.
+          docker rm -f lib-publish-redis >/dev/null 2>&1 || true
+          docker run -d --rm --name lib-publish-redis -p 127.0.0.1:6379:6379 \
             --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 15 \
             redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe >/dev/null
           for _ in $(seq 1 30); do
@@ -343,6 +345,11 @@ jobs:
           if [ -z "${NODE_AUTH_TOKEN}" ]; then unset NODE_AUTH_TOKEN; fi
           cd "${WORKING_DIRECTORY}"
           pnpm run "${SCRIPT}"
+
+
+      - name: Stop Redis
+        if: ${{ always() && inputs.redis }}
+        run: docker rm -f lib-publish-redis >/dev/null 2>&1 || true
 
       - name: Pack
         if: ${{ steps.plan.outputs.kind == 'release' && steps.plan.outputs.publish_count != '0' }}
