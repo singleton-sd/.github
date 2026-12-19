@@ -30,8 +30,9 @@ only those `package.json` files).
   They must start at the same `package.json` version.
 - Conventional commits since the last tag, classified by semantic-release's
   commit-analyzer (`conventionalcommits` preset, `release/semantic/classify.mjs`,
-  .github#101): `fix`/`perf`/`revert` = patch, `feat` = minor. Other types
-  release nothing. The analyzer is installed in the read-only `plan` job
+  .github#101): `fix`/`perf` = patch, `feat` = minor, and a revert that names
+  the reverted commit (`This reverts commit <sha>.`, as `git revert` writes)
+  = patch. Other types, and a bare `revert:` subject, release nothing. The analyzer is installed in the read-only `plan` job
   from this repo's lockfile with scripts off; it needs the caller's Node to
   be 20.8.1 or later.
 - The GitHub Release body holds semantic-release's release notes for the

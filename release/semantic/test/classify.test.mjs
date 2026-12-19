@@ -43,6 +43,11 @@ test('breaking commits are reported as breaking, never major', async () => {
   assert.equal(await classifyAfter(['fix: y\n\nBREAKING CHANGE: z']), 'breaking');
 });
 
+test('a revert naming the reverted commit is a patch; a bare revert: is not', async () => {
+  assert.equal(await classifyAfter(['Revert "feat: x"\n\nThis reverts commit abc1234.']), 'patch');
+  assert.equal(await classifyAfter(['revert: feat: x']), 'none');
+});
+
 test('other types and release commits release nothing', async () => {
   assert.equal(await classifyAfter(['docs: readme', 'chore: x', 'ci: y', 'test: z']), 'none');
   assert.equal(await classifyAfter(['chore(release): v1.0.1']), 'none');

@@ -7,8 +7,9 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 - `lib-publish.yml` classifies commits and writes release notes with
   semantic-release's commit-analyzer and release-notes-generator
   (.github#101). Inputs, outputs, the four-job split, annotated tags and the
-  recovery record are unchanged. `revert` commits now release a patch, and
-  the GitHub Release body carries the notes. The caller's Node must be
+  recovery record are unchanged. A revert that names the reverted commit
+  (`This reverts commit <sha>.`) now releases a patch, and the GitHub
+  Release body carries the notes. The caller's Node must be
   20.8.1 or later.
 
 - New `commitlint.yml` and the shared rules in
