@@ -4,6 +4,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `app-image.yml` `build` and `push` move to `singleton-ci-docker` in private
+  repos (.github#70), with a `docker_runs_on` input. On self-hosted runners,
+  buildx uses the `docker` driver (the runner refuses privileged containers,
+  so `docker-container` BuildKit cannot start); its OCI export needs the
+  containerd image store. QEMU is skipped on ARM64. `push` fails early if
+  `skopeo` is missing.
+
 - The Pages and config workflows move to `singleton-ci` in private repos too
   (.github#70): `config-read.yml`, `pages-build.yml`,
   `pages-build-app-config.yml`, `pages-build-app.yml`, `pages-deploy.yml`,
@@ -12,7 +19,7 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `pages-build-app.yml` installs Playwright browsers without `--with-deps`
   (no sudo there; the host carries the system libraries). New
   `scripts/runner-routing.test.sh` fails if a shared workflow job skips
-  `runs_on`/`docker_runs_on` (`app-image.yml` excepted until its PR).
+  `runs_on`/`docker_runs_on`.
 
 - All shared-workflow CI in private repos moves to the `coolify-1` runners
   (.github#70; Pato, 19 Dec 2026, 3:24 PM AEDT). Public callers keep
