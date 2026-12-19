@@ -78,11 +78,13 @@ The job summary always includes `workflow_ref`, the caller `sha`, and
 - **runner-policy**: pass (count 0; skipped: not a private repository (or visibility unknown))
 ```
 
-The runner policy wants CI in private repos on the org runner
-`[self-hosted, linux, arm64, singleton-ci]`. That runner has no Docker socket
-and no sudo, so a job that needs either (docker build, `services:`,
-Testcontainers) stays hosted. Add it to `scripts/runner-allowlist.json` with
-`repo`, `workflow`, `job` and a `reason`, in a PR to this repo. `repo: "*"` is
+The runner policy wants CI in private repos on the org runners: jobs without
+Docker on `[self-hosted, linux, arm64, singleton-ci]`, and jobs that need
+Docker (docker build, `services:`, Testcontainers) on
+`[self-hosted, linux, arm64, singleton-ci-docker]`. Neither has sudo, and
+`singleton-ci-docker` refuses privileged containers. A job that still needs a
+GitHub-hosted runner goes in `scripts/runner-allowlist.json` with `repo`,
+`workflow`, `job` and a `reason`, in a PR to this repo. `repo: "*"` is
 only for jobs that a template copies into every derived repo. Public repos,
 and runs whose event has no repository (schedule), are skipped. A `runs-on`
 written as an expression only warns. A `runs_on` passed to a shared workflow
