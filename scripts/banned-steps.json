@@ -18,14 +18,14 @@
     },
     {
       "id": "inline-release-commit-back",
-      "_comment": "Warn until the shared consumer release-version workflow ships. Inline release-it / commit-back of version tags is a copy of that protocol.",
-      "flip_when": "Flip enforce to true in the GitHub issue that adds the shared consumer release-version workflow.",
+      "_comment": "Warn. release-version.yml shipped in .github#101; inline release-it / release-please / commit-back of version tags is a copy of that protocol.",
+      "flip_when": "Flip enforce to true once the template and lib callers have moved to release-version.yml (.github#101 follow-ups).",
       "usesContains": [
         "googleapis/release-please-action",
         "release-it/release-it-action"
       ],
       "runPattern": "\\brelease-it\\b",
-      "replacement": "singleton-sd/.github/.github/workflows/release-version.yml@v1 (not shipped)",
+      "replacement": "singleton-sd/.github/.github/workflows/release-version.yml@v1",
       "enforce": false
     },
     {

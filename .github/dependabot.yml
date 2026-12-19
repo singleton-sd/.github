@@ -33,3 +33,12 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 0
+
+  # release-version.yml's semantic-release (#101). Security updates only;
+  # a version bump is a reviewed PR that regenerates the lockfile with
+  # releases at least a week old.
+  - package-ecosystem: npm
+    directory: /release/semantic
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0

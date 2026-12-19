@@ -4,6 +4,20 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- New `release-version.yml` (.github#101): semantic-release for templates,
+  libs and SDKs. Every merge to the default branch bumps from conventional
+  commits (fix/perf patch, feat minor); a breaking commit fails unless a
+  closed milestone named `vX.Y.Z ...` or `release_type: major` asks for the
+  major. One `chore(release): vX.Y.Z [skip ci]` commit (CHANGELOG.md,
+  package.json), tag `vX.Y.Z`, GitHub Release, pushed by the
+  singleton-release App. semantic-release installs from
+  `release/semantic`'s lockfile with `--ignore-scripts` before the token
+  exists; caller release config is refused, npm lifecycle scripts, git hooks
+  and husky are off. The first release of a repo with no tag is 0.x.
+- Docs (#81 follow-up): ordinary CI runs on coolify-1 in private repos, not
+  ubuntu-latest; `docs/security.md` sends Docker jobs to
+  `singleton-ci-docker`, not the allow-list.
+
 - Runner policy (.github#70, reported by nest-service-template): a hosted
   job whose `if:` runs it only in public repos
   (`github.event.repository.visibility == 'public'`, or
