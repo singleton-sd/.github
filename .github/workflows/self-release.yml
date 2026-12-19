@@ -107,11 +107,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          runs="$(gh api "repos/${REPO}/commits/${SHA}/check-runs?filter=latest&per_page=100")"
           failed=0
           pending=0
           pending_names=""
           for name in self-ci self-test; do
+            # One query per check name: a commit has more than 100 check
+            # runs, so an unfiltered first page can miss self-ci (v1.18.0).
+            runs="$(gh api "repos/${REPO}/commits/${SHA}/check-runs?check_name=${name}&filter=latest&per_page=100")"
             row="$(printf '%s' "$runs" | jq -r --arg n "$name" '
               [.check_runs[] | select(.name == $n and .app.slug == "github-actions")] | first
               | if . == null then "missing\t\t" else "\(.status)\t\(.conclusion)" end
