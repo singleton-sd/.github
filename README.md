@@ -77,8 +77,10 @@ caller.
 Any workflow or action that reads Key Vault must use
 [`actions/azure-oidc-login`](actions/azure-oidc-login/README.md) (GitHub OIDC
 via `azure/login`). OIDC only: no client secret, log secret names never
-values. Ordinary CI stays on `ubuntu-latest`, not the Oracle self-hosted
-runner.
+values. Ordinary CI runs
+on the coolify-1 runners (`singleton-ci`, `singleton-ci-docker`) in private
+repos and on `ubuntu-latest` in public ones, never on the `singleton-oracle`
+deploy runners (.github#70).
 
 ## Inputs and secrets
 

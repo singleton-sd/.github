@@ -12,6 +12,7 @@ import {
   isHosted,
   loadAllowlist,
   main,
+  publicOnly,
   runnerLabels,
 } from "./check-runner-policy.mjs";
 
@@ -234,4 +235,30 @@ test("main exits 1 on errors and writes the JSON summary", () => {
     "--allowlist", join(HERE, "runner-allowlist.json"), "--json-out", out]);
   assert.equal(code, 1);
   assert.equal(main(["--bogus"]), 2);
+});
+
+test("publicOnly accepts only conditions that stay false without a repository", () => {
+  assert.equal(publicOnly("github.event.repository.visibility == 'public'"), true);
+  assert.equal(publicOnly("${{ github.event_name == 'push' && github.event.repository.visibility == 'public' }}"), true);
+  assert.equal(publicOnly("format('{0}', github.event.repository.private) == 'false'"), true);
+  // True on schedule events (no repository): not exempt.
+  assert.equal(publicOnly("!github.event.repository.private"), false);
+  assert.equal(publicOnly("github.event.repository.private == false"), false);
+  // An || can make it true in a private repo.
+  assert.equal(publicOnly("github.event.repository.visibility == 'public' || always()"), false);
+  assert.equal(publicOnly(undefined), false);
+  assert.equal(publicOnly(true), false);
+});
+
+test("a new hosted job that runs only in public repos is not flagged", () => {
+  const root = repo();
+  write(root, ".github/workflows/ci.yml", wf(job("a", "[self-hosted, linux, arm64, singleton-ci]")));
+  const base = commit(root);
+  const pub = "  pub:\n    if: ${{ github.event.repository.visibility == 'public' }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n";
+  const neg = "  neg:\n    if: ${{ !github.event.repository.private }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n";
+  write(root, ".github/workflows/ci.yml", wf(job("a", "[self-hosted, linux, arm64, singleton-ci]") + pub + neg));
+  commit(root);
+  const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", baseSha: base, allowlist: ALLOW });
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /job neg runs on GitHub-hosted/);
 });

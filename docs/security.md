@@ -2,8 +2,10 @@
 
 [`actions/azure-oidc-login`](../actions/azure-oidc-login/README.md) logs in to
 Azure with GitHub OIDC (`azure/login`) and optionally reads Key Vault secrets.
-OIDC only: no client secret, log secret names never values. Ordinary CI stays
-on `ubuntu-latest`, not the Oracle self-hosted runner.
+OIDC only: no client secret, log secret names never values. Ordinary CI runs
+on the coolify-1 runners (`singleton-ci`, `singleton-ci-docker`) in private
+repos and on `ubuntu-latest` in public ones, never on the `singleton-oracle`
+deploy runners (.github#70).
 
 Callers that read Key Vault must use this action. A live Azure login is not
 exercised in this repository.
@@ -78,15 +80,22 @@ The job summary always includes `workflow_ref`, the caller `sha`, and
 - **runner-policy**: pass (count 0; skipped: not a private repository (or visibility unknown))
 ```
 
-The runner policy wants CI in private repos on the org runner
-`[self-hosted, linux, arm64, singleton-ci]`. That runner has no Docker socket
-and no sudo, so a job that needs either (docker build, `services:`,
-Testcontainers) stays hosted. Add it to `scripts/runner-allowlist.json` with
-`repo`, `workflow`, `job` and a `reason`, in a PR to this repo. `repo: "*"` is
+The runner policy wants CI in private repos on the org runners: jobs without
+Docker on `[self-hosted, linux, arm64, singleton-ci]`, and jobs that need
+Docker (docker build, `services:`, Testcontainers) on
+`[self-hosted, linux, arm64, singleton-ci-docker]`. Neither has sudo, and
+`singleton-ci-docker` refuses privileged containers. A job that still needs a
+GitHub-hosted runner goes in `scripts/runner-allowlist.json` with `repo`,
+`workflow`, `job` and a `reason`, in a PR to this repo. `repo: "*"` is
 only for jobs that a template copies into every derived repo. Public repos,
 and runs whose event has no repository (schedule), are skipped. A `runs-on`
 written as an expression only warns. A `runs_on` passed to a shared workflow
 counts like `runs-on`; `[self-hosted, …, ubuntu-…]` is not GitHub-hosted.
+A job that can run only in a public repo is skipped: its `if:` is an `&&`
+chain with `github.event.repository.visibility == 'public'` or
+`format('{0}', github.event.repository.private) == 'false'`. Not
+`!github.event.repository.private`: that is true on a schedule run, whose event
+has no repository, so the job would run hosted in a private repo.
 
 `fail` with `fail_on_findings: true` (the default) fails the job. `warn` does
 not. `skip` is not a failure.
