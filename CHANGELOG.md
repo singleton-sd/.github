@@ -4,6 +4,23 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- CI jobs that need no Docker and hold no write token now run on the
+  `singleton-ci` runner (`[self-hosted, linux, arm64, singleton-ci]`) when
+  the event says the caller repo is private (.github#70; Pato, 19 Dec 2026,
+  12:41 PM AEDT). Covered: `app-verify.yml` `verify` (without
+  `image_smoke`), `security-scan.yml`, `lib-publish.yml` `plan` (without
+  `redis`), `autofix.yml` `fix` and `db-template-sync.yml` `check`. Public
+  callers and schedule runs (whose event has no repository) keep
+  `ubuntu-latest`. Each of these workflows gets a `runs_on` input (a JSON
+  label list) to override the choice. These stay on `ubuntu-latest`: jobs
+  that need Docker (the `app-verify.yml` services variants, `verify` with
+  `image_smoke`, `lib-publish.yml` `plan` with `redis`) and jobs that hold a
+  write token (`autofix.yml` `push`, `lib-publish.yml` `tag`, `record` and
+  `publish`, `db-template-sync.yml` `sync`), so a write token never shares a
+  machine with caller code. `security-scan.yml` installs arm64 scanners on
+  ARM64 runners, and fails with a clear error when `python3-yaml` is
+  missing and there is no sudo.
+
 - `pages-build-app.yml` and `pages-deploy-app.yml` get an opt-in `functions`
   input (default `false`, #66; ADR-026 Amendment 19 Dec 2026, engineering#171).
   With it, the build compiles the caller's `functions/` folder with the

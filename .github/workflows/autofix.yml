@@ -26,6 +26,17 @@ name: Autofix lint and format
 on:
   workflow_call:
     inputs:
+      runs_on:
+        description: >-
+          JSON list of runner labels for the jobs that need no Docker and hold
+          no write token, for example '["ubuntu-latest"]'. Empty (the default)
+          picks singleton-ci ([self-hosted, linux, arm64, singleton-ci]) when
+          the event says the repo is private, and ubuntu-latest otherwise
+          (public repos, and schedule runs, whose event has no repository)
+          (.github#70). Jobs that need Docker (buildx, services:, docker run)
+          or hold a write token stay on ubuntu-latest whatever this says.
+        type: string
+        default: ""
       working_directory:
         description: Package directory relative to the repository root
         type: string
@@ -74,7 +85,7 @@ permissions: {}
 jobs:
   fix:
     name: fix
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 20
     # Read-only. Its own github.token (contents: read, packages: read) is
     # the only token the install sees (#56).
@@ -313,6 +324,8 @@ jobs:
     name: push
     needs: fix
     if: ${{ needs.fix.outputs.changed == 'true' && !inputs.dry_run }}
+    # Holds a write token: stays on a fresh GitHub-hosted VM, never on the
+    # shared singleton-ci machine where earlier jobs ran caller code (.github#70).
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

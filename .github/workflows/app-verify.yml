@@ -7,6 +7,17 @@ name: App verify
 on:
   workflow_call:
     inputs:
+      runs_on:
+        description: >-
+          JSON list of runner labels for the jobs that need no Docker and hold
+          no write token, for example '["ubuntu-latest"]'. Empty (the default)
+          picks singleton-ci ([self-hosted, linux, arm64, singleton-ci]) when
+          the event says the repo is private, and ubuntu-latest otherwise
+          (public repos, and schedule runs, whose event has no repository)
+          (.github#70). Jobs that need Docker (buildx, services:, docker run)
+          or hold a write token stay on ubuntu-latest whatever this says.
+        type: string
+        default: ""
       working_directory:
         description: App package directory relative to the repository root
         type: string
@@ -120,7 +131,7 @@ jobs:
   verify:
     name: verify
     if: ${{ !inputs.redis && !inputs.postgres }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.image_smoke && '["ubuntu-latest"]' || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify
