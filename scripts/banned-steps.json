@@ -11,7 +11,7 @@
     {
       "id": "inline-github-app-token",
       "_comment": "Warn. The shared composite actions/release-app-token shipped in .github#110 PR 1 (Key Vault over main-only OIDC). Do not copy actions/create-github-app-token into callers.",
-      "flip_when": "Flip enforce to true in .github#110 PR 2, once the release callers and the 8 extra release repos use actions/release-app-token.",
+      "flip_when": "Flip enforce to true once the 8 extra release repos, the asset repos (.github#112) and the marketing Pages callers (pages-deploy.yml) no longer copy actions/create-github-app-token. In this repository the rule is already enforced by scripts/check-release-app-token-policy.sh (.github#110 PR 2).",
       "usesContains": "actions/create-github-app-token",
       "replacement": "singleton-sd/.github/actions/release-app-token@v1",
       "enforce": false

@@ -14,11 +14,20 @@
 # with the generated notes. The singleton-release App pushes (it is on the
 # main ruleset bypass list); there is no GITHUB_TOKEN fallback.
 #
-# One job. semantic-release and its plugins install from this repository's
-# release/semantic lockfile (npm ci --ignore-scripts) before the App token
-# exists. No caller dependency is installed and the caller's own release
-# config is refused, so no caller code runs. npm lifecycle scripts are off
-# for `npm version`.
+# Two jobs (.github#110). plan: semantic-release and its plugins install from
+# this repository's release/semantic lockfile (npm ci --ignore-scripts) and
+# release into a throwaway local copy with contents: read only; the release
+# commit and tag leave the job as a git bundle. No caller dependency is
+# installed and the caller's own release config is refused, so no caller code
+# runs; npm lifecycle scripts are off for `npm version`. push: the only job
+# with id-token: write. It runs no npm code: it verifies the bundle (one
+# commit on the source, touching only CHANGELOG.md / package.json / lockfile
+# versions), mints the App token with actions/release-app-token (Key Vault
+# over main-only OIDC; repo-secret fallback while callers move), pushes the
+# commit and tag atomically and creates the GitHub Release.
+#
+# Callers grant the push job's id-token: write on the calling job (GitHub
+# checks nested job permissions when the run starts, even on dry runs).
 #
 # Callers set their own concurrency group (cancel-in-progress: false) and,
 # in a template, guard the job with `if: github.repository == '<owner>/<repo>'`
@@ -76,27 +85,40 @@ on:
         default: false
     secrets:
       RELEASE_APP_PRIVATE_KEY:
-        description: singleton-release App private key (App ID from vars.RELEASE_APP_ID). Required unless dry_run.
+        description: >-
+          Transition fallback (.github#110): singleton-release App private key,
+          used only when the caller has none of the AZURE_RELEASE_* variables.
+          App ID comes from vars.RELEASE_APP_ID.
         required: false
     outputs:
       released:
-        description: "'true' when this run cut a release"
-        value: ${{ jobs.release.outputs.released }}
+        description: "'true' when this run cut a release (on a dry run: would cut one)"
+        value: ${{ jobs.plan.outputs.released }}
       version:
         description: Released version (empty when nothing was released)
-        value: ${{ jobs.release.outputs.version }}
+        value: ${{ jobs.plan.outputs.version }}
       tag:
         description: Release tag (empty when nothing was released)
-        value: ${{ jobs.release.outputs.tag }}
+        value: ${{ jobs.plan.outputs.tag }}
+      source_sha:
+        description: Commit the release was cut on (empty when nothing was released)
+        value: ${{ jobs.plan.outputs.source_sha }}
+      release_sha:
+        description: The release commit (empty when nothing was released)
+        value: ${{ jobs.plan.outputs.release_sha }}
+      artifact:
+        description: Name of the plan artifact (release.bundle, notes.md) when something was released
+        value: ${{ jobs.plan.outputs.artifact }}
 
 permissions: {}
 
 jobs:
-  release:
-    name: release
+  plan:
+    name: plan
     if: ${{ github.event_name != 'milestone' || github.event.action == 'closed' }}
-    # Holds a write token after the install. Pato, 19 Dec 2026 AEDT
-    # (.github#70): private repos run it on singleton-ci too.
+    # Runs semantic-release (npm code) with a read-only token and no App token
+    # or id-token. Pato, 19 Dec 2026 AEDT (.github#70): private repos run on
+    # singleton-ci.
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 15
     permissions:
@@ -105,6 +127,9 @@ jobs:
       released: ${{ steps.release.outputs.released }}
       version: ${{ steps.release.outputs.version }}
       tag: ${{ steps.release.outputs.tag }}
+      source_sha: ${{ steps.release.outputs.source_sha }}
+      release_sha: ${{ steps.release.outputs.release_sha }}
+      artifact: ${{ steps.release.outputs.released == 'true' && format('release-version-plan-{0}', github.run_id) || '' }}
     steps:
       - name: Check the event
         env:
@@ -156,36 +181,12 @@ jobs:
         working-directory: .github-workflows-src/release/semantic
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Require singleton-release App credentials
-        if: ${{ !inputs.dry_run }}
-        env:
-          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
-          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "${RELEASE_APP_ID}" ] || [ -z "${RELEASE_APP_PRIVATE_KEY}" ]; then
-            echo "::error::Set vars.RELEASE_APP_ID and pass secrets.RELEASE_APP_PRIVATE_KEY. Never fall back to GITHUB_TOKEN."
-            exit 1
-          fi
-
-      - name: Create singleton-release App token
-        id: app-token
-        if: ${{ !inputs.dry_run }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-
-      - name: Release
+      - name: Release into a local copy
         id: release
         # Run from the tooling folder: cosmiconfig reads its meta config from
         # the process directory, which must not be the caller's checkout.
         working-directory: .github-workflows-src/release/semantic
         env:
-          MODE: ${{ inputs.dry_run && 'local' || 'release' }}
           HUSKY: "0"
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
@@ -193,23 +194,28 @@ jobs:
           TAG_PREFIX: ${{ inputs.tag_prefix }}
           RELEASE_TYPE: ${{ inputs.release_type }}
           MILESTONE_TITLE: ${{ inputs.milestone_title != '' && inputs.milestone_title || github.event.milestone.title || '' }}
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
           set -euo pipefail
-          slug="${APP_SLUG:-singleton-release}"
-          export GIT_AUTHOR_NAME="${slug}[bot]" GIT_COMMITTER_NAME="${slug}[bot]"
-          export GIT_AUTHOR_EMAIL="${slug}[bot]@users.noreply.github.com" GIT_COMMITTER_EMAIL="${slug}[bot]@users.noreply.github.com"
-          if [ "${MODE}" = "local" ]; then
-            unset GH_TOKEN
-          else
-            # Push over HTTPS with the App token; the remote is this repository,
-            # never a package.json "repository" field (a template copy keeps its
-            # template's).
-            export GIT_CREDENTIALS="x-access-token:${GH_TOKEN}"
-            export REPOSITORY_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          fi
-          CALLER_DIR="${GITHUB_WORKSPACE}" node run.mjs
+          # The bot identity the push job used to get from the App; the slug is fixed.
+          export GIT_AUTHOR_NAME="singleton-release[bot]" GIT_COMMITTER_NAME="singleton-release[bot]"
+          export GIT_AUTHOR_EMAIL="singleton-release[bot]@users.noreply.github.com" GIT_COMMITTER_EMAIL="singleton-release[bot]@users.noreply.github.com"
+          export EXPORT_DIR="${RUNNER_TEMP}/release-version-plan"
+          # Links in the notes and CHANGELOG.md point at this repository, never
+          # a package.json "repository" field (a template copy keeps its
+          # template's) or the local copy's file:// path.
+          export REPOSITORY_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          rm -rf "${EXPORT_DIR}"
+          MODE=local CALLER_DIR="${GITHUB_WORKSPACE}" node run.mjs
+
+      - name: Upload the release bundle
+        if: ${{ steps.release.outputs.released == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-version-plan-${{ github.run_id }}
+          path: ${{ runner.temp }}/release-version-plan/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
       - name: Job summary
         if: ${{ always() }}
@@ -219,17 +225,162 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           RELEASED: ${{ steps.release.outputs.released }}
           TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_SHA: ${{ steps.release.outputs.release_sha }}
         run: |
           set -euo pipefail
           {
-            echo "## release-version"
+            echo "## release-version: plan"
             echo
             echo "- Workflow ref: \`${WORKFLOW_REF}\`"
             echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
             echo "- Dry run: ${DRY_RUN}"
             if [ "${RELEASED}" = "true" ]; then
-              echo "- Released \`${TAG}\`"
+              echo "- Planned \`${TAG}\` as \`${RELEASE_SHA}\`"
             else
               echo "- No release"
             fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  push:
+    name: push
+    needs: plan
+    if: ${{ !inputs.dry_run && needs.plan.outputs.released == 'true' }}
+    # The only job with id-token: write (main-only Key Vault read of the App
+    # key). No npm install, no caller code: git, Node's standard library and
+    # this repository's scripts only.
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      pushed: ${{ steps.push.outputs.pushed }}
+    steps:
+      - name: Check out the source commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out shared release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Download the release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.plan.outputs.artifact }}
+          path: ${{ runner.temp }}/release-version-plan
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Verify the release bundle
+        env:
+          BUNDLE: ${{ runner.temp }}/release-version-plan/release.bundle
+          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+          RELEASE_SHA: ${{ needs.plan.outputs.release_sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          BUMP_PACKAGE_JSON: ${{ inputs.bump_package_json }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+        run: node .github-workflows-src/scripts/release-version-push.mjs verify
+
+      # BEGIN generated-nested-pins
+      # Generated by: node scripts/lint-contract.mjs --write-lock. Do not edit.
+      # Nested composite pins so this workflow's actions.lock list covers
+      # GitHub job-setup expansion. if: github.run_attempt == 0 never runs.
+      - name: Lock nested pin actions/create-github-app-token
+        if: ${{ github.run_attempt == 0 }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          permission-contents: write
+      - name: Lock nested pin azure/login
+        if: ${{ github.run_attempt == 0 }}
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: 00000000-0000-0000-0000-000000000000
+          tenant-id: 00000000-0000-0000-0000-000000000000
+          subscription-id: 00000000-0000-0000-0000-000000000000
+      # END generated-nested-pins
+
+      - name: Mint the singleton-release App token
+        id: app-token
+        uses: ./.github-workflows-src/actions/release-app-token # zizmor: ignore[self-repository]
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          azure-client-id: ${{ vars.AZURE_RELEASE_CLIENT_ID }}
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          key-vault-name: ${{ vars.AZURE_RELEASE_KEY_VAULT_NAME }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - name: Configure App HTTPS auth
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          encoded="$(printf '%s' "x-access-token:${GH_TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${encoded}"
+          git config --local --unset-all http.https://github.com/.extraheader || true
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ${encoded}"
+
+      - name: Push the release commit and tag
+        id: push
+        env:
+          BUNDLE: ${{ runner.temp }}/release-version-plan/release.bundle
+          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+          RELEASE_SHA: ${{ needs.plan.outputs.release_sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          BUMP_PACKAGE_JSON: ${{ inputs.bump_package_json }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+        run: node .github-workflows-src/scripts/release-version-push.mjs push
+
+      - name: Forget App git credentials
+        if: ${{ always() }}
+        run: git config --local --unset-all http.https://github.com/.extraheader || true
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          NOTES: ${{ runner.temp }}/release-version-plan/notes.md
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "GitHub Release ${TAG} already exists."
+            exit 0
+          fi
+          gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --verify-tag --title "${TAG}" --notes-file "${NOTES}"
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_SHA: ${{ needs.plan.outputs.release_sha }}
+          PUSHED: ${{ steps.push.outputs.pushed }}
+          KEY_SOURCE: ${{ steps.app-token.outputs.source }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## release-version: push"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- App key source: \`${KEY_SOURCE:-none}\`"
+            echo "- \`${TAG}\` at \`${RELEASE_SHA}\` (pushed by this run: ${PUSHED:-no})"
           } >> "${GITHUB_STEP_SUMMARY}"
