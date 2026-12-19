@@ -2,10 +2,9 @@
 # Every job in a shared (caller-facing) workflow routes by inputs.runs_on or
 # inputs.docker_runs_on, so private callers land on the coolify-1 runners
 # (.github#70). self-* workflows run in this public repo and stay hosted.
-# app-image.yml waits for skopeo and buildx on singleton-ci-docker.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-SKIP_RE='^\.github/workflows/(self-[a-z-]+|app-image)\.yml$'
+SKIP_RE='^\.github/workflows/self-[a-z-]+\.yml$'
 bad=0
 checked=0
 for f in .github/workflows/*.yml; do
