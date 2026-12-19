@@ -284,6 +284,10 @@ jobs:
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
+          # On singleton-ci-docker, which refuses bind mounts (engineering#189):
+          # Testcontainers' Ryuk reaper bind-mounts the Docker socket, so turn it
+          # off. The runner's post-job wipe removes leftover containers instead.
+          TESTCONTAINERS_RYUK_DISABLED: ${{ (inputs.docker || inputs.image_smoke || inputs.redis || inputs.postgres) && 'true' || '' }}
         run: |
           set -euo pipefail
           # Without postgres, leave DATABASE_URL unset (as before #44), not
@@ -660,6 +664,10 @@ jobs:
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
+          # On singleton-ci-docker, which refuses bind mounts (engineering#189):
+          # Testcontainers' Ryuk reaper bind-mounts the Docker socket, so turn it
+          # off. The runner's post-job wipe removes leftover containers instead.
+          TESTCONTAINERS_RYUK_DISABLED: ${{ (inputs.docker || inputs.image_smoke || inputs.redis || inputs.postgres) && 'true' || '' }}
         run: |
           set -euo pipefail
           # Without postgres, leave DATABASE_URL unset (as before #44), not
@@ -1036,6 +1044,10 @@ jobs:
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
+          # On singleton-ci-docker, which refuses bind mounts (engineering#189):
+          # Testcontainers' Ryuk reaper bind-mounts the Docker socket, so turn it
+          # off. The runner's post-job wipe removes leftover containers instead.
+          TESTCONTAINERS_RYUK_DISABLED: ${{ (inputs.docker || inputs.image_smoke || inputs.redis || inputs.postgres) && 'true' || '' }}
         run: |
           set -euo pipefail
           # Without postgres, leave DATABASE_URL unset (as before #44), not
@@ -1421,6 +1433,10 @@ jobs:
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
+          # On singleton-ci-docker, which refuses bind mounts (engineering#189):
+          # Testcontainers' Ryuk reaper bind-mounts the Docker socket, so turn it
+          # off. The runner's post-job wipe removes leftover containers instead.
+          TESTCONTAINERS_RYUK_DISABLED: ${{ (inputs.docker || inputs.image_smoke || inputs.redis || inputs.postgres) && 'true' || '' }}
         run: |
           set -euo pipefail
           # Without postgres, leave DATABASE_URL unset (as before #44), not
