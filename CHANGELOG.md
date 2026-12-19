@@ -4,6 +4,18 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `actions/release-app-token` (.github#110 PR 1): mints the
+  singleton-release App token with the key read from Key Vault over GitHub
+  OIDC. The release app's federated credentials accept `refs/heads/main`
+  only, in GitHub's immutable-ID subject format
+  (`repo:singleton-sd@275041854/<repo>@<id>:...`), so another branch
+  can no longer mint a token that bypasses main's rules. A passed `private-key` is the transition fallback, used only when no
+  `AZURE_RELEASE_*` input is set. `self-release` uses it now and no longer
+  reads `RELEASE_APP_PRIVATE_KEY`. New `self-test` job
+  `release-oidc-subject`: main is accepted, a pull_request subject is
+  refused with `AADSTS70021x`. `scripts/azure-kv-read.sh` gains
+  `AZURE_KV_WRITE_TO=output`. `release-version`, `lib-publish` and
+  `pages-deploy` move in PR 2, after callers grant `id-token: write`.
 - Runner allowlist (.github#70 close-out): removed the job-kit `image`,
   sync-kit `image`/`publish` and template-wide `image-test` entries. Those
   jobs now run on `singleton-ci-docker`. Only tts-api `publish` stays,

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Read Key Vault secrets over an existing azure/login OIDC session.
 # Masks values before export. Writes secret names (never values) to the job summary.
+# AZURE_KV_WRITE_TO=env (default) exports each value to GITHUB_ENV, so every
+# later step in the job sees it. AZURE_KV_WRITE_TO=output writes it as a step
+# output instead (actions/release-app-token), so it never reaches later steps'
+# environment.
 set -euo pipefail
 
 fail() {
@@ -21,8 +25,14 @@ fi
 if [ -z "${AZURE_OIDC_SECRETS:-}" ]; then
   fail "secrets mapping is required when reading Key Vault (ENV_NAME=key-vault-secret-name, one per line)."
 fi
-if [ -z "${GITHUB_ENV:-}" ]; then
-  fail "GITHUB_ENV is not set."
+WRITE_TO="${AZURE_KV_WRITE_TO:-env}"
+case "$WRITE_TO" in
+  env) TARGET_FILE="${GITHUB_ENV:-}"; TARGET_NAME=GITHUB_ENV ;;
+  output) TARGET_FILE="${GITHUB_OUTPUT:-}"; TARGET_NAME=GITHUB_OUTPUT ;;
+  *) fail "AZURE_KV_WRITE_TO must be env or output (got '${WRITE_TO}')." ;;
+esac
+if [ -z "$TARGET_FILE" ]; then
+  fail "${TARGET_NAME} is not set."
 fi
 if [ -z "${GITHUB_STEP_SUMMARY:-}" ]; then
   fail "GITHUB_STEP_SUMMARY is not set."
@@ -75,10 +85,10 @@ export_env() {
       printf '%s<<%s\n' "$name" "$delim"
       printf '%s\n' "$value"
       printf '%s\n' "$delim"
-    } >> "$GITHUB_ENV"
+    } >> "$TARGET_FILE"
     return 0
   done
-  fail "Failed to generate a unique heredoc delimiter for GITHUB_ENV."
+  fail "Failed to generate a unique heredoc delimiter for ${TARGET_NAME}."
 }
 
 env_names=()

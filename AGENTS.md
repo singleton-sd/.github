@@ -21,13 +21,16 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
 - Never rename a kit's npmjs release workflow file; it is the registered
   Trusted Publisher.
 - Do not store secrets in this repository. Callers pass secrets through the
-  `secrets:` map on `workflow_call` (currently `RELEASE_APP_PRIVATE_KEY`).
+  `secrets:` map on `workflow_call` (currently `RELEASE_APP_PRIVATE_KEY`,
+  which goes away once callers read the key from Key Vault, .github#110).
 - The singleton-release App ID is read from the caller's `vars.RELEASE_APP_ID`.
 - Do not add consumer-repo changes unless that is the PR's stated goal.
   App Configuration reads go through `actions/app-config-read`.
 - Any workflow or action that reads Key Vault uses `actions/azure-oidc-login`
   (OIDC), logs secret names only, and never adds `AZURE_CLIENT_SECRET` or
-  `AZURE_CREDENTIALS`. Do not send CI to the `singleton-oracle` deploy runners.
+  `AZURE_CREDENTIALS`. The one exception is the singleton-release App key:
+  read it only through `actions/release-app-token` (.github#110), which reuses
+  the same guard and read scripts but keeps the key out of `GITHUB_ENV`. Do not send CI to the `singleton-oracle` deploy runners.
 - In private repos, shared-workflow jobs run on the `coolify-1` runners
   (.github#70; Pato, 19 Dec 2026): jobs that need no Docker, write-token jobs
   included, on `singleton-ci` (`runs_on` override); jobs that need Docker

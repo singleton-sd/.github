@@ -11,6 +11,9 @@ rules:
     ignore:
       # Contract: only self-test.yml uses the local ./ path; callers pin @v1.
       - self-test.yml
+      # Runs from this repo's own checkout at the released commit; the
+      # composite (actions/release-app-token) is not a reusable workflow.
+      - self-release.yml
       # Side-path checkout of this repo's composites (caller workspace).
       - .github/workflows/config-read.yml
       - .github/workflows/pages-build-app-config.yml

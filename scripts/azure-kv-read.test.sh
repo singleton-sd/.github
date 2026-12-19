@@ -370,4 +370,44 @@ run_trailing one-lf-secret ONE_LF_SECRET "$ONE_LF_VALUE" "one trailing LF"
 run_trailing several-lf-secret SEVERAL_LF_SECRET "$SEVERAL_LF_VALUE" "several trailing LFs"
 run_trailing no-lf-secret NO_LF_SECRET "$NO_LF_VALUE" "no trailing LF"
 
+# AZURE_KV_WRITE_TO=output: value goes to GITHUB_OUTPUT, never GITHUB_ENV.
+OUTPUT_FILE="$WORKDIR/github.output"
+: >"$ENV_FILE"
+: >"$OUTPUT_FILE"
+: >"$SUMMARY_FILE"
+got="$(
+  GITHUB_ENV="$ENV_FILE" GITHUB_OUTPUT="$OUTPUT_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" \
+    KEY_VAULT_NAME="example-vault" AZURE_KV_WRITE_TO=output \
+    AZURE_OIDC_SECRETS="MULTI_SECRET=multi-line-secret" \
+    run_read "$OUT"
+)"
+if [ "$got" -ne 0 ]; then
+  echo "FAIL write-to output exit $got"
+  cat "$OUT"
+  exit 1
+fi
+if [ -s "$ENV_FILE" ]; then
+  echo "FAIL: write-to output also wrote GITHUB_ENV"
+  exit 1
+fi
+assert_no_plaintext "$OUT" "line-one-secret"
+assert_exported_bytes "$OUTPUT_FILE" MULTI_SECRET "$MULTILINE_VALUE" "write-to output"
+echo "OK write-to output uses GITHUB_OUTPUT only"
+
+# write-to output without GITHUB_OUTPUT fails; a bad mode fails.
+for mode in output bogus; do
+  got="$(
+    unset GITHUB_OUTPUT
+    GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" \
+      KEY_VAULT_NAME="example-vault" AZURE_KV_WRITE_TO="$mode" \
+      AZURE_OIDC_SECRETS="MULTI_SECRET=multi-line-secret" \
+      run_read "$OUT"
+  )"
+  if [ "$got" -eq 0 ]; then
+    echo "FAIL: AZURE_KV_WRITE_TO=${mode} without GITHUB_OUTPUT should fail"
+    exit 1
+  fi
+done
+echo "OK write-to output refuses a missing GITHUB_OUTPUT and unknown modes"
+
 echo "azure-kv-read: all cases passed"
