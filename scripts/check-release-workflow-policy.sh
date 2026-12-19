@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Fail if the self-release workflow gains a pull_request trigger or an unpinned uses:.
+# A local composite (./actions/<name>, this repo at the same commit) counts as
+# pinned; its own uses: are SHA-pinned and checked by lint-contract.
 set -euo pipefail
 
 ROOT="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
@@ -16,6 +18,7 @@ ROOT = Path(sys.argv[1])
 workflow = Path(sys.argv[2])
 FORBIDDEN_ON = ("pull_request", "pull_request_target")
 SHA_USES = re.compile(r"^.+@[0-9a-fA-F]{40}$")
+LOCAL_COMPOSITE = re.compile(r"^\./actions/[A-Za-z0-9_-]+$")
 errors = []
 
 
@@ -75,7 +78,7 @@ walk_uses(loaded, uses_values)
 if not uses_values:
     errors.append(f"{rel}: expected at least one pinned uses:")
 for uses in uses_values:
-    if not SHA_USES.fullmatch(uses):
+    if not SHA_USES.fullmatch(uses) and not LOCAL_COMPOSITE.fullmatch(uses):
         errors.append(f"{rel}: unpinned uses: {uses}")
 
 if errors:

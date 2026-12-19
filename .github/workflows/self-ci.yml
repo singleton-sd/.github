@@ -144,6 +144,12 @@ jobs:
       - name: Test Azure Key Vault read
         run: bash scripts/azure-kv-read.test.sh
 
+      - name: Test release App token key source
+        run: bash scripts/release-app-token-source.test.sh
+
+      - name: Test release OIDC subject probe
+        run: bash scripts/release-oidc-probe.test.sh
+
       - name: Test db-template-sync check
         run: bash scripts/db-template-sync-check.test.sh
 

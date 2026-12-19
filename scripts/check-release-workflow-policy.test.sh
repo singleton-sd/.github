@@ -137,4 +137,45 @@ if [ "$default_got" -ne 0 ]; then
 fi
 echo "OK default path is self-release.yml"
 
+
+LOCAL="$WORKDIR/local-composite"
+mkdir -p "$LOCAL/.github/workflows"
+cat >"$LOCAL/.github/workflows/release.yml" <<EOF
+name: release
+on:
+  workflow_dispatch:
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ${PINNED}
+      - uses: ./actions/release-app-token
+EOF
+got="$(run_policy "$LOCAL" "$LOCAL/.github/workflows/release.yml" "$OUT")"
+if [ "$got" -ne 0 ]; then
+  echo "FAIL local composite should count as pinned"
+  cat "$OUT"
+  exit 1
+fi
+echo "OK local ./actions composite passes"
+
+n=0
+for bad_uses in "./actions/../evil" "./scripts/thing" "./actions/x@main"; do
+  n=$((n + 1))
+  BAD="$WORKDIR/bad-local-${n}"
+  mkdir -p "$BAD/.github/workflows"
+  cat >"$BAD/.github/workflows/release.yml" <<EOF
+name: release
+on:
+  workflow_dispatch:
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ${PINNED}
+      - uses: ${bad_uses}
+EOF
+  expect_fail "$BAD" "$BAD/.github/workflows/release.yml" "unpinned uses" "non-composite local uses ${bad_uses}"
+done
+
 echo "check-release-workflow-policy: all cases passed"

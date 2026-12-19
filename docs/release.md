@@ -87,6 +87,51 @@ Set the repository variable `RELEASE_APP_ID` and the secret
 - `dry_run: true` releases into a throwaway local copy and reports the
   version; nothing is pushed and no token is minted.
 
+## The App key: Key Vault over main-only OIDC (.github#110)
+
+The singleton-release App is a bypass actor on `main`, so its private key
+must not be readable from any branch but `main`. A repository secret is
+readable from every pushed branch, so the key moves to Key Vault
+(`ssd-devtools-kv-prod-ae`, secret `github-singleton-release-app-private-key`).
+Only the Entra app `ssd-gha-release-oidc` can read it, and that app's federated
+credentials accept the subject `repo:singleton-sd/<repo>:ref:refs/heads/main`
+and nothing else.
+
+[`actions/release-app-token`](../actions/release-app-token/action.yml) mints
+the App token:
+
+- With all four Azure inputs set, it logs in over GitHub OIDC, reads the key
+  as a step output (never `GITHUB_ENV`), logs out of Azure, then mints the
+  token. A passed `private-key` is ignored.
+- With no Azure input set, it uses the passed `private-key` and warns
+  (transition fallback). A partial Azure set fails.
+- The job summary names the key source (`oidc` or `repo-secret`), never a
+  value.
+
+```yaml
+permissions:
+  contents: read
+  id-token: write # Key Vault read over OIDC
+steps:
+  - id: app-token
+    uses: singleton-sd/.github/actions/release-app-token@v1
+    with:
+      app-id: ${{ vars.RELEASE_APP_ID }}
+      azure-client-id: ${{ vars.AZURE_RELEASE_CLIENT_ID }}
+      azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+      azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      key-vault-name: ${{ vars.AZURE_RELEASE_KEY_VAULT_NAME }}
+```
+
+Rollout (Pato, 20 Dec 2026): `self-release` reads Key Vault now. The
+`release-version.yml`, `lib-publish.yml` and `pages-deploy.yml` reusable
+workflows still take `RELEASE_APP_PRIVATE_KEY` until every caller grants
+`id-token: write`; a reusable workflow cannot ask for more than its caller
+grants, so they switch in a second PR. Then `RELEASE_APP_PRIVATE_KEY` is
+deleted from each repository. `self-test`'s `release-oidc-subject` job checks
+on every run that `main` is accepted and a pull_request subject is refused
+(`AADSTS70021x`).
+
 ## Commit types
 
 `commitlint.yml` lints every commit a pull request adds with

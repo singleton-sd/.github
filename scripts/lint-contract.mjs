@@ -50,6 +50,8 @@ const NESTED_PIN_WITH_KEYS = {
     "run_install: false",
   ],
   "actions/setup-node": ['node-version: "24"'],
+  // zizmor github-app: name a permission even on the never-run stub.
+  "actions/create-github-app-token": ["permission-contents: write"],
 };
 
 function isMain() {
