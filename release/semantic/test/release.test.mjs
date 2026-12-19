@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide, milestoneVersion, typeForTarget } from '../plugins/analyze.mjs';
-import { checkInputs, hardenGitEnv, refuseCallerConfig } from '../run.mjs';
+import { checkInputs, hardenGitEnv, isReleaseMilestone, normalizeReleaseType, refuseCallerConfig } from '../run.mjs';
 
 const CHILD = new URL('./run-child.mjs', import.meta.url).pathname;
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -156,10 +156,29 @@ test('a milestone named after the next major releases it, even with only fix com
 test('a bad milestone title fails and tags nothing', async () => {
   const f = fixture({ tags: ['v0.4.2'] });
   commit(f.work, 'fix: x');
-  await assert.rejects(release(f, { milestoneTitle: 'MVP' }), /must start with the version/);
+  await assert.rejects(release(f, { milestoneTitle: 'v0.5' }), /must start with the version/);
+  await assert.rejects(release(f, { milestoneTitle: 'v1.2.3x polish' }), /must start with the version/);
   await assert.rejects(release(f, { milestoneTitle: 'v0.6.0 skip' }), /skips versions/);
   await assert.rejects(release(f, { milestoneTitle: 'v0.4.1 lower' }), /not higher/);
   assert.equal(git(f.origin, 'tag', '--list'), 'v0.4.2');
+});
+
+test('closing a milestone not named v<version> is a clean no-op', async () => {
+  const f = fixture({ tags: ['v0.4.2'] });
+  commit(f.work, 'feat: would be a minor');
+  const head = git(f.origin, 'rev-parse', 'main');
+  for (const title of ['Visual polish', 'MVP', '1.0.0 polish', ' sprint 3 ']) {
+    const out = await release(f, { milestoneTitle: title });
+    assert.deepEqual([out.released, out.version, out.tag], [false, '', '']);
+  }
+  assert.equal(git(f.origin, 'tag', '--list'), 'v0.4.2');
+  assert.equal(git(f.origin, 'rev-parse', 'main'), head);
+});
+
+test('release_type auto lets commit types decide', async () => {
+  const f = fixture({ tags: ['v0.4.2'] });
+  commit(f.work, 'fix: x');
+  assert.equal((await release(f, { releaseType: 'auto' })).tag, 'v0.4.3');
 });
 
 test('re-running after a release, or re-closing a released milestone, is a no-op', async () => {
@@ -211,6 +230,13 @@ test('input checks', () => {
   assert.throws(() => checkInputs({ tagPrefix: 'v', workingDirectory: '../up', releaseType: '' }));
   assert.throws(() => checkInputs({ tagPrefix: 'v', workingDirectory: '.', releaseType: 'huge' }));
   checkInputs({ tagPrefix: 'lib-v', workingDirectory: 'packages/a', releaseType: 'minor' });
+  checkInputs({ tagPrefix: 'v', workingDirectory: '.', releaseType: 'auto' });
+  assert.equal(normalizeReleaseType('auto'), '');
+  assert.equal(normalizeReleaseType('major'), 'major');
+  assert.equal(isReleaseMilestone('v1.0.0 - MVP'), true);
+  assert.equal(isReleaseMilestone('v1'), true);
+  assert.equal(isReleaseMilestone('Visual polish'), false);
+  assert.equal(isReleaseMilestone('version 2'), false);
 });
 
 test('decide and milestone parsing', () => {

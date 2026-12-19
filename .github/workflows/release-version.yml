@@ -49,14 +49,17 @@ on:
       release_type:
         description: >-
           Force a release of this type: patch, minor or major. Empty (the
-          default) lets commit types decide. Pass it from a workflow_dispatch
+          default) or auto lets commit types decide (auto exists because a
+          workflow_dispatch choice option can't be empty). Pass it from a workflow_dispatch
           input; major is the only way besides a milestone to cut a major.
         type: string
         default: ""
       milestone_title:
         description: >-
           Milestone title to release, "vX.Y.Z ...". Empty (the default) reads
-          github.event.milestone.title on a milestone closed event.
+          github.event.milestone.title on a milestone closed event. A title
+          that does not start with v<digit> ("Visual polish") is a planning
+          milestone: the run does nothing (released=false).
         type: string
         default: ""
       tag_prefix:

@@ -4,6 +4,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- `release-version.yml` (first caller feedback, react-app-template#27):
+  `release_type: auto` means "commit types decide", so a
+  `workflow_dispatch` choice needs no empty option (actionlint rejects
+  one). Closing a milestone whose title doesn't start with `v<digit>`
+  ("Visual polish") is now a clean no-op (`released=false`) rather than a
+  failure. The caller example puts `concurrency` on the job.
+
 - `lib-publish.yml` classifies commits and writes release notes with
   semantic-release's commit-analyzer and release-notes-generator
   (.github#101). Inputs, outputs, the four-job split, annotated tags and the
