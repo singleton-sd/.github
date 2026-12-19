@@ -1,0 +1,91 @@
+// lib-publish's plan step: semantic-release commit-analyzer classification
+// and release notes (.github#101).
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { assertNode, capNotes, classify, commitsSince, latestTag, NOTES_LIMIT, notes } from '../classify.mjs';
+
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+function repo(tags = []) {
+  const dir = mkdtempSync(join(tmpdir(), 'classify-'));
+  git(dir, 'init', '--quiet', '--initial-branch=main');
+  git(dir, 'config', 'user.name', 'fixture');
+  git(dir, 'config', 'user.email', 'fixture@example.invalid');
+  commit(dir, 'chore: init');
+  for (const t of tags) git(dir, 'tag', t);
+  return dir;
+}
+
+function commit(dir, message) {
+  writeFileSync(join(dir, 'f.txt'), `${Math.random()}\n`);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '--quiet', '-m', message);
+}
+
+async function classifyAfter(messages, tags = ['v1.0.0']) {
+  const dir = repo(tags);
+  for (const m of messages) commit(dir, m);
+  return classify(commitsSince(dir, latestTag(dir, 'v')?.gitTag));
+}
+
+test('fix and perf are a patch, feat a minor', async () => {
+  assert.equal(await classifyAfter(['fix: a']), 'patch');
+  assert.equal(await classifyAfter(['perf(x): b']), 'patch');
+  assert.equal(await classifyAfter(['fix: a', 'feat: b']), 'minor');
+});
+
+test('breaking commits are reported as breaking, never major', async () => {
+  assert.equal(await classifyAfter(['feat!: drop x']), 'breaking');
+  assert.equal(await classifyAfter(['fix: y\n\nBREAKING CHANGE: z']), 'breaking');
+});
+
+test('other types and release commits release nothing', async () => {
+  assert.equal(await classifyAfter(['docs: readme', 'chore: x', 'ci: y', 'test: z']), 'none');
+  assert.equal(await classifyAfter(['chore(release): v1.0.1']), 'none');
+});
+
+test('only commits after the latest tag of the prefix count', async () => {
+  const dir = repo(['v1.0.0']);
+  commit(dir, 'feat: before');
+  git(dir, 'tag', 'v1.1.0');
+  git(dir, 'tag', 'fixture-v0.0.1');
+  commit(dir, 'fix: after');
+  assert.deepEqual(latestTag(dir, 'v'), { version: '1.1.0', gitTag: 'v1.1.0' });
+  assert.equal(await classify(commitsSince(dir, 'v1.1.0')), 'patch');
+  assert.deepEqual(latestTag(dir, 'fixture-v'), { version: '0.0.1', gitTag: 'fixture-v0.0.1' });
+  assert.equal(latestTag(dir, 'other-v'), null);
+  assert.throws(() => latestTag(dir, 'x'), /Invalid tag_prefix/);
+});
+
+test('notes name the version and the commits', async () => {
+  const dir = repo(['v1.0.0']);
+  commit(dir, 'feat(api): add widgets');
+  commit(dir, 'fix: null check');
+  const text = await notes({
+    commits: commitsSince(dir, 'v1.0.0'),
+    last: { version: '1.0.0', gitTag: 'v1.0.0' },
+    version: '1.1.0',
+    prefix: 'v',
+    repositoryUrl: 'https://github.com/o/r',
+  });
+  assert.match(text, /1\.1\.0/);
+  assert.match(text, /add widgets/);
+  assert.match(text, /null check/);
+});
+
+test('notes are capped below the GitHub release body limit', () => {
+  assert.equal(capNotes('short'), 'short');
+  const long = capNotes('x'.repeat(NOTES_LIMIT + 10));
+  assert.ok(long.length < 125_000 - 200);
+  assert.match(long, /truncated/);
+});
+
+test('an old caller Node is refused with a clear message', () => {
+  assert.doesNotThrow(() => assertNode('20.8.1'));
+  assert.doesNotThrow(() => assertNode('24.1.0'));
+  assert.throws(() => assertNode('18.20.0'), /Node 20\.8\.1 or later.*18\.20\.0/);
+});

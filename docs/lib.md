@@ -28,8 +28,15 @@ only those `package.json` files).
 
 - All listed packages share **one version and one tag** `vX.Y.Z` (D-ST-2).
   They must start at the same `package.json` version.
-- Conventional commits since the last tag: `fix`/`perf` = patch, `feat` =
-  minor. Other types release nothing.
+- Conventional commits since the last tag, classified by semantic-release's
+  commit-analyzer (`conventionalcommits` preset, `release/semantic/classify.mjs`,
+  .github#101): `fix`/`perf`/`revert` = patch, `feat` = minor. Other types
+  release nothing. The analyzer is installed in the read-only `plan` job
+  from this repo's lockfile with scripts off; it needs the caller's Node to
+  be 20.8.1 or later.
+- The GitHub Release body holds semantic-release's release notes for the
+  commits since the last tag, then the recovery-record line. Tags stay
+  annotated, pushed by the `tag` job with the bump commit in one atomic push.
 - **Majors are never automatic.** `feat!` or `BREAKING CHANGE` fails the
   plan. After a Pato-approved ticket, run the caller with
   `workflow_dispatch` and `major: true`.

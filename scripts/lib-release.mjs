@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 /**
- * Conventional-commit release planner for lib-publish.yml (FR-LIB-01..05).
+ * Release planner for lib-publish.yml (FR-LIB-01..05). Commit types are
+ * classified by semantic-release's commit-analyzer (release/semantic/classify.mjs,
+ * .github#101) and passed in as DERIVED_INCREMENT; this file keeps the shared
+ * version, tags, retries, the record and the atomic annotated-tag push.
  *
  * Moved from config-kit scripts/release.mjs (LIB-01) with three changes:
  * - several packages share one version and one annotated tag vX.Y.Z (D-ST-2);
@@ -119,27 +122,6 @@ export function nextFreeVersion(baseVersion, increment, tags, prefix = 'v') {
   throw new Error(`Could not find a free version after ${base}`);
 }
 
-/**
- * fix/perf = patch, feat = minor. Returns 'breaking' for feat!/BREAKING CHANGE
- * so the caller decides; it never returns 'major' by itself.
- * @returns {Increment | 'breaking' | null}
- */
-export function deriveIncrement(messages) {
-  /** @type {Increment | null} */
-  let bump = null;
-  for (const message of messages) {
-    if (isReleaseCommitMessage(message)) continue;
-    const subject = message.split('\n')[0] ?? '';
-    const match = subject.match(/^([a-z]+)(?:\([^)]*\))?(!)?:\s+.+$/i);
-    if (match?.[2] || /^breaking[ -]change:/im.test(message)) return 'breaking';
-    if (!match) continue;
-    const type = match[1].toLowerCase();
-    if (type === 'feat') bump = 'minor';
-    if ((type === 'fix' || type === 'perf') && bump === null) bump = 'patch';
-  }
-  return bump;
-}
-
 export function resolveIncrement({ derived, major, eventName, forceRelease }) {
   if (major) {
     if (eventName !== 'workflow_dispatch') {
@@ -174,7 +156,8 @@ export function sharedVersion(packages) {
  * @param {object} args
  * @param {{name: string, version: string}[]} args.packages  package.json name/version at HEAD
  * @param {string[]} args.tags
- * @param {string[]} args.messages      commit messages since the latest tag
+ * @param {'major'|'minor'|'patch'|'breaking'|null} args.derived  commit classification since the latest
+ *   tag (semantic-release commit-analyzer, release/semantic/classify.mjs); 'breaking' for a major
  * @param {string} args.headMessage
  * @param {(name: string, version: string) => boolean} args.isPublished
  * @param {(tag: string) => string | null} args.tagCommit
@@ -183,7 +166,7 @@ export function sharedVersion(packages) {
 export function planRelease({
   packages,
   tags,
-  messages,
+  derived = null,
   headMessage,
   isPublished,
   tagCommit,
@@ -260,7 +243,7 @@ export function planRelease({
   }
 
   const increment = resolveIncrement({
-    derived: deriveIncrement(messages),
+    derived,
     major,
     eventName,
     forceRelease,
@@ -509,16 +492,6 @@ export function fetchRecordText(repo, tag, exec = run) {
   return exec('gh', ['api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${asset.id}`]);
 }
 
-export function getCommitMessages(sinceTag, git = runGit) {
-  const out = git(['log', sinceTag ? `${sinceTag}..HEAD` : 'HEAD', '--format=%B%x1e']);
-  return out
-    ? out
-        .split('\x1e')
-        .map((message) => message.trim())
-        .filter(Boolean)
-    : [];
-}
-
 function tagCommitFor(git) {
   return (tag) => {
     try {
@@ -541,6 +514,19 @@ function setOutput(name, value) {
 }
 
 const truthy = (value) => value === 'true';
+
+/**
+ * The classify step (release/semantic/classify.mjs, semantic-release's
+ * commit-analyzer) runs before plan and passes patch, minor, breaking or none.
+ */
+export function parseDerived(value) {
+  if (value === undefined || value === '') {
+    throw new Error('DERIVED_INCREMENT is missing: the classify step (semantic-release commit-analyzer) must run before plan.');
+  }
+  if (value === 'none') return null;
+  if (['patch', 'minor', 'breaking'].includes(value)) return value;
+  throw new Error(`DERIVED_INCREMENT must be patch, minor, breaking or none (got '${value}').`);
+}
 
 function commandPlan(env) {
   const dryRun = truthy(env.DRY_RUN);
@@ -593,11 +579,10 @@ function commandPlan(env) {
   const packages = readPackages(root, parsePackageDirs(env.PACKAGES));
   const tagList = runGit(['tag', '--list', `${tagPrefix}*`]);
   const tags = tagList ? tagList.split('\n').filter(Boolean) : [];
-  const latest = versionsFromTags(tags, tagPrefix).at(-1) ?? null;
   const plan = planRelease({
     packages,
     tags,
-    messages: getCommitMessages(latest ? tagNameFor(latest, tagPrefix) : null),
+    derived: parseDerived(env.DERIVED_INCREMENT),
     headMessage: runGit(['log', '-1', '--format=%B']),
     headSha: runGit(['rev-parse', 'HEAD']),
     isPublished: (name, version) => lookupIntegrity(name, version) !== null,
@@ -749,7 +734,7 @@ export function recordRelease(env, exec = run) {
     if (!hasRelease) {
       exec('gh', [
         'release', 'create', tag, '--repo', env.GITHUB_REPOSITORY, '--verify-tag', '--title', tag,
-        '--notes', `Published by lib-publish. ${RECORD_ASSET} is the recovery record (resume_tag).`,
+        '--notes', releaseNotes(env.NOTES),
       ]);
     }
     exec('gh', ['release', 'upload', tag, file, '--repo', env.GITHUB_REPOSITORY]);
@@ -757,6 +742,13 @@ export function recordRelease(env, exec = run) {
     rmSync(dir, { recursive: true, force: true });
   }
   console.log(`Release ${tag}: ${RECORD_ASSET} attached.`);
+}
+
+/** Release body: semantic-release's notes when the plan generated them, then the record line. */
+export function releaseNotes(notes) {
+  const record = `Published by lib-publish. ${RECORD_ASSET} is the recovery record (resume_tag).`;
+  const text = typeof notes === 'string' ? notes.trim() : '';
+  return text ? `${text}\n\n${record}` : record;
 }
 
 function requireVersion(env) {
