@@ -1,0 +1,227 @@
+// Scenario tests for release-version.yml's semantic-release setup (.github#101).
+// Each test builds a throwaway repo with a bare "origin" and runs real
+// releases into it (no GitHub plugin, no network).
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { decide, milestoneVersion, typeForTarget } from '../plugins/analyze.mjs';
+import { checkInputs, hardenGitEnv, refuseCallerConfig } from '../run.mjs';
+
+const CHILD = new URL('./run-child.mjs', import.meta.url).pathname;
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+const ENV = {
+  PATH: process.env.PATH,
+  HOME: process.env.HOME,
+  GIT_AUTHOR_NAME: 'fixture',
+  GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+  GIT_COMMITTER_NAME: 'fixture',
+  GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+};
+
+function fixture({ tags = [] } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'rv-test-'));
+  const origin = join(dir, 'origin.git');
+  const work = join(dir, 'work');
+  git(dir, 'init', '--quiet', '--bare', '--initial-branch=main', origin);
+  git(dir, 'clone', '--quiet', origin, work);
+  git(work, 'config', 'user.name', 'fixture');
+  git(work, 'config', 'user.email', 'fixture@example.invalid');
+  git(work, 'checkout', '--quiet', '-b', 'main');
+  writeFileSync(
+    join(work, 'package.json'),
+    `${JSON.stringify({ name: 'fixture', version: '0.0.0', private: true, scripts: { version: 'exit 1' } }, null, 2)}\n`,
+  );
+  commit(work, 'chore: init');
+  for (const t of tags) git(work, 'tag', t);
+  git(work, 'push', '--quiet', '--tags', 'origin', 'main');
+  return { work, origin };
+}
+
+function commit(work, message) {
+  writeFileSync(join(work, 'file.txt'), `${Date.now()} ${Math.random()}\n`);
+  git(work, 'add', '-A');
+  git(work, 'commit', '--quiet', '-m', message);
+  git(work, 'push', '--quiet', 'origin', 'HEAD:main');
+}
+
+/** Run a release in a child process; resolves the result or rejects with the error messages. */
+async function runChild(args) {
+  const { spawnSync } = await import('node:child_process');
+  const res = spawnSync(process.execPath, [CHILD, JSON.stringify({ env: ENV, ...args })], { encoding: 'utf8' });
+  const line = res.stdout.split('\n').find((l) => l.startsWith('RESULT ') || l.startsWith('ERROR '));
+  if (!line) throw new Error(`no result from child: ${res.stderr}`);
+  if (line.startsWith('ERROR ')) throw new Error(JSON.parse(line.slice(6)).join(' | '));
+  return JSON.parse(line.slice(7));
+}
+
+const release = (f, extra = {}) =>
+  runChild({
+    cwd: f.work,
+    mode: 'release',
+    github: false,
+    ci: false,
+    repositoryUrl: `file://${f.origin}`,
+    ...extra,
+  });
+
+test('first fix release starts at 0.0.1, bumps package.json, never runs lifecycle scripts', async () => {
+  const f = fixture();
+  commit(f.work, 'fix: a bug');
+  const out = await release(f);
+  assert.deepEqual([out.released, out.version, out.tag], [true, '0.0.1', 'v0.0.1']);
+  assert.equal(git(f.origin, 'log', '-1', '--format=%s', 'main'), 'chore(release): v0.0.1 [skip ci]');
+  assert.equal(JSON.parse(git(f.origin, 'show', 'main:package.json')).version, '0.0.1');
+  assert.match(git(f.origin, 'show', 'main:CHANGELOG.md'), /^# Changelog\n\n## .*0\.0\.1/);
+  assert.equal(git(f.origin, 'tag', '--list', 'v0.0.0'), '', 'seed tag must not be pushed');
+  assert.equal(git(f.origin, 'rev-parse', 'v0.0.1^{commit}'), git(f.origin, 'rev-parse', 'main'));
+});
+
+test('fix after a release is a patch; feat is a minor', async () => {
+  const f = fixture({ tags: ['v1.2.3'] });
+  commit(f.work, 'fix(api): handle null');
+  assert.equal((await release(f)).version, '1.2.4');
+  git(f.work, 'pull', '--quiet', '--tags', 'origin', 'main');
+  commit(f.work, 'feat: new thing');
+  assert.equal((await release(f)).version, '1.3.0');
+});
+
+test('checkout git hooks and husky never run while releasing', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'fix: z');
+  const marker = join(f.work, '..', 'hook-ran');
+  const hook = `#!/bin/sh\necho ran > "${marker}"\nexit 1\n`;
+  for (const name of ['pre-commit', 'commit-msg', 'pre-push', 'reference-transaction']) {
+    writeFileSync(join(f.work, '.git', 'hooks', name), hook);
+    chmodSync(join(f.work, '.git', 'hooks', name), 0o755);
+  }
+  mkdirSync(join(f.work, '.husky'));
+  writeFileSync(join(f.work, '.husky', 'commit-msg'), hook);
+  chmodSync(join(f.work, '.husky', 'commit-msg'), 0o755);
+  git(f.work, 'config', 'core.hooksPath', '.husky');
+  assert.equal((await release(f)).version, '1.0.1');
+  assert.throws(() => readFileSync(marker), /ENOENT/);
+});
+
+test('hardenGitEnv appends to existing GIT_CONFIG entries', () => {
+  const env = hardenGitEnv({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'a.b', GIT_CONFIG_VALUE_0: 'c' });
+  assert.equal(env.GIT_CONFIG_COUNT, '3');
+  assert.equal(env.GIT_CONFIG_KEY_0, 'a.b');
+  assert.equal(env.GIT_CONFIG_KEY_1, 'core.hooksPath');
+  assert.equal(env.GIT_CONFIG_VALUE_1, '/dev/null');
+  assert.equal(env.GIT_CONFIG_KEY_2, 'core.fsmonitor');
+  assert.equal(env.HUSKY, '0');
+});
+
+test('an existing CHANGELOG keeps its history under the new section', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  writeFileSync(join(f.work, 'CHANGELOG.md'), '# Changelog\n\n## 1.0.0\n\n- first\n');
+  commit(f.work, 'feat: second');
+  await release(f);
+  const log = git(f.origin, 'show', 'main:CHANGELOG.md');
+  assert.match(log, /^# Changelog\n\n## .*1\.1\.0[\s\S]*## 1\.0\.0\n\n- first/);
+  assert.equal(log.match(/^# Changelog/gm).length, 1);
+});
+
+test('docs-only commits release nothing', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'docs: readme');
+  const out = await release(f);
+  assert.equal(out.released, false);
+  assert.equal(git(f.origin, 'tag', '--list'), 'v1.0.0');
+});
+
+test('a breaking commit fails without a milestone or release_type major', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: drop the old API');
+  await assert.rejects(release(f), /Majors are never automatic/);
+  assert.equal(git(f.origin, 'tag', '--list'), 'v1.0.0');
+});
+
+test('release_type major forces the major', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: drop the old API');
+  assert.equal((await release(f, { releaseType: 'major' })).version, '2.0.0');
+});
+
+test('a milestone named after the next major releases it, even with only fix commits', async () => {
+  const f = fixture({ tags: ['v0.4.2'] });
+  commit(f.work, 'fix: last fix');
+  const out = await release(f, { milestoneTitle: 'v1.0.0 \u2013 MVP' });
+  assert.equal(out.tag, 'v1.0.0');
+});
+
+test('a bad milestone title fails and tags nothing', async () => {
+  const f = fixture({ tags: ['v0.4.2'] });
+  commit(f.work, 'fix: x');
+  await assert.rejects(release(f, { milestoneTitle: 'MVP' }), /must start with the version/);
+  await assert.rejects(release(f, { milestoneTitle: 'v0.6.0 skip' }), /skips versions/);
+  await assert.rejects(release(f, { milestoneTitle: 'v0.4.1 lower' }), /not higher/);
+  assert.equal(git(f.origin, 'tag', '--list'), 'v0.4.2');
+});
+
+test('re-running after a release, or re-closing a released milestone, is a no-op', async () => {
+  const f = fixture({ tags: ['v0.1.0'] });
+  commit(f.work, 'feat: a');
+  assert.equal((await release(f, { milestoneTitle: 'v0.2.0 - a' })).version, '0.2.0');
+  git(f.work, 'pull', '--quiet', '--tags', 'origin', 'main');
+  const head = git(f.origin, 'rev-parse', 'main');
+  assert.equal((await release(f)).released, false);
+  assert.equal((await release(f, { milestoneTitle: 'v0.2.0 - a' })).released, false);
+  assert.equal(git(f.origin, 'rev-parse', 'main'), head);
+});
+
+test('local mode releases into a throwaway copy and leaves origin alone', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat: z');
+  const before = git(f.origin, 'rev-parse', 'main');
+  const out = await runChild({ cwd: f.work, mode: 'local' });
+  assert.equal(out.version, '1.1.0');
+  assert.equal(git(f.origin, 'rev-parse', 'main'), before);
+  assert.equal(git(f.origin, 'tag', '--list'), 'v1.0.0');
+});
+
+test('a fixture tag prefix ignores other tags', async () => {
+  const f = fixture({ tags: ['v1.16.5'] });
+  commit(f.work, 'feat: z');
+  const out = await release(f, { tagPrefix: 'rv-fixture-v' });
+  assert.equal(out.tag, 'rv-fixture-v0.1.0');
+});
+
+test('caller release config is refused', () => {
+  const f = fixture();
+  writeFileSync(join(f.work, '.releaserc.json'), '{}');
+  assert.throws(() => refuseCallerConfig(f.work, '.'), /owns the semantic-release config/);
+  const g = fixture();
+  const pkg = JSON.parse(readFileSync(join(g.work, 'package.json'), 'utf8'));
+  writeFileSync(join(g.work, 'package.json'), JSON.stringify({ ...pkg, release: { branches: ['x'] } }));
+  assert.throws(() => refuseCallerConfig(g.work, '.'), /"release" key/);
+  for (const name of ['.config/releaserc.json', 'release.config.ts']) {
+    const h = fixture();
+    mkdirSync(join(h.work, '.config'), { recursive: true });
+    writeFileSync(join(h.work, name), '{}');
+    assert.throws(() => refuseCallerConfig(h.work, '.'), new RegExp(name.replace('.', '\\.')));
+  }
+});
+
+test('input checks', () => {
+  assert.throws(() => checkInputs({ tagPrefix: 'x', workingDirectory: '.', releaseType: '' }));
+  assert.throws(() => checkInputs({ tagPrefix: 'v', workingDirectory: '../up', releaseType: '' }));
+  assert.throws(() => checkInputs({ tagPrefix: 'v', workingDirectory: '.', releaseType: 'huge' }));
+  checkInputs({ tagPrefix: 'lib-v', workingDirectory: 'packages/a', releaseType: 'minor' });
+});
+
+test('decide and milestone parsing', () => {
+  assert.equal(milestoneVersion('v1.2.3 - x'), '1.2.3');
+  assert.equal(milestoneVersion('v1.2.3'), '1.2.3');
+  assert.throws(() => milestoneVersion('1.2.3'));
+  assert.throws(() => milestoneVersion('v1.2.3x'));
+  assert.equal(typeForTarget(null, '0.1.0'), 'minor');
+  assert.equal(typeForTarget('0.9.9', '1.0.0'), 'major');
+  const none = () => false;
+  assert.throws(() => decide({ computed: 'major', milestoneTitle: 'v0.5.0', last: '0.4.0', tagExists: none }), /breaking/);
+  assert.equal(decide({ computed: null, forceType: 'patch', last: '1.0.0', tagExists: none }).type, 'patch');
+  assert.equal(decide({ computed: null, last: '1.0.0', tagExists: none }).type, null);
+});

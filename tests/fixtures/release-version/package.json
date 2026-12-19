@@ -1,0 +1,9 @@
+{
+  "name": "release-version-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "self-test fixture for release-version.yml. The version script fails, so the dry run proves npm lifecycle scripts never run.",
+  "scripts": {
+    "version": "echo 'lifecycle scripts must not run' && exit 1"
+  }
+}

@@ -1,0 +1,232 @@
+# Reusable version release for templates, libs and SDKs (.github#101).
+# Callers pin @v1, never @main.
+#
+# Every merge to the default branch: semantic-release reads conventional
+# commits since the last release tag. fix/perf = patch, feat = minor,
+# anything else = no release. Majors are never automatic: a breaking commit
+# fails the run unless a milestone or release_type: major asks for one.
+# A closed milestone named "vX.Y.Z ..." releases exactly X.Y.Z (the next
+# patch, minor or major only); re-closing a released milestone is a no-op.
+# Pato, 20 Dec 2026 AEDT (#101).
+#
+# A release is one commit "chore(release): vX.Y.Z [skip ci]" (CHANGELOG.md,
+# package.json) on the default branch, tag vX.Y.Z on it, and a GitHub Release
+# with the generated notes. The singleton-release App pushes (it is on the
+# main ruleset bypass list); there is no GITHUB_TOKEN fallback.
+#
+# One job. semantic-release and its plugins install from this repository's
+# release/semantic lockfile (npm ci --ignore-scripts) before the App token
+# exists. No caller dependency is installed and the caller's own release
+# config is refused, so no caller code runs. npm lifecycle scripts are off
+# for `npm version`.
+#
+# Callers set their own concurrency group (cancel-in-progress: false) and,
+# in a template, guard the job with `if: github.repository == '<owner>/<repo>'`
+# so copies made from it never release. See docs/release.md.
+name: Release version
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: >-
+          JSON list of runner labels, for example '["ubuntu-latest"]'. Empty
+          (the default) picks singleton-ci ([self-hosted, linux, arm64,
+          singleton-ci]) when the event says the repo is private, and
+          ubuntu-latest otherwise (.github#70).
+        type: string
+        default: ""
+      working_directory:
+        description: >-
+          Folder relative to the repository root that holds CHANGELOG.md and
+          the package.json to bump.
+        type: string
+        default: "."
+      bump_package_json:
+        description: Write the new version into working_directory/package.json (and package-lock.json if present)
+        type: boolean
+        default: true
+      release_type:
+        description: >-
+          Force a release of this type: patch, minor or major. Empty (the
+          default) lets commit types decide. Pass it from a workflow_dispatch
+          input; major is the only way besides a milestone to cut a major.
+        type: string
+        default: ""
+      milestone_title:
+        description: >-
+          Milestone title to release, "vX.Y.Z ...". Empty (the default) reads
+          github.event.milestone.title on a milestone closed event.
+        type: string
+        default: ""
+      tag_prefix:
+        description: >-
+          Tag prefix. Callers keep 'v'. self-test passes a fixture prefix
+          because this repository has its own v1.x.y tags.
+        type: string
+        default: v
+      dry_run:
+        description: >-
+          Release into a throwaway local copy of the checkout and report the
+          version. Nothing is pushed and no token is minted. Allowed on any ref.
+        type: boolean
+        default: false
+    secrets:
+      RELEASE_APP_PRIVATE_KEY:
+        description: singleton-release App private key (App ID from vars.RELEASE_APP_ID). Required unless dry_run.
+        required: false
+    outputs:
+      released:
+        description: "'true' when this run cut a release"
+        value: ${{ jobs.release.outputs.released }}
+      version:
+        description: Released version (empty when nothing was released)
+        value: ${{ jobs.release.outputs.version }}
+      tag:
+        description: Release tag (empty when nothing was released)
+        value: ${{ jobs.release.outputs.tag }}
+
+permissions: {}
+
+jobs:
+  release:
+    name: release
+    if: ${{ github.event_name != 'milestone' || github.event.action == 'closed' }}
+    # Holds a write token after the install. Pato, 19 Dec 2026 AEDT
+    # (.github#70): private repos run it on singleton-ci too.
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      released: ${{ steps.release.outputs.released }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Check the event
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "${DRY_RUN}" = "true" ]; then
+            echo "dry_run: no token, nothing pushed."
+            exit 0
+          fi
+          case "${EVENT_NAME}" in
+            push | milestone | workflow_dispatch) ;;
+            *)
+              echo "::error::release-version runs on push, milestone or workflow_dispatch (got ${EVENT_NAME})."
+              exit 1
+              ;;
+          esac
+          if [ -z "${DEFAULT_BRANCH}" ] || [ "${GITHUB_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]; then
+            echo "::error::Releases are only cut from the default branch (ref is ${GITHUB_REF})."
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The branch tip, not the event SHA: when merges land close
+          # together, the first run releases them all and the next is a no-op.
+          ref: ${{ !inputs.dry_run && github.event.repository.default_branch || '' }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Check out shared release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install semantic-release (pinned, no scripts)
+        working-directory: .github-workflows-src/release/semantic
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Require singleton-release App credentials
+        if: ${{ !inputs.dry_run }}
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_APP_ID}" ] || [ -z "${RELEASE_APP_PRIVATE_KEY}" ]; then
+            echo "::error::Set vars.RELEASE_APP_ID and pass secrets.RELEASE_APP_PRIVATE_KEY. Never fall back to GITHUB_TOKEN."
+            exit 1
+          fi
+
+      - name: Create singleton-release App token
+        id: app-token
+        if: ${{ !inputs.dry_run }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Release
+        id: release
+        # Run from the tooling folder: cosmiconfig reads its meta config from
+        # the process directory, which must not be the caller's checkout.
+        working-directory: .github-workflows-src/release/semantic
+        env:
+          MODE: ${{ inputs.dry_run && 'local' || 'release' }}
+          HUSKY: "0"
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          BUMP_PACKAGE_JSON: ${{ inputs.bump_package_json }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          MILESTONE_TITLE: ${{ inputs.milestone_title != '' && inputs.milestone_title || github.event.milestone.title || '' }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          slug="${APP_SLUG:-singleton-release}"
+          export GIT_AUTHOR_NAME="${slug}[bot]" GIT_COMMITTER_NAME="${slug}[bot]"
+          export GIT_AUTHOR_EMAIL="${slug}[bot]@users.noreply.github.com" GIT_COMMITTER_EMAIL="${slug}[bot]@users.noreply.github.com"
+          if [ "${MODE}" = "local" ]; then
+            unset GH_TOKEN
+          else
+            # Push over HTTPS with the App token; the remote is this repository,
+            # never a package.json "repository" field (a template copy keeps its
+            # template's).
+            export GIT_CREDENTIALS="x-access-token:${GH_TOKEN}"
+            export REPOSITORY_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          fi
+          CALLER_DIR="${GITHUB_WORKSPACE}" node run.mjs
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          RELEASED: ${{ steps.release.outputs.released }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## release-version"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- Dry run: ${DRY_RUN}"
+            if [ "${RELEASED}" = "true" ]; then
+              echo "- Released \`${TAG}\`"
+            else
+              echo "- No release"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"

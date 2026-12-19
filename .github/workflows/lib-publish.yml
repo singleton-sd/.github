@@ -341,10 +341,15 @@ jobs:
           # same value as install; never on a fork's pull request (dry_run).
           NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && inputs.test_node_auth_token && (secrets.node_auth_token || github.token) || '' }}
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
+          # singleton-ci-docker refuses bind mounts (engineering#189); Ryuk
+          # bind-mounts docker.sock, so Testcontainers suites run without it
+          # (the runner wipes containers after the job).
+          TESTCONTAINERS_RYUK_DISABLED: ${{ inputs.docker && 'true' || '' }}
         run: |
           set -euo pipefail
           # Without redis: true, leave REDIS_URL unset (not empty), as before #42.
           if [ -z "${REDIS_URL}" ]; then unset REDIS_URL; fi
+          if [ -z "${TESTCONTAINERS_RYUK_DISABLED}" ]; then unset TESTCONTAINERS_RYUK_DISABLED; fi
           # No token (not opted in, or a fork's pull request): unset, not empty
           # (engineering#150).
           if [ -z "${NODE_AUTH_TOKEN}" ]; then unset NODE_AUTH_TOKEN; fi
