@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- New `docker` input on `app-verify.yml` and `lib-publish.yml` (.github#70,
+  reported by db-lib): `docker: true` sends `verify` (app-verify) or `plan`
+  (lib-publish) to `singleton-ci-docker` in private repos, for Testcontainers
+  or docker compose suites that `services:`, `image_smoke` or `redis` do not
+  reveal. lib-publish `tag`, `record` and `publish` stay on `runs_on`.
+- `app-image.yml`: comments now say which BuildKit builds on self-hosted
+  runners, and that a `docker_runs_on` override must be arm64.
+
 - `app-image.yml` `build` and `push` move to `singleton-ci-docker` in private
   repos (.github#70), with a `docker_runs_on` input. On self-hosted runners,
   buildx uses the `docker` driver (the runner refuses privileged containers,

@@ -19,7 +19,9 @@ on:
           JSON list of runner labels for build and push. Empty (the default)
           picks singleton-ci-docker ([self-hosted, linux, arm64,
           singleton-ci-docker]) when the event says the repo is private, and
-          ubuntu-latest otherwise (.github#70).
+          ubuntu-latest otherwise (.github#70). A self-hosted runner must be
+          arm64: on X64, QEMU needs a privileged container, which
+          singleton-ci-docker refuses.
         type: string
         default: ""
       working_directory:
@@ -111,8 +113,10 @@ jobs:
           echo "repository=ghcr.io/${owner}/${name}" >> "${GITHUB_OUTPUT}"
           echo "artifact=app-image-${name}" >> "${GITHUB_OUTPUT}"
 
-      # The binfmt and BuildKit images are pinned by digest: the BuildKit
-      # daemon receives the read token as a build secret.
+      # On hosted runners the binfmt and BuildKit images are pinned by
+      # digest: the BuildKit daemon receives the read token as a build secret.
+      # On self-hosted runners the engine's own BuildKit does the build
+      # (installed and patched by Server, .github#70).
       - name: Set up QEMU
         # Native arm64 runners build linux/arm64 without emulation.
         if: ${{ runner.arch != 'ARM64' }}
