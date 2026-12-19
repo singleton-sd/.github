@@ -2025,6 +2025,38 @@ jobs:
       working_directory: tests/fixtures/release-version
       tag_prefix: rv-fixture-v
       dry_run: true
+      release_type: auto
+
+  # A planning milestone ("Visual polish") is a clean no-op, not a failure.
+  release-version-dry-run-skip:
+    name: release-version-dry-run-skip
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-version.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: tests/fixtures/release-version
+      tag_prefix: rv-fixture-v
+      dry_run: true
+      milestone_title: Visual polish
+
+  release-version-dry-run-skip-check:
+    name: release-version-dry-run-skip-check
+    needs: release-version-dry-run-skip
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: A non-version milestone releases nothing
+        env:
+          RELEASED: ${{ needs.release-version-dry-run-skip.outputs.released }}
+          TAG: ${{ needs.release-version-dry-run-skip.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${RELEASED}" != "false" ] || [ -n "${TAG}" ]; then
+            echo "::error::planning milestone released: released=${RELEASED} tag=${TAG}"
+            exit 1
+          fi
+          echo "OK skipped"
 
   release-version-dry-run-check:
     name: release-version-dry-run-check
@@ -2119,6 +2151,8 @@ jobs:
         lib-publish-fail,
         release-version-dry-run,
         release-version-dry-run-check,
+        release-version-dry-run-skip,
+        release-version-dry-run-skip-check,
         release-version-scenarios,
         commitlint,
         pages-build-app,

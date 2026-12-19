@@ -49,10 +49,20 @@ export function checkInputs({ tagPrefix, workingDirectory, releaseType }) {
   if (workingDirectory.startsWith('/') || workingDirectory.split(/[\\/]/).includes('..')) {
     throw new Error(`working_directory '${workingDirectory}' must stay inside the repository.`);
   }
-  if (releaseType && !['patch', 'minor', 'major'].includes(releaseType)) {
-    throw new Error(`release_type must be empty, patch, minor or major (got '${releaseType}').`);
+  if (releaseType && !['auto', 'patch', 'minor', 'major'].includes(releaseType)) {
+    throw new Error(`release_type must be empty, auto, patch, minor or major (got '${releaseType}').`);
   }
 }
+
+/** 'auto' (a workflow_dispatch choice can't be empty for actionlint) means commit types decide. */
+export const normalizeReleaseType = (releaseType) => (releaseType === 'auto' ? '' : releaseType);
+
+/**
+ * Only a milestone whose title starts with v<digit> asks for a release.
+ * Others ("Visual polish") are planning milestones: closing one is a no-op.
+ * A v<digit> title that is malformed or not the next version still fails.
+ */
+export const isReleaseMilestone = (title) => /^v\d/.test(String(title ?? '').trim());
 
 /** Fail when the caller ships its own semantic-release config. */
 export function refuseCallerConfig(repoRoot, workingDirectory) {
@@ -156,6 +166,11 @@ export async function run({
 }) {
   checkInputs({ tagPrefix, workingDirectory, releaseType });
   refuseCallerConfig(cwd, workingDirectory);
+  releaseType = normalizeReleaseType(releaseType);
+  if (milestoneTitle && !isReleaseMilestone(milestoneTitle)) {
+    stdout.write(`Milestone "${milestoneTitle}" does not start with v<version>: not a release milestone, nothing to do.\n`);
+    return { released: false, version: '', tag: '', cwd };
+  }
   let releaseCwd = cwd;
   let url = repositoryUrl;
   if (mode === 'local') {
