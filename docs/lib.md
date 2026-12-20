@@ -96,7 +96,7 @@ only those `package.json` files).
 
 | Secret | Required | Notes |
 | --- | --- | --- |
-| `RELEASE_APP_PRIVATE_KEY` | unless `dry_run` | App ID comes from the caller's `vars.RELEASE_APP_ID` |
+| `RELEASE_APP_PRIVATE_KEY` | no | Transition fallback only, used when the caller has none of the `AZURE_RELEASE_*` variables; the App key otherwise comes from Key Vault over main-only OIDC (.github#110). App ID comes from the caller's `vars.RELEASE_APP_ID` |
 | `node_auth_token` | no | Read token for private `@singleton-sd` dependencies, as `NODE_AUTH_TOKEN` on plan, install and (with `test_node_auth_token: true`) the test step; defaults to `GITHUB_TOKEN` (`packages: read`). Never reaches the plan, install or test step on a fork's pull request (a `dry_run` there), whatever the caller passes (#61). With `test_node_auth_token: true` your tests and their dependencies run with it, so pass a token with `packages: read` only |
 
 Outputs: `version`, `tag`, `packed` (empty / `0` when nothing was released).
@@ -129,20 +129,24 @@ jobs:
       contents: write
       packages: write
       actions: read
+      id-token: write
     with:
       packages: |
         packages/core
         packages/testing
       major: ${{ github.event_name == 'workflow_dispatch' && inputs.major }}
-    secrets:
-      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 ```
 
 The caller grants the union of the job permissions (`contents: write` is
-used by the `record` job only and `packages: write` by the `publish` job
-only; GitHub checks nested permissions at parse time). The repo needs the `singleton-release` App installed with
-`vars.RELEASE_APP_ID` and `secrets.RELEASE_APP_PRIVATE_KEY` (`rules/repos.md`),
-and the App must be allowed to push the release commit to `main`.
+used by the `record` job only, `packages: write` by the `publish` job only
+and `id-token: write` by the `tag` job only; GitHub checks nested
+permissions when the run starts, so a caller missing one fails before any
+job runs). The repo needs the `singleton-release` App installed with
+`vars.RELEASE_APP_ID`, the four `AZURE_RELEASE_*` variables and a main-only
+federated credential on the release app ([docs/release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)),
+and the App must be allowed to push the release commit to `main`. The `tag`
+job is the only one with `id-token: write`; it installs nothing and runs no
+package code.
 
 Kits that publish to npmjs keep their existing `release.yml` filename. That
 filename is the registered Trusted Publisher; do not rename it.

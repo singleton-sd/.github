@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Release-key policy for this repository's workflows (.github#110):
+#   - only actions/release-app-token mints the singleton-release App token:
+#     no workflow step uses actions/create-github-app-token directly, except
+#     the generated never-run nested pins and the allowlisted workflows below;
+#   - secrets.RELEASE_APP_PRIVATE_KEY only ever reaches release-app-token's
+#     private-key input (the transition fallback), never an env or run line;
+#   - a job that uses release-app-token requests id-token: write, and in the
+#     release workflows no other job does.
+# Usage: check-release-app-token-policy.sh [repo-root]
+set -euo pipefail
+
+ROOT="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+
+python3 - "$ROOT" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(sys.argv[1])
+WORKFLOWS = ROOT / ".github" / "workflows"
+# Different Apps (db-template read App, per-copy write App), not singleton-release.
+DIRECT_TOKEN_ALLOWED = {"db-template-sync.yml"}
+# Marketing Pages deploys: previews run on pull requests, which the main-only
+# credential can never serve, and the callers are not on Key Vault yet. Moves
+# with the marketing preview issues (.github#110 follow-up).
+DEFERRED = {"pages-deploy.yml"}
+# Jobs here may hold id-token: write only to mint the App token.
+RELEASE_WORKFLOWS = {"release-version.yml", "lib-publish.yml"}
+TOKEN_ACTION = re.compile(r"(^|/)actions/release-app-token(@|$)")
+SECRET = re.compile(r"secrets\.RELEASE_APP_PRIVATE_KEY")
+errors = []
+
+
+def steps_of(job):
+    steps = job.get("steps") if isinstance(job, dict) else None
+    return steps if isinstance(steps, list) else []
+
+
+def mentions_secret(value):
+    if isinstance(value, str):
+        return bool(SECRET.search(value))
+    if isinstance(value, dict):
+        return any(mentions_secret(v) for v in value.values())
+    if isinstance(value, list):
+        return any(mentions_secret(v) for v in value)
+    return False
+
+
+for path in sorted(WORKFLOWS.glob("*.yml")):
+    name = path.name
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        errors.append(f"{name}: YAML parse error: {exc}")
+        continue
+    jobs = loaded.get("jobs") if isinstance(loaded, dict) else None
+    if not isinstance(jobs, dict):
+        continue
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        perms = job.get("permissions")
+        id_token = isinstance(perms, dict) and perms.get("id-token") == "write"
+        uses_token_action = False
+        for index, step in enumerate(steps_of(job)):
+            if not isinstance(step, dict):
+                continue
+            where = f"{name}: job '{job_id}' step {index + 1} ({step.get('name', 'unnamed')})"
+            uses = step.get("uses") if isinstance(step.get("uses"), str) else ""
+            never_runs = str(step.get("name", "")).startswith("Lock nested pin ") and "run_attempt == 0" in str(step.get("if", ""))
+            if "actions/create-github-app-token" in uses and not never_runs and name not in DIRECT_TOKEN_ALLOWED | DEFERRED:
+                errors.append(f"{where}: mint the singleton-release token with actions/release-app-token, not actions/create-github-app-token")
+            is_token_action = bool(TOKEN_ACTION.search(uses))
+            uses_token_action = uses_token_action or is_token_action
+            if name in DEFERRED:
+                continue
+            for key in ("env", "run"):
+                if mentions_secret(step.get(key)):
+                    errors.append(f"{where}: secrets.RELEASE_APP_PRIVATE_KEY in {key}; pass it only as release-app-token's private-key")
+            with_block = step.get("with") if isinstance(step.get("with"), dict) else {}
+            for key, value in with_block.items():
+                if mentions_secret(value) and not (is_token_action and key == "private-key"):
+                    errors.append(f"{where}: secrets.RELEASE_APP_PRIVATE_KEY in with.{key}; pass it only as release-app-token's private-key")
+        if mentions_secret(job.get("env")):
+            errors.append(f"{name}: job '{job_id}': secrets.RELEASE_APP_PRIVATE_KEY in job env")
+        if uses_token_action and not id_token:
+            errors.append(f"{name}: job '{job_id}' uses release-app-token but does not request id-token: write")
+        if name in RELEASE_WORKFLOWS and id_token and not uses_token_action:
+            errors.append(f"{name}: job '{job_id}' requests id-token: write but does not mint the App token; keep id-token in the token job only")
+
+if errors:
+    for item in errors:
+        print(f"::error::{item}", file=sys.stderr)
+        print(item, file=sys.stderr)
+    sys.exit(1)
+
+print("check-release-app-token-policy: passed")
+PY

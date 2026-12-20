@@ -62,30 +62,46 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      id-token: write # the push job's Key Vault read (.github#110)
     uses: singleton-sd/.github/.github/workflows/release-version.yml@v1
     with:
       release_type: ${{ inputs.release_type || '' }}
-    secrets:
-      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 ```
 
-Set the repository variable `RELEASE_APP_ID` and the secret
-`RELEASE_APP_PRIVATE_KEY` (copied from Key Vault). Outputs `released`,
+Set the repository variable `RELEASE_APP_ID` and the four `AZURE_RELEASE_*`
+variables (below); the App key comes from Key Vault. `id-token: write` is
+required even though only the push job uses it: GitHub checks a reusable
+workflow's job permissions against the caller's grant when the run starts,
+so a caller without it fails before any job runs. Outputs `released`,
 `version` and `tag` let a later job build an image or publish at that tag.
 
 ### Safety
 
+- Two jobs (.github#110). `plan` (`contents: read`, no App token, no
+  `id-token`) runs semantic-release into a throwaway local copy of the
+  checkout and hands the release commit and tag to `push` as a git bundle
+  plus the notes. `push` is the only job with `id-token: write`; it installs
+  nothing and runs no npm or caller code (git, Node's standard library and
+  [`scripts/release-version-push.mjs`](../scripts/release-version-push.mjs)).
+  It checks the bundle first: exactly the branch and tag refs, one commit
+  whose only parent is the planned source, the `chore(release): <tag> [skip ci]`
+  message, a lightweight tag on it, and only `CHANGELOG.md`, the
+  `package.json` version and lockfile version fields changed. Then it mints
+  the App token, pushes the commit and tag atomically (refusing if the
+  branch moved since the plan or the tag already exists elsewhere; a re-run
+  whose push landed skips it) and creates the GitHub Release.
 - semantic-release and its plugins install from `release/semantic`'s
   lockfile (`npm ci --ignore-scripts`), pinned to releases at least a week
-  old, before the App token is minted. No caller dependency is installed.
+  old. No caller dependency is installed.
 - The caller's own semantic-release config (`.releaserc*`,
   `release.config.*`, a `release` key in `package.json`) fails the run.
 - `npm version` runs with lifecycle scripts off; git runs with
   `core.hooksPath=/dev/null`, `core.fsmonitor=false` and `HUSKY=0`.
 - The push target is always this repository, never a `package.json`
   `repository` field.
-- `dry_run: true` releases into a throwaway local copy and reports the
-  version; nothing is pushed and no token is minted.
+- `dry_run: true` runs only `plan`: it reports the version and uploads the
+  bundle; nothing is pushed and no token is minted. `self-test` runs the
+  push job's checks on that bundle.
 
 ## The App key: Key Vault over main-only OIDC (.github#110)
 
@@ -96,7 +112,8 @@ readable from every pushed branch, so the key moves to Key Vault
 Only the Entra app `ssd-gha-release-oidc` can read it, and that app's federated
 credentials accept one subject per repository,
 `repo:singleton-sd@275041854/<repo>@<repo id>:ref:refs/heads/main`, and
-nothing else (16 credentials, no wildcards; listed on .github#110). GitHub's
+nothing else (one per releasing repository, no wildcards; listed on
+.github#110). GitHub's
 `use_immutable_subject` is on for these repositories, so the OIDC `sub` names
 the owner and repository by numeric ID as well as by name. A renamed
 repository (new name) or one deleted and re-created (new ID) no longer
@@ -130,14 +147,22 @@ steps:
       key-vault-name: ${{ vars.AZURE_RELEASE_KEY_VAULT_NAME }}
 ```
 
-Rollout (Pato, 20 Dec 2026): `self-release` reads Key Vault now. The
-`release-version.yml`, `lib-publish.yml` and `pages-deploy.yml` reusable
-workflows still take `RELEASE_APP_PRIVATE_KEY` until every caller grants
-`id-token: write`; a reusable workflow cannot ask for more than its caller
-grants, so they switch in a second PR. Then `RELEASE_APP_PRIVATE_KEY` is
-deleted from each repository. `self-test`'s `release-oidc-subject` job checks
-on every run that `main` is accepted and a pull_request subject is refused
-(`AADSTS70021x`).
+Rollout (Pato, 20 Dec 2026, two PRs): `self-release` read Key Vault first
+(PR 1). In PR 2, `release-version.yml` (push job) and `lib-publish.yml` (tag
+job) mint with `actions/release-app-token` too, so their callers grant
+`id-token: write`. `RELEASE_APP_PRIVATE_KEY` stays accepted as the fallback
+for a caller without the `AZURE_RELEASE_*` variables until every releasing
+repository reads Key Vault; then the input and the repository secrets go.
+`pages-deploy.yml` keeps the repository secret for now: its previews run on
+pull requests, which a main-only credential never serves, and its marketing
+callers move with their preview issues.
+[`scripts/check-release-app-token-policy.sh`](../scripts/check-release-app-token-policy.sh)
+(`self-ci`) keeps it that way: only `actions/release-app-token` mints the
+token, the key reaches nothing but its `private-key` input, and in the
+release workflows only the token job holds `id-token: write`.
+`self-test`'s `release-oidc-subject` job checks, on pushes to `main` and on
+same-repository pull requests, that `main` is accepted and a pull_request
+subject is refused (`AADSTS70021x`).
 
 ## Commit types
 

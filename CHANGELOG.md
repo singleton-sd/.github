@@ -4,12 +4,37 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Callers must grant `id-token: write`** (.github#110 PR 2).
+  `release-version.yml` and `lib-publish.yml` now mint the singleton-release
+  App token with `actions/release-app-token`, reading the key from Key Vault
+  over main-only OIDC. GitHub checks a reusable workflow's job permissions
+  against the caller's grant when the run starts, so a caller without
+  `id-token: write` fails before any job runs, dry runs included.
+  `RELEASE_APP_PRIVATE_KEY` is still accepted as the fallback when the
+  caller has none of the `AZURE_RELEASE_*` variables.
+- `release-version.yml` is now two jobs. `plan` (`contents: read` only)
+  runs semantic-release into a local copy and uploads the release commit
+  and tag as a git bundle. `push` (the only job with `id-token: write`)
+  installs nothing and runs no npm or caller code: it verifies the bundle
+  with `scripts/release-version-push.mjs` (one commit on the source;
+  only `CHANGELOG.md` and the `package.json`/lockfile version change), then
+  pushes the commit and tag atomically and creates the GitHub Release. New
+  outputs `source_sha`, `release_sha` and `artifact`.
+- `lib-publish.yml`: the `tag` job (no install, no package code) holds
+  `id-token: write` and runs git with hooks and fsmonitor off.
+- New `scripts/check-release-app-token-policy.sh` (`self-ci`): only
+  `actions/release-app-token` mints the singleton-release token, the key
+  reaches nothing but its `private-key` input, and in the release
+  workflows only the token job holds `id-token: write`. `pages-deploy.yml`
+  is deferred: its previews run on pull requests, which a main-only
+  credential never serves.
 - `actions/release-app-token` (.github#110 PR 1): mints the
   singleton-release App token with the key read from Key Vault over GitHub
   OIDC. The release app's federated credentials accept `refs/heads/main`
   only, in GitHub's immutable-ID subject format
   (`repo:singleton-sd@275041854/<repo>@<id>:...`), so another branch
-  can no longer mint a token that bypasses main's rules. A passed `private-key` is the transition fallback, used only when no
+  can no longer mint a token that bypasses main's rules. A passed
+  `private-key` is the transition fallback, used only when no
   `AZURE_RELEASE_*` input is set. `self-release` uses it now and no longer
   reads `RELEASE_APP_PRIVATE_KEY`. New `self-test` job
   `release-oidc-subject`: main is accepted, a pull_request subject is

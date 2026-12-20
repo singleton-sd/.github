@@ -4,8 +4,8 @@ import { run } from '../run.mjs';
 
 const args = JSON.parse(process.argv[2]);
 run({ ...args, stdout: process.stderr, stderr: process.stderr })
-  .then(({ released, version, tag }) => {
-    process.stdout.write(`RESULT ${JSON.stringify({ released, version, tag })}\n`);
+  .then(({ released, version, tag, sourceSha, releaseSha }) => {
+    process.stdout.write(`RESULT ${JSON.stringify({ released, version, tag, sourceSha, releaseSha })}\n`);
   })
   .catch((error) => {
     const messages = (error.errors ?? [error]).map((e) => e.message);

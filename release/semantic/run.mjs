@@ -7,10 +7,14 @@
 // runs no caller code while the App token is in the environment.
 //
 // MODE=release  real run in the checked-out caller on its default branch.
-// MODE=local    dry run: release into a throwaway bare copy of the checkout,
-//               with no GitHub plugin and no token. Nothing leaves the runner.
+// MODE=local    release into a throwaway bare copy of the checkout, with no
+//               GitHub plugin and no token. Nothing leaves the runner. With
+//               EXPORT_DIR set, the release commit and tag are written there
+//               as a git bundle (release.bundle) plus the notes (notes.md):
+//               release-version.yml's push job verifies and pushes them with
+//               no npm code in the job that holds id-token (.github#110).
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,14 +80,17 @@ export function seedTag(cwd, tagPrefix) {
   return seed;
 }
 
-export function buildOptions({ branch, tagPrefix, workingDirectory, bumpPackageJson, repositoryUrl, github }) {
+export function buildOptions({ branch, tagPrefix, workingDirectory, bumpPackageJson, repositoryUrl, github, notesRepositoryUrl = '' }) {
   const wd = workingDirectory === '.' ? '' : `${workingDirectory.replace(/\/+$/, '')}/`;
   const changelogFile = `${wd}CHANGELOG.md`;
   const assets = [changelogFile];
   if (bumpPackageJson) assets.push(`${wd}package.json`, `${wd}package-lock.json`, `${wd}npm-shrinkwrap.json`);
   const plugins = [
     [join(HERE, 'plugins/analyze.mjs'), { tagPrefix }],
-    ['@semantic-release/release-notes-generator', { preset: 'conventionalcommits' }],
+    [
+      join(HERE, 'plugins/notes.mjs'),
+      { preset: 'conventionalcommits', ...(notesRepositoryUrl ? { repositoryUrl: notesRepositoryUrl } : {}) },
+    ],
     ['@semantic-release/changelog', { changelogFile, changelogTitle: '# Changelog' }],
   ];
   if (bumpPackageJson) plugins.push(['@semantic-release/npm', { npmPublish: false, pkgRoot: workingDirectory }]);
@@ -119,6 +126,22 @@ function localCopy(cwd, branch) {
   return { bare, work };
 }
 
+/**
+ * Write the local release for the push job: release.bundle holds the branch
+ * tip (the release commit) and the tag, with the source commit as its only
+ * prerequisite; notes.md holds the release notes.
+ */
+export function exportRelease({ cwd, exportDir, branch, tag, sourceSha, notes }) {
+  mkdirSync(exportDir, { recursive: true });
+  const releaseSha = git(cwd, ['rev-parse', `refs/heads/${branch}`]);
+  const tagSha = git(cwd, ['rev-parse', `refs/tags/${tag}^{commit}`]);
+  if (tagSha !== releaseSha) throw new Error(`Tag ${tag} is at ${tagSha}, not the release commit ${releaseSha}.`);
+  const bundle = join(exportDir, 'release.bundle');
+  git(cwd, ['bundle', 'create', bundle, `refs/heads/${branch}`, `refs/tags/${tag}`, `^${sourceSha}`]);
+  writeFileSync(join(exportDir, 'notes.md'), `${String(notes ?? '').trim()}\n`);
+  return { releaseSha, bundle };
+}
+
 /** Environment for semantic-release: no CI variables when not running as CI (local mode, tests). */
 function releaseEnv(env, ci) {
   const out = hardenGitEnv({ ...env, npm_config_ignore_scripts: 'true' });
@@ -143,16 +166,19 @@ export async function run({
   repositoryUrl,
   github = mode === 'release',
   ci = mode === 'release',
+  exportDir = '',
   stdout = process.stdout,
   stderr = process.stderr,
 }) {
   checkInputs({ tagPrefix, workingDirectory, releaseType });
+  if (exportDir && mode !== 'local') throw new Error('exportDir needs mode local.');
   refuseCallerConfig(cwd, workingDirectory);
   releaseType = normalizeReleaseType(releaseType);
   if (milestoneTitle && !isReleaseMilestone(milestoneTitle)) {
     stdout.write(`Milestone "${milestoneTitle}" does not start with v<version>: not a release milestone, nothing to do.\n`);
-    return { released: false, version: '', tag: '', cwd };
+    return { released: false, version: '', tag: '', cwd, sourceSha: '', releaseSha: '' };
   }
+  const sourceSha = git(cwd, ['rev-parse', 'HEAD']);
   let releaseCwd = cwd;
   let url = repositoryUrl;
   if (mode === 'local') {
@@ -168,6 +194,8 @@ export async function run({
     bumpPackageJson,
     repositoryUrl: url,
     github,
+    // Local mode pushes into a file:// copy; the notes still link to the real repository.
+    notesRepositoryUrl: mode === 'local' && repositoryUrl ? repositoryUrl : '',
   });
   if (!ci) options.ci = false;
   const result = await semanticRelease(options, {
@@ -181,12 +209,28 @@ export async function run({
     stdout,
     stderr,
   });
-  if (!result || !result.nextRelease) return { released: false, version: '', tag: '', cwd: releaseCwd };
+  if (!result || !result.nextRelease) {
+    return { released: false, version: '', tag: '', cwd: releaseCwd, sourceSha, releaseSha: '' };
+  }
+  const tag = result.nextRelease.gitTag;
+  let releaseSha = '';
+  if (exportDir) {
+    ({ releaseSha } = exportRelease({
+      cwd: releaseCwd,
+      exportDir,
+      branch,
+      tag,
+      sourceSha,
+      notes: result.nextRelease.notes,
+    }));
+  }
   return {
     released: true,
     version: result.nextRelease.version,
-    tag: result.nextRelease.gitTag,
+    tag,
     cwd: releaseCwd,
+    sourceSha,
+    releaseSha,
   };
 }
 
@@ -205,8 +249,15 @@ async function main() {
     releaseType: e.RELEASE_TYPE || '',
     milestoneTitle: e.MILESTONE_TITLE || '',
     repositoryUrl: e.REPOSITORY_URL || undefined,
+    exportDir: e.EXPORT_DIR || '',
   });
-  const lines = [`released=${out.released}`, `version=${out.version}`, `tag=${out.tag}`];
+  const lines = [
+    `released=${out.released}`,
+    `version=${out.version}`,
+    `tag=${out.tag}`,
+    `source_sha=${out.sourceSha}`,
+    `release_sha=${out.releaseSha}`,
+  ];
   console.log(lines.join('\n'));
   if (e.GITHUB_OUTPUT) appendFileSync(e.GITHUB_OUTPUT, `${lines.join('\n')}\n`);
 }

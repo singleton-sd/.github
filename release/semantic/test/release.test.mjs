@@ -202,6 +202,47 @@ test('local mode releases into a throwaway copy and leaves origin alone', async 
   assert.equal(git(f.origin, 'tag', '--list'), 'v1.0.0');
 });
 
+test('local mode with exportDir bundles the release; the push job pushes it untouched by npm', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'fix: y');
+  const sourceSha = git(f.work, 'rev-parse', 'HEAD');
+  const exportDir = mkdtempSync(join(tmpdir(), 'rv-export-'));
+  const out = await runChild({
+    cwd: f.work,
+    mode: 'local',
+    exportDir,
+    repositoryUrl: 'https://github.com/singleton-sd/demo-app',
+  });
+  assert.equal(out.tag, 'v1.0.1');
+  assert.equal(out.sourceSha, sourceSha);
+  assert.match(out.releaseSha, /^[0-9a-f]{40}$/);
+  const notes = readFileSync(join(exportDir, 'notes.md'), 'utf8');
+  assert.match(notes, /https:\/\/github\.com\/singleton-sd\/demo-app\/(compare|commit)\//);
+  assert.doesNotMatch(notes, /file:/);
+  const { makeGit, push, readInputs } = await import('../../../scripts/release-version-push.mjs');
+  const env = {
+    BUNDLE: join(exportDir, 'release.bundle'),
+    SOURCE_SHA: sourceSha,
+    RELEASE_SHA: out.releaseSha,
+    VERSION: out.version,
+    TAG: out.tag,
+    TAG_PREFIX: 'v',
+    DEFAULT_BRANCH: 'main',
+    GITHUB_REF: 'refs/heads/main',
+  };
+  const log = console.log;
+  console.log = () => {};
+  try {
+    assert.deepEqual(push(readInputs(env), makeGit(f.work, ENV), env), { pushed: true });
+  } finally {
+    console.log = log;
+  }
+  assert.equal(git(f.origin, 'rev-parse', 'main'), out.releaseSha);
+  assert.equal(git(f.origin, 'rev-parse', 'v1.0.1'), out.releaseSha);
+  assert.equal(JSON.parse(git(f.origin, 'show', 'main:package.json')).version, '1.0.1');
+  assert.doesNotMatch(git(f.origin, 'show', 'main:CHANGELOG.md'), /file:/);
+});
+
 test('a fixture tag prefix ignores other tags', async () => {
   const f = fixture({ tags: ['v1.16.5'] });
   commit(f.work, 'feat: z');

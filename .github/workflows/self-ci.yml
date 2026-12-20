@@ -54,6 +54,9 @@ jobs:
       - name: Check release workflow policy
         run: bash scripts/check-release-workflow-policy.sh
 
+      - name: Check release App token policy
+        run: bash scripts/check-release-app-token-policy.sh
+
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -149,6 +152,9 @@ jobs:
 
       - name: Test release OIDC subject probe
         run: bash scripts/release-oidc-probe.test.sh
+
+      - name: Test release App token policy
+        run: bash scripts/check-release-app-token-policy.test.sh
 
       - name: Test db-template-sync check
         run: bash scripts/db-template-sync-check.test.sh
