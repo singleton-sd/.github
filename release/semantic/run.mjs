@@ -68,12 +68,37 @@ export function refuseCallerConfig(repoRoot, workingDirectory) {
   }
 }
 
-/** Tag 0.0.0 on the root commit (local only) when no release tag exists, so the first release is 0.x, not 1.0.0. */
+const semverKey = (v) => v.split('.').map(Number);
+const semverCmp = (a, b) => {
+  const [x, y] = [semverKey(a), semverKey(b)];
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+};
+
+/**
+ * When no release tag exists, tag a local seed so semantic-release starts from
+ * the right version. A repo that released before with bare `X.Y.Z` tags (no
+ * prefix, e.g. release-it) gets `v<highest>` on that tag's commit, so it
+ * continues from it instead of restarting at 0.0.1 (.github#112). Otherwise
+ * 0.0.0 goes on the root commit, so the first release is 0.x, not 1.0.0.
+ * Local only: analyze.mjs deletes the seed before anything is pushed.
+ */
 export function seedTag(cwd, tagPrefix) {
   const tags = git(cwd, ['tag', '--list', `${tagPrefix}*`])
     .split('\n')
     .filter((t) => /^\d+\.\d+\.\d+$/.test(t.slice(tagPrefix.length)));
   if (tags.length) return '';
+  if (tagPrefix === 'v') {
+    const bare = git(cwd, ['tag', '--list', '--merged', 'HEAD'])
+      .split('\n')
+      .filter((t) => /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(t))
+      .sort(semverCmp);
+    if (bare.length) {
+      const last = bare[bare.length - 1];
+      const seed = `v${last}`;
+      git(cwd, ['tag', seed, `${last}^{commit}`]);
+      return seed;
+    }
+  }
   const root = git(cwd, ['rev-list', '--max-parents=0', 'HEAD']).split('\n').pop();
   const seed = `${tagPrefix}0.0.0`;
   git(cwd, ['tag', seed, root]);

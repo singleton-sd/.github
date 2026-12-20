@@ -67,6 +67,25 @@ const release = (f, extra = {}) =>
     ...extra,
   });
 
+test('bare X.Y.Z tags from an earlier tool seed the next version; the seed is not pushed', async () => {
+  const f = fixture({ tags: ['0.2.0'] });
+  commit(f.work, 'fix: second');
+  git(f.work, 'tag', '0.2.1');
+  git(f.work, 'push', '--quiet', '--tags', 'origin', 'main');
+  commit(f.work, 'feat: new asset');
+  const out = await release(f);
+  assert.deepEqual([out.released, out.version, out.tag], [true, '0.3.0', 'v0.3.0']);
+  assert.equal(git(f.origin, 'tag', '--list', 'v0.2.1'), '');
+  assert.equal(git(f.origin, 'tag', '--list', 'v0.3.0'), 'v0.3.0');
+});
+
+test('bare tags are ignored once a v tag exists', async () => {
+  const f = fixture({ tags: ['9.9.9', 'v0.1.0'] });
+  commit(f.work, 'fix: a bug');
+  const out = await release(f);
+  assert.equal(out.version, '0.1.1');
+});
+
 test('first fix release starts at 0.0.1, bumps package.json, never runs lifecycle scripts', async () => {
   const f = fixture();
   commit(f.work, 'fix: a bug');

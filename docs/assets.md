@@ -1,0 +1,142 @@
+# Asset repos
+
+The standard for brand asset repos (`leasemate-assets`, `poc-inkads-assets`,
+and every new `<product>-assets`): SVG masters, favicons, OG images and fonts,
+delivered as a GitHub Pages catalog and an npm package (.github#112; Pato,
+20 Dec 2026 AEDT: "a standard to replicate and follow singleton conventions").
+
+## Repo shape
+
+| Path | What |
+| --- | --- |
+| `package.json` | public `@singleton-sd/<product>-assets`, `packageManager` pnpm, scripts `validate`, `test`, `build`; `files` lists what ships on npm (normally `dist`, the sources and `BRAND.md`) |
+| `.nvmrc` | Node major for `setup-pnpm-node` |
+| `pnpm-lock.yaml` | committed; CI installs with `--frozen-lockfile` |
+| `svg/`, `png/`, `fonts/`, `src/`, `config/` | sources |
+| `scripts/build.mjs` | writes the catalog to `dist/` |
+| `CHANGELOG.md` | written by `release-version.yml` (do not edit released sections) |
+| `.github/workflows/release.yml` | the caller below |
+| `.github/workflows/ci.yml` | pull requests: `commitlint.yml` and an `assets-publish.yml` dry run |
+| `.husky/commit-msg` | `commitlint --edit "$1"` ([release.md](release.md#commit-types)) |
+
+No release tool of its own (release-it, changesets, a `release` key in
+`package.json`): `release-version.yml` owns versioning and refuses a caller
+semantic-release config.
+
+## Release
+
+One workflow run per merge to `main`:
+
+1. `release-version.yml` decides the version from the commit types (fix/perf:
+   patch, feat: minor; majors only from a closed `vX.Y.Z` milestone or
+   `release_type: major`) and pushes `chore(release): vX.Y.Z [skip ci]`,
+   the `vX.Y.Z` tag and the GitHub Release ([release.md](release.md)).
+2. When it released, `assets-publish.yml` builds that tag once and publishes it:
+   - **npm**: the tarball, with Trusted Publishing (`--provenance`, no token);
+   - **gh-pages**: the latest catalog at the site root and an immutable copy at
+     `releases/<version>/`;
+   - **GitHub Release**: `<repo>-<version>.tar.gz` and its `.sha256`.
+
+Nothing is published between releases: the site root is always the latest
+release. A merge that releases nothing (`docs:`, `chore:` only) publishes
+nothing.
+
+### Caller
+
+```yaml
+name: Release
+on:
+  push:
+    branches: [main]
+  milestone:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: "auto: commit types decide; or force patch, minor or major"
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+permissions: {}
+jobs:
+  release:
+    concurrency:
+      group: release-version
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # push job: Key Vault read of the App key (.github#110)
+    uses: singleton-sd/.github/.github/workflows/release-version.yml@v1
+    with:
+      release_type: ${{ inputs.release_type || '' }}
+  publish:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    permissions:
+      contents: read
+      id-token: write # npm Trusted Publishing; pages job: Key Vault read
+    uses: singleton-sd/.github/.github/workflows/assets-publish.yml@v1
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+```
+
+Pull requests run the same build with `dry_run: true` (no token, nothing
+published):
+
+```yaml
+  assets:
+    permissions:
+      contents: read
+      id-token: write # checked when the run starts, even on a dry run
+    uses: singleton-sd/.github/.github/workflows/assets-publish.yml@v1
+    with:
+      dry_run: true
+```
+
+### Inputs
+
+| Input | Default | What |
+| --- | --- | --- |
+| `tag` | `""` | `vX.Y.Z` from release-version; must be its release commit on the default branch and match `package.json` |
+| `working_directory` | `.` | package directory |
+| `dist_path` | `dist` | built catalog, relative to `working_directory` |
+| `npm_publish` | `true` | publish to npmjs.com |
+| `pages` | `true` | publish to gh-pages and attach the archive |
+| `dry_run` | `false` | build, pack and verify only, on any ref |
+| `runs_on` | `""` | runner labels; empty: `singleton-ci` for private repos, `ubuntu-latest` for public ones (.github#70) |
+
+### Safety
+
+- `build` (`contents: read`) is the only job that runs caller or npm code.
+  It uploads one artifact: the npm tarball, `site/` (the catalog), the
+  archive and its checksum.
+- `npm` and `pages` hold `id-token: write`, check out only this repository's
+  tooling, install nothing and verify the artifact (`scripts/assets-publish.mjs
+  verify`: exact file list, tarball `package.json` name and version, archive
+  checksum) before using it.
+- `npm` publishes with `--ignore-scripts` and refuses an auth `.npmrc`. A
+  version already on npm with the same integrity is a no-op; with other
+  contents it fails.
+- `pages` mints the singleton-release App token with `actions/release-app-token`
+  (Key Vault over main-only OIDC). `releases/<version>/` is immutable: an
+  identical rebuild is a no-op, different contents fail. The catalog may not
+  contain top-level `releases`, `CNAME` or `.nojekyll`, or symlinks.
+- No `environment:` on any job: it would change the OIDC subject and the
+  main-only credential would refuse it.
+
+## One-time setup per repo
+
+- Repository variables `RELEASE_APP_ID` and the four `AZURE_RELEASE_*`
+  (Server, .github#110), plus a `main`-only federated credential for the repo.
+- npm Trusted Publishing for the package on npmjs.com (Pato): **Settings →
+  Trusted publishing → GitHub Actions**, organization `singleton-sd`,
+  repository `<repo>`, workflow `release.yml`, environment empty. npm matches
+  the calling workflow file, not `assets-publish.yml`.
+- gh-pages served from the `gh-pages` branch root (Settings → Pages).
+
+### Moving a repo that released with bare `X.Y.Z` tags
+
+Repos that used release-it have tags like `0.2.1`. `release-version.yml` reads
+the highest bare tag on `main` as the last release when no `vX.Y.Z` tag exists
+yet, so the next release continues from it (`v0.2.2` or `v0.3.0`), never
+`0.0.1`. The first new tag is `v`-prefixed; the old tags stay.

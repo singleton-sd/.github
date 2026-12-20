@@ -4,6 +4,17 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **New `assets-publish.yml`** (.github#112): the shared publish for brand
+  asset repos, called after `release-version.yml` released. `build`
+  (`contents: read`) is the only job that runs caller code; `npm`
+  (Trusted Publishing) and `pages` (App token via `actions/release-app-token`)
+  hold `id-token: write`, install nothing and verify the artifact with
+  `scripts/assets-publish.mjs`. gh-pages gets the latest catalog and an
+  immutable `releases/<version>/`; the GitHub Release gets the catalog
+  archive and checksum. Docs: `docs/assets.md`.
+- `release-version.yml`: when a repository has no `vX.Y.Z` tag yet but has
+  bare `X.Y.Z` tags on the branch (release-it), the highest one is the last
+  release, so the next one continues from it instead of restarting at 0.0.1.
 - **Callers must grant `id-token: write`** (.github#110 PR 2).
   `release-version.yml` and `lib-publish.yml` now mint the singleton-release
   App token with `actions/release-app-token`, reading the key from Key Vault

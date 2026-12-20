@@ -1,0 +1,13 @@
+{
+  "name": "@singleton-sd-selftest/assets-fixture",
+  "version": "0.0.1",
+  "description": "self-test fixture for assets-publish.yml (dry run only). Never publish.",
+  "license": "UNLICENSED",
+  "packageManager": "pnpm@10.33.4",
+  "files": ["dist"],
+  "scripts": {
+    "validate": "node scripts/build.mjs --check",
+    "test": "node --test scripts/",
+    "build": "node scripts/build.mjs"
+  }
+}

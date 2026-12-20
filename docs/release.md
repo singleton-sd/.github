@@ -24,7 +24,9 @@ branch (the generated `CHANGELOG.md` section, and `package.json` /
 it, and a GitHub Release with the same notes. The singleton-release App
 pushes; it must be on the default branch ruleset bypass list. The first
 release of a repository with no `vX.Y.Z` tag is `0.0.1` or `0.1.0`, never
-`1.0.0`: name a milestone `v1.0.0 ...` for that.
+`1.0.0`: name a milestone `v1.0.0 ...` for that. A repository that released
+before with bare `X.Y.Z` tags (release-it) continues from the highest one
+on the branch instead ([assets.md](assets.md#moving-a-repo-that-released-with-bare-xyz-tags)).
 
 Dependabot titles its PRs `chore(deps): …` or `build(deps): …`, so a
 dependency bump alone does not release. To ship security updates in a
