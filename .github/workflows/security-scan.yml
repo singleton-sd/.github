@@ -9,7 +9,7 @@ on:
       runs_on:
         description: >-
           JSON list of runner labels for the jobs that need no Docker, for example '["ubuntu-latest"]'. Empty (the default)
-          picks singleton-ci ([self-hosted, linux, arm64, singleton-ci]) when
+          picks the singleton-home-1 amd64 runners ([self-hosted, linux, amd64, singleton-home-1]) when
           the event says the repo is private, and ubuntu-latest otherwise
           (public repos, and schedule runs, whose event has no repository)
           (.github#70).
@@ -42,7 +42,7 @@ concurrency:
 
 jobs:
   security-scan:
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -82,7 +82,8 @@ jobs:
           set -euo pipefail
           mkdir -p "${HOME}/.local/bin"
 
-          # x64 on GitHub-hosted, arm64 on singleton-ci (.github#70).
+          # x64 on GitHub-hosted and singleton-home-1 (.github#120), arm64 on
+          # coolify-1 (.github#70).
           case "${RUNNER_ARCH}" in
             X64)
               actionlint_arch=amd64; zizmor_arch=x86_64; gitleaks_arch=x64
@@ -126,7 +127,7 @@ jobs:
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
           mkdir -p "${RUNNER_TEMP}/security-scan-results"
           if ! python3 -I -c "import yaml" >/dev/null 2>&1; then
-            # singleton-ci has no sudo: its image must ship python3-yaml.
+            # The self-hosted runners have no sudo: their image must ship python3-yaml.
             if ! sudo -n true >/dev/null 2>&1; then
               echo "::error::python3-yaml is missing and this runner has no sudo. Preinstall python3-yaml on the runner image (.github#70)."
               exit 1
@@ -172,10 +173,10 @@ jobs:
           fi
           fmt="$(printf '{{%s .}}' json)"
           set +e
-          # singleton-ci and singleton-ci-docker are the org CI runner labels
-          # (.github#70). Accept them
+          # singleton-ci, singleton-ci-docker, singleton-home-1 and amd64 are
+          # the org CI runner labels (.github#70, .github#120). Accept them
           # without each caller needing its own .github/actionlint.yaml.
-          actionlint -format "${fmt}" -ignore '(?i)^label "singleton-ci(-docker)?" is unknown\.' "${files[@]}" \
+          actionlint -format "${fmt}" -ignore '(?i)^label "(singleton-ci(-docker)?|singleton-home-1|amd64)" is unknown\.' "${files[@]}" \
             >"${RUNNER_TEMP}/actionlint.out" 2>"${RUNNER_TEMP}/actionlint.err"
           code=$?
           set -e

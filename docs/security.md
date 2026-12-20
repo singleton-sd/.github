@@ -3,9 +3,10 @@
 [`actions/azure-oidc-login`](../actions/azure-oidc-login/README.md) logs in to
 Azure with GitHub OIDC (`azure/login`) and optionally reads Key Vault secrets.
 OIDC only: no client secret, log secret names never values. Ordinary CI runs
-on the coolify-1 runners (`singleton-ci`, `singleton-ci-docker`) in private
-repos and on `ubuntu-latest` in public ones, never on the `singleton-oracle`
-deploy runners (.github#70).
+on the self-hosted org runners in private repos (the `singleton-home-1` amd64
+runners, and `singleton-ci-docker` on coolify-1 for `linux/arm64` image
+builds) and on `ubuntu-latest` in public ones, never on the
+`singleton-oracle` deploy runners (.github#70, .github#120).
 
 Callers that read Key Vault must use this action. A live Azure login is not
 exercised in this repository.
@@ -80,11 +81,17 @@ The job summary always includes `workflow_ref`, the caller `sha`, and
 - **runner-policy**: pass (count 0; skipped: not a private repository (or visibility unknown))
 ```
 
-The runner policy wants CI in private repos on the org runners: jobs without
-Docker on `[self-hosted, linux, arm64, singleton-ci]`, and jobs that need
-Docker (docker build, `services:`, Testcontainers) on
-`[self-hosted, linux, arm64, singleton-ci-docker]`. Neither has sudo, and
-`singleton-ci-docker` refuses privileged containers. A job that still needs a
+The runner policy wants CI in private repos on the self-hosted org runners:
+the shared workflows default to `[self-hosted, linux, amd64, singleton-home-1]`
+(with or without Docker, .github#120), and `linux/arm64` image builds use
+`[self-hosted, linux, arm64, singleton-ci-docker]`; repo-local workflows may
+still use `[self-hosted, linux, arm64, singleton-ci]`. None has sudo, and
+the Docker engines refuse privileged containers. Unlike `singleton-ci`, the
+`singleton-home-1` runners have a Docker engine, so write-token and
+`id-token: write` jobs now share a runner pool with Docker jobs that run
+caller test code; each runner's job-completed clean-slate hook and idle prune
+timer reset it between jobs (singleton-sd/infra#42). A separate Docker-less
+label for those jobs is a follow-up if that is not enough. A job that still needs a
 GitHub-hosted runner goes in `scripts/runner-allowlist.json` with `repo`,
 `workflow`, `job` and a `reason`, in a PR to this repo. `repo: "*"` is
 only for jobs that a template copies into every derived repo. Public repos,

@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
  * Runner policy for private repositories that call security-scan.yml
- * (.github#70). CI in a private repo runs on the org runner singleton-ci;
+ * (.github#70). CI in a private repo runs on the self-hosted org runners
+ * (singleton-home-1 amd64, or coolify-1's singleton-ci / singleton-ci-docker,
+ * .github#120);
  * a job that asks for a GitHub-hosted runner (ubuntu-*, macos-*, windows-*)
  * needs an entry in runner-allowlist.json with a reason.
  *
@@ -239,7 +241,7 @@ export function checkRunnerPolicy(root, options = {}) {
       }
       const message =
         `${rel}: job ${job} runs on GitHub-hosted ${labels}; use ` +
-        `[self-hosted, linux, arm64, singleton-ci] or add it to ` +
+        `[self-hosted, linux, amd64, singleton-home-1] or add it to ` +
         `singleton-sd/.github scripts/runner-allowlist.json with a reason`;
       // Only a job that was not hosted at the base fails; an image bump on a
       // job that was already hosted stays a warning.

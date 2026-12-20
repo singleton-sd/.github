@@ -31,11 +31,17 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   `AZURE_CREDENTIALS`. The one exception is the singleton-release App key:
   read it only through `actions/release-app-token` (.github#110), which reuses
   the same guard and read scripts but keeps the key out of `GITHUB_ENV`. Do not send CI to the `singleton-oracle` deploy runners.
-- In private repos, shared-workflow jobs run on the `coolify-1` runners
-  (.github#70; Pato, 19 Dec 2026): jobs that need no Docker, write-token jobs
-  included, on `singleton-ci` (`runs_on` override); jobs that need Docker
-  (`services:`, `docker run`, buildx) on `singleton-ci-docker`
-  (`docker_runs_on` override). Public repos stay on `ubuntu-latest`. This repo is public: its own
+- In private repos, shared-workflow jobs run on the self-hosted org runners
+  (.github#70, .github#120; Pato, 19 and 20 Dec 2026). Jobs that need no
+  Docker, write-token jobs included, and jobs that use Docker only for
+  `services:` or `docker run` (Redis, Postgres, Testcontainers) default to
+  the `singleton-home-1` amd64 runners,
+  `["self-hosted","linux","amd64","singleton-home-1"]` (`runs_on` /
+  `docker_runs_on` override). `linux/arm64` image builds (`app-image.yml`,
+  and every `app-verify.yml` job when `image_smoke` is true) stay on
+  `singleton-ci-docker` on `coolify-1`: an amd64 runner would need a
+  privileged QEMU container, which both hosts refuse. `db-migrate.yml` keeps
+  its required `runs_on`. Public repos stay on `ubuntu-latest`. This repo is public: its own
   `self-ci`, `self-test` and `self-release` stay on GitHub-hosted runners.
 - Do not add community health files or `profile/` without the owner's
   approval; they become org-wide defaults.

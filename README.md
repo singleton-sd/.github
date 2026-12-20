@@ -80,9 +80,10 @@ Any workflow or action that reads Key Vault must use
 [`actions/azure-oidc-login`](actions/azure-oidc-login/README.md) (GitHub OIDC
 via `azure/login`). OIDC only: no client secret, log secret names never
 values. Ordinary CI runs
-on the coolify-1 runners (`singleton-ci`, `singleton-ci-docker`) in private
-repos and on `ubuntu-latest` in public ones, never on the `singleton-oracle`
-deploy runners (.github#70).
+on the self-hosted org runners in private repos (the `singleton-home-1` amd64
+runners, and `singleton-ci-docker` on coolify-1 for `linux/arm64` image
+builds) and on `ubuntu-latest` in public ones, never on the
+`singleton-oracle` deploy runners (.github#70, .github#120).
 
 ## Inputs and secrets
 

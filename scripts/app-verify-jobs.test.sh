@@ -66,23 +66,29 @@ for name, services in want.items():
         errors.append(f"{name}: concurrency group must end with -app-verify-{name}")
     if normal(job) != base:
         errors.append(f"{name}: differs from verify outside name/if/concurrency/services/runs-on")
-    # .github#70: Docker work (services:, image_smoke, docker) goes to the Docker
-    # runner singleton-ci-docker (or docker_runs_on); everything else to
-    # singleton-ci (or runs_on). Public repos get ubuntu-latest.
+    # .github#70, .github#120: Docker work (services:, docker) goes to
+    # docker_runs_on, whose private default is the singleton-home-1 amd64
+    # runners, except image_smoke (a linux/arm64 build), which stays on
+    # singleton-ci-docker; everything else follows runs_on (singleton-home-1).
+    # Public repos get ubuntu-latest.
     runs_on = str(job.get("runs-on", ""))
+    home = '\'["self-hosted","linux","amd64","singleton-home-1"]\''
+    smoke = '\'["self-hosted","linux","arm64","singleton-ci-docker"]\''
     docker = (
         "inputs.docker_runs_on != '' && inputs.docker_runs_on" in runs_on
-        and '"singleton-ci-docker"' in runs_on
+        and f"(inputs.image_smoke && {smoke} || {home})" in runs_on
     )
     plain = (
         "inputs.runs_on != '' && inputs.runs_on" in runs_on
-        and '"singleton-ci"' in runs_on
+        and f"== 'true' && {home} || " in runs_on
     )
     private_check = "github.event.repository.private) == 'true'" in runs_on
-    if services and not (runs_on.startswith("${{ fromJSON((inputs.docker_runs_on") and docker and private_check and not plain):
-        errors.append(f"{name}: has services, so runs-on must follow docker_runs_on / singleton-ci-docker, got {runs_on!r}")
+    if '"singleton-ci"' in runs_on:
+        errors.append(f"{name}: runs-on still defaults to singleton-ci, got {runs_on!r}")
+    if services and not (runs_on.startswith("${{ fromJSON((inputs.docker_runs_on") and docker and private_check and "inputs.runs_on" not in runs_on):
+        errors.append(f"{name}: has services, so runs-on must follow docker_runs_on (singleton-home-1, singleton-ci-docker with image_smoke), got {runs_on!r}")
     if not services and not (runs_on.startswith("${{ fromJSON((inputs.image_smoke || inputs.docker) && (inputs.docker_runs_on") and docker and plain and private_check):
-        errors.append(f"{name}: runs-on must send image_smoke or docker runs to docker_runs_on / singleton-ci-docker and otherwise follow runs_on / singleton-ci, got {runs_on!r}")
+        errors.append(f"{name}: runs-on must send image_smoke or docker runs to docker_runs_on and otherwise follow runs_on / singleton-home-1, got {runs_on!r}")
     got = set((job.get("services") or {}).keys())
     if got != services:
         errors.append(f"{name}: services are {sorted(got)}, expected {sorted(services)}")
