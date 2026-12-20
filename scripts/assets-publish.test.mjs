@@ -1,0 +1,161 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { archiveName, plan, sameTree, syncPages, tarballName, verify } from './assets-publish.mjs';
+
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+const tmp = () => mkdtempSync(join(tmpdir(), 'assets-publish-'));
+
+function repo({ version = '0.3.0', subject = 'chore(release): v0.3.0 [skip ci]', pkg = {} } = {}) {
+  const dir = tmp();
+  git(dir, 'init', '--quiet', '--initial-branch=main');
+  git(dir, 'config', 'user.name', 'fixture');
+  git(dir, 'config', 'user.email', 'fixture@example.invalid');
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@singleton-sd/demo-assets', version, ...pkg }));
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '--quiet', '-m', subject);
+  git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  return dir;
+}
+
+test('file names follow npm pack and the repository name', () => {
+  assert.equal(tarballName('@singleton-sd/leasemate-assets', '0.3.0'), 'singleton-sd-leasemate-assets-0.3.0.tgz');
+  assert.equal(tarballName('plain', '1.0.0'), 'plain-1.0.0.tgz');
+  assert.equal(archiveName('singleton-sd/leasemate-assets', '0.3.0'), 'leasemate-assets-0.3.0.tar.gz');
+});
+
+test('plan accepts release-version commit for the tag', () => {
+  const out = plan({ cwd: repo(), tag: 'v0.3.0', repository: 'singleton-sd/demo-assets' });
+  assert.deepEqual(out, {
+    name: '@singleton-sd/demo-assets',
+    version: '0.3.0',
+    tarball: 'singleton-sd-demo-assets-0.3.0.tgz',
+    archive: 'demo-assets-0.3.0.tar.gz',
+  });
+});
+
+test('plan refuses a tag that is not v<package.json version>', () => {
+  assert.throws(() => plan({ cwd: repo(), tag: 'v0.3.1', repository: 'o/r' }), /not v0\.3\.0/);
+  assert.throws(() => plan({ cwd: repo(), tag: '', repository: 'o/r' }), /not v0\.3\.0/);
+});
+
+test('plan refuses a commit that is not the release commit', () => {
+  assert.throws(() => plan({ cwd: repo({ subject: 'feat: x' }), tag: 'v0.3.0', repository: 'o/r' }), /not release-version's commit/);
+});
+
+test('plan refuses a commit that is not on the default branch', () => {
+  const dir = repo();
+  git(dir, 'update-ref', '-d', 'refs/remotes/origin/main');
+  git(dir, 'commit', '--quiet', '--allow-empty', '-m', 'chore: other');
+  git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(dir, 'checkout', '--quiet', '--detach', 'HEAD~1');
+  // HEAD~1 is an ancestor of main: fine.
+  assert.equal(plan({ cwd: dir, tag: 'v0.3.0', repository: 'o/r' }).version, '0.3.0');
+  git(dir, 'checkout', '--quiet', '-b', 'side');
+  git(dir, 'commit', '--quiet', '--allow-empty', '-m', 'chore(release): v0.3.0 [skip ci]');
+  assert.throws(() => plan({ cwd: dir, tag: 'v0.3.0', repository: 'o/r' }), /not on main/);
+});
+
+test('dry run skips the tag checks but still checks package.json', () => {
+  assert.equal(plan({ cwd: repo({ subject: 'feat: x' }), dryRun: true, repository: 'o/r' }).version, '0.3.0');
+  assert.throws(() => plan({ cwd: repo({ pkg: { private: true } }), dryRun: true, repository: 'o/r' }), /private/);
+  assert.throws(() => plan({ cwd: repo({ version: '1.0.0-beta.1' }), dryRun: true, repository: 'o/r' }), /stable/);
+  assert.throws(() => plan({ cwd: repo(), packageDir: '../x', dryRun: true, repository: 'o/r' }), /inside the repository/);
+  assert.throws(() => plan({ cwd: repo(), packageDir: '/tmp', dryRun: true, repository: 'o/r' }), /inside the repository/);
+});
+
+function artifact({ name = '@singleton-sd/demo-assets', version = '0.3.0', extra = false, badSum = false } = {}) {
+  const dir = tmp();
+  const pkgRoot = join(tmp(), 'package');
+  mkdirSync(pkgRoot, { recursive: true });
+  writeFileSync(join(pkgRoot, 'package.json'), JSON.stringify({ name, version }));
+  const tarball = tarballName('@singleton-sd/demo-assets', '0.3.0');
+  execFileSync('tar', ['-czf', join(dir, tarball), '-C', join(pkgRoot, '..'), 'package']);
+  mkdirSync(join(dir, 'site'));
+  writeFileSync(join(dir, 'site', 'index.html'), 'hi');
+  const archive = 'demo-assets-0.3.0.tar.gz';
+  execFileSync('tar', ['-czf', join(dir, archive), '-C', join(dir, 'site'), '.']);
+  const sum = createHash('sha256').update(readFileSync(join(dir, archive))).digest('hex');
+  writeFileSync(join(dir, `${archive}.sha256`), `${badSum ? '0'.repeat(64) : sum}  ${archive}\n`);
+  if (extra) writeFileSync(join(dir, '.npmrc'), '//registry.npmjs.org/:_authToken=x');
+  return { dir, name: '@singleton-sd/demo-assets', version: '0.3.0', tarball, archive };
+}
+
+test('verify accepts the exact artifact', () => {
+  assert.equal(verify(artifact()), true);
+});
+
+test('verify refuses extra files, a wrong tarball and a bad checksum', () => {
+  assert.throws(() => verify(artifact({ extra: true })), /Unexpected artifact contents/);
+  assert.throws(() => verify(artifact({ version: '0.2.9' })), /not @singleton-sd\/demo-assets@0\.3\.0/);
+  assert.throws(() => verify(artifact({ name: '@evil/x' })), /not @singleton-sd/);
+  assert.throws(() => verify(artifact({ badSum: true })), /sha256 does not match/);
+  assert.throws(() => verify({ ...artifact(), tarball: 'other.tgz' }), /is not singleton-sd-demo-assets/);
+});
+
+function site() {
+  const dir = tmp();
+  git(dir, 'init', '--quiet');
+  mkdirSync(join(dir, 'releases', '0.2.0'), { recursive: true });
+  writeFileSync(join(dir, 'releases', '0.2.0', 'index.html'), 'old');
+  writeFileSync(join(dir, 'CNAME'), 'assets.example.com');
+  writeFileSync(join(dir, 'stale.svg'), 'x');
+  return dir;
+}
+
+function dist(content = 'new') {
+  const dir = tmp();
+  mkdirSync(join(dir, 'svg'));
+  writeFileSync(join(dir, 'index.html'), content);
+  writeFileSync(join(dir, 'svg', 'logo.svg'), '<svg/>');
+  return dir;
+}
+
+test('sync-pages replaces the root, keeps releases and CNAME, adds the snapshot', () => {
+  const s = site();
+  const d = dist();
+  assert.deepEqual(syncPages({ site: s, dist: d, version: '0.3.0' }), { snapshot: 'added' });
+  assert.equal(existsSync(join(s, 'stale.svg')), false);
+  assert.equal(readFileSync(join(s, 'index.html'), 'utf8'), 'new');
+  assert.equal(readFileSync(join(s, 'CNAME'), 'utf8'), 'assets.example.com');
+  assert.equal(readFileSync(join(s, 'releases', '0.2.0', 'index.html'), 'utf8'), 'old');
+  assert.ok(sameTree(join(s, 'releases', '0.3.0'), d));
+  assert.ok(existsSync(join(s, '.nojekyll')));
+  assert.ok(existsSync(join(s, '.git')));
+});
+
+test('a CNAME in the catalog replaces the root CNAME', () => {
+  const s = site();
+  const d = dist();
+  writeFileSync(join(d, 'CNAME'), 'assets.new.example.com\n');
+  syncPages({ site: s, dist: d, version: '0.3.0' });
+  assert.equal(readFileSync(join(s, 'CNAME'), 'utf8'), 'assets.new.example.com\n');
+  assert.ok(sameTree(join(s, 'releases', '0.3.0'), d));
+});
+
+test('an identical snapshot is a no-op; a different one fails and changes nothing', () => {
+  const s = site();
+  syncPages({ site: s, dist: dist(), version: '0.3.0' });
+  assert.deepEqual(syncPages({ site: s, dist: dist(), version: '0.3.0' }), { snapshot: 'unchanged' });
+  writeFileSync(join(s, 'marker'), 'keep');
+  assert.throws(() => syncPages({ site: s, dist: dist('changed'), version: '0.3.0' }), /immutable/);
+  assert.equal(readFileSync(join(s, 'marker'), 'utf8'), 'keep');
+});
+
+test('sync-pages refuses symlinks, reserved names and bad input', () => {
+  const d = dist();
+  symlinkSync('/etc/passwd', join(d, 'leak'));
+  assert.throws(() => syncPages({ site: site(), dist: d, version: '0.3.0' }), /symlink/);
+  const r = dist();
+  mkdirSync(join(r, 'releases'));
+  assert.throws(() => syncPages({ site: site(), dist: r, version: '0.3.0' }), /top-level 'releases'/);
+  const g = dist();
+  mkdirSync(join(g, '.git'));
+  assert.throws(() => syncPages({ site: site(), dist: g, version: '0.3.0' }), /top-level '\.git'/);
+  assert.throws(() => syncPages({ site: site(), dist: dist(), version: '../x' }), /not X\.Y\.Z/);
+  assert.throws(() => syncPages({ site: tmp(), dist: dist(), version: '0.3.0' }), /not a git checkout/);
+});

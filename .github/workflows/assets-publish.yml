@@ -1,0 +1,441 @@
+# Shared publish for brand asset repos (.github#112; Pato, 20 Dec 2026 AEDT).
+# Called after release-version.yml cut a release. Callers pin @v1, never @main.
+# Naming: ADR-011 (Singleton SD reusable workflow naming). Docs: docs/assets.md.
+#
+#   build  (contents: read, no token, no id-token) checks out the release tag,
+#          installs, runs validate / test / build, packs the npm tarball and
+#          the catalog archive. The only job that runs caller or npm code.
+#   npm    (id-token: write for npm Trusted Publishing) verifies the artifact
+#          and publishes the tarball with --provenance --ignore-scripts. No
+#          checkout of the caller, no install.
+#   pages  (id-token: write for the main-only Key Vault read of the
+#          singleton-release App key, .github#110) verifies the artifact,
+#          replaces the gh-pages latest catalog, adds the immutable
+#          releases/<version>/ snapshot and attaches the archive to the
+#          GitHub Release. Git, Node's standard library and this repository's
+#          scripts only.
+name: Assets publish
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: >-
+          JSON list of runner labels for every job, for example
+          '["ubuntu-latest"]'. Empty (the default) picks singleton-ci
+          ([self-hosted, linux, arm64, singleton-ci]) when the event says the
+          repo is private, and ubuntu-latest otherwise (public repos)
+          (.github#70).
+        type: string
+        default: ""
+      tag:
+        description: >-
+          Release tag vX.Y.Z, normally release-version.yml's tag output. It
+          must be release-version's commit on the default branch and match
+          package.json. Ignored on a dry run.
+        type: string
+        default: ""
+      working_directory:
+        description: Package directory relative to the repository root
+        type: string
+        default: "."
+      dist_path:
+        description: Built catalog directory, relative to working_directory
+        type: string
+        default: dist
+      npm_publish:
+        description: Publish the package to npmjs.com with Trusted Publishing
+        type: boolean
+        default: true
+      pages:
+        description: Publish the catalog to gh-pages (latest + releases/<version>/)
+        type: boolean
+        default: true
+      dry_run:
+        description: >-
+          Build, pack and verify only, on any ref. No npm publish, no token,
+          nothing pushed. Use it on pull requests.
+        type: boolean
+        default: false
+    secrets:
+      RELEASE_APP_PRIVATE_KEY:
+        description: >-
+          Transition fallback (.github#110): singleton-release App private key,
+          used only when the caller has none of the AZURE_RELEASE_* variables.
+          App ID comes from vars.RELEASE_APP_ID.
+        required: false
+    outputs:
+      version:
+        description: Package version that was built
+        value: ${{ jobs.build.outputs.version }}
+      published:
+        description: "'true' when the npm job published a new version"
+        value: ${{ jobs.npm.outputs.published }}
+
+permissions: {}
+
+jobs:
+  build:
+    name: build
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      name: ${{ steps.plan.outputs.name }}
+      version: ${{ steps.plan.outputs.version }}
+      tarball: ${{ steps.plan.outputs.tarball }}
+      archive: ${{ steps.plan.outputs.archive }}
+      artifact: assets-publish-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check the event
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          TAG: ${{ inputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ "${DRY_RUN}" = "true" ]; then
+            echo "dry_run: build and verify only; nothing is published."
+            exit 0
+          fi
+          if [ -z "${DEFAULT_BRANCH}" ] || [ "${GITHUB_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]; then
+            echo "::error::assets-publish publishes from the default branch only (ref is ${GITHUB_REF})."
+            exit 1
+          fi
+          if ! [[ "${TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::tag must be vX.Y.Z (got '${TAG}'). Pass release-version's tag output."
+            exit 1
+          fi
+
+      - name: Check out the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ !inputs.dry_run && format('refs/tags/{0}', inputs.tag) || '' }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out shared tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Plan
+        id: plan
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          TAG: ${{ inputs.tag }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+        run: node .github-workflows-src/scripts/assets-publish.mjs plan
+
+      # BEGIN generated-nested-pins
+      # Generated by: node scripts/lint-contract.mjs --write-lock. Do not edit.
+      # Nested composite pins so this workflow's actions.lock list covers
+      # GitHub job-setup expansion. if: github.run_attempt == 0 never runs.
+      - name: Lock nested pin actions/create-github-app-token
+        if: ${{ github.run_attempt == 0 }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          permission-contents: write
+      - name: Lock nested pin actions/setup-node
+        if: ${{ github.run_attempt == 0 }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Lock nested pin azure/login
+        if: ${{ github.run_attempt == 0 }}
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: 00000000-0000-0000-0000-000000000000
+          tenant-id: 00000000-0000-0000-0000-000000000000
+          subscription-id: 00000000-0000-0000-0000-000000000000
+      - name: Lock nested pin pnpm/action-setup
+        if: ${{ github.run_attempt == 0 }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: package.json
+          run_install: false
+      # END generated-nested-pins
+
+      - name: Set up pnpm and Node
+        uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
+        with:
+          working_directory: ${{ inputs.working_directory }}
+
+      - name: Install
+        working-directory: ${{ inputs.working_directory }}
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate, test and build
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          CI: "true"
+        run: |
+          set -euo pipefail
+          pnpm run --if-present validate
+          pnpm run --if-present test
+          pnpm run build
+
+      - name: Pack
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          DIST_PATH: ${{ inputs.dist_path }}
+          TARBALL: ${{ steps.plan.outputs.tarball }}
+          ARCHIVE: ${{ steps.plan.outputs.archive }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/assets-publish"
+          rm -rf "${out}"
+          mkdir -p "${out}/site"
+          case "${DIST_PATH}" in
+            /* | *..*) echo "::error::dist_path must stay inside working_directory (got '${DIST_PATH}')."; exit 1 ;;
+          esac
+          [ -d "${DIST_PATH}" ] || { echo "::error::${DIST_PATH} does not exist after pnpm run build."; exit 1; }
+          # --ignore-scripts: the build above already ran; pack runs no lifecycle script.
+          packed="$(npm pack --ignore-scripts --pack-destination "${out}" | tail -n1)"
+          [ "${packed}" = "${TARBALL}" ] || { echo "::error::npm pack wrote ${packed}, not ${TARBALL}."; exit 1; }
+          if [ -n "$(find "${DIST_PATH}" -type l -print -quit)" ]; then
+            echo "::error::${DIST_PATH} contains a symlink; the catalog must be regular files."
+            exit 1
+          fi
+          cp -R "${DIST_PATH}/." "${out}/site/"
+          tar -czf "${out}/${ARCHIVE}" -C "${out}/site" .
+          (cd "${out}" && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
+          ls -la "${out}"
+
+      - name: Verify the artifact
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/assets-publish
+          NAME: ${{ steps.plan.outputs.name }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          TARBALL: ${{ steps.plan.outputs.tarball }}
+          ARCHIVE: ${{ steps.plan.outputs.archive }}
+        run: node .github-workflows-src/scripts/assets-publish.mjs verify
+
+      - name: Upload the artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: assets-publish-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/assets-publish/
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: true
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          TAG: ${{ inputs.tag }}
+          NAME: ${{ steps.plan.outputs.name }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## assets-publish: build"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- Dry run: ${DRY_RUN}"
+            echo "- Tag: \`${TAG:-none}\`"
+            echo "- Package: \`${NAME}@${VERSION}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  npm:
+    name: npm
+    needs: build
+    if: ${{ !inputs.dry_run && inputs.npm_publish }}
+    # id-token: write for npm Trusted Publishing only. No caller checkout, no
+    # install: the tarball is verified and published with --ignore-scripts.
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
+    steps:
+      - name: Check out shared tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Download the artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/assets-publish
+
+      - name: Set up Node.js
+        # No registry-url: it writes an auth .npmrc that breaks Trusted Publishing.
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Verify the artifact
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/assets-publish
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TARBALL: ${{ needs.build.outputs.tarball }}
+          ARCHIVE: ${{ needs.build.outputs.archive }}
+        run: node .github-workflows-src/scripts/assets-publish.mjs verify
+
+      - name: Publish with Trusted Publishing
+        id: publish
+        working-directory: ${{ runner.temp }}
+        env:
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TARBALL: ${{ runner.temp }}/assets-publish/${{ needs.build.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*" >&2; exit 1; }
+          # Trusted Publishing needs npm 11.5.1 or later.
+          npm_version="$(npm --version)"
+          if [ "$(printf '%s\n%s\n' 11.5.1 "${npm_version}" | sort -V | head -n1)" != 11.5.1 ]; then
+            fail "npm ${npm_version} is older than 11.5.1, which Trusted Publishing needs."
+          fi
+          for npmrc in "$(npm config get userconfig)" "$(npm config get globalconfig)"; do
+            if [ -f "${npmrc}" ] && grep -qE 'always-auth|_authToken' "${npmrc}"; then
+              fail "Refusing to publish with an auth .npmrc (${npmrc}); Trusted Publishing uses OIDC only."
+            fi
+          done
+          [ "$(npm config get registry)" = "https://registry.npmjs.org/" ] || fail "registry is not registry.npmjs.org."
+          # The tarball's sha512 integrity, as npm reports it.
+          local_integrity="sha512-$(openssl dgst -sha512 -binary "${TARBALL}" | base64 -w0)"
+          existing="$(npm view "${NAME}@${VERSION}" dist.integrity 2>/dev/null || true)"
+          if [ -n "${existing}" ]; then
+            [ "${existing}" = "${local_integrity}" ] \
+              || fail "${NAME}@${VERSION} is already on npm with other contents. Release a new version."
+            echo "${NAME}@${VERSION} is already on npm with these contents; nothing to do."
+            echo "published=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          npm publish "${TARBALL}" --provenance --access public --ignore-scripts
+          echo "published=true" >> "${GITHUB_OUTPUT}"
+
+  pages:
+    name: pages
+    needs: build
+    if: ${{ !inputs.dry_run && inputs.pages }}
+    # id-token: write for the main-only Key Vault read of the App key
+    # (.github#110). No caller checkout, no install.
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 15
+    concurrency:
+      group: assets-pages-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out shared tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Download the artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/assets-publish
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Verify the artifact
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/assets-publish
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TARBALL: ${{ needs.build.outputs.tarball }}
+          ARCHIVE: ${{ needs.build.outputs.archive }}
+        run: node .github-workflows-src/scripts/assets-publish.mjs verify
+
+      - name: Mint the singleton-release App token
+        id: app-token
+        uses: ./.github-workflows-src/actions/release-app-token # zizmor: ignore[self-repository]
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          azure-client-id: ${{ vars.AZURE_RELEASE_CLIENT_ID }}
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          key-vault-name: ${{ vars.AZURE_RELEASE_KEY_VAULT_NAME }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - name: Update gh-pages
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ inputs.tag }}
+          SITE_DIST: ${{ runner.temp }}/assets-publish/site
+          # Hooks off for every git call (the clone has none, but be explicit).
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: core.hooksPath
+          GIT_CONFIG_VALUE_0: /dev/null
+          GIT_CONFIG_KEY_1: core.fsmonitor
+          GIT_CONFIG_VALUE_1: "false"
+        run: |
+          set -euo pipefail
+          site="${RUNNER_TEMP}/gh-pages"
+          rm -rf "${site}"
+          encoded="$(printf '%s' "x-access-token:${GH_TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${encoded}"
+          auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${encoded}")
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          if git "${auth[@]}" ls-remote --exit-code --heads "${url}" gh-pages >/dev/null; then
+            git "${auth[@]}" clone --quiet --depth 1 --branch gh-pages --single-branch "${url}" "${site}"
+          else
+            git init --quiet --initial-branch=gh-pages "${site}"
+            git -C "${site}" remote add origin "${url}"
+          fi
+          node .github-workflows-src/scripts/assets-publish.mjs sync-pages "${site}" "${SITE_DIST}" "${VERSION}"
+          git -C "${site}" add -A
+          if git -C "${site}" diff --cached --quiet; then
+            echo "gh-pages already holds ${TAG}; nothing to push."
+            exit 0
+          fi
+          git -C "${site}" -c user.name="singleton-release[bot]" \
+            -c user.email="singleton-release[bot]@users.noreply.github.com" \
+            commit --quiet -m "chore(pages): publish ${TAG}"
+          git -C "${site}" "${auth[@]}" push --quiet origin HEAD:refs/heads/gh-pages
+
+      - name: Attach the catalog archive to the GitHub Release
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          FILES: ${{ runner.temp }}/assets-publish
+          ARCHIVE: ${{ needs.build.outputs.archive }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*" >&2; exit 1; }
+          existing="$(gh release view "${TAG}" --json assets --jq '.assets[].name')"
+          upload=()
+          for name in "${ARCHIVE}" "${ARCHIVE}.sha256"; do
+            if grep -Fxq -- "${name}" <<< "${existing}"; then
+              tmp="$(mktemp)"
+              gh release download "${TAG}" -p "${name}" -O "${tmp}" --clobber
+              cmp -s "${tmp}" "${FILES}/${name}" || fail "Release asset ${name} differs from this build."
+              echo "${name} already attached."
+            else
+              upload+=("${FILES}/${name}")
+            fi
+          done
+          if [ "${#upload[@]}" -gt 0 ]; then
+            gh release upload "${TAG}" "${upload[@]}"
+          fi
