@@ -7,7 +7,7 @@
   "files": ["dist"],
   "scripts": {
     "validate": "node scripts/build.mjs --check",
-    "test": "node --test scripts/",
+    "test": "node --test scripts/*.test.mjs",
     "build": "node scripts/build.mjs"
   }
 }
