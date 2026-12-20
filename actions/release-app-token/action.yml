@@ -25,7 +25,7 @@ inputs:
     required: false
     default: ""
   azure-subscription-id:
-    description: string (optional). vars.AZURE_SUBSCRIPTION_ID.
+    description: string (optional, deprecated, ignored). The Key Vault read needs no subscription, and an app repo's vars.AZURE_SUBSCRIPTION_ID is often a subscription the release identity cannot see (.github#122).
     required: false
     default: ""
   key-vault-name:
@@ -68,7 +68,6 @@ runs:
         APP_ID: ${{ inputs.app-id }}
         AZURE_CLIENT_ID_IN: ${{ inputs.azure-client-id }}
         AZURE_TENANT_ID_IN: ${{ inputs.azure-tenant-id }}
-        AZURE_SUBSCRIPTION_ID_IN: ${{ inputs.azure-subscription-id }}
         KEY_VAULT_NAME_IN: ${{ inputs.key-vault-name }}
         HAS_PRIVATE_KEY: ${{ inputs.private-key != '' }}
       run: |
@@ -90,7 +89,8 @@ runs:
       with:
         client-id: ${{ inputs.azure-client-id }}
         tenant-id: ${{ inputs.azure-tenant-id }}
-        subscription-id: ${{ inputs.azure-subscription-id }}
+        # No subscription: the step only reads one Key Vault secret (.github#122).
+        allow-no-subscriptions: true
 
     - name: Read the App key from Key Vault
       id: kv

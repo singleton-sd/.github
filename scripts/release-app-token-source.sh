@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Pick where actions/release-app-token gets the singleton-release App key
 # (.github#110):
-#   oidc        all four Azure inputs set: read it from Key Vault over GitHub
+#   oidc        all three Azure inputs set (client, tenant, vault; no
+#               subscription, .github#122): read it from Key Vault over GitHub
 #               OIDC (main-only federated credential). A passed private key is
 #               ignored.
 #   repo-secret no Azure input set and a private key passed: use that key
@@ -31,7 +32,6 @@ unset_names=()
 for pair in \
   "azure-client-id=${AZURE_CLIENT_ID_IN:-}" \
   "azure-tenant-id=${AZURE_TENANT_ID_IN:-}" \
-  "azure-subscription-id=${AZURE_SUBSCRIPTION_ID_IN:-}" \
   "key-vault-name=${KEY_VAULT_NAME_IN:-}"; do
   name="${pair%%=*}"
   value="$(trim "${pair#*=}")"
@@ -42,7 +42,7 @@ for pair in \
   fi
 done
 
-if [ "${#set_names[@]}" -eq 4 ]; then
+if [ "${#set_names[@]}" -eq 3 ]; then
   if [ -n "${HAS_PRIVATE_KEY:-}" ] && [ "${HAS_PRIVATE_KEY}" = true ]; then
     echo "Azure OIDC inputs are set; ignoring the passed private key."
   fi
@@ -52,7 +52,7 @@ if [ "${#set_names[@]}" -eq 4 ]; then
 fi
 
 if [ "${#set_names[@]}" -gt 0 ]; then
-  fail "Azure OIDC inputs are partly set (missing: ${unset_names[*]}). Set all of AZURE_RELEASE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID and AZURE_RELEASE_KEY_VAULT_NAME, or none."
+  fail "Azure OIDC inputs are partly set (missing: ${unset_names[*]}). Set all of AZURE_RELEASE_CLIENT_ID, AZURE_TENANT_ID and AZURE_RELEASE_KEY_VAULT_NAME, or none."
 fi
 
 if [ "${HAS_PRIVATE_KEY:-}" = true ]; then

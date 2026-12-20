@@ -39,7 +39,7 @@ run() {
   }
 }
 
-ALL=(AZURE_CLIENT_ID_IN=c AZURE_TENANT_ID_IN=t AZURE_SUBSCRIPTION_ID_IN=s KEY_VAULT_NAME_IN=kv)
+ALL=(AZURE_CLIENT_ID_IN=c AZURE_TENANT_ID_IN=t KEY_VAULT_NAME_IN=kv)
 
 run 0 oidc "Key Vault over GitHub OIDC" APP_ID=1 "${ALL[@]}"
 echo "OK all Azure inputs -> oidc"
@@ -50,8 +50,13 @@ echo "OK no Azure inputs + key -> repo-secret"
 run 0 repo-secret "transition fallback" APP_ID=1 HAS_PRIVATE_KEY=true AZURE_CLIENT_ID_IN="  "
 echo "OK whitespace-only Azure input counts as unset"
 run 1 - "partly set (missing: key-vault-name)" APP_ID=1 HAS_PRIVATE_KEY=true \
-  AZURE_CLIENT_ID_IN=c AZURE_TENANT_ID_IN=t AZURE_SUBSCRIPTION_ID_IN=s
+  AZURE_CLIENT_ID_IN=c AZURE_TENANT_ID_IN=t
 echo "OK partial Azure set fails, no fallback"
+run 0 oidc "Key Vault over GitHub OIDC" APP_ID=1 "${ALL[@]}" AZURE_SUBSCRIPTION_ID_IN=s
+echo "OK a passed subscription is ignored (.github#122)"
+run 1 - "partly set (missing: azure-tenant-id key-vault-name)" APP_ID=1 HAS_PRIVATE_KEY=true \
+  AZURE_CLIENT_ID_IN=c AZURE_SUBSCRIPTION_ID_IN=s
+echo "OK subscription alone does not complete the set"
 run 1 - "No key source" APP_ID=1 HAS_PRIVATE_KEY=false
 echo "OK nothing set fails"
 run 1 - "app-id is empty" HAS_PRIVATE_KEY=true "${ALL[@]}"
