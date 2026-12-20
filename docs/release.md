@@ -145,7 +145,6 @@ steps:
       app-id: ${{ vars.RELEASE_APP_ID }}
       azure-client-id: ${{ vars.AZURE_RELEASE_CLIENT_ID }}
       azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
-      azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       key-vault-name: ${{ vars.AZURE_RELEASE_KEY_VAULT_NAME }}
 ```
 

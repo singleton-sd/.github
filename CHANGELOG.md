@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`release-app-token` logs in to Azure without a subscription** (.github#122).
+  The step only reads one Key Vault secret, so it now uses
+  `allow-no-subscriptions: true`. The OIDC path needs `azure-client-id`,
+  `azure-tenant-id` and `key-vault-name`; `azure-subscription-id` is
+  deprecated and ignored. Fixes Release in app repos whose
+  `vars.AZURE_SUBSCRIPTION_ID` is the app subscription, which the release
+  identity cannot see (poc-plattform-kit#427). Callers need no change.
+
 - **Private-repo CI moves to the `singleton-home-1` amd64 runners**
   (.github#120). When `runs_on` / `docker_runs_on` is empty and the caller
   repo is private, the shared workflows now default to
