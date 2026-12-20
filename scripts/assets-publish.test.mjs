@@ -128,6 +128,15 @@ test('sync-pages replaces the root, keeps releases and CNAME, adds the snapshot'
   assert.ok(existsSync(join(s, '.git')));
 });
 
+test('a CNAME in the catalog replaces the root CNAME', () => {
+  const s = site();
+  const d = dist();
+  writeFileSync(join(d, 'CNAME'), 'assets.new.example.com\n');
+  syncPages({ site: s, dist: d, version: '0.3.0' });
+  assert.equal(readFileSync(join(s, 'CNAME'), 'utf8'), 'assets.new.example.com\n');
+  assert.ok(sameTree(join(s, 'releases', '0.3.0'), d));
+});
+
 test('an identical snapshot is a no-op; a different one fails and changes nothing', () => {
   const s = site();
   syncPages({ site: s, dist: dist(), version: '0.3.0' });
@@ -144,6 +153,9 @@ test('sync-pages refuses symlinks, reserved names and bad input', () => {
   const r = dist();
   mkdirSync(join(r, 'releases'));
   assert.throws(() => syncPages({ site: site(), dist: r, version: '0.3.0' }), /top-level 'releases'/);
+  const g = dist();
+  mkdirSync(join(g, '.git'));
+  assert.throws(() => syncPages({ site: site(), dist: g, version: '0.3.0' }), /top-level '\.git'/);
   assert.throws(() => syncPages({ site: site(), dist: dist(), version: '../x' }), /not X\.Y\.Z/);
   assert.throws(() => syncPages({ site: tmp(), dist: dist(), version: '0.3.0' }), /not a git checkout/);
 });

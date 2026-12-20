@@ -18,6 +18,9 @@ import { fileURLToPath } from 'node:url';
 export const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 // Kept at the gh-pages root when the latest catalog is replaced.
 export const KEEP_AT_ROOT = new Set(['.git', 'releases', 'CNAME', '.nojekyll']);
+// A catalog may ship its own CNAME or .nojekyll (it then wins at the root);
+// it may not ship the snapshot directory or a git directory.
+export const RESERVED_IN_DIST = new Set(['.git', 'releases']);
 
 export class PublishError extends Error {}
 const fail = (msg) => {
@@ -106,7 +109,8 @@ function refuseLinks(root) {
 
 /**
  * Replace the latest catalog at SITE's root with DIST (keeping releases/,
- * CNAME and .nojekyll) and add DIST as releases/VERSION/. An existing
+ * and CNAME and .nojekyll unless DIST has its own) and add DIST as
+ * releases/VERSION/. An existing
  * releases/VERSION/ is immutable: identical is a no-op, different fails.
  */
 export function syncPages({ site, dist, version }) {
@@ -115,7 +119,7 @@ export function syncPages({ site, dist, version }) {
   if (!existsSync(dist) || !lstatSync(dist).isDirectory()) fail(`${dist} is not a directory.`);
   refuseLinks(dist);
   for (const entry of readdirSync(dist)) {
-    if (KEEP_AT_ROOT.has(entry)) fail(`The catalog must not contain a top-level '${entry}'.`);
+    if (RESERVED_IN_DIST.has(entry)) fail(`The catalog must not contain a top-level '${entry}'.`);
   }
   const snapshot = join(site, 'releases', version);
   let snapshotState = 'added';

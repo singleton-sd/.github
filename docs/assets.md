@@ -120,7 +120,8 @@ published):
 - `pages` mints the singleton-release App token with `actions/release-app-token`
   (Key Vault over main-only OIDC). `releases/<version>/` is immutable: an
   identical rebuild is a no-op, different contents fail. The catalog may not
-  contain top-level `releases`, `CNAME` or `.nojekyll`, or symlinks.
+  contain a top-level `releases` or `.git`, or symlinks. A `CNAME` it ships
+  replaces the root one; without one the existing root `CNAME` is kept.
 - No `environment:` on any job: it would change the OIDC subject and the
   main-only credential would refuse it.
 
