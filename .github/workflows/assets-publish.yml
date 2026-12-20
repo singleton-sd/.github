@@ -22,8 +22,8 @@ on:
       runs_on:
         description: >-
           JSON list of runner labels for every job, for example
-          '["ubuntu-latest"]'. Empty (the default) picks singleton-ci
-          ([self-hosted, linux, arm64, singleton-ci]) when the event says the
+          '["ubuntu-latest"]'. Empty (the default) picks the singleton-home-1 amd64 runners
+          ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
           repo is private, and ubuntu-latest otherwise (public repos)
           (.github#70).
         type: string
@@ -77,7 +77,7 @@ permissions: {}
 jobs:
   build:
     name: build
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -252,7 +252,7 @@ jobs:
     if: ${{ !inputs.dry_run && inputs.npm_publish }}
     # id-token: write for npm Trusted Publishing only. No caller checkout, no
     # install: the tarball is verified and published with --ignore-scripts.
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -329,7 +329,7 @@ jobs:
     if: ${{ !inputs.dry_run && inputs.pages }}
     # id-token: write for the main-only Key Vault read of the App key
     # (.github#110). No caller checkout, no install.
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 15
     concurrency:
       group: assets-pages-${{ github.repository }}

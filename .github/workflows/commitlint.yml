@@ -18,8 +18,8 @@ on:
       runs_on:
         description: >-
           JSON list of runner labels, for example '["ubuntu-latest"]'. Empty
-          (the default) picks singleton-ci ([self-hosted, linux, arm64,
-          singleton-ci]) when the event says the repo is private, and
+          (the default) picks the singleton-home-1 amd64 runners ([self-hosted, linux, amd64,
+          singleton-home-1]) when the event says the repo is private, and
           ubuntu-latest otherwise (.github#70).
         type: string
         default: ""
@@ -43,7 +43,7 @@ permissions: {}
 jobs:
   commitlint:
     name: commitlint
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 5
     permissions:
       contents: read

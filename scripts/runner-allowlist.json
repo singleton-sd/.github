@@ -1,5 +1,5 @@
 {
-  "$comment": "Jobs in private repos allowed to run on GitHub-hosted runners (.github#70). singleton-ci has no Docker socket and no sudo, so a job that needs either stays hosted. Every entry needs a reason. repo \"*\" matches any private repo and is only for jobs that templates copy into every derived repo.",
+  "$comment": "Jobs in private repos allowed to run on GitHub-hosted runners (.github#70). The self-hosted runners have no sudo (and singleton-ci no Docker socket), so a job that needs sudo stays hosted. Every entry needs a reason. repo \"*\" matches any private repo and is only for jobs that templates copy into every derived repo.",
   "jobs": [
     {
       "repo": "singleton-sd/tts-api",

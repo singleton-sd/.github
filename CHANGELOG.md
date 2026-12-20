@@ -4,6 +4,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Private-repo CI moves to the `singleton-home-1` amd64 runners**
+  (.github#120). When `runs_on` / `docker_runs_on` is empty and the caller
+  repo is private, the shared workflows now default to
+  `["self-hosted","linux","amd64","singleton-home-1"]` instead of
+  `singleton-ci` (and, for Docker `services:` / `docker run` jobs, instead
+  of `singleton-ci-docker`). `linux/arm64` image builds stay on
+  `singleton-ci-docker`: `app-image.yml`, and every `app-verify.yml` job
+  when `image_smoke` is true. `db-migrate.yml`, public callers
+  (`ubuntu-latest`), explicit `runs_on` / `docker_runs_on` and the `self-*`
+  workflows are unchanged. `security-scan.yml`'s actionlint also accepts the
+  `singleton-home-1` and `amd64` labels. Opt out per caller by passing the
+  coolify-1 labels in `runs_on` / `docker_runs_on`.
+
 - **New `assets-publish.yml`** (.github#112): the shared publish for brand
   asset repos, called after `release-version.yml` released. `build`
   (`contents: read`) is the only job that runs caller code; `npm`

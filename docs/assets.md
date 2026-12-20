@@ -103,7 +103,7 @@ published):
 | `npm_publish` | `true` | publish to npmjs.com |
 | `pages` | `true` | publish to gh-pages and attach the archive |
 | `dry_run` | `false` | build, pack and verify only, on any ref |
-| `runs_on` | `""` | runner labels; empty: `singleton-ci` for private repos, `ubuntu-latest` for public ones (.github#70) |
+| `runs_on` | `""` | runner labels; empty: `[self-hosted, linux, amd64, singleton-home-1]` for private repos, `ubuntu-latest` for public ones (.github#70, .github#120) |
 
 ### Safety
 

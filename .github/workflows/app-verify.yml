@@ -10,19 +10,22 @@ on:
       docker_runs_on:
         description: >-
           JSON list of runner labels for the jobs that need Docker (services:,
-          docker run, buildx). Empty (the default) picks singleton-ci-docker
-          ([self-hosted, linux, arm64, singleton-ci-docker], a runner with a
-          Docker engine in an isolated container) when the event says the repo
-          is private, and ubuntu-latest otherwise (.github#70).
+          docker run, buildx). Empty (the default), when the event says the
+          repo is private, picks singleton-ci-docker ([self-hosted, linux,
+          arm64, singleton-ci-docker]) with image_smoke, whose linux/arm64
+          build needs an arm64 runner, and the singleton-home-1 amd64 runners
+          ([self-hosted, linux, amd64, singleton-home-1]) otherwise. Both have
+          an unprivileged Docker engine in an isolated container. Public repos
+          get ubuntu-latest (.github#70, .github#120).
         type: string
         default: ""
       runs_on:
         description: >-
           JSON list of runner labels for the jobs that need no Docker, for example '["ubuntu-latest"]'. Empty (the default)
-          picks singleton-ci ([self-hosted, linux, arm64, singleton-ci]) when
+          picks the singleton-home-1 amd64 runners ([self-hosted, linux, amd64, singleton-home-1]) when
           the event says the repo is private, and ubuntu-latest otherwise
           (public repos, and schedule runs, whose event has no repository)
-          (.github#70). Jobs that need Docker follow docker_runs_on.
+          (.github#70, .github#120). Jobs that need Docker follow docker_runs_on.
         type: string
         default: ""
       working_directory:
@@ -103,14 +106,18 @@ on:
       docker:
         description: >-
           The verify job needs a Docker engine (Testcontainers, docker compose,
-          docker run). Sends it to singleton-ci-docker in private repos
-          (docker_runs_on overrides), like image_smoke (.github#70).
+          docker run). Sends it to the docker_runs_on runners in private repos
+          (singleton-home-1 amd64, or singleton-ci-docker with image_smoke),
+          like image_smoke (.github#70, .github#120).
         type: boolean
         default: false
       image_smoke:
         description: >-
           Build a linux/arm64 image locally with QEMU and buildx and assert
           the architecture. Does not publish, log in, or use registry secrets.
+          In private repos it keeps every job of this run on the arm64
+          singleton-ci-docker runner: the amd64 runners refuse the privileged
+          QEMU container (.github#120).
         type: boolean
         default: false
       dockerfile:
@@ -145,7 +152,7 @@ jobs:
   verify:
     name: verify
     if: ${{ !inputs.redis && !inputs.postgres }}
-    runs-on: ${{ fromJSON((inputs.image_smoke || inputs.docker) && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON((inputs.image_smoke || inputs.docker) && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify
@@ -284,7 +291,7 @@ jobs:
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
-          # On singleton-ci-docker, which refuses bind mounts (engineering#189):
+          # On the self-hosted Docker runners, which refuse bind mounts (engineering#189):
           # Testcontainers' Ryuk reaper bind-mounts the Docker socket, so turn it
           # off. The runner's post-job wipe removes leftover containers instead.
           TESTCONTAINERS_RYUK_DISABLED: ${{ (inputs.docker || inputs.image_smoke || inputs.redis || inputs.postgres) && 'true' || '' }}
@@ -321,7 +328,7 @@ jobs:
         if: ${{ inputs.image_smoke }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # singleton-ci-docker refuses privileged containers, so the
+          # The self-hosted Docker runners refuse privileged containers, so the
           # docker-container driver cannot start BuildKit there; the docker
           # driver uses the engine's own BuildKit (.github#70).
           driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
@@ -532,7 +539,7 @@ jobs:
   verify-redis:
     name: verify-redis
     if: ${{ inputs.redis && !inputs.postgres }}
-    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify-redis
@@ -664,7 +671,7 @@ jobs:
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
-          # On singleton-ci-docker, which refuses bind mounts (engineering#189):
+          # On the self-hosted Docker runners, which refuse bind mounts (engineering#189):
           # Testcontainers' Ryuk reaper bind-mounts the Docker socket, so turn it
           # off. The runner's post-job wipe removes leftover containers instead.
           TESTCONTAINERS_RYUK_DISABLED: ${{ (inputs.docker || inputs.image_smoke || inputs.redis || inputs.postgres) && 'true' || '' }}
@@ -701,7 +708,7 @@ jobs:
         if: ${{ inputs.image_smoke }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # singleton-ci-docker refuses privileged containers, so the
+          # The self-hosted Docker runners refuse privileged containers, so the
           # docker-container driver cannot start BuildKit there; the docker
           # driver uses the engine's own BuildKit (.github#70).
           driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
@@ -907,7 +914,7 @@ jobs:
   verify-postgres:
     name: verify-postgres
     if: ${{ inputs.postgres && !inputs.redis }}
-    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify-postgres
@@ -1044,7 +1051,7 @@ jobs:
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
-          # On singleton-ci-docker, which refuses bind mounts (engineering#189):
+          # On the self-hosted Docker runners, which refuse bind mounts (engineering#189):
           # Testcontainers' Ryuk reaper bind-mounts the Docker socket, so turn it
           # off. The runner's post-job wipe removes leftover containers instead.
           TESTCONTAINERS_RYUK_DISABLED: ${{ (inputs.docker || inputs.image_smoke || inputs.redis || inputs.postgres) && 'true' || '' }}
@@ -1081,7 +1088,7 @@ jobs:
         if: ${{ inputs.image_smoke }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # singleton-ci-docker refuses privileged containers, so the
+          # The self-hosted Docker runners refuse privileged containers, so the
           # docker-container driver cannot start BuildKit there; the docker
           # driver uses the engine's own BuildKit (.github#70).
           driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
@@ -1287,7 +1294,7 @@ jobs:
   verify-postgres-redis:
     name: verify-postgres-redis
     if: ${{ inputs.postgres && inputs.redis }}
-    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify-postgres-redis
@@ -1433,7 +1440,7 @@ jobs:
           REDIS_URL: ${{ inputs.redis && 'redis://127.0.0.1:6379' || '' }}
           # Test-only credentials for the throwaway CI container (not a secret).
           DATABASE_URL: ${{ inputs.postgres && 'postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test' || '' }}
-          # On singleton-ci-docker, which refuses bind mounts (engineering#189):
+          # On the self-hosted Docker runners, which refuse bind mounts (engineering#189):
           # Testcontainers' Ryuk reaper bind-mounts the Docker socket, so turn it
           # off. The runner's post-job wipe removes leftover containers instead.
           TESTCONTAINERS_RYUK_DISABLED: ${{ (inputs.docker || inputs.image_smoke || inputs.redis || inputs.postgres) && 'true' || '' }}
@@ -1470,7 +1477,7 @@ jobs:
         if: ${{ inputs.image_smoke }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # singleton-ci-docker refuses privileged containers, so the
+          # The self-hosted Docker runners refuse privileged containers, so the
           # docker-container driver cannot start BuildKit there; the docker
           # driver uses the engine's own BuildKit (.github#70).
           driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
