@@ -80,6 +80,7 @@ for f in .github/workflows/*.yml; do
   while IFS= read -r line; do
     case "$base" in
       db-migrate.yml)
+        # shellcheck disable=SC2016 # literal GitHub expression text, not a shell expansion
         [ "$line" = '    runs-on: ${{ fromJSON(inputs.runs_on) }}' ] || { echo "FAIL $f must keep its required runs_on: $line"; bad=1; } ;;
       app-image.yml)
         case "$line" in
