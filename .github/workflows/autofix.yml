@@ -502,7 +502,7 @@ jobs:
             echo "## autofix: push"
             echo
             echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
-            echo "- Branch: \`${HEAD_REF}\`; pushed: ${PUSHED:-false}; CI dispatched: \`${CI_WORKFLOW:-none}\`; verifies the merge result (pr_number input): ${PR_INPUT:-false}"
+            echo "- Branch: \`${HEAD_REF}\`; pushed: ${PUSHED:-false}; CI dispatched: \`${CI_WORKFLOW:-none}\`; pr_number sent on dispatch: ${PR_INPUT:-false} (the dispatched app-verify summary's 'verified merge result' line shows whether the merge ref was checked)"
             if [ -s "${RUNNER_TEMP}/autofix-files.txt" ]; then
               echo
               echo "### Changed files"
