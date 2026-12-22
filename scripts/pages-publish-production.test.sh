@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2030,SC2031 # HOME and GITHUB_OUTPUT are set in subshells on purpose
 # Tests scripts/pages-publish-production.sh against a local bare repository
 # (no network, no token), and the shape of pages-deploy-production.yml
 # (.github#126, .github#94).
