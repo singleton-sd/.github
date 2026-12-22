@@ -13,6 +13,7 @@ import {
   latestLabelTime,
   main,
   markers,
+  reportTime,
   pickArtifact,
   removeBlock,
   safeRoute,
@@ -37,6 +38,13 @@ test("changed pages fail until visual-accepted is added after the report", () =>
   const ok = decide({ manifest: diffs(), headSha: HEAD, labelPresent: true, labelAddedAt: "2026-12-23T01:05:00Z", reportCreatedAt: REPORT_AT });
   assert.equal(ok.pass, true);
   assert.equal(ok.accepted, true);
+});
+
+test("a label in the same second as the report, or before it finished, does not count", () => {
+  assert.equal(decide({ manifest: diffs(), headSha: HEAD, labelPresent: true, labelAddedAt: REPORT_AT, reportCreatedAt: REPORT_AT }).pass, false);
+  assert.equal(reportTime({ created_at: "2026-12-23T01:00:00Z", updated_at: "2026-12-23T01:00:07Z" }), "2026-12-23T01:00:07Z");
+  assert.equal(reportTime({ created_at: "2026-12-23T01:00:00Z" }), "2026-12-23T01:00:00Z");
+  assert.equal(reportTime({}), null);
 });
 
 test("an acceptance from before the new commit's report does not count", () => {
@@ -154,9 +162,10 @@ function fakeApi(routes) {
   };
 }
 
-function manifestFile(manifest) {
+function manifestFile(manifest, baseStatus = "built") {
   const dir = mkdtempSync(join(tmpdir(), "pages-visual-"));
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  if (baseStatus !== null) writeFileSync(join(dir, "pages-visual-base.txt"), `${baseStatus}\n`);
   return join(dir, "manifest.json");
 }
 
@@ -228,7 +237,7 @@ test("findReport waits for the capture run, then gives up", async () => {
   const { found } = await quiet(() => findReport(baseEnv({ VISUAL_WAIT_SECONDS: "100" }), api, noWait));
   assert.equal(found.id, 9);
   const none = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [] } });
-  assert.equal((await quiet(() => findReport(baseEnv({ VISUAL_WAIT_SECONDS: "40" }), none, noWait))).found, null);
+  assert.equal((await quiet(() => findReport(baseEnv({ VISUAL_WAIT_SECONDS: "5" }), none, noWait))).found, null);
   assert.equal(none.calls.filter((c) => c.key.endsWith("/artifacts")).length, 2);
 });
 
@@ -284,7 +293,7 @@ test("a labeled event the events API has not listed yet is waited for, not guess
   assert.equal(await quiet(() => main(["gate"], baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()) }), never, noWait)), 1);
 });
 
-test("comment: drops a stale acceptance, replaces only its own comment and the body block", async () => {
+test("comment: leaves a stale label in place, replaces only its own comment and the body block", async () => {
   const api = fakeApi({
     "GET /repos/o/r/pulls/7": (() => {
       let reads = 0;
@@ -292,7 +301,6 @@ test("comment: drops a stale acceptance, replaces only its own comment and the b
     })(),
     "GET /repos/o/r/issues/7/labels": [{ name: "visual-accepted" }],
     "GET /repos/o/r/issues/7/events": [{ event: "labeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T00:30:00Z" }],
-    "DELETE /repos/o/r/issues/7/labels/visual-accepted": null,
     "GET /repos/o/r/issues/7/comments": [
       { id: 1, user: { type: "Bot" }, body: `${COMMENT_MARKER}\nold` },
       { id: 2, user: { type: "User" }, body: `${COMMENT_MARKER}\nquoted by a person` },
@@ -305,7 +313,7 @@ test("comment: drops a stale acceptance, replaces only its own comment and the b
   const env = baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()), VISUAL_PREVIEW_URL: "https://p.example/pr-preview/pr-7/" });
   assert.equal(await quiet(() => main(["comment"], env, api, noWait)), 0);
   const keys = api.calls.map((c) => c.key);
-  assert.ok(keys.includes("DELETE /repos/o/r/issues/7/labels/visual-accepted"));
+  assert.ok(!keys.includes("DELETE /repos/o/r/issues/7/labels/visual-accepted"));
   assert.deepEqual(keys.filter((k) => k.startsWith("DELETE /repos/o/r/issues/comments/")), ["DELETE /repos/o/r/issues/comments/1"]);
   const posted = api.calls.find((c) => c.key === "POST /repos/o/r/issues/7/comments").body.body;
   assert.ok(posted.startsWith(COMMENT_MARKER));
@@ -314,6 +322,65 @@ test("comment: drops a stale acceptance, replaces only its own comment and the b
   const patched = api.calls.find((c) => c.key === "PATCH /repos/o/r/pulls/7").body.body;
   assert.ok(patched.startsWith(BLOCK_START) && patched.endsWith("Fixes the hero."));
   assert.match(patched, /p\.example\/pr-preview\/pr-7/);
+});
+
+test("a stale label is re-read briefly; a removed and re-added one is waited for", async () => {
+  const stale = fakeApi({
+    "GET /repos/o/r/issues/7/labels": [{ name: "visual-accepted" }],
+    "GET /repos/o/r/issues/7/events": [{ event: "labeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T00:30:00Z" }],
+  });
+  assert.equal(await quiet(() => main(["gate"], baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()) }), stale, noWait)), 1);
+  assert.equal(stale.calls.filter((c) => c.key.endsWith("/events")).length, 3);
+  let n = 0;
+  const readded = fakeApi({
+    "GET /repos/o/r/issues/7/labels": [{ name: "visual-accepted" }],
+    "GET /repos/o/r/issues/7/events": () => [
+      { event: "labeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T00:30:00Z" },
+      { event: "unlabeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T01:05:00Z" },
+      ...(n++ < 2 ? [] : [{ event: "labeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T01:06:00Z" }]),
+    ],
+  });
+  assert.equal(await quiet(() => main(["gate"], baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()) }), readded, noWait)), 0);
+  assert.equal(readded.calls.filter((c) => c.key.endsWith("/events")).length, 3);
+});
+
+test("with no base compared, a clean report still needs review", async () => {
+  for (const status of ["failed", "missing", null, "bogus"]) {
+    const api = fakeApi({ "GET /repos/o/r/issues/7/labels": [], "GET /repos/o/r/issues/7/events": [] });
+    assert.equal(await quiet(() => main(["gate"], baseEnv({ VISUAL_MANIFEST: manifestFile(clean, status) }), api, noWait)), 1, String(status));
+  }
+  const ok = fakeApi({ "GET /repos/o/r/issues/7/labels": [], "GET /repos/o/r/issues/7/events": [] });
+  assert.equal(await quiet(() => main(["gate"], baseEnv({ VISUAL_MANIFEST: manifestFile(clean) }), ok, noWait)), 0);
+  assert.equal(decide({ manifest: clean, headSha: HEAD, baseStatus: "failed" }).reason.includes("not built"), true);
+});
+
+test("a run started by adding the label waits for its event even with an old one listed", async () => {
+  let n = 0;
+  const api = fakeApi({
+    "GET /repos/o/r/issues/7/labels": [{ name: "visual-accepted" }],
+    "GET /repos/o/r/issues/7/events": () => [
+      { event: "labeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T00:30:00Z" },
+      ...(n++ < 2 ? [] : [
+        { event: "unlabeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T01:05:00Z" },
+        { event: "labeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T01:06:00Z" },
+      ]),
+    ],
+  });
+  const env = baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()), VISUAL_EVENT_ACTION: "labeled", VISUAL_EVENT_LABEL: "visual-accepted" });
+  assert.equal(await quiet(() => main(["gate"], env, api, noWait)), 0);
+});
+
+test("comment: says when the base did not build", async () => {
+  const api = fakeApi({
+    "GET /repos/o/r/pulls/7": { state: "open", head: { sha: HEAD }, body: "" },
+    "GET /repos/o/r/issues/7/labels": [],
+    "GET /repos/o/r/issues/7/events": [],
+    "GET /repos/o/r/issues/7/comments": [],
+    "POST /repos/o/r/issues/7/comments": null,
+    "PATCH /repos/o/r/pulls/7": null,
+  });
+  await quiet(() => main(["comment"], baseEnv({ VISUAL_MANIFEST: manifestFile(diffs(), "failed") }), api, noWait));
+  assert.match(api.calls.find((c) => c.key === "POST /repos/o/r/issues/7/comments").body.body, /base did not build, so nothing was compared/);
 });
 
 test("comment: never removes a label whose labeled event is not listed yet", async () => {

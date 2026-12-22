@@ -17,6 +17,7 @@
  * Exit 0 pass, 1 gate failed or API error, 2 usage error.
  */
 import { appendFileSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** Markers per report_name, so two sites in one repository keep their own. */
@@ -33,6 +34,7 @@ export const COMMENT_MARKER = DEFAULT.comment;
 export const BLOCK_START = DEFAULT.start;
 export const BLOCK_END = DEFAULT.end;
 const MAX_ROUTES = 50;
+export const BASE_STATUS_FILE = "pages-visual-base.txt";
 
 /** A route from the report (pull request code) made safe for markdown. */
 export function safeRoute(route) {
@@ -68,16 +70,21 @@ export function readSummary(manifest, headSha) {
 }
 
 /**
- * The gate. reportCreatedAt is when the report being read was uploaded;
+ * The gate. reportCreatedAt is when the report being read was finished
+ * (the artifact's updated_at, or created_at if later); the label must be
+ * added strictly after it.
  * labelAddedAt is the latest time the accept label was added (null if never).
  */
-export function decide({ manifest, headSha, labelPresent, labelAddedAt, reportCreatedAt, label = "visual-accepted" }) {
-  const summary = readSummary(manifest, headSha);
-  if (summary.error) return { pass: false, accepted: false, reason: `Visual review cannot pass: ${summary.error}.` };
+export function decide({ manifest, headSha, labelPresent, labelAddedAt, reportCreatedAt, baseStatus = "built", label = "visual-accepted" }) {
+  const read = readSummary(manifest, headSha);
+  if (read.error) return { pass: false, accepted: false, reason: `Visual review cannot pass: ${read.error}.` };
+  // With no base built (none yet, it failed, or unknown) nothing was
+  // compared, so the report always needs review, whatever it says.
+  const summary = baseStatus === "built" ? read : { ...read, hasDiffs: true };
   if (!summary.hasDiffs) return { pass: true, accepted: false, summary, reason: "No changed or new pages against the base." };
   const reportTime = Date.parse(reportCreatedAt ?? "");
   const labelTime = Date.parse(labelAddedAt ?? "");
-  if (labelPresent && Number.isFinite(reportTime) && Number.isFinite(labelTime) && labelTime >= reportTime) {
+  if (labelPresent && Number.isFinite(reportTime) && Number.isFinite(labelTime) && labelTime > reportTime) {
     return { pass: true, accepted: true, summary, reason: `${label} was added after the report for ${headSha} was uploaded.` };
   }
   if (labelPresent) {
@@ -87,6 +94,9 @@ export function decide({ manifest, headSha, labelPresent, labelAddedAt, reportCr
       summary,
       reason: `${label} was added before the report for ${headSha} existed, so it does not count. Review the new report, then remove and add ${label} again.`,
     };
+  }
+  if (baseStatus !== "built") {
+    return { pass: false, accepted: false, summary, reason: `Changed or new pages need review: the base was not built (${baseStatus}), so nothing was compared. Open the report, then add ${label} (no rebuild).` };
   }
   return { pass: false, accepted: false, summary, reason: `Changed or new pages need review. Open the report, then add ${label} (no rebuild).` };
 }
@@ -98,16 +108,22 @@ export function matchingArtifacts(artifacts, name, headSha) {
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 }
 
+/** When the report could first be seen: the later of created_at and updated_at. */
+export function reportTime(artifact) {
+  const times = [artifact?.created_at, artifact?.updated_at].filter((t) => Number.isFinite(Date.parse(t ?? "")));
+  return times.sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
+}
+
 /** The newest unexpired artifact with this name for this head commit. */
 export function pickArtifact(artifacts, name, headSha) {
   return matchingArtifacts(artifacts, name, headSha).find((a) => !a.expired) ?? null;
 }
 
 /** The latest time the label was added, from the issue events. */
-export function latestLabelTime(events, label) {
+export function latestLabelTime(events, label, kind = "labeled") {
   let latest = null;
   for (const e of events) {
-    if (e?.event === "labeled" && e.label?.name === label && (!latest || Date.parse(e.created_at) > Date.parse(latest))) {
+    if (e?.event === kind && e.label?.name === label && (!latest || Date.parse(e.created_at) > Date.parse(latest))) {
       latest = e.created_at;
     }
   }
@@ -136,7 +152,13 @@ export function upsertBlock(body, links, m = DEFAULT) {
   return rest ? `${block}\n\n${rest}` : block;
 }
 
-export function commentBody({ summary, headSha, links, label, artifactName, m = DEFAULT }) {
+export function commentBody({ summary, headSha, links, label, artifactName, baseStatus = "built", m = DEFAULT }) {
+  const baseNote =
+    baseStatus === "failed"
+      ? "⚠️ **The base did not build, so nothing was compared**: every page counts as new. Re-run capture if that was a passing failure."
+      : baseStatus === "missing"
+        ? "ℹ️ The base has no site yet, so every page counts as new."
+        : null;
   const status = !summary.hasDiffs
     ? "✅ Visual review clear: no changed or new pages against the base."
     : `⚠️ Visual review needed: ${summary.changed} changed and ${summary.added} new page view(s). Open the report, then add \`${label}\` (no rebuild).`;
@@ -145,6 +167,7 @@ export function commentBody({ summary, headSha, links, label, artifactName, m = 
     m.comment,
     "## Preview",
     "",
+    ...(baseNote ? [baseNote, ""] : []),
     ...links.flatMap((l) => [l, ""]),
     status,
     "",
@@ -152,7 +175,7 @@ export function commentBody({ summary, headSha, links, label, artifactName, m = 
     `- Changed: ${list(summary.changedRoutes)}`,
     `- New: ${list(summary.newRoutes)}`,
     `- Unchanged: ${summary.unchanged}`,
-    `- Required check: **visual-review**. \`${label}\` counts only when it is added after this report; a new commit needs a new review.`,
+    `- Required check: **visual-review**. \`${label}\` counts only when it is added after this report; a new commit needs a new review (if the label is already on, remove it and add it again).`,
     `- Artifact: \`${artifactName}\``,
     "",
   ].join("\n");
@@ -229,7 +252,7 @@ export async function findReport(env, api, wait = sleep) {
     return runs.get(id);
   };
   const workflowId = await workflowOf(runId);
-  const tries = env.VISUAL_ARTIFACT_ID ? 6 : Math.max(1, Math.ceil(Number(env.VISUAL_WAIT_SECONDS || 600) / 20));
+  const tries = env.VISUAL_ARTIFACT_ID ? 6 : Math.max(1, Math.ceil(Number(env.VISUAL_WAIT_SECONDS ?? 30) / 5) + 1);
   let expired = false;
   for (let i = 0; i < tries; i += 1) {
     const listed = await api.paginate(`/repos/${repo}/actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`, "artifacts");
@@ -243,7 +266,7 @@ export async function findReport(env, api, wait = sleep) {
     if (found) return { found, expired: false };
     if (i + 1 < tries) {
       console.log(`No ${name} report for ${head} yet; waiting.`);
-      await wait(env.VISUAL_ARTIFACT_ID ? 5000 : 20000);
+      await wait(5000);
     }
   }
   return { found: null, expired };
@@ -253,10 +276,15 @@ async function labelFacts(env, api) {
   const repo = env.GITHUB_REPOSITORY;
   const pr = Number(env.VISUAL_PR_NUMBER || 0);
   const label = env.VISUAL_ACCEPT_LABEL || "visual-accepted";
-  if (!pr) return { labelPresent: false, labelAddedAt: null, label };
+  if (!pr) return { labelPresent: false, labelAddedAt: null, removedSince: false, label };
   const labels = await api.paginate(`/repos/${repo}/issues/${pr}/labels?per_page=100`);
   const events = await api.paginate(`/repos/${repo}/issues/${pr}/events?per_page=100`);
-  return { labelPresent: labels.some((l) => l.name === label), labelAddedAt: latestLabelTime(events, label), label };
+  const labelAddedAt = latestLabelTime(events, label);
+  const removedAt = latestLabelTime(events, label, "unlabeled");
+  // Removed after its last listed add, yet on the pull request: the add
+  // that put it back is not listed yet.
+  const removedSince = Boolean(removedAt && (!labelAddedAt || Date.parse(removedAt) >= Date.parse(labelAddedAt)));
+  return { labelPresent: labels.some((l) => l.name === label), labelAddedAt, removedSince, label };
 }
 
 function readManifest(path) {
@@ -264,6 +292,16 @@ function readManifest(path) {
     return JSON.parse(readFileSync(path, "utf8"));
   } catch {
     return null;
+  }
+}
+
+/** built, missing or failed, written by the workflow next to the report; unknown if absent. */
+export function readBaseStatus(manifestPath) {
+  try {
+    const value = readFileSync(join(dirname(manifestPath), BASE_STATUS_FILE), "utf8").trim();
+    return ["built", "missing", "failed"].includes(value) ? value : "unknown";
+  } catch {
+    return "unknown";
   }
 }
 
@@ -275,14 +313,24 @@ function readManifest(path) {
  */
 async function settledVerdict(env, api, wait) {
   const head = need(env, "VISUAL_HEAD_SHA");
-  const manifest = readManifest(need(env, "VISUAL_MANIFEST"));
+  const manifestPath = need(env, "VISUAL_MANIFEST");
+  const manifest = readManifest(manifestPath);
+  const baseStatus = readBaseStatus(manifestPath);
+  // This run was started by adding the accept label: its event must show up.
+  const startedByAccept = env.VISUAL_EVENT_ACTION === "labeled" && env.VISUAL_EVENT_LABEL === (env.VISUAL_ACCEPT_LABEL || "visual-accepted");
   let facts;
   let verdict;
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; ; i += 1) {
     facts = await labelFacts(env, api);
-    verdict = decide({ manifest, headSha: head, reportCreatedAt: env.VISUAL_REPORT_CREATED_AT, ...facts });
-    const lagging = facts.labelPresent && !verdict.pass && verdict.summary?.hasDiffs;
-    if (!lagging || i === 5) break;
+    verdict = decide({ manifest, headSha: head, reportCreatedAt: env.VISUAL_REPORT_CREATED_AT, baseStatus, ...facts });
+    if (!(facts.labelPresent && !verdict.pass && verdict.summary?.hasDiffs)) break;
+    // The label is on but its listed add does not count. Its adding event
+    // may not be listed yet: wait up to 25 s when that is likely (none
+    // listed, removed since its last listed add, or this run was started by
+    // adding it), and re-read twice (10 s) for a label that looks stale, in
+    // case a remove and re-add is not listed yet either.
+    const likely = !facts.labelAddedAt || facts.removedSince || startedByAccept;
+    if (i >= (likely ? 5 : 2)) break;
     console.log(`${facts.label} is on the pull request but no labeled event after the report is listed yet; checking again.`);
     await wait(5000);
   }
@@ -314,14 +362,9 @@ export async function comment(env, api, wait = sleep) {
   const m = markers(env.VISUAL_REPORT_NAME || undefined);
   const { facts, verdict } = await settledVerdict(env, api, wait);
   if (!verdict.summary) throw new Error(verdict.reason);
-  // An acceptance from before this report no longer counts: take the label
-  // off so adding it again is the new review.
-  // Only when the labeled event is listed and older than the report: an
-  // acceptance the events API has not caught up with is never removed.
-  const addedBefore = facts.labelAddedAt && Date.parse(facts.labelAddedAt) < Date.parse(env.VISUAL_REPORT_CREATED_AT ?? "");
-  if (verdict.summary.hasDiffs && facts.labelPresent && !verdict.accepted && addedBefore) {
-    await api.request("DELETE", `/repos/${repo}/issues/${pr}/labels/${encodeURIComponent(facts.label)}`);
-  }
+  // A stale label is left in place, never removed: the events API can lag,
+  // so removing it could drop an acceptance just given. The comment and the
+  // gate say to remove and add it again.
   const links = linkLines({ previewUrl: env.VISUAL_PREVIEW_URL, reportUrl: env.VISUAL_REPORT_URL, runUrl: need(env, "VISUAL_RUN_URL") });
   const comments = await api.paginate(`/repos/${repo}/issues/${pr}/comments?per_page=100`);
   for (const c of comments) {
@@ -329,7 +372,7 @@ export async function comment(env, api, wait = sleep) {
       await api.request("DELETE", `/repos/${repo}/issues/comments/${c.id}`);
     }
   }
-  const body = commentBody({ summary: verdict.summary, headSha: head, links, label: facts.label, artifactName: env.VISUAL_ARTIFACT_NAME ?? "", m });
+  const body = commentBody({ summary: verdict.summary, headSha: head, links, label: facts.label, artifactName: env.VISUAL_ARTIFACT_NAME ?? "", baseStatus: readBaseStatus(need(env, "VISUAL_MANIFEST")), m });
   await api.request("POST", `/repos/${repo}/issues/${pr}/comments`, { body });
   // Read the body again just before writing it, so edits made while this job
   // ran are kept.
@@ -382,8 +425,8 @@ export async function main(argv = process.argv.slice(2), env = process.env, api 
         }
         out(env, "artifact_id", found.id);
         out(env, "run_id", found.workflow_run.id);
-        out(env, "created_at", found.created_at);
-        console.log(`Report artifact ${found.id} from run ${found.workflow_run.id}, uploaded ${found.created_at}.`);
+        out(env, "created_at", reportTime(found));
+        console.log(`Report artifact ${found.id} from run ${found.workflow_run.id}, finished ${reportTime(found)}.`);
         return 0;
       }
       case "gate": {

@@ -78,10 +78,13 @@ on:
         default: ""
       report_wait_seconds:
         description: >-
-          How long a label run waits for the head commit's report while its
-          capture run is still going
+          How long a label run looks for the head commit's report (polling
+          every 5 seconds) before it fails. Kept short: a label added before
+          the report exists never counts, and the capture run's own
+          visual-review decides when it finishes, so waiting only holds a
+          runner.
         type: number
-        default: 600
+        default: 30
       dry_run:
         description: >-
           Capture and decide, but post no comment, change no label and do
@@ -224,8 +227,13 @@ jobs:
           cache: pnpm
           cache-dependency-path: ${{ inputs.working_directory }}/pnpm-lock.yaml
 
+      # A base that no longer builds (main broken, or the pull request moves
+      # Node or pnpm) must not block the fix: every page then counts as new,
+      # so visual-accepted is still needed.
       - name: Build the base
+        id: base_build
         if: ${{ steps.base.outputs.present == 'true' }}
+        continue-on-error: true
         working-directory: ${{ steps.base.outputs.dir }}
         env:
           PUBLIC_LEAD_INTAKE_ENABLED: ${{ vars.PUBLIC_LEAD_INTAKE_ENABLED }}
@@ -234,7 +242,8 @@ jobs:
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          pnpm install --frozen-lockfile
+          # One retry for a passing registry or network failure.
+          pnpm install --frozen-lockfile || { sleep 15; pnpm install --frozen-lockfile; }
           pnpm build
 
       - name: Build the pull request
@@ -249,6 +258,10 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
+      - name: Warn that the base did not build
+        if: ${{ steps.base_build.outcome == 'failure' }}
+        run: echo "::warning::The base did not build; every page counts as new, so visual-accepted is needed after review."
+
       - name: Install Playwright browsers
         if: ${{ inputs.playwright_install }}
         working-directory: ${{ inputs.working_directory }}
@@ -259,8 +272,8 @@ jobs:
         env:
           VISUAL_SCRIPT: ${{ inputs.visual_script }}
           VISUAL_BASE_PATH: /
-          VISUAL_BASE_DIR: ${{ steps.base.outputs.present == 'true' && format('{0}/dist', steps.base.outputs.dir) || '' }}
-          VISUAL_SKIP_BASE: ${{ steps.base.outputs.present == 'true' && '0' || '1' }}
+          VISUAL_BASE_DIR: ${{ steps.base_build.outcome == 'success' && format('{0}/dist', steps.base.outputs.dir) || '' }}
+          VISUAL_SKIP_BASE: ${{ steps.base_build.outcome == 'success' && '0' || '1' }}
           VISUAL_BASE_SHA: ${{ env.BASE_SHA }}
           VISUAL_HEAD_SHA: ${{ env.HEAD_SHA }}
         run: |
@@ -271,6 +284,7 @@ jobs:
       - name: Check the report
         env:
           REPORT_DIR: ${{ inputs.working_directory }}/${{ inputs.report_path }}
+          BASE_STATUS: ${{ steps.base.outputs.present != 'true' && 'missing' || (steps.base_build.outcome == 'success' && 'built' || 'failed') }}
         run: |
           set -euo pipefail
           if [ ! -f "${REPORT_DIR}/manifest.json" ]; then
@@ -304,6 +318,10 @@ jobs:
             echo "::error::The report must stay inside the workspace (see the line above)."
             exit 1
           fi
+          # Written after the site's script has run: the gate needs review
+          # whenever no base was compared, whatever the manifest says.
+          rm -f "${REPORT_DIR}/pages-visual-base.txt"
+          echo "${BASE_STATUS}" > "${REPORT_DIR}/pages-visual-base.txt"
 
       - name: Upload the report
         id: upload
@@ -324,6 +342,13 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 20
+    # One gate per pull request at a time, in order, each reading the labels
+    # when it starts: the last one to finish saw the latest labels, so a
+    # remove-and-add cannot leave an older run's failure as the newest check.
+    concurrency:
+      group: pages-visual-gate-${{ github.repository }}-${{ inputs.report_name }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       actions: read
@@ -385,6 +410,8 @@ jobs:
           VISUAL_REPORT_CREATED_AT: ${{ steps.report.outputs.created_at }}
           VISUAL_PR_NUMBER: ${{ github.event.pull_request.number || '0' }}
           VISUAL_DRY_RUN: ${{ inputs.dry_run }}
+          VISUAL_EVENT_ACTION: ${{ github.event.action }}
+          VISUAL_EVENT_LABEL: ${{ github.event.label.name }}
         run: node .github-workflows-src/scripts/pages-visual.mjs gate
 
       - name: Write job summary

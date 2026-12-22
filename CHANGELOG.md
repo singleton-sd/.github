@@ -11,7 +11,7 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   a `visual-review` gate on every event. The gate passes only on a report
   with no changed or new pages for the exact head commit, or when
   `visual-accepted` was added after that report: another label cannot pass
-  it (#95) and a new commit drops an older acceptance. Closing hides the
+  it (#95) and a new commit or re-run makes an older acceptance stop counting. Closing hides the
   comment and removes the block unless the pull request was reopened (#99).
   New `scripts/pages-visual.mjs` with tests, `scripts/pages-visual-inputs.test.sh`
   and a `self-test` dry run on a fixture with a changed and an unchanged

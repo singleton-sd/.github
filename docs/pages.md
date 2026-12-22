@@ -150,13 +150,15 @@ path outside the workspace).
 
 - **Capture** (`opened`, `reopened`, `synchronize`): builds the pull request
   (its merge commit, so only its own changes differ) and its base
-  (`base_sha`, default the pull request base; a base with no site
-  `package.json` is skipped) and runs `visual_script` (default
-  `test:visual`) with `VISUAL_BASE_DIR` (the base build's `dist`, outside
-  the workspace), `VISUAL_SKIP_BASE`,
-  `VISUAL_BASE_SHA`, `VISUAL_HEAD_SHA` and `VISUAL_BASE_PATH=/`. The script
-  writes `report_path` (default `test-results/visual`) with a
-  `manifest.json` holding `headSha` (from `VISUAL_HEAD_SHA`) and
+  (`base_sha`, default the pull request base), then runs `visual_script`
+  (default `test:visual`) with `VISUAL_BASE_DIR` (the base build's `dist`,
+  outside the workspace), `VISUAL_SKIP_BASE`, `VISUAL_BASE_SHA`,
+  `VISUAL_HEAD_SHA` and `VISUAL_BASE_PATH=/`. A base with no site
+  `package.json`, or one that fails to build after one install retry, is
+  skipped with a note in the comment; with no base compared,
+  `visual-review` always needs `visual-accepted`, whatever the script
+  reports. The script writes `report_path` (default `test-results/visual`)
+  with a `manifest.json` holding `headSha` (from `VISUAL_HEAD_SHA`) and
   `summary.hasDiffs`, `changed`, `new`, `unchanged`, `changedRoutes` and
   `newRoutes`, as the sites' scripts already do. The report is always
   uploaded as the artifact `<report_name>-pr-<number>`. To host it in the
@@ -170,17 +172,21 @@ path outside the workspace).
   it is never skipped (a skipped required check counts as passed, #95). It
   passes when the report for the exact head commit has no changed or new
   pages, or when `visual-accepted` is on the pull request **and was added
-  after the report it reads was uploaded**. A new commit, a re-run of
-  capture or a reopen makes a new report, so an older acceptance no longer
-  counts: the comment job takes the stale label off, and adding it again is
-  the new review. Any other label leaves the verdict as it was. Only
+  after the report it reads was finished uploading**. A new commit, a
+  re-run of capture or a reopen makes a new report, so an older acceptance
+  no longer counts: remove the label and add it again after reviewing the
+  new report (the label is never removed for you, so an acceptance just
+  given cannot be lost). Any other label leaves the verdict as it was. Only
   reports uploaded by the same caller workflow count, and a summary that
   says "no changes" but lists changed or new pages fails. A label run
-  reuses the head commit's report (no rebuild) and waits up to
-  `report_wait_seconds` (default 600) while that commit's capture is still
-  running. Reports are kept 14 days; after that the gate says the report
+  reuses the head commit's report (no rebuild) and looks for it for
+  `report_wait_seconds` (default 30) only: a label added before the report
+  exists never counts, and the capture run's own `visual-review` decides
+  once it finishes. Reports are kept 14 days; after that the gate says the report
   expired and capture must run again. Who may add `visual-accepted`: the
-  rule recorded on .github#110.
+  rule recorded on .github#110. The `visual-review` jobs of one pull request
+  run one at a time, in order (`queue: max`), each reading the labels when it
+  starts.
 - **Cleanup** (`closed`): hides the comment and removes the body block,
   unless the pull request was reopened before the job ran (#99). Comment
   and cleanup jobs for one pull request run one at a time, in order
