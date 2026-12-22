@@ -249,6 +249,19 @@ checkout_of main
 [ "$(cat "$TMP/out/CNAME")" = new.example.com ] || fail "the site's own CNAME did not replace the old one"
 echo "ok - the site's own CNAME wins"
 
+# --- A hostile init.templateDir in ~/.gitconfig does not reach a new gh-pages.
+mkdir -p "$TMP/tpl-home" "$TMP/tpl"
+printf '[url "file:///nowhere/"]\n\tinsteadOf = file://\n' >"$TMP/tpl/config"
+printf '[init]\n\ttemplateDir = %s\n' "$TMP/tpl" >"$TMP/tpl-home/.gitconfig"
+g init --quiet --bare "$TMP/tpl-target.git"
+(
+  export HOME="$TMP/tpl-home"
+  REPO_URL="file://$TMP/tpl-target.git" run >/dev/null
+)
+checkout_of tpl-target
+[ "$(cat "$TMP/out/index.html")" = new ] || fail "a hostile init.templateDir broke the first deploy"
+echo "ok - init.templateDir from ~/.gitconfig is not used"
+
 # --- No gh-pages yet: it is created, even when another branch ends in gh-pages.
 g init --quiet --bare "$TMP/empty.git"
 g init --quiet "$TMP/seed-empty" && echo x >"$TMP/seed-empty/x" && g -C "$TMP/seed-empty" add -A && g -C "$TMP/seed-empty" commit --quiet -m x

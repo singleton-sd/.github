@@ -69,8 +69,9 @@ runs [`scripts/pages-publish-production.sh`](../scripts/pages-publish-production
    checks the preview folder is unchanged, and pushes as the App. The token
    reaches git through the environment, never a command line. Hooks,
    signing, attribute files (filter drivers), askpass and credential helpers
-   are forced off, and the network calls that carry the header run with no
-   user config and outside any repository (not even the workspace's), so a file planted there by an earlier job on a
+   are forced off, every git call runs with no user config and no templates,
+   and the network calls that carry the header run outside any repository
+   (not even the workspace's), so a file planted there by an earlier job on a
    shared runner cannot start a program (keep a runner's proxy or CA bundle
    in `/etc/gitconfig` or the proxy environment variables). A push
    rejected because the branch moved (a preview landed first) is retried

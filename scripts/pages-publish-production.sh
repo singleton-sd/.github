@@ -94,12 +94,19 @@ fi
 [ -n "${REPO_URL}" ] || fail "REPO_URL is not set."
 
 # 3. Sync and push.
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+# Every git call runs with no user config (any git version: HOME and
+# XDG_CONFIG_HOME point at an empty directory) and no templates, so config
+# planted in ~/.gitconfig or an init.templateDir by an earlier job on a
+# shared runner never reaches the deploy repo.
+mkdir -p "${work}/home"
+export GIT_CONFIG_GLOBAL=/dev/null HOME="${work}/home" XDG_CONFIG_HOME="${work}/home" GIT_TEMPLATE_DIR=
 # Hooks, fsmonitor, signing, attribute files (filter drivers), askpass and
-# credential helpers are forced off on every call. The network calls, which
-# carry the auth header, also ignore ~/.gitconfig entirely (with_auth): an
-# earlier job on a shared runner could have planted insteadOf, protocol or
-# ssh settings there that start a program. A runner's proxy or CA bundle
-# therefore belongs in /etc/gitconfig or the proxy environment variables.
+# credential helpers are forced off on every call too, and the network calls,
+# which carry the auth header, run outside any repository (with_auth). A
+# runner's proxy or CA bundle belongs in /etc/gitconfig or the proxy
+# environment variables.
 git_safe() {
   git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.excludesFile=/dev/null \
     -c commit.gpgSign=false -c credential.helper= -c core.attributesFile=/dev/null \
@@ -129,10 +136,9 @@ fi
 # subshell, never on a command line (/proc/<pid>/cmdline is world-readable).
 with_auth() {
   (
-    # No user config (any git version) and no repository around the
-    # current directory (a workspace .git/config left by caller code).
-    mkdir -p "${work}/home"
-    export GIT_CONFIG_GLOBAL=/dev/null HOME="${work}/home" XDG_CONFIG_HOME="${work}/home" GIT_CEILING_DIRECTORIES="${work}"
+    # No repository around the current directory (a workspace .git/config
+    # left by caller code).
+    export GIT_CEILING_DIRECTORIES="${work}"
     cd "${work}"
     if [ -n "${encoded}" ]; then
       # Appended after any GIT_CONFIG_* entries the runner already exports.
@@ -146,8 +152,6 @@ with_auth() {
   )
 }
 
-work="$(mktemp -d)"
-trap 'rm -rf "${work}"' EXIT
 
 publish_once() {
   local site="${work}/site"
@@ -172,10 +176,10 @@ publish_once() {
     fi
   fi
   if awk -v want="refs/heads/${PAGES_BRANCH}" '$2 == want { found = 1 } END { exit !found }' <<<"${refs}"; then
-    with_auth git_safe clone --quiet --depth 1 --branch "${PAGES_BRANCH}" --single-branch "${REPO_URL}" "${site}"
+    with_auth git_safe clone --quiet --template= --depth 1 --branch "${PAGES_BRANCH}" --single-branch "${REPO_URL}" "${site}"
   else
     echo "${PAGES_BRANCH} does not exist yet; creating it."
-    git_safe init --quiet "${site}"
+    git_safe init --quiet --template= "${site}"
     git_safe -C "${site}" checkout --quiet --orphan "${PAGES_BRANCH}"
     git_safe -C "${site}" remote add origin "${REPO_URL}"
   fi
