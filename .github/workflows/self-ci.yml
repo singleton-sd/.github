@@ -158,6 +158,8 @@ jobs:
 
       - name: Test lib-publish Storybook deploy guard
         run: bash scripts/lib-publish-storybook-guard.test.sh
+      - name: Test production Pages publish (local bare repo)
+        run: bash scripts/pages-publish-production.test.sh
 
       - name: Test db-template-sync check
         run: bash scripts/db-template-sync-check.test.sh
@@ -243,6 +245,7 @@ jobs:
           inputs: |
             .github/workflows/pages-build.yml
             .github/workflows/pages-deploy.yml
+            .github/workflows/pages-deploy-production.yml
             .github/workflows/pages-smoke.yml
             .github/workflows/self-ci.yml
             .github/workflows/self-test.yml
