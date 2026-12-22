@@ -10,10 +10,10 @@ on:
       runs_on:
         description: >-
           JSON list of runner labels for every job, for example
-          '["ubuntu-latest"]'. Empty (the default) picks singleton-ci
-          ([self-hosted, linux, arm64, singleton-ci]) when the event says the
+          '["ubuntu-latest"]'. Empty (the default) picks the singleton-home-1 amd64 runners
+          ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
           repo is private, and ubuntu-latest otherwise (public repos, and
-          schedule runs, whose event has no repository) (.github#70).
+          schedule runs, whose event has no repository) (.github#70, #120).
         type: string
         default: ""
       node_version:
