@@ -1,0 +1,210 @@
+# Reusable production deploy for marketing GitHub Pages sites (.github#126).
+# Callers pin @v1, never @main. Naming: ADR-011. Docs: docs/pages.md.
+#
+# The singleton-release App key comes from Key Vault over main-only GitHub
+# OIDC (actions/release-app-token, .github#110): no repository secret is
+# accepted. This is a separate file from pages-deploy.yml because GitHub
+# checks a reusable workflow's job permissions against the caller's grant
+# when the run starts; adding id-token: write to pages-deploy.yml would break
+# every @v1 caller that grants contents: read and actions: read only.
+#
+# One job, which runs no caller code: it checks out this repository's
+# tooling only, downloads the built site, checks the preview folder input
+# (an empty one fails before anything is pushed, .github#94), mints the App
+# token for the caller repository only (no repository input, .github#92),
+# and pushes the site to the gh-pages root with
+# scripts/pages-publish-production.sh, keeping the preview folder.
+#
+# Deploys of one repository wait in the pages-publish-<owner>/<repo>
+# concurrency queue (queue: max, cancel-in-progress: false), so no waiting
+# deploy is cancelled.
+name: Pages deploy production
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: >-
+          JSON list of runner labels, for example '["ubuntu-latest"]'. Empty
+          (the default) picks the singleton-home-1 amd64 runners
+          ([self-hosted, linux, amd64, singleton-home-1]) when the event says
+          the repo is private, and ubuntu-latest otherwise (.github#70).
+        type: string
+        default: ""
+      artifact_name:
+        description: Artifact uploaded by pages-build.yml or pages-build-app-config.yml
+        type: string
+        default: pages-dist
+      preview_umbrella:
+        description: >-
+          Folder at the gh-pages root that holds the PR previews. It is kept
+          as it is. Must be one folder name; empty fails before anything is
+          pushed (.github#94).
+        type: string
+        default: pr-preview
+      dry_run:
+        description: >-
+          Check the inputs and the downloaded site only, on any ref. No Azure
+          login, no token, nothing pushed.
+        type: boolean
+        default: false
+    outputs:
+      key_source:
+        description: Where the App key came from (oidc), empty on a dry run
+        value: ${{ jobs.deploy.outputs.key_source }}
+
+permissions: {}
+
+jobs:
+  deploy:
+    name: deploy
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 15
+    # One production push per repository at a time, in order. queue: max keeps
+    # every waiting run (up to GitHub's 100) instead of only the newest, so a
+    # burst of merges never cancels a deploy. Dry runs get their own group.
+    concurrency:
+      group: ${{ inputs.dry_run && format('pages-publish-dry-run-{0}-{1}', github.run_id, github.run_attempt) || format('pages-publish-{0}', github.repository) }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      # Key Vault read of the singleton-release App key (.github#110).
+      id-token: write
+    outputs:
+      key_source: ${{ steps.app-token.outputs.source }}
+    steps:
+      - name: Check out shared tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Check the event
+        id: event
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          ARTIFACT_NAME: ${{ inputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          # The token is scoped to this repository by name, taken from
+          # GITHUB_REPOSITORY (set on every event, unlike the event payload's
+          # repository): an empty name would mint a token for every
+          # repository the App can reach (.github#92).
+          repo_name="${GITHUB_REPOSITORY#*/}"
+          if [ -z "${repo_name}" ] || [ "${repo_name}" = "${GITHUB_REPOSITORY}" ]; then
+            echo "::error::Cannot read the repository name from GITHUB_REPOSITORY ('${GITHUB_REPOSITORY}')."
+            exit 1
+          fi
+          echo "repo_name=${repo_name}" >> "$GITHUB_OUTPUT"
+          if ! [[ "${ARTIFACT_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::artifact_name may only contain letters, digits, '.', '_' and '-' (got '${ARTIFACT_NAME}')."
+            exit 1
+          fi
+          if [ "${DRY_RUN}" = true ]; then
+            echo "dry_run: check only; no token, nothing pushed."
+            exit 0
+          fi
+          # The release app's federated credential accepts refs/heads/main
+          # only; say so here instead of failing later at the Azure login.
+          if [ "${GITHUB_REF}" != refs/heads/main ]; then
+            echo "::error::pages-deploy-production deploys from main only (ref is ${GITHUB_REF}). Use dry_run: true elsewhere."
+            exit 1
+          fi
+
+      - name: Download the built site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/pages-site
+
+      # Before any token exists: an empty preview folder fails here and
+      # nothing is pushed (.github#94).
+      - name: Check the preview folder and the site
+        env:
+          DRY_RUN: "true"
+          PREVIEW_DIR: ${{ inputs.preview_umbrella }}
+          SITE_DIST: ${{ runner.temp }}/pages-site
+        run: bash .github-workflows-src/scripts/pages-publish-production.sh
+
+      # BEGIN generated-nested-pins
+      # Generated by: node scripts/lint-contract.mjs --write-lock. Do not edit.
+      # Nested composite pins so this workflow's actions.lock list covers
+      # GitHub job-setup expansion. if: github.run_attempt == 0 never runs.
+      - name: Lock nested pin actions/create-github-app-token
+        if: ${{ github.run_attempt == 0 }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          permission-contents: write
+      - name: Lock nested pin azure/login
+        if: ${{ github.run_attempt == 0 }}
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: 00000000-0000-0000-0000-000000000000
+          tenant-id: 00000000-0000-0000-0000-000000000000
+          subscription-id: 00000000-0000-0000-0000-000000000000
+      # END generated-nested-pins
+
+      - name: Mint the singleton-release App token
+        id: app-token
+        if: ${{ !inputs.dry_run }}
+        uses: ./.github-workflows-src/actions/release-app-token # zizmor: ignore[self-repository]
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          azure-client-id: ${{ vars.AZURE_RELEASE_CLIENT_ID }}
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          key-vault-name: ${{ vars.AZURE_RELEASE_KEY_VAULT_NAME }}
+          repositories: ${{ steps.event.outputs.repo_name }}
+
+      - name: Require the Key Vault key
+        if: ${{ !inputs.dry_run }}
+        env:
+          KEY_SOURCE: ${{ steps.app-token.outputs.source }}
+        run: |
+          set -euo pipefail
+          if [ "${KEY_SOURCE}" != oidc ]; then
+            echo "::error::The App key must come from Key Vault over OIDC (got '${KEY_SOURCE}')."
+            exit 1
+          fi
+
+      - name: Publish to gh-pages
+        id: publish
+        if: ${{ !inputs.dry_run }}
+        env:
+          DRY_RUN: "false"
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PREVIEW_DIR: ${{ inputs.preview_umbrella }}
+          SITE_DIST: ${{ runner.temp }}/pages-site
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          # Production is main's tip: a run whose commit main has moved past
+          # pushes nothing instead of rolling the site back.
+          SOURCE_BRANCH: main
+          SOURCE_SHA: ${{ github.sha }}
+        run: bash .github-workflows-src/scripts/pages-publish-production.sh
+
+      - name: Write job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          HEAD_SHA: ${{ github.sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          KEY_SOURCE: ${{ steps.app-token.outputs.source }}
+          PREVIEW_DIR: ${{ inputs.preview_umbrella }}
+          SKIPPED: ${{ steps.publish.outputs.skipped }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Pages deploy production"
+            echo "- workflow_ref: \`${WORKFLOW_REF}\`"
+            echo "- workflow sha: \`${WORKFLOW_SHA}\`"
+            echo "- sha: \`${HEAD_SHA}\`"
+            echo "- dry_run: \`${DRY_RUN}\`"
+            echo "- preview folder kept: \`${PREVIEW_DIR}\`"
+            echo "- App key source: \`${KEY_SOURCE:-none}\`"
+            if [ "${SKIPPED:-}" = true ]; then
+              echo "- **Not deployed:** main has moved past this commit; the run for main's tip deploys it."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

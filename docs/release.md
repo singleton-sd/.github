@@ -156,7 +156,10 @@ for a caller without the `AZURE_RELEASE_*` variables until every releasing
 repository reads Key Vault; then the input and the repository secrets go.
 `pages-deploy.yml` keeps the repository secret for now: its previews run on
 pull requests, which a main-only credential never serves, and its marketing
-callers move with their preview issues.
+callers move with their preview issues. Production deploys use
+[`pages-deploy-production.yml`](../.github/workflows/pages-deploy-production.yml)
+instead (.github#126): Key Vault only, no repository secret
+([pages.md](pages.md#production-deploys-pages-deploy-productionyml)).
 [`scripts/check-release-app-token-policy.sh`](../scripts/check-release-app-token-policy.sh)
 (`self-ci`) keeps it that way: only `actions/release-app-token` mints the
 token, the key reaches nothing but its `private-key` input, and in the

@@ -4,6 +4,20 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **New `pages-deploy-production.yml`** (.github#126): production deploy for
+  marketing Pages sites with the singleton-release App key from Key Vault over
+  main-only OIDC (`actions/release-app-token`); no repository secret.
+  Callers grant `contents: read` and `id-token: write` and set the
+  `AZURE_RELEASE_*` variables. The preview folder input is checked before
+  any token or push: empty fails, so production can no longer wipe the PR
+  previews (#94). The token is always scoped to the caller repository (no
+  `repository` input, #92). Deploys of one repository wait in the
+  `pages-publish-<owner>/<repo>` queue (`queue: max`), so no waiting run is
+  cancelled, and a run whose commit `main` has moved past pushes nothing
+  instead of rolling production back. `pages-deploy.yml` and its callers
+  are unchanged. New `scripts/pages-publish-production.sh` and its test
+  (`self-ci`).
+
 - **Node is set up before shared scripts run on `singleton-home-1`**
   (.github#133). Those runners keep Node in the tool cache only, so a step
   that ran `node` before `actions/setup-node` failed with exit 127.
