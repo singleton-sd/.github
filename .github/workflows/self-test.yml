@@ -1320,6 +1320,9 @@ jobs:
       # script path resolves) and leave the checkout alone. The ref
       # resolution itself is tested in self-ci (app-verify-merge-ref.test.sh).
       pr_number: "1"
+      # .github#60: the fixture's .template-version holds a SHA, which passes
+      # in any repo; the failing cases run in app-verify-fail and self-ci.
+      template_version_check: singleton-sd/react-app-template
     secrets:
       node_auth_token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -1416,6 +1419,33 @@ jobs:
               ;;
           esac
           echo "OK bad script-name failed"
+
+      # .github#60: a repo made from the template that kept the UNSET marker.
+      - name: UNSET .template-version outside the template must fail
+        env:
+          TEMPLATE_REPO: singleton-sd/react-app-template
+          WORKING_DIRECTORY: ${{ runner.temp }}/template-version-unset
+        run: |
+          set -euo pipefail
+          mkdir -p "${WORKING_DIRECTORY}"
+          echo 'UNSET: replace with the template commit SHA' > "${WORKING_DIRECTORY}/.template-version"
+          set +e
+          out="$(bash scripts/template-version-check.sh 2>&1)"
+          code=$?
+          set -e
+          printf '%s\n' "${out}"
+          if [ "${code}" -eq 0 ]; then
+            echo "::error::UNSET .template-version unexpectedly passed"
+            exit 1
+          fi
+          case "${out}" in
+            *"still holds the template's UNSET marker"*) ;;
+            *)
+              echo "::error::UNSET .template-version did not name the marker"
+              exit 1
+              ;;
+          esac
+          echo "OK UNSET .template-version failed"
 
       - name: Failing test fixture must fail
         env:
