@@ -826,8 +826,8 @@ jobs:
   # succeeded, so a Storybook failure can never stop or undo a release. On
   # every dry run (a pull request, even one that would release nothing) it
   # builds and checks the output too; no deploy follows. A fork's pull
-  # request that plans nothing is the exception: it gets no read token, so
-  # an install with private dependencies would fail where plan did not.
+  # request is the exception: it gets no read token, so an install with
+  # private dependencies would fail.
   # A dispatched resume_tag or retry whose packages are all on the registry
   # already (publish skipped, publish_count 0) still builds, so a failed
   # Storybook can be redeployed for that release. Only on workflow_dispatch:
@@ -839,7 +839,7 @@ jobs:
     if: >-
       ${{ !cancelled() && inputs.storybook_pages_project != '' &&
       needs.plan.result == 'success' && ((inputs.dry_run &&
-      (needs.plan.outputs.kind == 'release' || github.event.pull_request == null ||
+      (github.event.pull_request == null ||
       github.event.pull_request.head.repo.full_name == github.repository)) ||
       (needs.plan.outputs.kind == 'release' && (needs.publish.result == 'success' ||
       (github.event_name == 'workflow_dispatch' && needs.publish.result == 'skipped' &&
@@ -854,13 +854,15 @@ jobs:
       artifact: ${{ steps.uploaded.outputs.artifact }}
       sha: ${{ steps.uploaded.outputs.sha }}
     steps:
-      # The tag job's release commit (it carries the version bump); the
-      # existing tag commit on a retry; the planned commit on a dry run (the
-      # run's own commit when nothing is planned).
+      # A dry run builds the run's own commit, even while plan retries an
+      # older tag; a dry run with resume_tag builds that tag's commit, as
+      # the real resume would. A release builds the tag job's release
+      # commit (it carries the version bump), or the existing tag commit on
+      # a retry.
       - name: Check out the release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.tag.outputs.release_sha || needs.plan.outputs.source_sha }}
+          ref: ${{ inputs.dry_run && inputs.resume_tag == '' && github.sha || needs.tag.outputs.release_sha || needs.plan.outputs.source_sha }}
           persist-credentials: false
 
       - name: Check out shared actions
@@ -884,9 +886,14 @@ jobs:
         run: |
           set -euo pipefail
           # storybook-deploy runs only from the default branch; an event
-          # without one (schedule) would skip it silently, so fail here.
+          # without one (schedule), or a release from another branch, would
+          # skip it silently, so fail here.
           if [ "${DRY_RUN}" != "true" ] && [ -z "${DEFAULT_BRANCH}" ]; then
             echo "::error::The Storybook deploy needs an event that names the repository's default branch (push or workflow_dispatch); this '${GITHUB_EVENT_NAME}' event has none. The packages are already published."
+            exit 1
+          fi
+          if [ "${DRY_RUN}" != "true" ] && [ "${GITHUB_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]; then
+            echo "::error::The Storybook deploys only from the default branch refs/heads/${DEFAULT_BRANCH}, but this release ran on ${GITHUB_REF}. The packages are already published; nothing was deployed."
             exit 1
           fi
           # shellcheck source=/dev/null

@@ -325,6 +325,45 @@ for edit in workflow-env workflow-defaults; do
   expect_fail "$(real_with "sb-$edit" "$edit")" "would reach the Cloudflare deploy job" "Cloudflare deploy job: $edit is refused"
 done
 
+TREE="$(tree_with writeall lib-publish.yml <<'EOF'
+jobs:
+  extra:
+    permissions: write-all
+    steps:
+      - run: pnpm install
+EOF
+)"
+expect_fail "$TREE" "keep id-token in the token job only" "permissions: write-all on a non-token release job is refused"
+
+TREE="$(tree_with inherit lib-publish.yml <<'EOF'
+permissions: write-all
+jobs:
+  extra:
+    steps:
+      - run: pnpm install
+EOF
+)"
+expect_fail "$TREE" "keep id-token in the token job only" "id-token inherited from workflow-level permissions is refused"
+
+TREE="$(tree_with noperms lib-publish.yml <<'EOF'
+jobs:
+  extra:
+    steps:
+      - run: pnpm install
+EOF
+)"
+expect_fail "$TREE" "set top-level permissions" "a release workflow without top-level permissions is refused"
+
+TREE="$(tree_with nullperms lib-publish.yml <<'EOF'
+permissions:
+jobs:
+  extra:
+    steps:
+      - run: pnpm install
+EOF
+)"
+expect_fail "$TREE" "set top-level permissions" "a release workflow with empty top-level permissions is refused"
+
 TREE="$(tree_with sbref lib-publish.yml <<'EOF'
 jobs:
   storybook-deploy:
@@ -365,6 +404,7 @@ expect_fail "$TREE" "keep id-token in the token job only" "id-token on the Story
 
 
 TREE="$(tree_with ok release-version.yml <<'EOF'
+permissions: {}
 jobs:
   push:
     permissions:

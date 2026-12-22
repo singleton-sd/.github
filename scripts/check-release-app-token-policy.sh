@@ -86,11 +86,17 @@ for path in sorted(WORKFLOWS.glob("*.yml")):
     jobs = loaded.get("jobs") if isinstance(loaded, dict) else None
     if not isinstance(jobs, dict):
         continue
+    # A called workflow with no top-level permissions lets every job without
+    # its own inherit the caller's grant, id-token: write included.
+    if name in RELEASE_WORKFLOWS and not isinstance(loaded.get("permissions"), (dict, str)):
+        errors.append(f"{name}: set top-level permissions (for example permissions: {{}}); without it jobs inherit the caller's id-token: write")
     for job_id, job in jobs.items():
         if not isinstance(job, dict):
             continue
-        perms = job.get("permissions")
-        id_token = isinstance(perms, dict) and perms.get("id-token") == "write"
+        # A job without its own permissions inherits the workflow's.
+        perms = job.get("permissions") if "permissions" in job else loaded.get("permissions")
+        # write-all grants id-token: write too.
+        id_token = (isinstance(perms, dict) and perms.get("id-token") == "write") or perms == "write-all"
         uses_token_action = False
         for index, step in enumerate(steps_of(job)):
             if not isinstance(step, dict):

@@ -168,7 +168,7 @@ above:
 
 | Job | Token | Runs |
 | --- | --- | --- |
-| `storybook-build` | `contents: read`, `packages: read` | After `publish` succeeded (on every `dry_run`, after `plan`, even when no release is planned, except a fork's pull request that plans nothing, which has no read token for private dependencies): check out the release commit, `pnpm install --frozen-lockfile`, run `storybook_script` with no token, check the output (`index.html` at its root, no `_worker.js`, no symlinks) and upload it |
+| `storybook-build` | `contents: read`, `packages: read` | After `publish` succeeded (on every `dry_run`, after `plan`, even when no release is planned, except a fork's pull request, which has no read token for private dependencies; a dry run builds its own commit, or with `resume_tag` that tag's commit): check out the release commit, `pnpm install --frozen-lockfile`, run `storybook_script` with no token, check the output (`index.html` at its root, no `_worker.js`, no symlinks) and upload it |
 | `storybook-deploy` | `id-token: write` | Only when not `dry_run`, the event is not a pull request and `github.ref` is the default branch (the job `if:` and [`scripts/lib-publish-storybook-guard.sh`](../scripts/lib-publish-storybook-guard.sh) both check, before anything is installed). Skips the deploy with a notice when a newer release tag exists ([`scripts/lib-publish-storybook-latest.mjs`](../scripts/lib-publish-storybook-latest.mjs)), so a re-run of an old release never puts its Storybook back in production. Installs pinned wrangler from [`tools/wrangler`](../tools/wrangler/package.json) (`npm ci --ignore-scripts`), downloads and re-checks the output, reads `storybook_token_secret_name` from `storybook_key_vault_name` over OIDC as a step output, logs out of Azure, then runs `wrangler pages deploy` from an empty directory on the default branch (the project's production branch). No caller checkout, no install, no caller code |
 
 - **No pull request run ever reads the Cloudflare token** (engineering#434,
@@ -183,8 +183,9 @@ above:
   every package already on the registry, a dispatched run still builds the
   Storybook for that release commit. The `chore(release)` push the `tag` job
   makes does not (it would deploy the same Storybook twice).
-- **Push or dispatch only.** A non-dry run whose event names no default
-  branch (`schedule`) fails in `storybook-build` instead of skipping the
+- **Push or dispatch on the default branch only.** A non-dry run whose event
+  names no default branch (`schedule`), or that releases from a branch other
+  than the default one, fails in `storybook-build` instead of skipping the
   deploy.
 - **Identity.** The token is read over OIDC with the release identity
   (`vars.AZURE_RELEASE_CLIENT_ID`, main-only federated credentials,

@@ -87,7 +87,7 @@ test('the Storybook build runs after publish succeeded (or on a dry run), with r
   assert.match(body, /needs: \[plan, tag, record, publish\]/);
   // Every dry run builds (a pull request that releases nothing too); a real
   // run only builds a release, after publish.
-  assert.match(cond(body), /needs\.plan\.result == 'success' && \(\(inputs\.dry_run && \(needs\.plan\.outputs\.kind == 'release' \|\| github\.event\.pull_request == null \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\)\) \|\| \(needs\.plan\.outputs\.kind == 'release' && \(needs\.publish\.result == 'success' \|\|/);
+  assert.match(cond(body), /needs\.plan\.result == 'success' && \(\(inputs\.dry_run && \(github\.event\.pull_request == null \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\)\) \|\| \(needs\.plan\.outputs\.kind == 'release' && \(needs\.publish\.result == 'success' \|\|/);
   // Skipped publish counts only when every package is already on the registry.
   assert.match(cond(body), /github\.event_name == 'workflow_dispatch' && needs\.publish\.result == 'skipped' && needs\.plan\.outputs\.publish_count == '0' && needs\.tag\.result != 'failure' && needs\.record\.result != 'failure'/);
   // The chore(release) push (a push event, publish_count 0) never rebuilds.
@@ -144,4 +144,12 @@ test('the Storybook deploy goes ahead only for the newest release', () => {
   // Every step from wrangler to the deploy is gated on it.
   const gated = body.split("if: ${{ steps.newest.outputs.newest == 'true' }}").length - 1;
   assert.equal(gated, 7);
+});
+
+test('a dry run builds its own commit (resume_tag: the tag); a release the release commit', () => {
+  assert.match(all['storybook-build'], /ref: \$\{\{ inputs\.dry_run && inputs\.resume_tag == '' && github\.sha \|\| needs\.tag\.outputs\.release_sha \|\| needs\.plan\.outputs\.source_sha \}\}/);
+});
+
+test('a release off the default branch fails storybook-build instead of skipping the deploy', () => {
+  assert.match(all['storybook-build'], /"\$\{GITHUB_REF\}" != "refs\/heads\/\$\{DEFAULT_BRANCH\}"/);
 });
