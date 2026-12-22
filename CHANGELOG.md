@@ -19,6 +19,20 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   declaring the input and passing `pr_number: ${{ inputs.pr_number }}` to
   app-verify (`docs/app.md#autofixyml`).
 
+- **Browser tests and site outputs in the marketing Pages builds**
+  (.github#128). `pages-build.yml` and `pages-build-app-config.yml` take an
+  optional `browser_test_script` (default empty, so existing callers are
+  unchanged). It runs the site's own browser tests against the built site
+  before the upload; a failure, or a change to the built files, fails the
+  build. Both workflows now output
+  `site_url` (the home page's canonical URL, empty when it has none or it
+  is over 2000 characters) and
+  `site_title`, so callers can pass them to `pages-smoke.yml`. New
+  `scripts/pages-build-site-meta.test.sh` (`self-ci`) and a `self-test`
+  check of the fixture's outputs. `pages-build-app-config.yml` now signs the
+  Azure CLI out right after the App Configuration read, before the build
+  and every later caller script.
+
 - **`lib-publish.yml`: optional Storybook deploy to Cloudflare Pages**
   (.github#125, kit-ui D-KIT-3). New input `storybook_pages_project` (off
   by default; callers that don't set it see no change), with
@@ -34,6 +48,7 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   New outputs `storybook_artifact` and `storybook_url`. The release identity
   needs *get* on `cloudflare-pages-api-token` before a caller turns it on.
   Docs: `docs/lib.md`.
+
 - **New `pages-deploy-production.yml`** (.github#126): production deploy for
   marketing Pages sites with the singleton-release App key from Key Vault over
   main-only OIDC (`actions/release-app-token`); no repository secret.

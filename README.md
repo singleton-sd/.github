@@ -106,11 +106,14 @@ requests `id-token: write`. `app_config: true` fails fast and points at
 | `preview_base_path` | `""` | Set on preview builds (for example `/pr-preview/pr-12/`) |
 | `run_a11y` | `true` | |
 | `artifact_name` | `pages-dist` | Use `preview-dist` on preview jobs |
+| `browser_test_script` | `""` | Optional package script for the site's browser tests, run against the built site before the upload; a failure fails the build (see [docs/pages.md](docs/pages.md#browser-tests-and-site-outputs)) |
 | `public_turnstile_site_key` | `""` | Public site key only. Preview callers may pass the Cloudflare dummy key |
 | `public_lead_intake_enabled` | `""` | |
 | `public_leads_api_url` | `""` | |
 | `app_config` | `false` | Must stay false. Use `pages-build-app-config.yml` instead. Removed in the next major |
 | `app_config_key_prefixes` | `PUBLIC_,NEXT_PUBLIC_` | Unused here; accepted so a mistaken `app_config: true` still fail-fasts. Removed in the next major |
+
+Outputs: `site_url` (canonical URL of the built home page, empty when it has none) and `site_title` (its `<title>`).
 
 ### `pages-build-app-config.yml`
 
@@ -133,10 +136,13 @@ Turnstile key). Empty inputs leave the store values.
 | `preview_base_path` | `""` | Set on preview builds (for example `/pr-preview/pr-12/`) |
 | `run_a11y` | `true` | |
 | `artifact_name` | `pages-dist` | Use `preview-dist` on preview jobs |
+| `browser_test_script` | `""` | Optional package script for the site's browser tests, run against the built site before the upload; a failure fails the build (see [docs/pages.md](docs/pages.md#browser-tests-and-site-outputs)) |
 | `public_turnstile_site_key` | `""` | Non-empty values win over App Configuration |
 | `public_lead_intake_enabled` | `""` | Non-empty values win over App Configuration |
 | `public_leads_api_url` | `""` | Non-empty values win over App Configuration |
 | `app_config_key_prefixes` | `PUBLIC_,NEXT_PUBLIC_,GHA_` | Comma-separated prefixes to export |
+
+Outputs: `site_url` and `site_title`, as for `pages-build.yml`.
 
 ```yaml
 jobs:
