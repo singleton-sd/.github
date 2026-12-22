@@ -119,7 +119,15 @@ trap 'rm -rf "${work}"' EXIT
 publish_once() {
   local site="${work}/site"
   rm -rf "${site}"
-  if with_auth git_safe ls-remote --exit-code --heads "${REPO_URL}" "${PAGES_BRANCH}" >/dev/null 2>&1; then
+  # ls-remote patterns match ref suffixes (feature/gh-pages matches
+  # gh-pages), so compare the full ref name; a failed lookup is an error, not
+  # a missing branch.
+  local refs
+  if ! refs="$(with_auth git_safe ls-remote --heads "${REPO_URL}")"; then
+    echo "::warning::Could not list the branches of ${REPO_URL}." >&2
+    return 1
+  fi
+  if awk -v want="refs/heads/${PAGES_BRANCH}" '$2 == want { found = 1 } END { exit !found }' <<<"${refs}"; then
     with_auth git_safe clone --quiet --depth 1 --branch "${PAGES_BRANCH}" --single-branch "${REPO_URL}" "${site}"
   else
     echo "${PAGES_BRANCH} does not exist yet; creating it."

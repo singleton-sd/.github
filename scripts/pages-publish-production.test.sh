@@ -182,13 +182,19 @@ checkout_of main
 [ "$(cat "$TMP/out/CNAME")" = new.example.com ] || fail "the site's own CNAME did not replace the old one"
 echo "ok - the site's own CNAME wins"
 
-# --- No gh-pages yet: it is created.
+# --- No gh-pages yet: it is created, even when another branch ends in gh-pages.
 g init --quiet --bare "$TMP/empty.git"
+g init --quiet "$TMP/seed-empty" && echo x >"$TMP/seed-empty/x" && g -C "$TMP/seed-empty" add -A && g -C "$TMP/seed-empty" commit --quiet -m x
+g -C "$TMP/seed-empty" push --quiet "$TMP/empty.git" HEAD:refs/heads/feature/gh-pages
 REPO_URL="file://$TMP/empty.git" run >/dev/null
 checkout_of empty
 [ "$(cat "$TMP/out/index.html")" = new ] || fail "new gh-pages has the wrong site"
 [ -f "$TMP/out/.nojekyll" ] || fail "new gh-pages lacks .nojekyll"
-echo "ok - a missing gh-pages is created"
+g -C "$TMP/empty.git" rev-parse --verify --quiet refs/heads/feature/gh-pages >/dev/null || fail "feature/gh-pages was touched"
+echo "ok - a missing gh-pages is created (a feature/gh-pages branch does not confuse it)"
+
+# --- An unreachable remote is an error, not an empty gh-pages.
+REPO_URL="file://$TMP/does-not-exist.git" PUSH_ATTEMPTS=1 expect_refusal "unreachable remote" "Could not list the branches"
 
 # --- A push rejected once (a preview landed first) is retried and keeps it.
 new_remote race
