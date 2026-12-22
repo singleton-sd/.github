@@ -14,6 +14,18 @@
 #   publish  GITHUB_TOKEN packages: write: publish the packed tarballs. No
 #            checkout, no install. GitHub Packages rejects App tokens.
 #
+# Optional, only with storybook_pages_project set (.github#125, D-KIT-3):
+#   storybook-build   contents/packages read: after publish succeeded (or
+#            on a dry run), install and run the Storybook build from the
+#            release commit, check the output, upload it. No write token.
+#   storybook-deploy  id-token: write: read the Cloudflare Pages token from
+#            Key Vault over main-only OIDC and deploy the output with
+#            pinned wrangler (tools/wrangler). Never on a dry run, a pull
+#            request event or a ref other than the default branch
+#            (engineering#434), and only while this release is still the
+#            newest tag. No caller checkout, no install. A failure here
+#            fails the run but never undoes the npm publish.
+#
 # Callers set their own concurrency group (cancel-in-progress: false) so two
 # merges never race, and grant id-token: write on the calling job for the tag
 # job (GitHub checks nested job permissions when the run starts, even on dry
@@ -117,6 +129,47 @@ on:
           token or package is pushed. Allowed on any ref.
         type: boolean
         default: false
+      storybook_pages_project:
+        description: >-
+          Cloudflare Pages project to deploy the Storybook to after a
+          successful publish (.github#125). Empty (the default) turns the
+          Storybook jobs off. Set: storybook-build runs storybook_script
+          from the release commit (also on a dry run, with no deploy) and
+          storybook-deploy uploads storybook_output to this project's
+          production branch, which must be the repository's default branch.
+        type: string
+        default: ""
+      storybook_script:
+        description: Root package.json script that builds the static Storybook
+        type: string
+        default: build-storybook
+      storybook_output:
+        description: Storybook build output folder, relative to working_directory
+        type: string
+        default: storybook-static
+      storybook_cloudflare_account_id:
+        description: >-
+          Cloudflare account id of storybook_pages_project (32 hex
+          characters; not a secret). Required when storybook_pages_project
+          is set.
+        type: string
+        default: ""
+      storybook_key_vault_name:
+        description: Key Vault holding the Cloudflare Pages token
+        type: string
+        default: ssd-global-kv-prod-ae
+      storybook_token_secret_name:
+        description: Key Vault secret name of the Cloudflare Pages token (a name, never a value)
+        type: string
+        default: cloudflare-pages-api-token
+      storybook_azure_client_id:
+        description: >-
+          Entra client id that reads the Cloudflare token over OIDC. Empty
+          (the default) uses the caller's vars.AZURE_RELEASE_CLIENT_ID, the
+          main-only release identity; it needs get on the token secret.
+          Tenant is vars.AZURE_TENANT_ID. Not a secret.
+        type: string
+        default: ""
     secrets:
       RELEASE_APP_PRIVATE_KEY:
         description: >-
@@ -142,6 +195,12 @@ on:
       packed:
         description: Number of packages packed for publishing (0 when nothing was released)
         value: ${{ jobs.plan.outputs.publish_count }}
+      storybook_artifact:
+        description: Artifact holding the built Storybook (empty when storybook_pages_project is not set or nothing was built)
+        value: ${{ jobs.storybook-build.outputs.artifact }}
+      storybook_url:
+        description: Cloudflare Pages deployment URL of the Storybook (empty when nothing was deployed)
+        value: ${{ jobs.storybook-deploy.outputs.url }}
 
 permissions: {}
 
@@ -761,3 +820,403 @@ jobs:
             echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
             if [ -f "${RUNNER_TEMP}/published.md" ]; then cat "${RUNNER_TEMP}/published.md"; fi
           } >> "${GITHUB_STEP_SUMMARY}"
+
+  # Optional hosted Storybook (.github#125, kit-ui D-KIT-3). Runs caller code
+  # (install and the Storybook build) with read tokens only, after publish
+  # succeeded, so a Storybook failure can never stop or undo a release. On
+  # every dry run (a pull request, even one that would release nothing) it
+  # builds and checks the output too; no deploy follows. A fork's pull
+  # request is the exception: it gets no read token, so an install with
+  # private dependencies would fail.
+  # A dispatched resume_tag or retry whose packages are all on the registry
+  # already (publish skipped, publish_count 0) still builds, so a failed
+  # Storybook can be redeployed for that release. Only on workflow_dispatch:
+  # the chore(release) push the tag job makes also plans publish_count 0,
+  # and must not build and deploy the same Storybook a second time.
+  storybook-build:
+    name: storybook-build
+    needs: [plan, tag, record, publish]
+    if: >-
+      ${{ !cancelled() && inputs.storybook_pages_project != '' &&
+      needs.plan.result == 'success' && ((inputs.dry_run &&
+      (github.event.pull_request == null ||
+      github.event.pull_request.head.repo.full_name == github.repository)) ||
+      (needs.plan.outputs.kind == 'release' && (needs.publish.result == 'success' ||
+      (github.event_name == 'workflow_dispatch' && needs.publish.result == 'skipped' &&
+      needs.plan.outputs.publish_count == '0' &&
+      needs.tag.result != 'failure' && needs.record.result != 'failure')))) }}
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      artifact: ${{ steps.uploaded.outputs.artifact }}
+      sha: ${{ steps.uploaded.outputs.sha }}
+    steps:
+      # A dry run builds the run's own commit, even while plan retries an
+      # older tag; a dry run with resume_tag builds that tag's commit, as
+      # the real resume would. A release builds the tag job's release
+      # commit (it carries the version bump), or the existing tag commit on
+      # a retry.
+      - name: Check out the release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.dry_run && inputs.resume_tag == '' && github.sha || needs.tag.outputs.release_sha || needs.plan.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Check out shared actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Validate Storybook inputs
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          STORYBOOK_SCRIPT: ${{ inputs.storybook_script }}
+          STORYBOOK_OUTPUT: ${{ inputs.storybook_output }}
+          PROJECT: ${{ inputs.storybook_pages_project }}
+          ACCOUNT_ID: ${{ inputs.storybook_cloudflare_account_id }}
+          CHECK_REF: "false"
+          DRY_RUN: ${{ inputs.dry_run }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          # storybook-deploy runs only from the default branch; an event
+          # without one (schedule), or a release from another branch, would
+          # skip it silently, so fail here.
+          if [ "${DRY_RUN}" != "true" ] && [ -z "${DEFAULT_BRANCH}" ]; then
+            echo "::error::The Storybook deploy needs an event that names the repository's default branch (push or workflow_dispatch); this '${GITHUB_EVENT_NAME}' event has none. The packages are already published."
+            exit 1
+          fi
+          if [ "${DRY_RUN}" != "true" ] && [ "${GITHUB_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]; then
+            echo "::error::The Storybook deploys only from the default branch refs/heads/${DEFAULT_BRANCH}, but this release ran on ${GITHUB_REF}. The packages are already published; nothing was deployed."
+            exit 1
+          fi
+          # shellcheck source=/dev/null
+          source "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/workspace-path.sh"
+          check_workspace_path working_directory "${WORKING_DIRECTORY}"
+          check_relative_path storybook_output "${STORYBOOK_OUTPUT}"
+          check_workspace_path storybook_output "${WORKING_DIRECTORY}/${STORYBOOK_OUTPUT}"
+          if [[ ! "${STORYBOOK_SCRIPT}" =~ ^[A-Za-z0-9:_-]+$ ]]; then
+            echo "::error::storybook_script must match ^[A-Za-z0-9:_-]+\$."
+            exit 1
+          fi
+          bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-publish-storybook-guard.sh"
+
+      - name: Set up pnpm and Node
+        uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
+        with:
+          working_directory: ${{ inputs.working_directory }}
+
+      # Package scripts must not see the helper checkout (as in plan).
+      - name: Move shared actions checkout aside
+        run: |
+          set -euo pipefail
+          src="${GITHUB_WORKSPACE}/.github-workflows-src"
+          dest="${RUNNER_TEMP}/github-workflows-src"
+          rm -rf "${dest}"
+          cp -a "${src}" "${dest}"
+          rm -rf "${src}"
+
+      - name: Configure GitHub Packages read access
+        run: |
+          set -euo pipefail
+          npmrc="${RUNNER_TEMP}/lib-publish-read.npmrc"
+          umask 077
+          printf '%s\n' '@singleton-sd:registry=https://npm.pkg.github.com' \
+            "//npm.pkg.github.com/:_authToken=\${NODE_AUTH_TOKEN}" > "${npmrc}"
+          echo "NPM_CONFIG_USERCONFIG=${npmrc}" >> "${GITHUB_ENV}"
+
+      - name: Install dependencies
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          pnpm install --frozen-lockfile
+
+      # No token: the Storybook build and its dependencies run without one.
+      - name: Build Storybook
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.storybook_script }}
+          OUTPUT: ${{ inputs.storybook_output }}
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          # A stale output from the checkout must not be deployed.
+          rm -rf "${OUTPUT}"
+          pnpm run "${SCRIPT}"
+
+      # Static files only: no Pages Functions (_worker.js) and no symlinks,
+      # so the upload holds nothing from outside the output folder. The
+      # deploy job checks again with a fresh helper checkout.
+      - name: Check the Storybook output
+        env:
+          SITE: ${{ github.workspace }}/${{ inputs.working_directory }}/${{ inputs.storybook_output }}
+          FUNCTIONS: "false"
+        run: |
+          set -euo pipefail
+          bash "${RUNNER_TEMP}/github-workflows-src/scripts/pages-app-output-check.sh"
+          if [ -n "$(find "${SITE}" -type l -print -quit)" ]; then
+            echo "::error::The Storybook output contains a symlink; static files only."
+            exit 1
+          fi
+
+      - name: Upload the Storybook
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.plan.outputs.artifact }}-storybook
+          path: ${{ inputs.working_directory }}/${{ inputs.storybook_output }}
+          if-no-files-found: error
+          overwrite: true
+          # Long enough to re-run a failed deploy after a fix (for example
+          # a Key Vault grant) without rebuilding.
+          retention-days: 7
+
+      - name: Record the artifact
+        id: uploaded
+        env:
+          ARTIFACT: ${{ needs.plan.outputs.artifact }}-storybook
+        run: |
+          set -euo pipefail
+          {
+            echo "artifact=${ARTIFACT}"
+            echo "sha=$(git rev-parse HEAD)"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          PROJECT: ${{ inputs.storybook_pages_project }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## lib-publish: storybook-build"
+            echo
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- Pages project: \`${PROJECT}\`, release \`${TAG}\`, dry_run \`${DRY_RUN}\`"
+            echo "- Commit: \`$(git rev-parse HEAD 2>/dev/null || echo unknown)\`"
+            echo "- Result: \`${JOB_STATUS}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          if [ "${JOB_STATUS}" != "success" ] && [ "${DRY_RUN}" != "true" ]; then
+            echo "::error::The Storybook build failed after ${TAG} was published. The published packages are not affected; fix the build and re-run the failed jobs."
+          fi
+
+      - name: Restore shared actions checkout
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          src="${GITHUB_WORKSPACE}/.github-workflows-src"
+          dest="${RUNNER_TEMP}/github-workflows-src"
+          if [ -d "${dest}" ] && [ ! -e "${src}" ]; then
+            cp -a "${dest}" "${src}"
+          fi
+
+  # Holds the Cloudflare Pages token, which can edit every Pages project on
+  # the account. Never on a dry run, a pull request event or any ref but the
+  # default branch (engineering#434, .github#129): the job if: and the guard
+  # step both check. The token comes from Key Vault over OIDC (ADR-012) as
+  # the release identity, whose federated credentials accept main only. No
+  # caller checkout, no install, no caller code: pinned wrangler
+  # (tools/wrangler, installed before any token exists) uploads the checked
+  # static output from an empty directory, as in pages-deploy-app.yml.
+  storybook-deploy:
+    name: storybook-deploy
+    needs: [plan, storybook-build]
+    if: >-
+      ${{ !cancelled() && !inputs.dry_run && needs.storybook-build.result == 'success' &&
+      github.event_name != 'pull_request' && github.event_name != 'pull_request_target' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    # One Storybook deploy per project at a time, in order.
+    concurrency:
+      group: lib-publish-storybook-${{ github.repository }}-${{ inputs.storybook_pages_project }}
+      cancel-in-progress: false
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
+    steps:
+      # Nothing a caller job left in the workspace (a self-hosted runner
+      # that kept _work) is reused: a fresh helper checkout only.
+      - name: Clear the helper checkout path
+        id: clear-helper
+        run: rm -rf "${GITHUB_WORKSPACE}/.github-workflows-src"
+
+      - name: Check out shared actions and tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Refuse pull requests and refs other than the default branch
+        env:
+          PROJECT: ${{ inputs.storybook_pages_project }}
+          ACCOUNT_ID: ${{ inputs.storybook_cloudflare_account_id }}
+          CHECK_REF: "true"
+          EVENT_NAME: ${{ github.event_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          AZURE_CLIENT_ID: ${{ inputs.storybook_azure_client_id || vars.AZURE_RELEASE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: bash .github-workflows-src/scripts/lib-publish-storybook-guard.sh
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # Re-running an old run's failed jobs, or a resume_tag of an old
+      # release, must not put an older Storybook back in production.
+      - name: Check this is the newest release
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+        run: node .github-workflows-src/scripts/lib-publish-storybook-latest.mjs
+
+      # Before any token exists: exact versions and integrity from the
+      # lockfile, no install scripts.
+      - name: Install pinned wrangler
+        id: install-wrangler
+        if: ${{ steps.newest.outputs.newest == 'true' }}
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund --prefix .github-workflows-src/tools/wrangler
+          echo "WRANGLER=${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" >> "${GITHUB_ENV}"
+          "${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" --version
+
+      - name: Download the Storybook
+        if: ${{ steps.newest.outputs.newest == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.storybook-build.outputs.artifact }}
+          path: ${{ runner.temp }}/storybook
+
+      - name: Check the Storybook output
+        id: check-output
+        if: ${{ steps.newest.outputs.newest == 'true' }}
+        env:
+          SITE: ${{ runner.temp }}/storybook
+          FUNCTIONS: "false"
+        run: |
+          set -euo pipefail
+          bash .github-workflows-src/scripts/pages-app-output-check.sh
+          if [ -n "$(find "${SITE}" -type l -print -quit)" ]; then
+            echo "::error::The Storybook output contains a symlink; static files only."
+            exit 1
+          fi
+
+      - name: Guard OIDC-only login
+        if: ${{ steps.newest.outputs.newest == 'true' }}
+        run: bash .github-workflows-src/scripts/azure-oidc-guard.sh
+
+      - name: Log in to Azure with OIDC
+        if: ${{ steps.newest.outputs.newest == 'true' }}
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ inputs.storybook_azure_client_id || vars.AZURE_RELEASE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          # No subscription: the step only reads one Key Vault secret (.github#122).
+          allow-no-subscriptions: true
+
+      # A step output (never GITHUB_ENV), passed to the deploy step only.
+      - name: Read the Cloudflare token from Key Vault
+        id: kv
+        if: ${{ steps.newest.outputs.newest == 'true' }}
+        env:
+          KEY_VAULT_NAME: ${{ inputs.storybook_key_vault_name }}
+          AZURE_OIDC_SECRETS: CLOUDFLARE_API_TOKEN=${{ inputs.storybook_token_secret_name }}
+          AZURE_KV_WRITE_TO: output
+        run: bash .github-workflows-src/scripts/azure-kv-read.sh
+
+      # Only the Cloudflare token goes on: wrangler gets no Azure session.
+      - name: Log out of Azure
+        id: logout
+        if: ${{ always() }}
+        run: |
+          az logout >/dev/null 2>&1 || true
+          az account clear >/dev/null 2>&1 || true
+          rm -rf "${HOME}/.azure"
+          echo "Logged out of Azure."
+
+      - name: Deploy the Storybook to Cloudflare Pages
+        id: deploy
+        if: ${{ steps.newest.outputs.newest == 'true' }}
+        env:
+          SITE: ${{ runner.temp }}/storybook
+          PROJECT: ${{ inputs.storybook_pages_project }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          COMMIT: ${{ needs.storybook-build.outputs.sha }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.storybook_cloudflare_account_id }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.kv.outputs.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          # No OIDC minting from wrangler's process tree (as pages-deploy-app).
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          if grep -q '^ACTIONS_ID_TOKEN_REQUEST_' < <(env); then
+            echo "::error::An OIDC request variable is still visible to wrangler."
+            exit 1
+          fi
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ]; then
+            echo "::error::The Cloudflare token was not read from Key Vault."
+            exit 1
+          fi
+          # An empty working directory: no wrangler.toml, .env or functions/
+          # is read. --force stops wrangler from turning a deploy to a
+          # missing Pages project into a Workers deploy.
+          work="$(mktemp -d)"
+          cd "${work}"
+          log="${RUNNER_TEMP}/wrangler-storybook.log"
+          "${WRANGLER}" pages deploy "${SITE}" --project-name "${PROJECT}" --branch "${BRANCH}" \
+            --commit-hash "${COMMIT}" --commit-dirty=false --force 2>&1 | tee "${log}"
+          url="$(grep -oE 'https://[a-z0-9.-]+\.pages\.dev' "${log}" | tail -n 1 || true)"
+          if [ -z "${url}" ]; then
+            echo "::error::wrangler finished but printed no *.pages.dev deployment URL."
+            exit 1
+          fi
+          echo "url=${url}" >> "${GITHUB_OUTPUT}"
+
+      - name: Job summary
+        id: summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          PROJECT: ${{ inputs.storybook_pages_project }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.storybook-build.outputs.sha }}
+          URL: ${{ steps.deploy.outputs.url }}
+          NEWEST: ${{ steps.newest.outputs.newest }}
+          LATEST: ${{ steps.newest.outputs.latest }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## lib-publish: storybook-deploy"
+            echo
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- Pages project: \`${PROJECT}\`, release \`${TAG}\` at \`${COMMIT}\`"
+            if [ "${NEWEST}" = "false" ]; then
+              echo "- Not deployed: \`${LATEST}\` is newer, so production keeps its Storybook"
+            fi
+            echo "- Deployment URL: ${URL:-none}"
+            echo "- Result: \`${JOB_STATUS}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          if [ "${JOB_STATUS}" != "success" ]; then
+            echo "::error::The Storybook deploy to ${PROJECT} failed after ${TAG} was published. The published packages are not affected; fix the cause and re-run the failed jobs."
+          fi

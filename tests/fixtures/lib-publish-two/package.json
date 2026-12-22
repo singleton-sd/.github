@@ -7,6 +7,7 @@
     "test": "pnpm -r run test",
     "test:no-token": "EXPECT_NODE_AUTH_TOKEN=unset node token-check.mjs && pnpm -r run test",
     "test:redis": "node redis-ping.mjs",
-    "test:redis-token": "node token-check.mjs && node redis-ping.mjs"
+    "test:redis-token": "node token-check.mjs && node redis-ping.mjs",
+    "build-storybook": "EXPECT_NODE_AUTH_TOKEN=unset node token-check.mjs && node storybook-build.mjs"
   }
 }
