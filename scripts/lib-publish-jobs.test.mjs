@@ -85,7 +85,9 @@ test('without storybook_pages_project the Storybook jobs never run', () => {
 test('the Storybook build runs after publish succeeded (or on a dry run), with read tokens only', () => {
   const body = all['storybook-build'];
   assert.match(body, /needs: \[plan, tag, record, publish\]/);
-  assert.match(cond(body), /\(inputs\.dry_run \|\| needs\.publish\.result == 'success' \|\|/);
+  // Every dry run builds (a pull request that releases nothing too); a real
+  // run only builds a release, after publish.
+  assert.match(cond(body), /needs\.plan\.result == 'success' && \(\(inputs\.dry_run && \(needs\.plan\.outputs\.kind == 'release' \|\| github\.event\.pull_request == null \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\)\) \|\| \(needs\.plan\.outputs\.kind == 'release' && \(needs\.publish\.result == 'success' \|\|/);
   // Skipped publish counts only when every package is already on the registry.
   assert.match(cond(body), /github\.event_name == 'workflow_dispatch' && needs\.publish\.result == 'skipped' && needs\.plan\.outputs\.publish_count == '0' && needs\.tag\.result != 'failure' && needs\.record\.result != 'failure'/);
   // The chore(release) push (a push event, publish_count 0) never rebuilds.

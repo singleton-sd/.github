@@ -824,7 +824,10 @@ jobs:
   # Optional hosted Storybook (.github#125, kit-ui D-KIT-3). Runs caller code
   # (install and the Storybook build) with read tokens only, after publish
   # succeeded, so a Storybook failure can never stop or undo a release. On
-  # a dry run it builds and checks the output too (no deploy follows).
+  # every dry run (a pull request, even one that would release nothing) it
+  # builds and checks the output too; no deploy follows. A fork's pull
+  # request that plans nothing is the exception: it gets no read token, so
+  # an install with private dependencies would fail where plan did not.
   # A dispatched resume_tag or retry whose packages are all on the registry
   # already (publish skipped, publish_count 0) still builds, so a failed
   # Storybook can be redeployed for that release. Only on workflow_dispatch:
@@ -835,11 +838,13 @@ jobs:
     needs: [plan, tag, record, publish]
     if: >-
       ${{ !cancelled() && inputs.storybook_pages_project != '' &&
-      needs.plan.result == 'success' && needs.plan.outputs.kind == 'release' &&
-      (inputs.dry_run || needs.publish.result == 'success' ||
+      needs.plan.result == 'success' && ((inputs.dry_run &&
+      (needs.plan.outputs.kind == 'release' || github.event.pull_request == null ||
+      github.event.pull_request.head.repo.full_name == github.repository)) ||
+      (needs.plan.outputs.kind == 'release' && (needs.publish.result == 'success' ||
       (github.event_name == 'workflow_dispatch' && needs.publish.result == 'skipped' &&
       needs.plan.outputs.publish_count == '0' &&
-      needs.tag.result != 'failure' && needs.record.result != 'failure')) }}
+      needs.tag.result != 'failure' && needs.record.result != 'failure')))) }}
     runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 15
     permissions:
@@ -850,7 +855,8 @@ jobs:
       sha: ${{ steps.uploaded.outputs.sha }}
     steps:
       # The tag job's release commit (it carries the version bump); the
-      # existing tag commit on a retry; the planned commit on a dry run.
+      # existing tag commit on a retry; the planned commit on a dry run (the
+      # run's own commit when nothing is planned).
       - name: Check out the release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
