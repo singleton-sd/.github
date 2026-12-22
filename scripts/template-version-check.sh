@@ -5,7 +5,9 @@
 #
 # A repo made from a template records the template commit it came from in
 # .template-version (ADR-025, ADR-026 research section 6), so drift is
-# `git diff <sha>..main` in the template. The template itself ships an UNSET
+# `git diff <sha>..main` in the template. Only for templates that record a
+# commit SHA (react-app-template): db-template copies record a release tag
+# (X.Y.Z, docs/db.md) and must not set this input. The template itself ships an UNSET
 # marker. With TEMPLATE_REPO set (the template_version_check input, e.g.
 # singleton-sd/react-app-template), the file in WORKING_DIRECTORY must:
 #   - hold a 40-character lowercase hex SHA (whitespace around it is fine), or
@@ -35,8 +37,13 @@ if [ -L "$file" ] || [ ! -f "$file" ]; then
   echo "::error file=${file}::${file} is missing (or not a regular file): ${fix}."
   exit 1
 fi
-# At most 4 KiB is read: the file holds one short line.
-content="$(head -c 4096 "$file" | tr -d '\r')"
+# The file holds one short line; refuse anything large rather than read part.
+size="$(wc -c < "$file")"
+if [ "$size" -gt 4096 ]; then
+  echo "::error file=${file}::${file} is ${size} bytes; it must hold only the commit SHA: ${fix}."
+  exit 1
+fi
+content="$(tr -d '\r' < "$file")"
 trimmed="$(printf '%s' "$content" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | sed -e '/^$/d')"
 if [ -z "$trimmed" ]; then
   echo "::error file=${file}::${file} is empty: ${fix}."

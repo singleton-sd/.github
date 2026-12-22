@@ -8,7 +8,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   Pato, decision card on react-app-template#11, 18 Dec 2026: "Shared
   app-verify input"). New input `template_version_check` (default empty:
   no change), set to the template repo, for example
-  `singleton-sd/react-app-template`. Each verify job then requires
+  `singleton-sd/react-app-template` (templates that record a commit SHA;
+  not db-template, whose copies record a release tag). Each verify job then requires
   `.template-version` in `working_directory` to hold a 40-character
   lowercase commit SHA; the template's `UNSET` marker passes only in the
   template repo itself. A missing, empty or other file fails before the

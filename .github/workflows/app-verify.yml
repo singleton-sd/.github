@@ -150,8 +150,10 @@ on:
         default: ""
       template_version_check:
         description: >-
-          For repos made from a template (.github#60): the template repo, for
-          example singleton-sd/react-app-template. When set, verify fails
+          For repos made from a template that records a commit SHA
+          (.github#60): the template repo, for example
+          singleton-sd/react-app-template. Not for db-template copies, whose
+          .template-version holds a release tag. When set, verify fails
           unless working_directory/.template-version holds a 40-character
           lowercase commit SHA, or holds the template's UNSET marker in the
           template repo itself. Empty (the default): not checked.
