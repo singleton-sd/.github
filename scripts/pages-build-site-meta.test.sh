@@ -154,9 +154,17 @@ expect "" ""
 meta '<title>Acme &mdash; Leases &middot; A&amp;B &#8211; &#x2014; &AMP;lt;</title>'
 expect "" "Acme &mdash; Leases · A&B – — <"
 
-# A lone surrogate or an out-of-range code point is kept as written, not a crash.
-meta '<title>a &#xD800; b &#99999999999; c &#xFFFFFFFFFF;</title>'
-expect "" "a &#xD800; b &#99999999999; c &#xFFFFFFFFFF;"
+# Surrogate entities join into one character (as in JavaScript), and an
+# out-of-range code point is kept as written.
+meta '<title>a &#xD83D;&#xDE00; &#55357;&#56832; b &#99999999999; c &#xFFFFFFFFFF;</title>'
+expect "" "a 😀 😀 b &#99999999999; c &#xFFFFFFFFFF;"
+# A lone surrogate cannot be written out: the title stops before it, so it
+# is still a prefix of what smoke-live.mjs reads.
+meta '<title>Acme &#xD800; tail</title>'
+expect "" "Acme"
+# Only ASCII digits count, as JavaScript's \d.
+meta '<title>x &#١٢; y</title>'
+expect "" "x &#١٢; y"
 
 # A parser error in the canonical lookup gives an empty site_url, not a failure.
 meta '<html><head><title>Odd</title><![x[ y ]]><link rel="canonical" href="https://z.example/"></head></html>'
@@ -185,7 +193,8 @@ for html in \
    | Home &#39;x&#39; &quot;y&quot; &apos;z&apos; </TITLE>' \
   '<svg><title>Icon</title></svg><title>Page</title>' \
   '<title>Tabs	and &#x41;&#66;</title>' \
-  $'<title>\ufeffBOM\u00a0and\u2003spaces</title>' \
+  '<title>Emoji &#xD83D;&#xDE00; and &#128512;</title>' \
+  '<title>﻿BOM and spaces</title>' \
   $'<title>ctl\x01char &#1; and \x85 next</title>'; do
   meta "$html"
   [ -n "$title" ] || fail "empty title for parity case"
@@ -197,7 +206,67 @@ long="$(printf 'x%.0s' $(seq 1 400))"
 meta "<title>${long}</title>"
 [ "${#title}" = 300 ] || fail "title should be cut to 300 characters, got ${#title}"
 
-# 5. Workflow shape, in both files.
+# 5. azure-logout (pages-build-app-config.yml only), with an az stub whose
+# "account show" result the test sets.
+python3 -I - "$ROOT/.github/workflows/pages-build-app-config.yml" "$T/azure-logout.sh" <<'PY' || fail "could not extract azure-logout"
+import re, sys, textwrap
+found = re.findall(r"# BEGIN azure-logout\n(.*?)\n *# END azure-logout", open(sys.argv[1]).read(), re.S)
+if len(found) != 1:
+    sys.exit(f"expected one azure-logout block, found {len(found)}")
+open(sys.argv[2], "w").write("set -euo pipefail\n" + textwrap.dedent(found[0]) + "\n")
+PY
+mkdir -p "$T/azbin"
+cat >"$T/azbin/az" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >>"$AZ_LOG"
+case "$*" in
+  logout | "account clear")
+    if [ "${AZ_LOGOUT_WORKS:-1}" = 1 ]; then rm -f "$AZ_STATE"; fi
+    exit 0
+    ;;
+  "account show") [ -f "$AZ_STATE" ] ;;
+  *) exit 2 ;;
+esac
+SH
+chmod +x "$T/azbin/az"
+mkdir -p "$T/azcfg/sub" && echo cache >"$T/azcfg/sub/msal_token_cache.json"
+logout() {
+  : >"$T/az.log"
+  touch "$T/az.state"
+  PATH="$T/azbin:$PATH" AZ_LOG="$T/az.log" AZ_STATE="$T/az.state" AZ_LOGOUT_WORKS="$1" AZURE_CONFIG_DIR="$T/azcfg" bash "$T/azure-logout.sh" >"$T/out" 2>&1
+}
+logout 1 || fail "azure-logout failed: $(cat "$T/out")"
+[ ! -e "$T/azcfg" ] || fail "azure-logout left the Azure CLI config dir"
+[ "$(tr '\n' ',' <"$T/az.log")" = "logout,account clear,account show," ] || fail "az calls: $(cat "$T/az.log")"
+if logout 0; then fail "azure-logout should fail while az is still signed in"; fi
+grep -q 'still signed in' "$T/out" || fail "no error when az stays signed in"
+# No az on PATH (nothing to sign out of): passes.
+mkdir -p "$T/noaz"
+ln -sf "$(command -v bash)" "$T/noaz/bash"
+env -u AZURE_CONFIG_DIR PATH="$T/noaz" "$T/noaz/bash" "$T/azure-logout.sh" >"$T/out" 2>&1 || fail "azure-logout without az failed: $(cat "$T/out")"
+
+# Order: right after the read, before every caller script that runs later.
+python3 -I - "$ROOT/.github/workflows/pages-build-app-config.yml" <<'PY' || fail "azure-logout order"
+import re, sys
+text = open(sys.argv[1]).read()
+steps = re.findall(r"\n      - name: (.+)", text)
+read = steps.index("Read App Configuration")
+if steps.index("Use a job-only Azure CLI config") != read - 1:
+    sys.exit("the job-only AZURE_CONFIG_DIR must be set right before Read App Configuration")
+if 'echo "AZURE_CONFIG_DIR=${RUNNER_TEMP}/azure-config" >> "$GITHUB_ENV"' not in text:
+    sys.exit("AZURE_CONFIG_DIR must point under RUNNER_TEMP")
+out = steps.index("Log out of Azure")
+if out != read + 1:
+    sys.exit("Log out of Azure must come right after Read App Configuration")
+for later in ("Build site with App Configuration", "Install Playwright browsers", "SEO metadata checks", "Accessibility checks", "Run browser tests"):
+    if steps.index(later) < out:
+        sys.exit(f"{later} runs before Log out of Azure")
+for earlier in ("Install dependencies", "Check formatting", "Lint and type-check", "Run tests"):
+    if steps.index(earlier) > read:
+        sys.exit(f"{earlier} runs after the Azure sign-in")
+PY
+
+# 6. Workflow shape, in both files.
 for wf in "${WORKFLOWS[@]}"; do
   python3 -I - "$ROOT/.github/workflows/$wf" <<'PY' || fail "$wf shape"
 import re, sys

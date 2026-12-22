@@ -353,9 +353,7 @@ jobs:
               return value[:limit].strip(" ")
           def char(digits, base):
               try:
-                  n = int(digits, base)
-                  # A lone surrogate cannot be written out; it stays as written.
-                  return "" if 0xD800 <= n <= 0xDFFF else chr(n)
+                  return chr(int(digits, base))
               except (ValueError, OverflowError):
                   return ""
           def decode(text):
@@ -364,8 +362,13 @@ jobs:
               for pattern, value in ((r"&middot;", "\u00b7"), (r"&amp;", "&"), (r"&lt;", "<"),
                                      (r"&gt;", ">"), (r"&quot;", "\x22"), (r"&#39;|&apos;", "\x27")):
                   text = re.sub(pattern, value, text, flags=re.I)
-              text = re.sub(r"&#(\d+);", lambda m: char(m.group(1), 10) or m.group(0), text)
-              return re.sub(r"&#x([0-9a-f]+);", lambda m: char(m.group(1), 16) or m.group(0), text, flags=re.I)
+              text = re.sub(r"&#([0-9]+);", lambda m: char(m.group(1), 10) or m.group(0), text)
+              text = re.sub(r"&#x([0-9a-f]+);", lambda m: char(m.group(1), 16) or m.group(0), text, flags=re.I)
+              # Surrogate entities join into one character, as JavaScript
+              # strings (UTF-16) join them. A lone one cannot be written out,
+              # so the title stops before it: a prefix still matches.
+              text = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+              return re.split(r"[\ud800-\udfff]", text, maxsplit=1)[0]
           class Canonical(html.parser.HTMLParser):
               url = None
               def handle_starttag(self, tag, attrs):

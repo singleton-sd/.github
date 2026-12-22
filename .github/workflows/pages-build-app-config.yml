@@ -229,10 +229,37 @@ jobs:
           subscription-id: 00000000-0000-0000-0000-000000000000
       # END generated-nested-pins
 
+      # The Azure CLI keeps its session in this job's temp folder, not the
+      # runner user's ~/.azure, so the logout below touches no other job.
+      - name: Use a job-only Azure CLI config
+        run: echo "AZURE_CONFIG_DIR=${RUNNER_TEMP}/azure-config" >> "$GITHUB_ENV"
+
       - name: Read App Configuration
         uses: ./.github-workflows-src/actions/app-config-read # zizmor: ignore[self-repository]
         with:
           key_prefixes: ${{ inputs.app_config_key_prefixes }}
+
+      # Right after the read and before any caller script (build, tests):
+      # the azure/login session in ~/.azure must not reach them.
+      - name: Log out of Azure
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          # BEGIN azure-logout
+          if command -v az >/dev/null 2>&1; then
+            az logout >/dev/null 2>&1 || true
+            az account clear >/dev/null 2>&1 || true
+            if az account show >/dev/null 2>&1; then
+              echo "::error::The Azure CLI is still signed in after az logout; refusing to run caller scripts with it."
+              exit 1
+            fi
+          fi
+          # The job-only config dir (token caches included) goes too.
+          if [ -n "${AZURE_CONFIG_DIR:-}" ]; then
+            rm -rf "${AZURE_CONFIG_DIR}"
+          fi
+          echo "OK Azure CLI signed out"
+          # END azure-logout
 
       - name: Apply public_* input overrides
         env:
@@ -365,9 +392,7 @@ jobs:
               return value[:limit].strip(" ")
           def char(digits, base):
               try:
-                  n = int(digits, base)
-                  # A lone surrogate cannot be written out; it stays as written.
-                  return "" if 0xD800 <= n <= 0xDFFF else chr(n)
+                  return chr(int(digits, base))
               except (ValueError, OverflowError):
                   return ""
           def decode(text):
@@ -376,8 +401,13 @@ jobs:
               for pattern, value in ((r"&middot;", "\u00b7"), (r"&amp;", "&"), (r"&lt;", "<"),
                                      (r"&gt;", ">"), (r"&quot;", "\x22"), (r"&#39;|&apos;", "\x27")):
                   text = re.sub(pattern, value, text, flags=re.I)
-              text = re.sub(r"&#(\d+);", lambda m: char(m.group(1), 10) or m.group(0), text)
-              return re.sub(r"&#x([0-9a-f]+);", lambda m: char(m.group(1), 16) or m.group(0), text, flags=re.I)
+              text = re.sub(r"&#([0-9]+);", lambda m: char(m.group(1), 10) or m.group(0), text)
+              text = re.sub(r"&#x([0-9a-f]+);", lambda m: char(m.group(1), 16) or m.group(0), text, flags=re.I)
+              # Surrogate entities join into one character, as JavaScript
+              # strings (UTF-16) join them. A lone one cannot be written out,
+              # so the title stops before it: a prefix still matches.
+              text = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+              return re.split(r"[\ud800-\udfff]", text, maxsplit=1)[0]
           class Canonical(html.parser.HTMLParser):
               url = None
               def handle_starttag(self, tag, attrs):

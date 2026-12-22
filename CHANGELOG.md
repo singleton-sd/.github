@@ -12,7 +12,9 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `site_url` (the home page's canonical URL, empty when it has none) and
   `site_title`, so callers can pass them to `pages-smoke.yml`. New
   `scripts/pages-build-site-meta.test.sh` (`self-ci`) and a `self-test`
-  check of the fixture's outputs.
+  check of the fixture's outputs. `pages-build-app-config.yml` now signs the
+  Azure CLI out right after the App Configuration read, before the build
+  and every later caller script.
 
 - **`lib-publish.yml`: optional Storybook deploy to Cloudflare Pages**
   (.github#125, kit-ui D-KIT-3). New input `storybook_pages_project` (off

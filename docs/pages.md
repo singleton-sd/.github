@@ -47,7 +47,15 @@ See the README for inputs, secrets, and caller shape.
   fails the job before install. The script serves the built files itself
   (for example `astro preview` from Playwright's `webServer`), and
   `playwright:install` must install the browsers it needs. The OIDC token
-  request variables are unset for it. Private repos build on the shared
+  request variables are unset for it (defence in depth only). In
+  `pages-build-app-config.yml` the Azure CLI keeps its session in a job-only
+  `AZURE_CONFIG_DIR` under `RUNNER_TEMP`, and right after the App
+  Configuration read the job signs it out (`az logout`, `az account clear`,
+  a check that `az account show` fails) and deletes that folder, so the
+  build, the checks and the browser tests get no Azure session. The job
+  still holds `id-token: write`, so caller scripts can still request an OIDC
+  token; closing that needs the read in its own job (.github#140).
+  Private repos build on the shared
   `singleton-home-1` runners, so the script must pick a free port (not a
   fixed one such as 4321) and must not reuse a server that is already
   running (`reuseExistingServer: false`): another job's server could
@@ -58,7 +66,9 @@ See the README for inputs, secrets, and caller shape.
   URL gives an empty output and a warning. `site_title` is the first
   `<title>` read the way `pages-smoke.yml` reads the live page
   (`scripts/smoke-live.mjs`: the same match, the same few entities decoded,
-  `&mdash;` and other named entities left as written, whitespace collapsed),
+  `&mdash;` and other named entities left as written, surrogate entities
+  joined, whitespace collapsed; the title stops before a lone surrogate
+  entity, which cannot be written out),
   so it always matches as `expect_title`. A missing or unreadable page gives
   empty outputs, never a failure. **On a preview build `site_url` is still
   the canonical, normally the production URL**: smoke a preview at its
