@@ -85,10 +85,12 @@ passes `secrets.node_auth_token`.
 | `dockerfile` | `Dockerfile` | Relative to `working_directory` |
 | `context` | `.` | Relative to `working_directory` |
 | `concurrency_group` | `""` | Extra discriminator when one workflow calls this more than once |
+| `pr_number` | `""` | For the `workflow_dispatch` run that `autofix.yml` starts after its push (#55). When set on `workflow_dispatch`, each job checks that `refs/pull/<n>/head` is the dispatched commit, then checks out `refs/pull/<n>/merge` once its second parent is that commit, and verifies the merge result with the base branch, as a `pull_request` run does ([`scripts/app-verify-merge-ref.sh`](../scripts/app-verify-merge-ref.sh)). Both checks are retried for about 2.5 minutes while GitHub updates the refs (autofix reads the PR before it dispatches, which asks GitHub to recompute the test merge; app-verify's `contents: read` token cannot, and its auth header goes through a temporary git config file, never a command line); if they never hold (a merge conflict, a closed PR, a wrong number), the run fails. Empty, or any other event: the checked-out commit is verified, as before. See [autofix.yml](#autofixyml) |
 
 Disabled checks are skipped (`if:`), not silently passed. The job summary
-lists ran vs skipped, plus `github.workflow_ref`, `github.sha`, and the
-pnpm and Node versions from `setup-pnpm-node`.
+lists ran vs skipped, plus `github.workflow_ref`, `github.sha`, the
+verified merge commit when `pr_number` was used, and the pnpm and Node
+versions from `setup-pnpm-node`.
 
 ### Secrets
 
@@ -283,7 +285,7 @@ Two jobs, so no write token exists while caller code runs (`rules/ci.md`):
    - anything outside `working_directory`;
    - more than 500 files or a patch over 2 MiB.
 
-   It then commits `style: autofix lint and format` as `github-actions[bot]` (no hooks) and pushes without force. If the branch moved meanwhile, the push is rejected, nothing is done, and the new head gets its own run. A push with `GITHUB_TOKEN` starts no workflow, so the job then starts `ci_workflow` with `workflow_dispatch` on the PR branch; the checks attach to the new head commit.
+   It then commits `style: autofix lint and format` as `github-actions[bot]` (no hooks) and pushes without force. If the branch moved meanwhile, the push is rejected, nothing is done, and the new head gets its own run. A push with `GITHUB_TOKEN` starts no workflow, so the job then starts `ci_workflow` with `workflow_dispatch` on the PR branch; the checks attach to the new head commit. When the PR head's `ci_workflow` declares a `pr_number` `workflow_dispatch` input, the dispatch sends `inputs[pr_number]` (#55). The run verifies the PR merge result only if `ci.yml` also passes that input to `app-verify.yml` (`with: pr_number`, below). Autofix cannot check that, so the evidence is the "verified merge result" line in app-verify's job summary. Before the dispatch it reads the PR until the API shows the pushed head with a `mergeable` answer (up to about 30 s), which makes GitHub recompute the merge ref for that head. The push job has no `pull-requests` scope, so in a **private** repo that read is refused and app-verify relies on GitHub recomputing the merge ref on its own after the push. Without that input it sends none, with a notice, and the run verifies the branch only.
 
 | Input | Default | Notes |
 | --- | --- | --- |
@@ -314,6 +316,29 @@ jobs:
 ```
 
 The caller's `ci.yml` needs `workflow_dispatch:` next to `pull_request:`. On the dispatched run `github.event.pull_request` is empty, so jobs that read it must handle that.
+
+**Verify the merge result after an autofix push (#55).** A `pull_request` run tests `refs/pull/<n>/merge`, but a plain dispatched run tests the branch, so a break that only appears once the base branch is merged in (`main` moved since the branch was cut) would show green on the autofix head. Declare a `pr_number` input on `workflow_dispatch` and pass it to `app-verify.yml`; autofix then sends the PR number, and app-verify verifies the merge commit after matching the PR head to the dispatched commit:
+
+```yaml
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number (set by autofix.yml; verifies refs/pull/<n>/merge)
+        type: string
+        required: false
+jobs:
+  verify:
+    permissions:
+      contents: read
+      packages: read
+    uses: singleton-sd/.github/.github/workflows/app-verify.yml@v1
+    with:
+      pr_number: ${{ inputs.pr_number }}
+```
+
+On a `pull_request` run `inputs.pr_number` is empty, so nothing changes there. A caller job with its own `actions/checkout` (not app-verify) still checks out the branch on the dispatched run. If the PR has a merge conflict, the dispatched run fails: merge the base branch into the PR.
 
 **A `pull_request` run waiting for approval after an autofix push is expected (#53). Do not approve it.** On the first live run (nest-service-template PR #41, autofix commit 6942f68) the push also created a `CI` run with event `pull_request`, actor `github-actions[bot]` and conclusion `action_required`, with no jobs (run 50196038323), next to the dispatched `workflow_dispatch` run on the same commit, which passed (run 50196021494). While it sits on the head, GitHub shows the PR as `unstable`. The dispatched run is the real check for that commit. Approving the held run would run the caller's `pull_request` jobs a second time, outside the autofix design. Whether a repository setting removes the held run without loosening approval for fork pull requests is still being tested on a caller (#53); until then, leave it pending.
 

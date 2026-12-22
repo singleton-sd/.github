@@ -11,7 +11,9 @@
 #         anything a fixer should not touch (scripts/autofix-patch-check.mjs),
 #         commits as github-actions[bot] and pushes without force. A push
 #         made with GITHUB_TOKEN starts no workflow run, so it then starts
-#         ci_workflow with workflow_dispatch on the PR branch.
+#         ci_workflow with workflow_dispatch on the PR branch, with
+#         inputs[pr_number] when ci_workflow declares that input (#55), so
+#         app-verify verifies refs/pull/<n>/merge.
 #
 # Same-repo PRs only; a fork PR is skipped before any checkout. At most one
 # autofix commit per head: a head that already is one is left alone. If the
@@ -95,6 +97,7 @@ jobs:
       changed: ${{ steps.patch.outputs.changed || 'false' }}
       head_sha: ${{ steps.gate.outputs.head_sha }}
       head_ref: ${{ steps.gate.outputs.head_ref }}
+      pr_number: ${{ steps.gate.outputs.pr_number }}
       artifact: ${{ steps.patch.outputs.artifact }}
     steps:
       - name: Refuse a caller-passed token
@@ -132,6 +135,7 @@ jobs:
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           DRY_RUN: ${{ inputs.dry_run }}
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           CI_WORKFLOW: ${{ inputs.ci_workflow }}
@@ -392,6 +396,8 @@ jobs:
           git log -1 --format='Commit %H on %P'
 
       # Same check as the fix job, on this job's own checkout of the head.
+      # Also reports pr_input: whether ci_workflow declares a pr_number
+      # workflow_dispatch input (#55).
       - name: Dispatch check
         id: dispatch-check
         env:
@@ -418,7 +424,7 @@ jobs:
           echo "::add-mask::${auth}"
           if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
               push origin "HEAD:refs/heads/${HEAD_REF}" 2> "${RUNNER_TEMP}/push.err"; then
-            echo "pushed=true" >> "$GITHUB_OUTPUT"
+            { echo "pushed=true"; echo "sha=$(git rev-parse HEAD)"; } >> "$GITHUB_OUTPUT"
             echo "Pushed $(git rev-parse HEAD) to ${HEAD_REF}"
           elif grep -qE '\[rejected\].*(non-fast-forward|fetch first)' "${RUNNER_TEMP}/push.err" \
               && ! grep -q 'remote rejected' "${RUNNER_TEMP}/push.err"; then
@@ -438,13 +444,49 @@ jobs:
           REPO: ${{ github.repository }}
           CI_WORKFLOW: ${{ inputs.ci_workflow }}
           HEAD_REF: ${{ needs.fix.outputs.head_ref }}
+          PR_INPUT: ${{ steps.dispatch-check.outputs.pr_input }}
+          PR_NUMBER: ${{ needs.fix.outputs.pr_number }}
+          PUSHED_SHA: ${{ steps.push.outputs.sha }}
         run: |
           set -euo pipefail
-          if ! gh api -X POST "repos/${REPO}/actions/workflows/${CI_WORKFLOW}/dispatches" -f "ref=${HEAD_REF}"; then
+          # #55: with a pr_number input, the dispatched run checks out
+          # refs/pull/<n>/merge (app-verify's pr_number), like a pull_request
+          # run. Without one, sending it would fail with 422, so the run
+          # verifies the branch, as before.
+          args=(-f "ref=${HEAD_REF}")
+          if [ "${PR_INPUT}" = "true" ] && [ -n "${PR_NUMBER}" ]; then
+            args+=(-f "inputs[pr_number]=${PR_NUMBER}")
+            # Reading the PR asks GitHub to recompute its test merge
+            # (refs/pull/<n>/merge); app-verify waits for it (#55). Read
+            # until the PR shows the pushed head with a mergeable answer, so
+            # the recompute is for the new head (about 30 s at most). Best
+            # effort: this job has no pull-requests scope, so a private repo
+            # answers 403/404 and relies on GitHub's own recompute.
+            nudged=false
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              if ! state="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.sha + " " + (.mergeable | tostring)' 2> /dev/null)"; then
+                echo "::notice::Could not read #${PR_NUMBER} (a private repo without pull-requests: read); app-verify waits for GitHub's own merge-ref recompute."
+                nudged=skip
+                break
+              fi
+              if [ "${state%% *}" = "${PUSHED_SHA}" ] && [ "${state#* }" != "null" ]; then
+                echo "#${PR_NUMBER} head ${PUSHED_SHA}, mergeable: ${state#* }."
+                nudged=true
+                break
+              fi
+              sleep 3
+            done
+            if [ "${nudged}" = false ]; then
+              echo "::notice::#${PR_NUMBER} did not report a mergeable state for ${PUSHED_SHA} yet; app-verify waits for it."
+            fi
+          else
+            echo "::notice::${CI_WORKFLOW} declares no pr_number workflow_dispatch input: the dispatched run verifies ${HEAD_REF}, not the merge result with the base branch (.github#55, docs/app.md#autofixyml)."
+          fi
+          if ! gh api -X POST "repos/${REPO}/actions/workflows/${CI_WORKFLOW}/dispatches" "${args[@]}"; then
             echo "::error::Could not start ${CI_WORKFLOW} on ${HEAD_REF}. It needs a workflow_dispatch trigger; the autofix commit is pushed but has no checks yet."
             exit 1
           fi
-          echo "Started ${CI_WORKFLOW} on ${HEAD_REF}"
+          echo "Started ${CI_WORKFLOW} on ${HEAD_REF}${PR_INPUT:+ (pr_input: ${PR_INPUT})}"
 
       - name: Job summary
         if: ${{ always() }}
@@ -453,13 +495,14 @@ jobs:
           HEAD_REF: ${{ needs.fix.outputs.head_ref }}
           PUSHED: ${{ steps.push.outputs.pushed }}
           CI_WORKFLOW: ${{ inputs.ci_workflow }}
+          PR_INPUT: ${{ steps.dispatch-check.outputs.pr_input }}
         run: |
           set -euo pipefail
           {
             echo "## autofix: push"
             echo
             echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
-            echo "- Branch: \`${HEAD_REF}\`; pushed: ${PUSHED:-false}; CI dispatched: \`${CI_WORKFLOW:-none}\`"
+            echo "- Branch: \`${HEAD_REF}\`; pushed: ${PUSHED:-false}; CI dispatched: \`${CI_WORKFLOW:-none}\`; pr_number sent on dispatch: ${PR_INPUT:-false} (the dispatched app-verify summary's 'verified merge result' line shows whether the merge ref was checked)"
             if [ -s "${RUNNER_TEMP}/autofix-files.txt" ]; then
               echo
               echo "### Changed files"

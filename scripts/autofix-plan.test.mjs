@@ -3,10 +3,10 @@ import test from 'node:test';
 import { AUTOFIX_SUBJECT, BOT_EMAIL, gate, loop } from './autofix-plan.mjs';
 
 const sha = 'a'.repeat(40);
-const pr = { EVENT: 'pull_request', REPO: 'o/r', PR_HEAD_REPO: 'o/r', PR_HEAD_SHA: sha, PR_HEAD_REF: 'feature/x', DRY_RUN: 'false' };
+const pr = { EVENT: 'pull_request', REPO: 'o/r', PR_HEAD_REPO: 'o/r', PR_HEAD_SHA: sha, PR_HEAD_REF: 'feature/x', PR_NUMBER: '41', DRY_RUN: 'false' };
 
 test('a same-repo pull request runs on the PR head', () => {
-  assert.deepEqual(gate(pr), { run: true, reason: 'same-repo pull request', head_sha: sha, head_ref: 'feature/x' });
+  assert.deepEqual(gate(pr), { run: true, reason: 'same-repo pull request', head_sha: sha, head_ref: 'feature/x', pr_number: '41' });
 });
 
 test('a fork pull request is skipped before any checkout', () => {
@@ -14,6 +14,16 @@ test('a fork pull request is skipped before any checkout', () => {
   assert.equal(gate({ ...pr, PR_HEAD_REPO: '' }).run, false);
   // dry_run does not turn a fork PR into a run.
   assert.equal(gate({ ...pr, PR_HEAD_REPO: 'evil/r', DRY_RUN: 'true' }).run, false);
+  assert.equal(gate({ ...pr, PR_HEAD_REPO: 'evil/r' }).pr_number, '');
+});
+
+test('the PR number is validated and passed on (#55)', () => {
+  for (const n of ['', '0', '07', '-1', '4 1', '41;id', '12345678901']) {
+    assert.throws(() => gate({ ...pr, PR_NUMBER: n }), /pull_request number/, n);
+  }
+  assert.equal(gate({ ...pr, PR_NUMBER: '1' }).pr_number, '1');
+  // Not a pull_request: no number, even on a dry run.
+  assert.equal(gate({ EVENT: 'push', GITHUB_SHA: sha, DRY_RUN: 'true', PR_NUMBER: '41' }).pr_number, '');
 });
 
 test('other events are skipped unless dry_run', () => {
@@ -53,7 +63,7 @@ test('the loop guard skips only an autofix commit by the bot', () => {
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { dispatch, hasWorkflowDispatch } from './autofix-plan.mjs';
+import { dispatch, hasDispatchInput, hasWorkflowDispatch } from './autofix-plan.mjs';
 
 test('hasWorkflowDispatch reads every on: form and ignores mentions elsewhere', () => {
   const yes = [
@@ -97,4 +107,39 @@ test('dispatch and loop skip when ci_workflow lacks workflow_dispatch or is miss
   assert.equal(dispatch({}).run, true);
   assert.equal(loop({ HEAD_AUTHOR_EMAIL: 'dev@example.com', HEAD_SUBJECT: 'x', CI_WORKFLOW_PATH: bad }).run, false);
   assert.equal(loop({ HEAD_AUTHOR_EMAIL: 'dev@example.com', HEAD_SUBJECT: 'x', CI_WORKFLOW_PATH: ok }).run, true);
+});
+
+test('hasDispatchInput finds a pr_number workflow_dispatch input only there (#55)', () => {
+  const yes = [
+    'on:\n  pull_request:\n  workflow_dispatch:\n    inputs:\n      pr_number:\n        type: string\n',
+    'on:\n  workflow_dispatch:\n    inputs:\n      other:\n        type: string\n      "pr_number": # #55\n        type: string\njobs: {}\n',
+    '"on":\n    workflow_dispatch:\n        inputs:\n            pr_number:\n                required: false\n',
+  ];
+  const no = [
+    'on:\n  pull_request:\n  workflow_dispatch:\n',
+    'on:\n  workflow_dispatch:\n    inputs:\n      other:\n        description: pr_number\n',
+    'on:\n  workflow_dispatch:\n    inputs:\n      other:\n        pr_number: x\n',
+    'on:\n  workflow_call:\n    inputs:\n      pr_number:\n        type: string\n  workflow_dispatch:\n',
+    'on:\n  workflow_dispatch:\n#   inputs:\n#     pr_number:\njobs: {}\n',
+    'on:\n  workflow_dispatch:\njobs:\n  inputs:\n    pr_number:\n',
+    'on: workflow_dispatch\n',
+    'on: { workflow_dispatch: { inputs: { pr_number: {} } } }\n',
+  ];
+  for (const t of yes) assert.equal(hasDispatchInput(t, 'pr_number'), true, t);
+  for (const t of no) assert.equal(hasDispatchInput(t, 'pr_number'), false, t);
+});
+
+test('dispatch reports pr_input, so only a caller that declares it gets the input (#55)', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'autofix-pr-'));
+  const withInput = path.join(dir, 'with.yml');
+  const without = path.join(dir, 'without.yml');
+  writeFileSync(withInput, 'on:\n  pull_request:\n  workflow_dispatch:\n    inputs:\n      pr_number:\n        type: string\n');
+  writeFileSync(without, 'on:\n  pull_request:\n  workflow_dispatch:\n');
+  assert.deepEqual([dispatch({ CI_WORKFLOW_PATH: withInput }).run, dispatch({ CI_WORKFLOW_PATH: withInput }).pr_input], [true, true]);
+  const d = dispatch({ CI_WORKFLOW_PATH: without });
+  assert.deepEqual([d.run, d.pr_input], [true, false]);
+  assert.match(d.reason, /no pr_number input/);
+  assert.equal(dispatch({}).pr_input, false);
+  assert.equal(dispatch({ CI_WORKFLOW_PATH: path.join(dir, 'gone.yml') }).pr_input, false);
+  assert.equal(loop({ HEAD_AUTHOR_EMAIL: 'dev@example.com', HEAD_SUBJECT: 'x', CI_WORKFLOW_PATH: withInput }).pr_input, true);
 });
