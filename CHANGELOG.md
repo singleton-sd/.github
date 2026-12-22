@@ -4,6 +4,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`self-ci` checks actionlint's sha256 before using it** (.github#93), with
+  the same pinned version and linux_amd64 checksum as `security-scan.yml`.
+  New `scripts/release-download-checksum.test.sh` (`self-ci`): each of this
+  repo's known tool-download steps must fetch every release archive in one
+  fixed form and check it with `sha256sum -c` against a pinned env hash on
+  the very next line; self-ci's actionlint pin must match security-scan's;
+  and any new step that mentions a release download fails until it is
+  checked and listed. This repo's CI only; callers need no change.
+
 - **`app-verify.yml`: optional `.template-version` check** (.github#60;
   Pato, decision card on react-app-template#11, 18 Dec 2026: "Shared
   app-verify input"). New input `template_version_check` (default empty:
