@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Publish a built marketing site to the root of the gh-pages branch and keep
+# the preview folder (.github#126). pages-deploy-production.yml runs it; it
+# needs git and coreutils only.
+#
+# The preview folder input is checked before anything is cloned or pushed:
+# an empty value would be an empty clean-exclude, which deletes every PR
+# preview (.github#94), so it fails instead.
+#
+# Env:
+#   PREVIEW_DIR     Preview folder at the gh-pages root that is kept as it is
+#                   (required; one path segment such as pr-preview).
+#   SITE_DIST       Directory with the built site (required; must hold
+#                   index.html, no symlinks, no top-level PREVIEW_DIR).
+#   REPO_URL        Git URL of the repository (required unless DRY_RUN).
+#   GH_TOKEN        App token (optional). Sent only as an HTTP header for
+#                   https://github.com/, never written to disk or a URL.
+#   DRY_RUN         true: check the inputs and the site only; nothing is
+#                   cloned or pushed.
+#   PAGES_BRANCH    Default gh-pages.
+#   CNAME and .github at the gh-pages root are kept unless the site has its own.
+#   PUSH_ATTEMPTS   Default 3. A push rejected because the branch moved
+#                   (a preview deploy landed first) is retried from a fresh
+#                   clone, so the new preview is kept too.
+# Usage: pages-publish-production.sh
+set -euo pipefail
+
+fail() {
+  echo "::error::$1" >&2
+  exit 1
+}
+
+PREVIEW_DIR="${PREVIEW_DIR-}"
+SITE_DIST="${SITE_DIST-}"
+REPO_URL="${REPO_URL-}"
+DRY_RUN="${DRY_RUN:-false}"
+PAGES_BRANCH="${PAGES_BRANCH:-gh-pages}"
+PUSH_ATTEMPTS="${PUSH_ATTEMPTS:-3}"
+
+# 1. Inputs, before anything else (.github#94).
+if [ -z "${PREVIEW_DIR//[[:space:]]/}" ]; then
+  fail "The preview folder input (preview_umbrella) is empty. Refusing to deploy: production would delete every PR preview on ${PAGES_BRANCH} (.github#94). Pass the preview folder, for example pr-preview."
+fi
+if [[ ! "${PREVIEW_DIR}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; then
+  fail "The preview folder input (preview_umbrella) must be one folder name of letters, digits, '.', '_' and '-' that does not start with '.' or '-' (got '${PREVIEW_DIR}')."
+fi
+case "${DRY_RUN}" in
+  true | false) ;;
+  *) fail "DRY_RUN must be true or false (got '${DRY_RUN}')." ;;
+esac
+if [[ ! "${PUSH_ATTEMPTS}" =~ ^[1-9]$ ]]; then
+  fail "PUSH_ATTEMPTS must be 1 to 9 (got '${PUSH_ATTEMPTS}')."
+fi
+if [[ ! "${PAGES_BRANCH}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then
+  fail "PAGES_BRANCH '${PAGES_BRANCH}' is not a plain branch name."
+fi
+
+# 2. The built site.
+[ -n "${SITE_DIST}" ] || fail "SITE_DIST is not set."
+[ -d "${SITE_DIST}" ] || fail "The built site ${SITE_DIST} is not a directory. Did the build upload the artifact?"
+[ -f "${SITE_DIST}/index.html" ] || fail "The built site has no index.html at its root."
+links="$(find "${SITE_DIST}" -type l -print | head -n 5)"
+if [ -n "${links}" ]; then
+  fail "The built site holds symlinks, which production deploys refuse: ${links//$'\n'/, }"
+fi
+if [ -e "${SITE_DIST}/${PREVIEW_DIR}" ]; then
+  fail "The built site has its own top-level '${PREVIEW_DIR}', which would replace the PR previews. Rename it in the site or pass another preview folder."
+fi
+echo "OK preview folder '${PREVIEW_DIR}' is kept; the site has index.html and no symlinks."
+
+if [ "${DRY_RUN}" = true ]; then
+  echo "dry_run: nothing cloned or pushed."
+  exit 0
+fi
+[ -n "${REPO_URL}" ] || fail "REPO_URL is not set."
+
+# 3. Sync and push.
+git_safe() {
+  git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
+}
+auth=()
+if [ -n "${GH_TOKEN:-}" ]; then
+  encoded="$(printf '%s' "x-access-token:${GH_TOKEN}" | base64 | tr -d '\n')"
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::add-mask::${encoded}"
+  fi
+  auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${encoded}")
+fi
+
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+
+publish_once() {
+  local site="${work}/site"
+  rm -rf "${site}"
+  if git_safe "${auth[@]}" ls-remote --exit-code --heads "${REPO_URL}" "${PAGES_BRANCH}" >/dev/null 2>&1; then
+    git_safe "${auth[@]}" clone --quiet --depth 1 --branch "${PAGES_BRANCH}" --single-branch "${REPO_URL}" "${site}"
+  else
+    echo "${PAGES_BRANCH} does not exist yet; creating it."
+    git_safe init --quiet "${site}"
+    git_safe -C "${site}" checkout --quiet --orphan "${PAGES_BRANCH}"
+    git_safe -C "${site}" remote add origin "${REPO_URL}"
+  fi
+
+  local before
+  before="$(git_safe -C "${site}" ls-tree -d HEAD -- "${PREVIEW_DIR}" 2>/dev/null || true)"
+
+  # Kept unless the site ships its own: the preview folder, and CNAME and
+  # .github, which GitHub Pages settings or the repo may have put there (the
+  # custom domain lives in CNAME).
+  local keep=(! -name .git ! -name "${PREVIEW_DIR}")
+  local name
+  for name in CNAME .github; do
+    if [ ! -e "${SITE_DIST}/${name}" ]; then
+      keep+=(! -name "${name}")
+    fi
+  done
+  find "${site}" -mindepth 1 -maxdepth 1 "${keep[@]}" -exec rm -rf {} +
+  cp -R "${SITE_DIST}/." "${site}/"
+  touch "${site}/.nojekyll"
+  git_safe -C "${site}" add -A
+
+  # The preview folder must be exactly what it was.
+  if ! git_safe -C "${site}" diff --cached --quiet -- "${PREVIEW_DIR}"; then
+    fail "Internal check: the deploy would change ${PREVIEW_DIR}/. Nothing was pushed."
+  fi
+  if [ -n "${before}" ]; then
+    echo "Kept ${PREVIEW_DIR}/ ($(git_safe -C "${site}" ls-tree -r --name-only HEAD -- "${PREVIEW_DIR}" | wc -l | tr -d ' ') files)."
+  fi
+
+  if git_safe -C "${site}" rev-parse --verify --quiet HEAD >/dev/null &&
+    git_safe -C "${site}" diff --cached --quiet; then
+    echo "${PAGES_BRANCH} already holds this site; nothing to push."
+    return 0
+  fi
+  git_safe -C "${site}" -c user.name="singleton-release[bot]" \
+    -c user.email="singleton-release[bot]@users.noreply.github.com" \
+    commit --quiet -m "chore(pages): deploy ${GITHUB_SHA:-site}"
+  git_safe -C "${site}" "${auth[@]}" push --quiet origin "HEAD:refs/heads/${PAGES_BRANCH}"
+  echo "Pushed $(git_safe -C "${site}" rev-parse HEAD) to ${PAGES_BRANCH}."
+}
+
+attempt=1
+while :; do
+  # Not in an if: errexit is off inside a condition, so a failed push would
+  # look like success.
+  set +e
+  (
+    set -e
+    publish_once
+  )
+  rc=$?
+  set -e
+  if [ "${rc}" -eq 0 ]; then
+    exit 0
+  fi
+  if [ "${attempt}" -ge "${PUSH_ATTEMPTS}" ]; then
+    fail "Deploy failed after ${attempt} attempts."
+  fi
+  echo "::warning::Push attempt ${attempt} failed (the branch may have moved); retrying from a fresh clone." >&2
+  attempt=$((attempt + 1))
+  sleep "${PUSH_RETRY_SLEEP:-5}"
+done

@@ -4,6 +4,18 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **New `pages-deploy-production.yml`** (.github#126): production deploy for
+  marketing Pages sites with the singleton-release App key from Key Vault over
+  main-only OIDC (`actions/release-app-token`); no repository secret.
+  Callers grant `contents: read` and `id-token: write` and set the
+  `AZURE_RELEASE_*` variables. The preview folder input is checked before
+  any token or push: empty fails, so production can no longer wipe the PR
+  previews (#94). The token is always scoped to the caller repository (no
+  `repository` input, #92). Deploys of one repository wait in the
+  `pages-publish-<owner>/<repo>` queue (`queue: max`), so no waiting run is
+  cancelled. `pages-deploy.yml` and its callers are unchanged. New
+  `scripts/pages-publish-production.sh` and its test (`self-ci`).
+
 - **`release-app-token` logs in to Azure without a subscription** (.github#122).
   The step only reads one Key Vault secret, so it now uses
   `allow-no-subscriptions: true`. The OIDC path needs `azure-client-id`,

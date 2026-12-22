@@ -9,6 +9,7 @@ Reusable marketing GitHub Pages pipeline. Callers pin `@v1`.
 | [`pages-build-app.yml`](../.github/workflows/pages-build-app.yml) | React app frontends (ADR-026 D3): install with GitHub Packages read, App Configuration `PUBLIC_*`, build, the app's own e2e, upload artifact for the Cloudflare Pages deploy (#32). No marketing checks, no `.nojekyll`. |
 | [`pages-deploy-app.yml`](../.github/workflows/pages-deploy-app.yml) | Deploy one or more `pages-build-app.yml` outputs to Cloudflare Pages with pinned wrangler (ADR-026 D4, #32): production on the production branch, `pr-<n>` previews for same-repo PRs, fork PRs skipped |
 | [`pages-deploy.yml`](../.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production or preview. `dry_run: true` skips the token and push. |
+| [`pages-deploy-production.yml`](../.github/workflows/pages-deploy-production.yml) | Production deploy with the App key from Key Vault over main-only OIDC (no repo secret). Keeps the preview folder; an empty one fails before any push. Deploys queue per repository. See [below](#production-deploys-pages-deploy-productionyml). |
 | [`pages-smoke.yml`](../.github/workflows/pages-smoke.yml) | Check out this reusable workflow's own repo and SHA and run [`scripts/smoke-live.mjs`](../scripts/smoke-live.mjs) against the live URL |
 
 Org starters (copied into a new repo from the workflow template picker):
@@ -31,6 +32,89 @@ that workflow cannot request `id-token: write`). Only
 `pages-build-app-config.yml`. **Removed in the next major.**
 
 See the README for inputs, secrets, and caller shape.
+
+## Production deploys: `pages-deploy-production.yml`
+
+Production deploy for marketing sites whose repository has the four
+`AZURE_RELEASE_*` variables and a `main`-only federated credential on the
+release app (.github#126, .github#110). No repository secret is accepted:
+the singleton-release App key comes from Key Vault through
+[`actions/release-app-token`](../actions/release-app-token/action.yml). It is
+a separate file from `pages-deploy.yml` because GitHub checks a reusable
+workflow's job permissions against the caller's grant when the run starts:
+adding `id-token: write` to `pages-deploy.yml` would stop every `@v1` caller
+that grants `contents: read` and `actions: read`. `pages-deploy.yml` is
+unchanged and keeps its repository secret until its callers move.
+
+One job (`contents: read`, `id-token: write`) that runs no caller code. It
+checks out only this repository's tooling, downloads the built site, then
+runs [`scripts/pages-publish-production.sh`](../scripts/pages-publish-production.sh):
+
+1. Checks the preview folder input **before** any token exists. Empty fails
+   with nothing pushed, because an empty clean-exclude would delete every PR
+   preview (.github#94). It must be one folder name (letters, digits, `.`,
+   `_`, `-`; not starting with `.` or `-`).
+2. Checks the site: `index.html` at the root, no symlinks, and no top-level
+   folder with the preview folder's name.
+3. Refuses any ref but `refs/heads/main` (the credential accepts nothing
+   else), mints the token for the caller repository only, by the name in
+   `GITHUB_REPOSITORY`, which every event sets (there is no `repository`
+   input, .github#92), and requires the key source to be `oidc`.
+4. Clones `gh-pages`, replaces everything except the preview folder (and
+   `CNAME` and `.github`, unless the site ships its own), writes
+   `.nojekyll`, checks the preview folder is unchanged, and pushes as the
+   App. A push rejected because the branch moved (a preview landed first) is
+   retried from a fresh clone, up to three times.
+
+**The `pages-publish` queue.** The job's concurrency group is
+`pages-publish-<owner>/<repo>` with `cancel-in-progress: false` and
+`queue: max`: deploys of one repository run one at a time, in order, and
+GitHub keeps up to 100 waiting runs instead of cancelling all but the newest.
+Any other workflow that pushes this repository's `gh-pages` should join the
+same group. Dry runs use their own group.
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `artifact_name` | `pages-dist` | Artifact from `pages-build.yml` or `pages-build-app-config.yml` |
+| `preview_umbrella` | `pr-preview` | Preview folder kept at the `gh-pages` root; empty fails |
+| `dry_run` | `false` | Checks the inputs and the site on any ref; no Azure login, no token, no push |
+| `runs_on` | `""` | Runner labels as JSON; empty picks by repository visibility |
+
+Output `key_source` is `oidc` after a deploy.
+
+```yaml
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  build:
+    permissions:
+      contents: read
+    uses: singleton-sd/.github/.github/workflows/pages-build.yml@v1
+  deploy:
+    needs: build
+    permissions:
+      contents: read
+      id-token: write # Key Vault read of the App key (.github#110)
+    uses: singleton-sd/.github/.github/workflows/pages-deploy-production.yml@v1
+```
+
+Set `RELEASE_APP_ID`, `AZURE_RELEASE_CLIENT_ID`, `AZURE_TENANT_ID` and
+`AZURE_RELEASE_KEY_VAULT_NAME` as repository variables (see
+[release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)).
+The release app needs a federated credential for the repository
+(`repo:singleton-sd@275041854/<repo>@<repo id>:ref:refs/heads/main`).
+
+`self-test` runs it with `dry_run: true` on the fixture site
+(`pages-deploy-production-dry-run`). `self-ci` runs
+[`scripts/pages-publish-production.test.sh`](../scripts/pages-publish-production.test.sh):
+deploys into a local bare repository (previews kept, old pages removed, a
+missing `gh-pages` created, an unchanged site not pushed, a rejected push
+retried), refusals (empty or unsafe preview folder, symlinks, no
+`index.html`) that leave `gh-pages` untouched, and the workflow's shape
+(no secrets, no `repository` input, the queue, the step order, and
+`pages-deploy.yml`'s permissions unchanged).
 
 ## App frontends: `pages-build-app.yml`
 
