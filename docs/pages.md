@@ -42,7 +42,9 @@ See the README for inputs, secrets, and caller shape.
   forms) against the built site. It runs after the build, `pnpm
   playwright:install` and the SEO and accessibility checks, with `DIST_PATH`
   set, and before the upload. If it fails, the job fails, no artifact is
-  uploaded and the deploy job never starts. Only letters, digits, `:`, `.`,
+  uploaded and the deploy job never starts. The tests must not change the
+  built site: any file added, changed or removed under `dist_path` during
+  them fails the job, so reports and screenshots go elsewhere. Only letters, digits, `:`, `.`,
   `_` and `-` are accepted, starting with a letter or digit; anything else
   fails the job before install. The script serves the built files itself
   (for example `astro preview` from Playwright's `webServer`), and
@@ -97,11 +99,14 @@ jobs:
 
 Both outputs are page content: pass them through `env:`, never inline in
 `run:`. `site_url` is an origin and path: a canonical link with quotes,
-`$`, `(`, `)`, `;`, `&`, `!`, backticks or spaces gives an empty `site_url`. `self-test` builds the fixture with a passing script and checks
-the marker it leaves and both outputs (`pages-build-check`).
+`$`, `(`, `)`, `;`, `&`, `!`, backticks or spaces gives an empty `site_url`.
+
+`self-test` builds the fixture with a passing script and checks that the
+artifact holds no test output and both outputs (`pages-build-check`).
 [`scripts/pages-build-site-meta.test.sh`](../scripts/pages-build-site-meta.test.sh)
 (`self-ci`) runs both workflows' inline blocks: the name check (shell
-characters refused), a passing and a failing fixture script, the outputs
+characters refused), a passing and a failing fixture script, a script that
+writes into `dist` (fails), the outputs
 (missing canonical, unsafe URLs, a title that tries to add an output line,
 an unreadable page, titles compared with `smoke-live.mjs`), and the step
 order (tests before the upload).

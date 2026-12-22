@@ -285,7 +285,42 @@ jobs:
           # BEGIN browser-test-run
           # No OIDC token request for the test toolchain.
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          # The tests must not change the site that is uploaded and deployed
+          # (reports, screenshots or edits under dist_path fail the job).
+          dist_digest() {
+            python3 -I -c '
+          import hashlib, os, sys
+          root = sys.argv[1]
+          total = hashlib.sha256()
+          seen = set()
+          # Symlinks are followed (the upload follows them too); each real
+          # directory is hashed once.
+          for base, dirs, files in os.walk(root, followlinks=True):
+              real = os.path.realpath(base)
+              if real in seen:
+                  dirs[:] = []
+                  continue
+              seen.add(real)
+              dirs.sort()
+              for name in sorted(dirs + files):
+                  path = os.path.join(base, name)
+                  rel = os.path.relpath(path, root)
+                  link = " -> " + os.readlink(path) if os.path.islink(path) else ""
+                  if os.path.isfile(path):
+                      with open(path, "rb") as f:
+                          entry = "file " + rel + link + " " + hashlib.sha256(f.read()).hexdigest()
+                  else:
+                      entry = ("dir " if os.path.isdir(path) else "other ") + rel + link
+                  total.update(entry.encode("utf-8", "surrogateescape") + b"\0")
+          print(total.hexdigest())
+          ' "${DIST_PATH}"
+          }
+          before="$(dist_digest)"
           pnpm run "${BROWSER_TEST_SCRIPT}"
+          if [ "$(dist_digest)" != "${before}" ]; then
+            echo "::error::browser_test_script changed files under dist_path; the uploaded site must be the built one. Write test reports and screenshots outside dist_path."
+            exit 1
+          fi
           # END browser-test-run
 
       - name: Ensure .nojekyll for GitHub Pages

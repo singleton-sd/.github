@@ -12,6 +12,7 @@
     "test:seo": "node -e \"process.exit(0)\"",
     "test:a11y": "node -e \"process.exit(0)\"",
     "test:browser": "node ./browser-test.mjs",
-    "test:browser-fail": "node -e \"console.error('fixture browser test failed'); process.exit(3)\""
+    "test:browser-fail": "node -e \"console.error('fixture browser test failed'); process.exit(3)\"",
+    "test:browser-writes-dist": "node ./browser-test.mjs --write-dist"
   }
 }

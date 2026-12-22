@@ -8,7 +8,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   (.github#128). `pages-build.yml` and `pages-build-app-config.yml` take an
   optional `browser_test_script` (default empty, so existing callers are
   unchanged). It runs the site's own browser tests against the built site
-  before the upload, and a failure fails the build. Both workflows now output
+  before the upload; a failure, or a change to the built files, fails the
+  build. Both workflows now output
   `site_url` (the home page's canonical URL, empty when it has none) and
   `site_title`, so callers can pass them to `pages-smoke.yml`. New
   `scripts/pages-build-site-meta.test.sh` (`self-ci`) and a `self-test`

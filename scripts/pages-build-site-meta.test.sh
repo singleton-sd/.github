@@ -79,7 +79,33 @@ run_browser() {
   (cd "$fixture" && PATH="$T/bin:$PATH" BROWSER_TEST_SCRIPT="$1" DIST_PATH=dist bash "$T/browser-test-run.sh") >"$T/out" 2>&1
 }
 run_browser test:browser || fail "passing browser script failed: $(cat "$T/out")"
-[ -f "$fixture/dist/.browser-test-ran" ] || fail "passing browser script left no marker"
+[ -f "$fixture/.browser-test-ran" ] || fail "passing browser script left no marker"
+# A test that writes into dist (a report, a screenshot) fails the step.
+if run_browser test:browser-writes-dist; then fail "a browser script that writes into dist should fail the step"; fi
+grep -q 'browser_test_script changed files under dist_path' "$T/out" || fail "no error for a changed dist: $(cat "$T/out")"
+rm -f "$fixture/dist/report.html"
+# A change through a symlink in dist (the upload follows links) also fails.
+mkdir -p "$T/linked/assets" && echo a >"$T/linked/assets/a.txt" && echo r >"$T/linked/report.html"
+ln -s "$T/linked/assets" "$fixture/dist/assets"
+ln -s "$T/linked/report.html" "$fixture/dist/report-link.html"
+ln -s . "$fixture/dist/loop"
+mkdir -p "$T/bin2"
+cat >"$T/bin2/pnpm" <<SH
+#!/usr/bin/env bash
+case "\$2" in
+  shot) echo png >"$T/linked/assets/shot.png" ;;
+  edit) echo changed >"$T/linked/report.html" ;;
+  none) : ;;
+esac
+SH
+chmod +x "$T/bin2/pnpm"
+link_run() {
+  (cd "$fixture" && PATH="$T/bin2:$PATH" BROWSER_TEST_SCRIPT="$1" DIST_PATH=dist bash "$T/browser-test-run.sh") >"$T/out" 2>&1
+}
+link_run none || fail "an unchanged dist with symlinks and a loop should pass: $(cat "$T/out")"
+if link_run shot; then fail "a file added through a symlinked directory should fail"; fi
+if link_run edit; then fail "a file changed through a symlinked file should fail"; fi
+rm -f "$fixture/dist/assets" "$fixture/dist/report-link.html" "$fixture/dist/loop"
 if run_browser test:browser-fail; then fail "failing browser script should fail the step"; fi
 grep -q 'fixture browser test failed' "$T/out" || fail "failing script output missing: $(cat "$T/out")"
 
@@ -100,7 +126,6 @@ expect() {
   [ "$title" = "$2" ] || fail "site_title: want '$2', got '${title}'"
 }
 
-(cd "$fixture" && rm -f dist/.browser-test-ran)
 meta "$(cat "$fixture/dist/index.html")"
 expect "https://fixture.example.com/" "Fixture & site"
 

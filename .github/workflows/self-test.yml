@@ -29,8 +29,9 @@ jobs:
       turnstile_policy: when-lead-intake-enabled
       browser_test_script: "test:browser"
 
-  # .github#128: the browser test ran before the upload (its marker is in the
-  # artifact), and the site URL and title outputs come from the built page.
+  # .github#128: the browser test (it ran: the build job passed with it set)
+  # left the artifact unchanged, and the site URL and title outputs come from
+  # the built page.
   pages-build-check:
     name: pages-build-check
     needs: pages-build
@@ -52,10 +53,10 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          if [ -f dist/.browser-test-ran ]; then
-            echo "OK browser test ran before the upload"
-          else
-            echo "::error::dist/.browser-test-ran is missing: browser_test_script did not run before the upload"
+          # The browser test leaves its marker outside dist: the workflow
+          # fails if a test changes the built site.
+          if [ -e dist/.browser-test-ran ]; then
+            echo "::error::dist/.browser-test-ran was uploaded: browser tests must not change the built site"
             failed=1
           fi
           if [ "${SITE_URL}" = "https://fixture.example.com/" ]; then
