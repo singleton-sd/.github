@@ -316,8 +316,9 @@ async function settledVerdict(env, api, wait) {
   const manifestPath = need(env, "VISUAL_MANIFEST");
   const manifest = readManifest(manifestPath);
   const baseStatus = readBaseStatus(manifestPath);
-  // This run was started by adding the accept label: its event must show up.
-  const startedByAccept = env.VISUAL_EVENT_ACTION === "labeled" && env.VISUAL_EVENT_LABEL === (env.VISUAL_ACCEPT_LABEL || "visual-accepted");
+  // Started by a label change (any label): a remove and re-add of the
+  // accept label may be in flight and not listed yet.
+  const startedByLabel = env.VISUAL_EVENT_ACTION === "labeled" || env.VISUAL_EVENT_ACTION === "unlabeled";
   let facts;
   let verdict;
   for (let i = 0; ; i += 1) {
@@ -329,7 +330,7 @@ async function settledVerdict(env, api, wait) {
     // listed, removed since its last listed add, or this run was started by
     // adding it), and re-read twice (10 s) for a label that looks stale, in
     // case a remove and re-add is not listed yet either.
-    const likely = !facts.labelAddedAt || facts.removedSince || startedByAccept;
+    const likely = !facts.labelAddedAt || facts.removedSince || startedByLabel;
     if (i >= (likely ? 5 : 2)) break;
     console.log(`${facts.label} is on the pull request but no labeled event after the report is listed yet; checking again.`);
     await wait(5000);

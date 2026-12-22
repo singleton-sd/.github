@@ -128,9 +128,11 @@ on:
   pull_request:
     types: [opened, reopened, synchronize, closed, labeled, unlabeled]
 
-# Label runs get their own group, so adding a label never cancels a capture.
+# A new push cancels the older capture. Label runs each get their own group,
+# so they never cancel a capture or each other (their visual-review jobs
+# already run one at a time, in order).
 concurrency:
-  group: ${{ contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && format('visual-label-{0}', github.event.number) || format('visual-{0}', github.event.number) }}
+  group: ${{ contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && format('visual-label-{0}-{1}', github.event.number, github.run_id) || format('visual-{0}', github.event.number) }}
   cancel-in-progress: true
 
 jobs:
@@ -148,9 +150,9 @@ Make **`visual / visual-review`** the required check.
 `working_directory` must be a relative path (the base is built from the same
 path outside the workspace).
 
-- **Capture** (`opened`, `reopened`, `synchronize`): builds the pull request
-  (its merge commit, so only its own changes differ) and its base
-  (`base_sha`, default the pull request base), then runs `visual_script`
+- **Capture** (`opened`, `reopened`, `synchronize`): builds the pull
+  request (its merge commit, so only its own changes differ) and its base
+  (`base_sha`, default the merge commit's first parent), then runs `visual_script`
   (default `test:visual`) with `VISUAL_BASE_DIR` (the base build's `dist`,
   outside the workspace), `VISUAL_SKIP_BASE`, `VISUAL_BASE_SHA`,
   `VISUAL_HEAD_SHA` and `VISUAL_BASE_PATH=/`. A base with no site
@@ -161,7 +163,9 @@ path outside the workspace).
   with a `manifest.json` holding `headSha` (from `VISUAL_HEAD_SHA`) and
   `summary.hasDiffs`, `changed`, `new`, `unchanged`, `changedRoutes` and
   `newRoutes`, as the sites' scripts already do. The report is always
-  uploaded as the artifact `<report_name>-pr-<number>`. To host it in the
+  uploaded as the artifact `<report_name>-pr-<number>`. Retargeting a pull
+  request to another base branch does not capture again: push, or re-run
+  the capture job, so the report compares against the new base. To host it in the
   preview as well, download that artifact into `dist/visual` before your
   preview deploy and pass `report_url`.
 - **Comment**: one sticky comment (the old one is deleted and a new one
@@ -189,8 +193,9 @@ path outside the workspace).
   starts.
 - **Cleanup** (`closed`): hides the comment and removes the body block,
   unless the pull request was reopened before the job ran (#99). Comment
-  and cleanup jobs for one pull request run one at a time, in order
-  (`queue: max`), and each checks the pull request state first.
+  and cleanup jobs for one pull request (every `report_name`) run one at a
+  time, in order (`queue: max`), and each checks the pull request state
+  first.
 
 The report comes from the pull request's own code, so the gate is a review
 aid, not a security boundary: code review still covers changes to the

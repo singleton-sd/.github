@@ -56,8 +56,9 @@ on:
         default: visual-report
       base_sha:
         description: >-
-          Commit to compare against. Empty (the default) uses the pull
-          request base. A base with no package.json in working_directory
+          Full commit SHA to compare against. Empty (the default) uses the
+          first parent of the pull request's merge commit (the base it was
+          merged with). A base with no package.json in working_directory
           is skipped (VISUAL_SKIP_BASE=1).
         type: string
         default: ""
@@ -119,7 +120,7 @@ jobs:
       artifact_name: ${{ steps.names.outputs.artifact_name }}
     env:
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      BASE_SHA: ${{ inputs.base_sha || github.event.pull_request.base.sha }}
+      BASE_INPUT: ${{ inputs.base_sha }}
     steps:
       # The pull request's merge commit (github.sha), so only this pull
       # request's changes differ from the base; the report is still tied to
@@ -128,6 +129,27 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      # The base is the merge commit's first parent: exactly what the merge
+      # was computed against (the event's base.sha can be older).
+      - name: Resolve the base
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base="${BASE_INPUT}"
+          if [ -z "${base}" ] && [ "${EVENT_NAME}" = pull_request ]; then
+            base="$(git rev-parse --verify 'HEAD^1')"
+          fi
+          base="${base:-${EVENT_BASE_SHA}}"
+          if [ -n "${base}" ] && [[ ! "${base}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::base_sha must be a full 40-character commit SHA."
+            exit 1
+          fi
+          echo "base_sha=${base}" >> "$GITHUB_OUTPUT"
 
       - name: Check out shared helpers
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -188,10 +210,10 @@ jobs:
           rm -rf .github-workflows-src
 
       - name: Check out the base
-        if: ${{ env.BASE_SHA != '' }}
+        if: ${{ steps.resolve.outputs.base_sha != '' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.BASE_SHA }}
+          ref: ${{ steps.resolve.outputs.base_sha }}
           persist-credentials: false
           path: .visual-base
 
@@ -201,6 +223,7 @@ jobs:
         id: base
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
         run: |
           set -euo pipefail
           base="${RUNNER_TEMP}/visual-base"
@@ -274,7 +297,7 @@ jobs:
           VISUAL_BASE_PATH: /
           VISUAL_BASE_DIR: ${{ steps.base_build.outcome == 'success' && format('{0}/dist', steps.base.outputs.dir) || '' }}
           VISUAL_SKIP_BASE: ${{ steps.base_build.outcome == 'success' && '0' || '1' }}
-          VISUAL_BASE_SHA: ${{ env.BASE_SHA }}
+          VISUAL_BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
           VISUAL_HEAD_SHA: ${{ env.HEAD_SHA }}
         run: |
           set -euo pipefail
@@ -443,7 +466,7 @@ jobs:
     # One comment writer per pull request at a time; each one checks the pull
     # request state first, so a quick close and reopen cannot race (#99).
     concurrency:
-      group: pages-visual-comment-${{ github.repository }}-${{ inputs.report_name }}-${{ github.event.pull_request.number }}
+      group: pages-visual-comment-${{ github.repository }}-${{ github.event.pull_request.number }}
       cancel-in-progress: false
       # Keep every waiting writer (GitHub keeps only the newest otherwise).
       queue: max
@@ -504,7 +527,7 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 5
     concurrency:
-      group: pages-visual-comment-${{ github.repository }}-${{ inputs.report_name }}-${{ github.event.pull_request.number }}
+      group: pages-visual-comment-${{ github.repository }}-${{ github.event.pull_request.number }}
       cancel-in-progress: false
       # Keep every waiting writer (GitHub keeps only the newest otherwise).
       queue: max
