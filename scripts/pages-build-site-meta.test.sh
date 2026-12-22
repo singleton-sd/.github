@@ -315,6 +315,7 @@ body = lambda name: re.search(rf"\n      - name: {re.escape(name)}\n((?:        
 run = body("Run browser tests")
 need("if: ${{ inputs.browser_test_script != '' }}" in run, "browser tests must be skipped when the input is empty")
 need("continue-on-error" not in run, "browser tests must not continue on error")
+need("PREVIEW_BASE_PATH: ${{ inputs.preview_base_path }}" in run, "browser tests must get the base path the site was built with")
 upload = body("Upload dist")
 need("if:" not in upload, "the upload must not run after a failed step")
 need("${{ inputs.browser_test_script }}" not in re.sub(r"BROWSER_TEST_SCRIPT: \$\{\{ inputs.browser_test_script \}\}", "", text), "browser_test_script reaches run: only through env")

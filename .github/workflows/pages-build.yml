@@ -280,6 +280,8 @@ jobs:
         env:
           BROWSER_TEST_SCRIPT: ${{ inputs.browser_test_script }}
           DIST_PATH: ${{ inputs.dist_path }}
+          # The same base path the site was built with (preview builds).
+          PREVIEW_BASE_PATH: ${{ inputs.preview_base_path }}
         run: |
           set -euo pipefail
           # BEGIN browser-test-run

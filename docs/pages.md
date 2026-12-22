@@ -41,7 +41,8 @@ See the README for inputs, secrets, and caller shape.
   name, such as `test:e2e`, that runs the site's own browser tests (lead
   forms) against the built site. It runs after the build, `pnpm
   playwright:install` and the SEO and accessibility checks, with `DIST_PATH`
-  set, and before the upload. If it fails, the job fails, no artifact is
+  and `PREVIEW_BASE_PATH` (the build's base path on preview builds) set, and
+  before the upload. If it fails, the job fails, no artifact is
   uploaded and the deploy job never starts. The tests must not change the
   built site: any file added, changed or removed under `dist_path` during
   them fails the job, so reports and screenshots go elsewhere. Only letters, digits, `:`, `.`,
