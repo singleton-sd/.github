@@ -11,7 +11,8 @@
 #   PREVIEW_DIR     Preview folder at the gh-pages root that is kept as it is
 #                   (required; one path segment such as pr-preview).
 #   SITE_DIST       Directory with the built site (required; must hold
-#                   index.html, no symlinks, no top-level PREVIEW_DIR).
+#                   index.html, no symlinks, no .git anywhere, no top-level
+#                   PREVIEW_DIR).
 #   REPO_URL        Git URL of the repository (required unless DRY_RUN).
 #   GH_TOKEN        App token (optional). Sent only as an HTTP header for
 #                   https://github.com/, never written to disk or a URL.
@@ -63,10 +64,16 @@ links="$(find "${SITE_DIST}" -type l -print | head -n 5)"
 if [ -n "${links}" ]; then
   fail "The built site holds symlinks, which production deploys refuse: ${links//$'\n'/, }"
 fi
+# A .git entry anywhere (any case: macOS runners fold it) would replace the deploy clone's git config (hooks,
+# gpg.program, ...) while the token is in the environment, or become a gitlink.
+gits="$(find "${SITE_DIST}" -iname .git -print | head -n 5)"
+if [ -n "${gits}" ]; then
+  fail "The built site holds .git entries, which production deploys refuse: ${gits//$'\n'/, }"
+fi
 if [ -e "${SITE_DIST}/${PREVIEW_DIR}" ]; then
   fail "The built site has its own top-level '${PREVIEW_DIR}', which would replace the PR previews. Rename it in the site or pass another preview folder."
 fi
-echo "OK preview folder '${PREVIEW_DIR}' is kept; the site has index.html and no symlinks."
+echo "OK preview folder '${PREVIEW_DIR}' is kept; the site has index.html, no symlinks and no .git."
 
 if [ "${DRY_RUN}" = true ]; then
   echo "dry_run: nothing cloned or pushed."

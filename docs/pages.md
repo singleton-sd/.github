@@ -54,7 +54,9 @@ runs [`scripts/pages-publish-production.sh`](../scripts/pages-publish-production
    with nothing pushed, because an empty clean-exclude would delete every PR
    preview (.github#94). It must be one folder name (letters, digits, `.`,
    `_`, `-`; not starting with `.` or `-`).
-2. Checks the site: `index.html` at the root, no symlinks, and no top-level
+2. Checks the site: `index.html` at the root, no symlinks, no `.git` entry
+   anywhere (it would replace the deploy clone's git config while the token
+   is in the environment), and no top-level
    folder with the preview folder's name.
 3. Refuses any ref but `refs/heads/main` (the credential accepts nothing
    else), mints the token for the caller repository only, by the name in
@@ -111,8 +113,8 @@ The release app needs a federated credential for the repository
 [`scripts/pages-publish-production.test.sh`](../scripts/pages-publish-production.test.sh):
 deploys into a local bare repository (previews kept, old pages removed, a
 missing `gh-pages` created, an unchanged site not pushed, a rejected push
-retried), refusals (empty or unsafe preview folder, symlinks, no
-`index.html`) that leave `gh-pages` untouched, and the workflow's shape
+retried), refusals (empty or unsafe preview folder, symlinks, `.git` entries,
+no `index.html`) that leave `gh-pages` untouched, and the workflow's shape
 (no secrets, no `repository` input, the queue, the step order, and
 `pages-deploy.yml`'s permissions unchanged).
 
