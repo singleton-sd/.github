@@ -17,6 +17,20 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   and a `self-test` dry run on a fixture with a changed and an unchanged
   page. No existing workflow changes.
 
+- **`app-verify.yml`: optional `.template-version` check** (.github#60;
+  Pato, decision card on react-app-template#11, 18 Dec 2026: "Shared
+  app-verify input"). New input `template_version_check` (default empty:
+  no change), set to the template repo, for example
+  `singleton-sd/react-app-template` (templates that record a commit SHA;
+  not db-template, whose copies record a release tag). Each verify job then requires
+  `.template-version` in `working_directory` to hold a 40-character
+  lowercase commit SHA; the template's `UNSET` marker passes only in the
+  template repo itself. A missing, empty or other file fails before the
+  install, naming the template README step
+  (`scripts/template-version-check.sh`, tested in `self-ci` and
+  `self-test`). Callers opt in; react-app-template follows up in its own
+  `ci.yml`.
+
 - **`autofix.yml` and `app-verify.yml`: CI after an autofix push verifies
   the PR merge result** (.github#55; Pato, 18 Dec 2026, option A). New
   `app-verify.yml` input `pr_number` (default empty: no change). On a
