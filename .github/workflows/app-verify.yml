@@ -141,7 +141,8 @@ on:
           check that refs/pull/<n>/head is the dispatched commit and then
           verify refs/pull/<n>/merge, the merge result with the base branch,
           like a pull_request run; the run fails if that merge ref never
-          catches up within about 2.5 minutes (a merge conflict). Empty (the default), or any other
+          catches up within about 2.5 minutes (a merge conflict; the error
+          says to check the PR is mergeable and re-run). Empty (the default), or any other
           event: the checked-out commit is verified, as before. Callers pass
           their own workflow_dispatch input of the same name (docs/app.md,
           autofix.yml).

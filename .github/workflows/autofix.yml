@@ -424,7 +424,7 @@ jobs:
           echo "::add-mask::${auth}"
           if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
               push origin "HEAD:refs/heads/${HEAD_REF}" 2> "${RUNNER_TEMP}/push.err"; then
-            echo "pushed=true" >> "$GITHUB_OUTPUT"
+            { echo "pushed=true"; echo "sha=$(git rev-parse HEAD)"; } >> "$GITHUB_OUTPUT"
             echo "Pushed $(git rev-parse HEAD) to ${HEAD_REF}"
           elif grep -qE '\[rejected\].*(non-fast-forward|fetch first)' "${RUNNER_TEMP}/push.err" \
               && ! grep -q 'remote rejected' "${RUNNER_TEMP}/push.err"; then
@@ -446,6 +446,7 @@ jobs:
           HEAD_REF: ${{ needs.fix.outputs.head_ref }}
           PR_INPUT: ${{ steps.dispatch-check.outputs.pr_input }}
           PR_NUMBER: ${{ needs.fix.outputs.pr_number }}
+          PUSHED_SHA: ${{ steps.push.outputs.sha }}
         run: |
           set -euo pipefail
           # #55: with a pr_number input, the dispatched run checks out
@@ -455,6 +456,29 @@ jobs:
           args=(-f "ref=${HEAD_REF}")
           if [ "${PR_INPUT}" = "true" ] && [ -n "${PR_NUMBER}" ]; then
             args+=(-f "inputs[pr_number]=${PR_NUMBER}")
+            # Reading the PR asks GitHub to recompute its test merge
+            # (refs/pull/<n>/merge); app-verify waits for it (#55). Read
+            # until the PR shows the pushed head with a mergeable answer, so
+            # the recompute is for the new head (about 30 s at most). Best
+            # effort: this job has no pull-requests scope, so a private repo
+            # answers 403/404 and relies on GitHub's own recompute.
+            nudged=false
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              if ! state="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.sha + " " + (.mergeable | tostring)' 2> /dev/null)"; then
+                echo "::notice::Could not read #${PR_NUMBER} (a private repo without pull-requests: read); app-verify waits for GitHub's own merge-ref recompute."
+                nudged=skip
+                break
+              fi
+              if [ "${state%% *}" = "${PUSHED_SHA}" ] && [ "${state#* }" != "null" ]; then
+                echo "#${PR_NUMBER} head ${PUSHED_SHA}, mergeable: ${state#* }."
+                nudged=true
+                break
+              fi
+              sleep 3
+            done
+            if [ "${nudged}" = false ]; then
+              echo "::notice::#${PR_NUMBER} did not report a mergeable state for ${PUSHED_SHA} yet; app-verify waits for it."
+            fi
           else
             echo "::notice::${CI_WORKFLOW} declares no pr_number workflow_dispatch input: the dispatched run verifies ${HEAD_REF}, not the merge result with the base branch (.github#55, docs/app.md#autofixyml)."
           fi

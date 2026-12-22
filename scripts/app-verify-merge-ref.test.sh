@@ -47,7 +47,7 @@ run() { # sha pr event -> exit status; output in $tmp/out, checkout in $tmp/ws
   : > "$tmp/gh_out"
   (cd "$tmp/ws" && GITHUB_SHA="$1" PR_NUMBER="$2" EVENT="$3" GITHUB_REPOSITORY=o/r \
     MERGE_REF_REMOTE="file://$tmp/origin.git" MERGE_REF_ATTEMPTS=2 MERGE_REF_WAIT_SECONDS=0 \
-    GITHUB_API_URL="${API_URL:-}" GITHUB_OUTPUT="$tmp/gh_out" TOKEN="${TEST_TOKEN:-}" bash "$here/app-verify-merge-ref.sh") > "$tmp/out" 2>&1
+    GITHUB_OUTPUT="$tmp/gh_out" TOKEN="${TEST_TOKEN:-}" bash "$here/app-verify-merge-ref.sh") > "$tmp/out" 2>&1
 }
 expect() { # desc status sha pr event [grep-pattern]
   local st=0
@@ -83,25 +83,41 @@ head_is "checkout changed on stale ref" "$head2"
 [ ! -s "$tmp/gh_out" ] || { echo "FAIL: outputs written on failure"; exit 1; }
 expect "no merge ref (conflict) fails" 1 "$head1" 9 workflow_dispatch "has no merge ref"
 expect "unknown pull request fails" 1 "$head1" 404 workflow_dispatch "does not exist"
-expect "failure names the fix" 1 "$head1" 9 workflow_dispatch "merge the base branch into the pull request"
+expect "failure names the fix" 1 "$head1" 9 workflow_dispatch "merge the base branch into it"
 
-# A lagging merge ref makes each attempt read the PR from the API (a stub
-# curl here), which asks GitHub to recompute the test merge; the token goes
-# in a header, never the URL. Not when the head itself does not match.
-mkdir -p "$tmp/curlbin"
-printf '#!/usr/bin/env bash\necho "$*" >> "%s"\nexit 22\n' "$tmp/curl.log" > "$tmp/curlbin/curl"
-chmod +x "$tmp/curlbin/curl"
-: > "$tmp/curl.log"
-PATH="$tmp/curlbin:$PATH" API_URL=http://api.test TEST_TOKEN=tok expect "stale merge ref with API: still fails" 1 "$head2" 8 workflow_dispatch "does not merge the dispatched commit"
-[ "$(grep -c 'http://api.test/repos/o/r/pulls/8$' "$tmp/curl.log")" -eq 2 ] || { echo "FAIL: expected one API read per attempt"; cat "$tmp/curl.log"; exit 1; }
-grep -q 'Authorization: Bearer tok' "$tmp/curl.log" || { echo "FAIL: token header missing"; exit 1; }
-: > "$tmp/curl.log"
-PATH="$tmp/curlbin:$PATH" API_URL=http://api.test expect "no merge ref with API: still fails" 1 "$head1" 9 workflow_dispatch "has no merge ref"
-grep -q 'pulls/9$' "$tmp/curl.log" || { echo "FAIL: no API read for a missing merge ref"; exit 1; }
-! grep -q Authorization "$tmp/curl.log" || { echo "FAIL: header sent without a token"; exit 1; }
-: > "$tmp/curl.log"
-PATH="$tmp/curlbin:$PATH" API_URL=http://api.test expect "head mismatch with API" 1 "$head2" 7 workflow_dispatch "not the dispatched commit"
-[ ! -s "$tmp/curl.log" ] || { echo "FAIL: API read on a head mismatch"; exit 1; }
+# The token reaches git through an included 0600 config file, never argv
+# (#131). A git wrapper logs every command line and checks the include.
+realgit="$(command -v git)"
+mkdir -p "$tmp/gitbin" "$tmp/rt"
+cat > "$tmp/gitbin/git" <<WRAP
+#!/usr/bin/env bash
+echo "argv: \$*" >> "$tmp/git.log"
+for ((i = 0; i < \${GIT_CONFIG_COUNT:-0}; i++)); do
+  k="GIT_CONFIG_KEY_\$i"; v="GIT_CONFIG_VALUE_\$i"
+  if [ "\${!k}" = include.path ]; then
+    echo "include: \$i \$(stat -c %a "\${!v}") \$(grep -c 'extraheader = AUTHORIZATION: basic ' "\${!v}")" >> "$tmp/git.log"
+  fi
+done
+exec "$realgit" "\$@"
+WRAP
+chmod +x "$tmp/gitbin/git"
+: > "$tmp/git.log"
+secret="tok-$RANDOM-secret"
+secret64="$(printf 'x-access-token:%s' "$secret" | base64 -w0)"
+GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=cat GIT_CONFIG_KEY_1=color.ui GIT_CONFIG_VALUE_1=never \
+  PATH="$tmp/gitbin:$PATH" TEST_TOKEN="$secret" RUNNER_TEMP="$tmp/rt" expect "token run checks out the merge ref" 0 "$head1" 7 workflow_dispatch "Checked out refs/pull/7/merge"
+if ! grep -q '^argv: .*ls-remote' "$tmp/git.log" || ! grep -q '^argv: .*fetch' "$tmp/git.log"; then echo "FAIL: wrapper saw no ls-remote/fetch"; cat "$tmp/git.log"; exit 1; fi
+if grep -F -e "$secret" -e "$secret64" "$tmp/git.log" > /dev/null; then echo "FAIL: token on a git command line"; exit 1; fi
+grep -q '^include: 2 600 1$' "$tmp/git.log" || { echo "FAIL: auth config not included as a 0600 file after the existing entries"; cat "$tmp/git.log"; exit 1; }
+[ -z "$(ls -A "$tmp/rt")" ] || { echo "FAIL: auth config left in RUNNER_TEMP"; ls -la "$tmp/rt"; exit 1; }
+grep -F -q "::add-mask::${secret64}" "$tmp/out" || { echo "FAIL: header not masked"; exit 1; }
+: > "$tmp/git.log"
+PATH="$tmp/gitbin:$PATH" TEST_TOKEN="$secret" RUNNER_TEMP="$tmp/rt" expect "token run that fails" 1 "$head2" 8 workflow_dispatch "re-run the failed jobs"
+[ -z "$(ls -A "$tmp/rt")" ] || { echo "FAIL: auth config left after a failure"; exit 1; }
+if grep -F -e "$secret" -e "$secret64" "$tmp/git.log" > /dev/null; then echo "FAIL: token on a git command line (failure path)"; exit 1; fi
+: > "$tmp/git.log"
+PATH="$tmp/gitbin:$PATH" expect "no token: no auth config" 0 "$head1" 7 workflow_dispatch "Checked out"
+! grep -q '^include:' "$tmp/git.log" || { echo "FAIL: auth config without a token"; exit 1; }
 
 # Retries: GitHub recomputes the merge ref between two attempts (the stub
 # sleep moves it).

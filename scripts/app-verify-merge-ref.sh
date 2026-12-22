@@ -12,17 +12,19 @@
 #      same commit (GitHub recomputes the merge ref after a push; until then
 #      it still merges the old head);
 #   3. checks the merge commit out, detached, in the current directory.
-# Both checks are retried while GitHub catches up (about 2.5 minutes); while
-# the merge ref lags, each attempt also reads the pull request from the API,
-# which asks GitHub to recompute its test merge (best effort: a 403 for a
-# token without pull-requests: read is ignored). If they never hold (the PR
-# has a merge conflict, or is closed), the run fails instead of verifying the
-# wrong code. Runs before any caller code.
+# Both checks are retried while GitHub catches up (about 2.5 minutes);
+# autofix.yml reads the pull request before it dispatches, which asks GitHub
+# to recompute the test merge (this job's contents: read token cannot). If
+# they never hold (the PR has a merge conflict, or is closed), the run fails
+# instead of verifying the wrong code. Runs before any caller code.
+#
+# The token never goes on a command line (shared self-hosted runners, #131):
+# the auth header sits in a 0600 git config file under RUNNER_TEMP, included
+# through GIT_CONFIG_* env, and removed on exit.
 #
 # Env: EVENT (github.event_name), PR_NUMBER (the input; empty: nothing to
 # do), GITHUB_SHA, GITHUB_SERVER_URL, GITHUB_REPOSITORY, TOKEN (contents:
-# read; empty for a public repo), GITHUB_API_URL (empty: no API nudge),
-# optional MERGE_REF_REMOTE (tests), MERGE_REF_ATTEMPTS (default 30),
+# read; empty for a public repo), RUNNER_TEMP, optional MERGE_REF_REMOTE (tests), MERGE_REF_ATTEMPTS (default 30),
 # MERGE_REF_WAIT_SECONDS (default 5).
 # Writes merge_sha, base_sha to GITHUB_OUTPUT when it checks one out.
 set -euo pipefail
@@ -49,22 +51,21 @@ remote="${MERGE_REF_REMOTE:-${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_RE
 attempts="${MERGE_REF_ATTEMPTS:-30}"
 wait_s="${MERGE_REF_WAIT_SECONDS:-5}"
 
-git_auth=()
 if [ -n "${TOKEN:-}" ]; then
   auth="$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
   echo "::add-mask::${auth}"
   host="${GITHUB_SERVER_URL:-https://github.com}"
-  git_auth=(-c "http.${host}/.extraheader=AUTHORIZATION: basic ${auth}")
+  authcfg="$(mktemp "${RUNNER_TEMP:-/tmp}/merge-ref-auth.XXXXXX")"
+  trap 'rm -f "$authcfg"' EXIT
+  chmod 600 "$authcfg"
+  # Written by the shell builtin, so the value is on no command line.
+  printf '[http "%s/"]\n\textraheader = AUTHORIZATION: basic %s\n' "$host" "$auth" > "$authcfg"
+  # Appended after any GIT_CONFIG_* entries already set, which stay.
+  n="${GIT_CONFIG_COUNT:-0}"
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  export "GIT_CONFIG_KEY_${n}=include.path" "GIT_CONFIG_VALUE_${n}=${authcfg}"
+  export GIT_CONFIG_COUNT=$((n + 1))
 fi
-
-# Reading the pull request makes GitHub recompute a stale test merge.
-nudge() {
-  [ -n "${GITHUB_API_URL:-}" ] || return 0
-  local h=()
-  [ -n "${TOKEN:-}" ] && h=(-H "Authorization: Bearer ${TOKEN}")
-  curl -sS -o /dev/null --max-time 10 "${h[@]}" -H "Accept: application/vnd.github+json" \
-    "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/pulls/${pr}" 2> /dev/null || true
-}
 
 head_ref="refs/pull/${pr}/head"
 merge_ref="refs/pull/${pr}/merge"
@@ -72,7 +73,7 @@ reason=""
 merge=""
 for ((i = 1; i <= attempts; i++)); do
   [ "$i" -gt 1 ] && sleep "$wait_s"
-  refs="$(git "${git_auth[@]}" ls-remote "$remote" "$head_ref" "$merge_ref")" || {
+  refs="$(git ls-remote "$remote" "$head_ref" "$merge_ref")" || {
     reason="could not list ${head_ref} and ${merge_ref}"
     continue
   }
@@ -88,10 +89,9 @@ for ((i = 1; i <= attempts; i++)); do
   fi
   if [ -z "$merge" ]; then
     reason="pull request #${pr} has no merge ref (a merge conflict, or the pull request is closed)"
-    nudge
     continue
   fi
-  if ! git "${git_auth[@]}" fetch --no-tags --depth=1 -q "$remote" "+${merge_ref}:refs/remotes/pull/${pr}/merge"; then
+  if ! git fetch --no-tags --depth=1 -q "$remote" "+${merge_ref}:refs/remotes/pull/${pr}/merge"; then
     reason="could not fetch ${merge_ref}"
     continue
   fi
@@ -103,7 +103,6 @@ for ((i = 1; i <= attempts; i++)); do
   second="$(sed -n 2p <<< "$parents")"
   if [ "$second" != "$sha" ]; then
     reason="${merge_ref} (${fetched}) does not merge the dispatched commit yet (GitHub has not recomputed it, or the pull request has a merge conflict)"
-    nudge
     continue
   fi
   git -c advice.detachedHead=false checkout -q --detach "$fetched"
@@ -113,5 +112,5 @@ for ((i = 1; i <= attempts; i++)); do
   fi
   exit 0
 done
-echo "::error::Cannot verify the merge result of #${pr}: ${reason}. Nothing was verified; merge the base branch into the pull request, or re-run once GitHub has updated the merge ref."
+echo "::error::Cannot verify the merge result of #${pr}: ${reason}. Nothing was verified. Check that the pull request is open and mergeable (no conflicts; if it has some, merge the base branch into it), then re-run the failed jobs once GitHub has updated the merge ref."
 exit 1
