@@ -33,6 +33,88 @@ that workflow cannot request `id-token: write`). Only
 
 See the README for inputs, secrets, and caller shape.
 
+## Browser tests and site outputs
+
+`pages-build.yml` and `pages-build-app-config.yml` (.github#128):
+
+- **`browser_test_script`** (default `""`, skipped): one package.json script
+  name, such as `test:e2e`, that runs the site's own browser tests (lead
+  forms) against the built site. It runs after the build, `pnpm
+  playwright:install` and the SEO and accessibility checks, with `DIST_PATH`
+  and `PREVIEW_BASE_PATH` (the build's base path on preview builds) set, and
+  the same `PUBLIC_*` lead-intake values the build had, and before the upload. If it fails, the job fails, no artifact is
+  uploaded and the deploy job never starts. The tests must not change the
+  built site: any file added, changed or removed under `dist_path` during
+  them fails the job, so reports and screenshots go elsewhere. A symlink in
+  `dist_path` that leads outside the workspace fails it too, before the tests
+  run. Only letters, digits, `:`, `.`,
+  `_` and `-` are accepted, starting with a letter or digit; anything else
+  fails the job before install. The script serves the built files itself
+  (for example `astro preview` from Playwright's `webServer`), and
+  `playwright:install` must install the browsers it needs. The OIDC token
+  request variables are unset for it (defence in depth only). In
+  `pages-build-app-config.yml` the Azure CLI keeps its session in a job-only
+  `AZURE_CONFIG_DIR` under `RUNNER_TEMP`, and right after the App
+  Configuration read the job signs it out (`az logout`, `az account clear`,
+  a check that `az account show` fails) and deletes that folder, so the
+  build, the checks and the browser tests get no Azure session. The job
+  still holds `id-token: write`, so caller scripts can still request an OIDC
+  token; closing that needs the read in its own job (.github#140).
+  Private repos build on the shared
+  `singleton-home-1` runners, so the script must pick a free port (not a
+  fixed one such as 4321) and must not reuse a server that is already
+  running (`reuseExistingServer: false`): another job's server could
+  otherwise answer its tests.
+- **Outputs `site_url` and `site_title`**, read from the built
+  `index.html`. `site_url` is the `<link rel="canonical">` href; a missing
+  link gives an empty output, and an href that is not an absolute `http(s)`
+  origin and path (no `&`, `!`, quotes or other shell characters; see below)
+  or is over 2000 characters gives an empty output and a warning (a URL is
+  never cut short, since a prefix is another page). `site_title` is the first
+  `<title>` read the way `pages-smoke.yml` reads the live page
+  (`scripts/smoke-live.mjs`: the same match, the same few entities decoded,
+  `&mdash;` and other named entities left as written, surrogate entities
+  joined, whitespace collapsed; the title stops before a lone surrogate
+  entity, which cannot be written out),
+  so it always matches as `expect_title`. A missing or unreadable page gives
+  empty outputs, never a failure. **On a preview build `site_url` is still
+  the canonical, normally the production URL**: smoke a preview at its
+  preview URL, not `site_url`. Use them for `pages-smoke.yml`, since a
+  caller job cannot read a file:
+
+```yaml
+jobs:
+  build:
+    permissions:
+      contents: read
+    uses: singleton-sd/.github/.github/workflows/pages-build.yml@v1
+    with:
+      browser_test_script: "test:e2e"
+  # ... deploy ...
+  smoke:
+    needs: [build, deploy]
+    permissions:
+      contents: read
+    uses: singleton-sd/.github/.github/workflows/pages-smoke.yml@v1
+    with:
+      url: ${{ needs.build.outputs.site_url }}
+      expect_title: ${{ needs.build.outputs.site_title }}
+```
+
+Both outputs are page content: pass them through `env:`, never inline in
+`run:`. `site_url` is an origin and path: a canonical link with quotes,
+`$`, `(`, `)`, `;`, `&`, `!`, backticks or spaces gives an empty `site_url`.
+
+`self-test` builds the fixture with a passing script and checks that the
+artifact holds no test output and both outputs (`pages-build-check`).
+[`scripts/pages-build-site-meta.test.sh`](../scripts/pages-build-site-meta.test.sh)
+(`self-ci`) runs both workflows' inline blocks: the name check (shell
+characters refused), a passing and a failing fixture script, a script that
+writes into `dist` (fails), the outputs
+(missing canonical, unsafe or over-long URLs, a title that tries to add an output line,
+an unreadable page, titles compared with `smoke-live.mjs`), and the step
+order (tests before the upload).
+
 ## Production deploys: `pages-deploy-production.yml`
 
 Production deploy for marketing sites whose repository has the four

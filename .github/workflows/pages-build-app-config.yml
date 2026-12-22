@@ -46,6 +46,15 @@ on:
         description: Name of the uploaded dist artifact
         type: string
         default: pages-dist
+      browser_test_script:
+        description: >-
+          Optional package.json script that runs the site's browser tests
+          against the built site, after the build, pnpm playwright:install
+          and the SEO and accessibility checks, and before the upload. Empty
+          (the default) skips it. A failure fails the job, so nothing is
+          uploaded or deployed. Letters, digits, ':', '.', '_' and '-' only.
+        type: string
+        default: ""
       public_turnstile_site_key:
         description: >-
           Optional override for App Configuration PUBLIC_TURNSTILE_SITE_KEY
@@ -69,6 +78,16 @@ on:
         description: Comma-separated App Configuration key prefixes to export
         type: string
         default: "PUBLIC_,NEXT_PUBLIC_,GHA_"
+    outputs:
+      site_url:
+        description: >-
+          Canonical URL of the built home page (<link rel="canonical"> in
+          index.html), empty when it has none or it is not an http(s) URL
+        value: ${{ jobs.build.outputs.site_url }}
+      site_title:
+        description: >-
+          <title> of the built home page on one line, empty when it has none
+        value: ${{ jobs.build.outputs.site_title }}
 
 permissions: {}
 
@@ -79,6 +98,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      site_url: ${{ steps.site.outputs.site_url }}
+      site_title: ${{ steps.site.outputs.site_title }}
     defaults:
       run:
         working-directory: ${{ inputs.working_directory }}
@@ -144,6 +166,21 @@ jobs:
           check_workspace_path dist_path "${WORKING_DIRECTORY}/${DIST_PATH}"
           echo "OK workspace paths"
 
+      - name: Validate browser_test_script
+        working-directory: ${{ github.workspace }}
+        env:
+          BROWSER_TEST_SCRIPT: ${{ inputs.browser_test_script }}
+        run: |
+          set -euo pipefail
+          # BEGIN browser-test-script-check
+          # One package.json script name: it reaches pnpm run as one argument.
+          # The value is not echoed, so it cannot inject a workflow command.
+          if [ -n "${BROWSER_TEST_SCRIPT}" ] && [[ ! "${BROWSER_TEST_SCRIPT}" =~ ^[A-Za-z0-9][A-Za-z0-9:._-]*$ ]]; then
+            echo "::error::browser_test_script must be one package.json script name: letters, digits, ':', '.', '_' and '-', starting with a letter or digit."
+            exit 1
+          fi
+          # END browser-test-script-check
+
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -192,10 +229,37 @@ jobs:
           subscription-id: 00000000-0000-0000-0000-000000000000
       # END generated-nested-pins
 
+      # The Azure CLI keeps its session in this job's temp folder, not the
+      # runner user's ~/.azure, so the logout below touches no other job.
+      - name: Use a job-only Azure CLI config
+        run: echo "AZURE_CONFIG_DIR=${RUNNER_TEMP}/azure-config" >> "$GITHUB_ENV"
+
       - name: Read App Configuration
         uses: ./.github-workflows-src/actions/app-config-read # zizmor: ignore[self-repository]
         with:
           key_prefixes: ${{ inputs.app_config_key_prefixes }}
+
+      # Right after the read and before any caller script (build, tests):
+      # the azure/login session in ~/.azure must not reach them.
+      - name: Log out of Azure
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          # BEGIN azure-logout
+          if command -v az >/dev/null 2>&1; then
+            az logout >/dev/null 2>&1 || true
+            az account clear >/dev/null 2>&1 || true
+            if az account show >/dev/null 2>&1; then
+              echo "::error::The Azure CLI is still signed in after az logout; refusing to run caller scripts with it."
+              exit 1
+            fi
+          fi
+          # The job-only config dir (token caches included) goes too.
+          if [ -n "${AZURE_CONFIG_DIR:-}" ]; then
+            rm -rf "${AZURE_CONFIG_DIR}"
+          fi
+          echo "OK Azure CLI signed out"
+          # END azure-logout
 
       - name: Apply public_* input overrides
         env:
@@ -248,6 +312,77 @@ jobs:
         if: ${{ inputs.run_a11y }}
         run: pnpm test:a11y
 
+      # Before the upload: a failing script fails the job, so no artifact
+      # exists and the deploy job never starts.
+      - name: Run browser tests
+        if: ${{ inputs.browser_test_script != '' }}
+        env:
+          BROWSER_TEST_SCRIPT: ${{ inputs.browser_test_script }}
+          DIST_PATH: ${{ inputs.dist_path }}
+          # The same base path the site was built with (preview builds).
+          PREVIEW_BASE_PATH: ${{ inputs.preview_base_path }}
+        run: |
+          set -euo pipefail
+          # BEGIN browser-test-run
+          # No OIDC token request for the test toolchain.
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          # The tests must not change the site that is uploaded and deployed
+          # (reports, screenshots or edits under dist_path fail the job).
+          dist_digest() {
+            python3 -I -c '
+          import hashlib, os, sys
+          root = sys.argv[1]
+          workspace = os.path.realpath(sys.argv[2])
+          def inside(p):
+              p = os.path.realpath(p)
+              return p == workspace or p.startswith(workspace.rstrip(os.sep) + os.sep)
+          def unreadable(err):
+              sys.exit(f"cannot scan {err.filename}: {err.strerror}")
+          # Never walk outside the workspace (a link to / would read the
+          # whole runner); the step after the tests gives the #30 error too.
+          if not inside(root):
+              sys.exit("dist_path resolves outside the workspace.")
+          total = hashlib.sha256()
+          seen = set()
+          # Symlinks are followed (the upload follows them too); each real
+          # directory is hashed once.
+          for base, dirs, files in os.walk(root, followlinks=True, onerror=unreadable):
+              real = os.path.realpath(base)
+              if real in seen:
+                  dirs[:] = []
+                  continue
+              seen.add(real)
+              dirs.sort()
+              for name in sorted(dirs + files):
+                  path = os.path.join(base, name)
+                  rel = os.path.relpath(path, root)
+                  if os.path.islink(path) and not inside(path):
+                      sys.exit(f"{path} is a symlink that leads outside the workspace.")
+                  link = " -> " + os.readlink(path) if os.path.islink(path) else ""
+                  if os.path.isfile(path):
+                      with open(path, "rb") as f:
+                          entry = "file " + rel + link + " " + hashlib.sha256(f.read()).hexdigest()
+                  else:
+                      entry = ("dir " if os.path.isdir(path) else "other ") + rel + link
+                  total.update(entry.encode("utf-8", "surrogateescape") + b"\0")
+          print(total.hexdigest())
+          ' "${DIST_PATH}" "${GITHUB_WORKSPACE:-$PWD}"
+          }
+          if ! before="$(dist_digest)"; then
+            echo "::error::dist must stay inside the workspace (see the line above)."
+            exit 1
+          fi
+          pnpm run "${BROWSER_TEST_SCRIPT}"
+          if ! after="$(dist_digest)"; then
+            echo "::error::dist must stay inside the workspace (see the line above)."
+            exit 1
+          fi
+          if [ "${after}" != "${before}" ]; then
+            echo "::error::browser_test_script changed files under dist_path; the uploaded site must be the built one. Write test reports and screenshots outside dist_path."
+            exit 1
+          fi
+          # END browser-test-run
+
       - name: Ensure .nojekyll for GitHub Pages
         env:
           DIST_PATH: ${{ inputs.dist_path }}
@@ -290,6 +425,87 @@ jobs:
             echo "::error::${DIST_PATH}/.nojekyll is missing after touch; GitHub Pages would Jekyll-hide /_astro/ assets."
             exit 1
           fi
+
+      # Callers pass these to pages-smoke.yml: a job that calls a reusable
+      # workflow cannot read files. Both are single-line; a missing index.html,
+      # canonical link or title gives an empty output, never a failure.
+      - name: Read the site URL and title
+        id: site
+        env:
+          DIST_PATH: ${{ inputs.dist_path }}
+        run: |
+          set -euo pipefail
+          # BEGIN site-meta
+          python3 -I -c '
+          import html.parser, re, sys
+          def warn(message):
+              print(f"::warning::{message}", file=sys.stderr)
+          # JavaScript \s, so titles collapse as in smoke-live.mjs; it holds
+          # \n and \r, so every output stays on one line.
+          JS_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+          def one_line(value, limit=None):
+              value = re.sub(f"[{JS_SPACE}]+", " ", value).strip(" ")
+              return value if limit is None else value[:limit].strip(" ")
+          def char(digits, base):
+              try:
+                  return chr(int(digits, base))
+              except (ValueError, OverflowError):
+                  return ""
+          def decode(text):
+              # The entities scripts/smoke-live.mjs decodes, in its order, so
+              # expect_title: site_title matches what pages-smoke.yml reads.
+              for pattern, value in ((r"&middot;", "\u00b7"), (r"&amp;", "&"), (r"&lt;", "<"),
+                                     (r"&gt;", ">"), (r"&quot;", "\x22"), (r"&#39;|&apos;", "\x27")):
+                  text = re.sub(pattern, value, text, flags=re.I | re.A)
+              text = re.sub(r"&#([0-9]+);", lambda m: char(m.group(1), 10) or m.group(0), text)
+              text = re.sub(r"&#x([0-9a-f]+);", lambda m: char(m.group(1), 16) or m.group(0), text, flags=re.I | re.A)
+              # Surrogate entities join into one character, as JavaScript
+              # strings (UTF-16) join them. A lone one cannot be written out,
+              # so the title stops before it: a prefix still matches.
+              text = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+              return re.split(r"[\ud800-\udfff]", text, maxsplit=1)[0]
+          class Canonical(html.parser.HTMLParser):
+              url = None
+              def handle_starttag(self, tag, attrs):
+                  if tag == "link" and self.url is None:
+                      a = {k: v or "" for k, v in attrs}
+                      if "canonical" in a.get("rel", "").lower().split():
+                          self.url = a.get("href", "")
+          path = sys.argv[1]
+          page = url = title = ""
+          try:
+              with open(path, encoding="utf-8", errors="replace") as f:
+                  page = f.read()
+          except OSError as err:
+              warn(f"Cannot read {path} ({err.strerror}); site_url and site_title are empty.")
+          try:
+              # The same match as smoke-live.mjs extractTitle (re.A: ASCII-only
+              # case folding, as JavaScript /i without the u flag).
+              m = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S | re.A)
+              title = one_line(decode(m.group(1)), 300) if m else ""
+          except Exception as err:
+              warn(f"Cannot read the title ({type(err).__name__}); site_title is empty.")
+          try:
+              finder = Canonical(convert_charrefs=True)
+              finder.feed(page)
+              finder.close()
+              url = one_line(finder.url or "")
+          except Exception as err:
+              warn(f"Cannot read the canonical link ({type(err).__name__}); site_url is empty.")
+          # A URL cut short would point smoke at another page, so a
+          # canonical over 2000 characters gives no site_url at all.
+          if len(url) > 2000:
+              warn("The canonical link is longer than 2000 characters; site_url is empty.")
+              url = ""
+          # An origin and path (a query is allowed, but not & or !): no quotes,
+          # $, (, ), ;, &, !, backticks or spaces. Still pass it through env:.
+          if url and not re.fullmatch(r"https?://[A-Za-z0-9._~:/?#@+,=%\[\]-]+", url):
+              warn("The canonical link is not an absolute http(s) URL; site_url is empty.")
+              url = ""
+          print(f"site_url={url}")
+          print(f"site_title={title}")
+          ' "${DIST_PATH}/index.html" >> "$GITHUB_OUTPUT"
+          # END site-meta
 
       - name: Upload dist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

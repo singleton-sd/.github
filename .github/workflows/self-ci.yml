@@ -206,6 +206,9 @@ jobs:
       - name: Test dist-inside-check
         run: bash scripts/dist-inside-check.test.sh
 
+      - name: Test pages-build browser tests and site outputs
+        run: bash scripts/pages-build-site-meta.test.sh
+
       - name: Test app-image input guard
         run: bash scripts/app-image-guard.test.sh
 
