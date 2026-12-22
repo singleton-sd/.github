@@ -10,6 +10,8 @@
     "build": "node ./build.mjs",
     "playwright:install": "node -e \"process.exit(0)\"",
     "test:seo": "node -e \"process.exit(0)\"",
-    "test:a11y": "node -e \"process.exit(0)\""
+    "test:a11y": "node -e \"process.exit(0)\"",
+    "test:browser": "node ./browser-test.mjs",
+    "test:browser-fail": "node -e \"console.error('fixture browser test failed'); process.exit(3)\""
   }
 }

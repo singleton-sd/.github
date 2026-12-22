@@ -46,6 +46,15 @@ on:
         description: Name of the uploaded dist artifact
         type: string
         default: pages-dist
+      browser_test_script:
+        description: >-
+          Optional package.json script that runs the site's browser tests
+          against the built site, after the build, pnpm playwright:install
+          and the SEO and accessibility checks, and before the upload. Empty
+          (the default) skips it. A failure fails the job, so nothing is
+          uploaded or deployed. Letters, digits, ':', '.', '_' and '-' only.
+        type: string
+        default: ""
       public_turnstile_site_key:
         description: >-
           Optional override for App Configuration PUBLIC_TURNSTILE_SITE_KEY
@@ -69,6 +78,16 @@ on:
         description: Comma-separated App Configuration key prefixes to export
         type: string
         default: "PUBLIC_,NEXT_PUBLIC_,GHA_"
+    outputs:
+      site_url:
+        description: >-
+          Canonical URL of the built home page (<link rel="canonical"> in
+          index.html), empty when it has none or it is not an http(s) URL
+        value: ${{ jobs.build.outputs.site_url }}
+      site_title:
+        description: >-
+          <title> of the built home page on one line, empty when it has none
+        value: ${{ jobs.build.outputs.site_title }}
 
 permissions: {}
 
@@ -79,6 +98,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      site_url: ${{ steps.site.outputs.site_url }}
+      site_title: ${{ steps.site.outputs.site_title }}
     defaults:
       run:
         working-directory: ${{ inputs.working_directory }}
@@ -143,6 +165,21 @@ jobs:
           check_relative_path dist_path "${DIST_PATH}"
           check_workspace_path dist_path "${WORKING_DIRECTORY}/${DIST_PATH}"
           echo "OK workspace paths"
+
+      - name: Validate browser_test_script
+        working-directory: ${{ github.workspace }}
+        env:
+          BROWSER_TEST_SCRIPT: ${{ inputs.browser_test_script }}
+        run: |
+          set -euo pipefail
+          # BEGIN browser-test-script-check
+          # One package.json script name: it reaches pnpm run as one argument.
+          # The value is not echoed, so it cannot inject a workflow command.
+          if [ -n "${BROWSER_TEST_SCRIPT}" ] && [[ ! "${BROWSER_TEST_SCRIPT}" =~ ^[A-Za-z0-9][A-Za-z0-9:._-]*$ ]]; then
+            echo "::error::browser_test_script must be one package.json script name: letters, digits, ':', '.', '_' and '-', starting with a letter or digit."
+            exit 1
+          fi
+          # END browser-test-script-check
 
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -248,6 +285,21 @@ jobs:
         if: ${{ inputs.run_a11y }}
         run: pnpm test:a11y
 
+      # Before the upload: a failing script fails the job, so no artifact
+      # exists and the deploy job never starts.
+      - name: Run browser tests
+        if: ${{ inputs.browser_test_script != '' }}
+        env:
+          BROWSER_TEST_SCRIPT: ${{ inputs.browser_test_script }}
+          DIST_PATH: ${{ inputs.dist_path }}
+        run: |
+          set -euo pipefail
+          # BEGIN browser-test-run
+          # No OIDC token request for the test toolchain.
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          pnpm run "${BROWSER_TEST_SCRIPT}"
+          # END browser-test-run
+
       - name: Ensure .nojekyll for GitHub Pages
         env:
           DIST_PATH: ${{ inputs.dist_path }}
@@ -290,6 +342,77 @@ jobs:
             echo "::error::${DIST_PATH}/.nojekyll is missing after touch; GitHub Pages would Jekyll-hide /_astro/ assets."
             exit 1
           fi
+
+      # Callers pass these to pages-smoke.yml: a job that calls a reusable
+      # workflow cannot read files. Both are single-line; a missing index.html,
+      # canonical link or title gives an empty output, never a failure.
+      - name: Read the site URL and title
+        id: site
+        env:
+          DIST_PATH: ${{ inputs.dist_path }}
+        run: |
+          set -euo pipefail
+          # BEGIN site-meta
+          python3 -I -c '
+          import html.parser, re, sys
+          def warn(message):
+              print(f"::warning::{message}", file=sys.stderr)
+          # JavaScript \s, so titles collapse as in smoke-live.mjs; it holds
+          # \n and \r, so every output stays on one line.
+          JS_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+          def one_line(value, limit):
+              value = re.sub(f"[{JS_SPACE}]+", " ", value).strip(" ")
+              return value[:limit].strip(" ")
+          def char(digits, base):
+              try:
+                  n = int(digits, base)
+                  # A lone surrogate cannot be written out; it stays as written.
+                  return "" if 0xD800 <= n <= 0xDFFF else chr(n)
+              except (ValueError, OverflowError):
+                  return ""
+          def decode(text):
+              # The entities scripts/smoke-live.mjs decodes, in its order, so
+              # expect_title: site_title matches what pages-smoke.yml reads.
+              for pattern, value in ((r"&middot;", "\u00b7"), (r"&amp;", "&"), (r"&lt;", "<"),
+                                     (r"&gt;", ">"), (r"&quot;", "\x22"), (r"&#39;|&apos;", "\x27")):
+                  text = re.sub(pattern, value, text, flags=re.I)
+              text = re.sub(r"&#(\d+);", lambda m: char(m.group(1), 10) or m.group(0), text)
+              return re.sub(r"&#x([0-9a-f]+);", lambda m: char(m.group(1), 16) or m.group(0), text, flags=re.I)
+          class Canonical(html.parser.HTMLParser):
+              url = None
+              def handle_starttag(self, tag, attrs):
+                  if tag == "link" and self.url is None:
+                      a = {k: v or "" for k, v in attrs}
+                      if "canonical" in a.get("rel", "").lower().split():
+                          self.url = a.get("href", "")
+          path = sys.argv[1]
+          page = url = title = ""
+          try:
+              with open(path, encoding="utf-8", errors="replace") as f:
+                  page = f.read()
+          except OSError as err:
+              warn(f"Cannot read {path} ({err.strerror}); site_url and site_title are empty.")
+          try:
+              # The same match as smoke-live.mjs extractTitle.
+              m = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S)
+              title = one_line(decode(m.group(1)), 300) if m else ""
+          except Exception as err:
+              warn(f"Cannot read the title ({type(err).__name__}); site_title is empty.")
+          try:
+              finder = Canonical(convert_charrefs=True)
+              finder.feed(page)
+              finder.close()
+              url = one_line(finder.url or "", 2000)
+          except Exception as err:
+              warn(f"Cannot read the canonical link ({type(err).__name__}); site_url is empty.")
+          # URL characters only: no quotes, $, (, ), ;, backticks or spaces.
+          if url and not re.fullmatch(r"https?://[A-Za-z0-9._~:/?#@!&+,=%\[\]-]+", url):
+              warn("The canonical link is not an absolute http(s) URL; site_url is empty.")
+              url = ""
+          print(f"site_url={url}")
+          print(f"site_title={title}")
+          ' "${DIST_PATH}/index.html" >> "$GITHUB_OUTPUT"
+          # END site-meta
 
       - name: Upload dist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -33,6 +33,68 @@ that workflow cannot request `id-token: write`). Only
 
 See the README for inputs, secrets, and caller shape.
 
+## Browser tests and site outputs
+
+`pages-build.yml` and `pages-build-app-config.yml` (.github#128):
+
+- **`browser_test_script`** (default `""`, skipped): one package.json script
+  name, such as `test:e2e`, that runs the site's own browser tests (lead
+  forms) against the built site. It runs after the build, `pnpm
+  playwright:install` and the SEO and accessibility checks, with `DIST_PATH`
+  set, and before the upload. If it fails, the job fails, no artifact is
+  uploaded and the deploy job never starts. Only letters, digits, `:`, `.`,
+  `_` and `-` are accepted, starting with a letter or digit; anything else
+  fails the job before install. The script serves the built files itself
+  (for example `astro preview` from Playwright's `webServer`), and
+  `playwright:install` must install the browsers it needs. The OIDC token
+  request variables are unset for it. Private repos build on the shared
+  `singleton-home-1` runners, so the script must pick a free port (not a
+  fixed one such as 4321) and must not reuse a server that is already
+  running (`reuseExistingServer: false`): another job's server could
+  otherwise answer its tests.
+- **Outputs `site_url` and `site_title`**, read from the built
+  `index.html`. `site_url` is the `<link rel="canonical">` href; a missing
+  link gives an empty output, and an href that is not an absolute `http(s)`
+  URL gives an empty output and a warning. `site_title` is the first
+  `<title>` read the way `pages-smoke.yml` reads the live page
+  (`scripts/smoke-live.mjs`: the same match, the same few entities decoded,
+  `&mdash;` and other named entities left as written, whitespace collapsed),
+  so it always matches as `expect_title`. A missing or unreadable page gives
+  empty outputs, never a failure. **On a preview build `site_url` is still
+  the canonical, normally the production URL**: smoke a preview at its
+  preview URL, not `site_url`. Use them for `pages-smoke.yml`, since a
+  caller job cannot read a file:
+
+```yaml
+jobs:
+  build:
+    permissions:
+      contents: read
+    uses: singleton-sd/.github/.github/workflows/pages-build.yml@v1
+    with:
+      browser_test_script: "test:e2e"
+  # ... deploy ...
+  smoke:
+    needs: [build, deploy]
+    permissions:
+      contents: read
+    uses: singleton-sd/.github/.github/workflows/pages-smoke.yml@v1
+    with:
+      url: ${{ needs.build.outputs.site_url }}
+      expect_title: ${{ needs.build.outputs.site_title }}
+```
+
+Both outputs are page content: pass them to a `run:` step through `env:`,
+never inline. `site_url` holds URL characters only (no quotes, `$`, `(`, `)`,
+`;` or spaces). `self-test` builds the fixture with a passing script and checks
+the marker it leaves and both outputs (`pages-build-check`).
+[`scripts/pages-build-site-meta.test.sh`](../scripts/pages-build-site-meta.test.sh)
+(`self-ci`) runs both workflows' inline blocks: the name check (shell
+characters refused), a passing and a failing fixture script, the outputs
+(missing canonical, unsafe URLs, a title that tries to add an output line,
+an unreadable page, titles compared with `smoke-live.mjs`), and the step
+order (tests before the upload).
+
 ## Production deploys: `pages-deploy-production.yml`
 
 Production deploy for marketing sites whose repository has the four

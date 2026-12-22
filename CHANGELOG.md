@@ -4,6 +4,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Browser tests and site outputs in the marketing Pages builds**
+  (.github#128). `pages-build.yml` and `pages-build-app-config.yml` take an
+  optional `browser_test_script` (default empty, so existing callers are
+  unchanged). It runs the site's own browser tests against the built site
+  before the upload, and a failure fails the build. Both workflows now output
+  `site_url` (the home page's canonical URL, empty when it has none) and
+  `site_title`, so callers can pass them to `pages-smoke.yml`. New
+  `scripts/pages-build-site-meta.test.sh` (`self-ci`) and a `self-test`
+  check of the fixture's outputs.
+
 - **New `pages-deploy-production.yml`** (.github#126): production deploy for
   marketing Pages sites with the singleton-release App key from Key Vault over
   main-only OIDC (`actions/release-app-token`); no repository secret.
