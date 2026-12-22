@@ -148,6 +148,15 @@ on:
           autofix.yml).
         type: string
         default: ""
+      template_version_check:
+        description: >-
+          For repos made from a template (.github#60): the template repo, for
+          example singleton-sd/react-app-template. When set, verify fails
+          unless working_directory/.template-version holds a 40-character
+          lowercase commit SHA, or holds the template's UNSET marker in the
+          template repo itself. Empty (the default): not checked.
+        type: string
+        default: ""
     secrets:
       node_auth_token:
         description: >-
@@ -227,6 +236,14 @@ jobs:
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-guard.sh"
+
+      # .github#60: opt-in; plain bash, before the install and caller code.
+      - name: Check .template-version
+        if: ${{ inputs.template_version_check != '' }}
+        env:
+          TEMPLATE_REPO: ${{ inputs.template_version_check }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/template-version-check.sh"
 
       - name: Set up pnpm and Node
         id: setup
@@ -624,6 +641,14 @@ jobs:
           CONTEXT: ${{ inputs.context }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-guard.sh"
 
+      # .github#60: opt-in; plain bash, before the install and caller code.
+      - name: Check .template-version
+        if: ${{ inputs.template_version_check != '' }}
+        env:
+          TEMPLATE_REPO: ${{ inputs.template_version_check }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/template-version-check.sh"
+
       - name: Set up pnpm and Node
         id: setup
         uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
@@ -1019,6 +1044,14 @@ jobs:
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-guard.sh"
+
+      # .github#60: opt-in; plain bash, before the install and caller code.
+      - name: Check .template-version
+        if: ${{ inputs.template_version_check != '' }}
+        env:
+          TEMPLATE_REPO: ${{ inputs.template_version_check }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/template-version-check.sh"
 
       - name: Set up pnpm and Node
         id: setup
@@ -1424,6 +1457,14 @@ jobs:
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-guard.sh"
+
+      # .github#60: opt-in; plain bash, before the install and caller code.
+      - name: Check .template-version
+        if: ${{ inputs.template_version_check != '' }}
+        env:
+          TEMPLATE_REPO: ${{ inputs.template_version_check }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/template-version-check.sh"
 
       - name: Set up pnpm and Node
         id: setup
