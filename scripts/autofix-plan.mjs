@@ -3,8 +3,9 @@
  * Gate for autofix.yml (#49). Inputs come from env, never argv.
  *
  *   node autofix-plan.mjs gate   EVENT, REPO, PR_HEAD_REPO, PR_HEAD_SHA,
- *                                PR_HEAD_REF, GITHUB_SHA, GITHUB_REF_NAME,
- *                                DRY_RUN, WORKING_DIRECTORY, CI_WORKFLOW
+ *                                PR_HEAD_REF, PR_NUMBER, GITHUB_SHA,
+ *                                GITHUB_REF_NAME, DRY_RUN, WORKING_DIRECTORY,
+ *                                CI_WORKFLOW
  *   node autofix-plan.mjs loop   HEAD_AUTHOR_EMAIL, HEAD_SUBJECT,
  *                                CI_WORKFLOW_PATH (optional)
  *   node autofix-plan.mjs dispatch  CI_WORKFLOW_PATH
@@ -18,8 +19,13 @@
  * It then runs the dispatch check when CI_WORKFLOW_PATH is set.
  * dispatch: skip when the PR head's ci_workflow file is missing or has no
  * workflow_dispatch trigger (#54). The push would land, but starting CI on
- * it would fail with 422 and leave the new head without checks.
- * Writes run, reason, head_sha, head_ref to GITHUB_OUTPUT.
+ * it would fail with 422 and leave the new head without checks. It also
+ * reports pr_input: whether the file declares a pr_number workflow_dispatch
+ * input (#55). Only then does the push job send inputs[pr_number], so the
+ * dispatched run verifies the PR merge result; a caller without the input
+ * would answer 422 to an unexpected input.
+ * Writes run, reason, head_sha, head_ref, pr_number (gate) and pr_input
+ * (loop, dispatch) to GITHUB_OUTPUT.
  */
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -33,6 +39,7 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 const REF_RE = /^(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._\/-]{1,200}$/;
 const WD_RE = /^[A-Za-z0-9._@+\/-]{1,200}$/;
 const WORKFLOW_RE = /^[A-Za-z0-9._-]{1,100}\.ya?ml$/;
+const PR_NUMBER_RE = /^[1-9][0-9]{0,9}$/;
 
 function checkCommon(env) {
   const dryRun = env.DRY_RUN ?? 'false';
@@ -55,23 +62,25 @@ export function gate(env) {
   const event = env.EVENT ?? '';
   if (event === 'pull_request') {
     if (!env.PR_HEAD_REPO || env.PR_HEAD_REPO !== env.REPO) {
-      return { run: false, reason: 'fork pull request: autofix skipped, no token', head_sha: '', head_ref: '' };
+      return { run: false, reason: 'fork pull request: autofix skipped, no token', head_sha: '', head_ref: '', pr_number: '' };
     }
     const sha = env.PR_HEAD_SHA ?? '';
     const ref = env.PR_HEAD_REF ?? '';
     if (!SHA_RE.test(sha)) throw new Error('pull_request head SHA is missing or malformed.');
     if (!REF_RE.test(ref)) throw new Error(`Unsupported head branch name ${JSON.stringify(ref)}.`);
-    return { run: true, reason: 'same-repo pull request', head_sha: sha, head_ref: ref };
+    const prNumber = env.PR_NUMBER ?? '';
+    if (!PR_NUMBER_RE.test(prNumber)) throw new Error('pull_request number is missing or malformed.');
+    return { run: true, reason: 'same-repo pull request', head_sha: sha, head_ref: ref, pr_number: prNumber };
   }
   if (dryRun) {
     const sha = env.GITHUB_SHA ?? '';
     if (!SHA_RE.test(sha)) throw new Error('GITHUB_SHA is missing or malformed.');
     const ref = REF_RE.test(env.GITHUB_REF_NAME ?? '') ? env.GITHUB_REF_NAME : 'dry-run';
-    return { run: true, reason: `dry_run on ${event || 'unknown event'}`, head_sha: sha, head_ref: ref };
+    return { run: true, reason: `dry_run on ${event || 'unknown event'}`, head_sha: sha, head_ref: ref, pr_number: '' };
   }
   // Not an error: callers often keep autofix in the ci.yml that autofix
   // itself dispatches, or that also runs on push. Nothing is written here.
-  return { run: false, reason: `event ${event || '(empty)'}: autofix runs on pull_request only`, head_sha: '', head_ref: '' };
+  return { run: false, reason: `event ${event || '(empty)'}: autofix runs on pull_request only`, head_sha: '', head_ref: '', pr_number: '' };
 }
 
 /** Drop a YAML comment: '#' at line start or after whitespace, outside quotes. */
@@ -91,6 +100,26 @@ function stripComment(line) {
 }
 
 const unquote = (v) => v.trim().replace(/^(["'])(.*)\1$/, '$2');
+
+/**
+ * Block-map children of the key on line `start`: [{ key, line }] at the first
+ * deeper indent, until the indent drops back to the key's own or less.
+ */
+function blockChildren(lines, start) {
+  const own = lines[start].length - lines[start].trimStart().length;
+  const out = [];
+  let indent = -1;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    const lead = line.length - line.trimStart().length;
+    if (lead <= own) break;
+    if (indent < 0) indent = lead;
+    if (lead !== indent) continue;
+    out.push({ key: unquote(line.trim().replace(/^-\s*/, '').split(':')[0]), line: i });
+  }
+  return out;
+}
 
 /**
  * True when the workflow's top-level `on:` names workflow_dispatch, in any of
@@ -122,28 +151,52 @@ export function hasWorkflowDispatch(text) {
   return false;
 }
 
+/**
+ * True when `on: workflow_dispatch: inputs:` declares `name`, in block form
+ * (the form callers use). Any other form reads as false: the push job then
+ * dispatches without the input, as before #55, which cannot fail.
+ */
+export function hasDispatchInput(text, name) {
+  const lines = String(text).split(/\r?\n/).map(stripComment);
+  const on = lines.findIndex((l) => /^(on|"on"|'on')\s*:\s*$/.test(l));
+  if (on < 0) return false;
+  const wd = blockChildren(lines, on).find((c) => c.key === 'workflow_dispatch');
+  if (!wd || !/:\s*$/.test(lines[wd.line])) return false;
+  const inputs = blockChildren(lines, wd.line).find((c) => c.key === 'inputs');
+  if (!inputs || !/:\s*$/.test(lines[inputs.line])) return false;
+  return blockChildren(lines, inputs.line).some((c) => c.key === name);
+}
+
 export function dispatch(env) {
   const file = env.CI_WORKFLOW_PATH ?? '';
-  if (!file) return { run: true, reason: 'no ci_workflow: no dispatch check' };
+  if (!file) return { run: true, reason: 'no ci_workflow: no dispatch check', pr_input: false };
   if (!existsSync(file)) {
-    return { run: false, reason: `${path.basename(file)} is not on this branch: merge the base branch into the PR` };
+    return { run: false, reason: `${path.basename(file)} is not on this branch: merge the base branch into the PR`, pr_input: false };
   }
   if (!hasWorkflowDispatch(readFileSync(file, 'utf8'))) {
     return {
       run: false,
+      pr_input: false,
       reason: `${path.basename(file)} on this branch has no workflow_dispatch trigger: merge the base branch into the PR, or add workflow_dispatch to it`,
     };
   }
-  return { run: true, reason: `${path.basename(file)} has workflow_dispatch` };
+  const prInput = hasDispatchInput(readFileSync(file, 'utf8'), 'pr_number');
+  return {
+    run: true,
+    reason: prInput
+      ? `${path.basename(file)} has workflow_dispatch with a pr_number input`
+      : `${path.basename(file)} has workflow_dispatch (no pr_number input: the dispatched run verifies the branch, not the merge result; #55)`,
+    pr_input: prInput,
+  };
 }
 
 export function loop(env) {
   const isBot = (env.HEAD_AUTHOR_EMAIL ?? '') === BOT_EMAIL;
   const isAutofix = (env.HEAD_SUBJECT ?? '') === AUTOFIX_SUBJECT;
-  if (isBot && isAutofix) return { run: false, reason: 'head is already an autofix commit' };
+  if (isBot && isAutofix) return { run: false, reason: 'head is already an autofix commit', pr_input: false };
   const d = dispatch(env);
   if (!d.run) return d;
-  return { run: true, reason: `head is not an autofix commit; ${d.reason}` };
+  return { run: true, reason: `head is not an autofix commit; ${d.reason}`, pr_input: d.pr_input };
 }
 
 function setOutput(name, value) {
