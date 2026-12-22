@@ -181,7 +181,8 @@ path outside the workspace).
   no longer counts: remove the label and add it again after reviewing the
   new report (the label is never removed for you, so an acceptance just
   given cannot be lost). Any other label leaves the verdict as it was. Only
-  reports uploaded by the same caller workflow count, and a summary that
+  reports uploaded by the same caller workflow, from the same head
+  repository, count, and a summary that
   says "no changes" but lists changed or new pages fails. A label run
   reuses the head commit's report (no rebuild) and looks for it for
   `report_wait_seconds` (default 30) only: a label added before the report

@@ -435,6 +435,7 @@ jobs:
           VISUAL_DRY_RUN: ${{ inputs.dry_run }}
           VISUAL_EVENT_ACTION: ${{ github.event.action }}
           VISUAL_EVENT_LABEL: ${{ github.event.label.name }}
+          VISUAL_REPORT_RUN_ID: ${{ steps.report.outputs.run_id }}
         run: node .github-workflows-src/scripts/pages-visual.mjs gate
 
       - name: Write job summary
@@ -517,6 +518,7 @@ jobs:
           VISUAL_REPORT_URL: ${{ inputs.report_url }}
           VISUAL_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           VISUAL_REPORT_NAME: ${{ inputs.report_name }}
+          VISUAL_REPORT_RUN_ID: ${{ steps.report.outputs.run_id }}
         run: node .github-workflows-src/scripts/pages-visual.mjs comment
 
   cleanup:

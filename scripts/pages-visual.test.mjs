@@ -235,7 +235,15 @@ test("dry_run reports the verdict without failing, and reads no labels without a
 });
 
 const art = (id, created_at, run = 90, extra = {}) => ({ id, name: "visual-report-pr-7", created_at, expired: false, workflow_run: { id: run, head_sha: HEAD }, ...extra });
-const runs = { "GET /repos/o/r/actions/runs/100": { workflow_id: 1 }, "GET /repos/o/r/actions/runs/90": { workflow_id: 1 }, "GET /repos/o/r/actions/runs/91": { workflow_id: 1 }, "GET /repos/o/r/actions/runs/66": { workflow_id: 2 } };
+const run = (workflow_id, extra = {}) => ({ workflow_id, event: "pull_request", head_repository: { id: 5 }, head_branch: "feat/x", ...extra });
+const runs = {
+  "GET /repos/o/r/actions/runs/100": run(1),
+  "GET /repos/o/r/actions/runs/90": run(1),
+  "GET /repos/o/r/actions/runs/91": run(1),
+  "GET /repos/o/r/actions/runs/66": run(2),
+  "GET /repos/o/r/actions/runs/77": run(1, { head_repository: { id: 999 } }),
+  "GET /repos/o/r/actions/runs/78": run(1, { head_repository: null }),
+};
 
 test("findReport waits for the capture run, then gives up", async () => {
   let n = 0;
@@ -245,6 +253,32 @@ test("findReport waits for the capture run, then gives up", async () => {
   const none = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [] } });
   assert.equal((await quiet(() => findReport(baseEnv({ VISUAL_WAIT_SECONDS: "5" }), none, noWait))).found, null);
   assert.equal(none.calls.filter((c) => c.key.endsWith("/artifacts")).length, 2);
+});
+
+test("findReport ignores a fork's artifact with the same name and head", async () => {
+  const api = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [art(8, "2026-12-23T02:00:00Z", 77), art(9, REPORT_AT, 90)] } });
+  assert.equal((await findReport(baseEnv({}), api, noWait)).found.id, 9);
+  const nullRepo = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [art(8, "2026-12-23T02:00:00Z", 78), art(9, REPORT_AT, 90)] } });
+  assert.equal((await findReport(baseEnv({}), nullRepo, noWait)).found.id, 9);
+});
+
+test("comment: links the run that uploaded the report it posts", async () => {
+  const api = fakeApi({
+    "GET /repos/o/r/pulls/7": { state: "open", head: { sha: HEAD }, body: "" },
+    "GET /repos/o/r/issues/7/labels": [],
+    "GET /repos/o/r/issues/7/events": [],
+    "GET /repos/o/r/issues/7/comments": [],
+    "POST /repos/o/r/issues/7/comments": null,
+    "PATCH /repos/o/r/pulls/7": null,
+  });
+  const env = baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()), VISUAL_REPORT_RUN_ID: "91" });
+  assert.equal(await quiet(() => main(["comment"], env, api, noWait)), 0);
+  assert.match(api.calls.find((c) => c.key === "POST /repos/o/r/issues/7/comments").body.body, /actions\/runs\/91\)/);
+});
+
+test("an own upload that expired never lets an older report in", async () => {
+  const api = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [art(8, "2026-12-22T01:00:00Z", 90), art(9, REPORT_AT, 91, { expired: true })] } });
+  assert.equal((await quiet(() => findReport(baseEnv({ VISUAL_ARTIFACT_ID: "9" }), api, noWait))).found, null);
 });
 
 test("findReport ignores another workflow's artifact with the same name", async () => {
@@ -265,6 +299,24 @@ test("a capture re-run makes a new report, which needs a new review", async () =
   await quiet(() => main(["find-report"], env, api, noWait));
   lines.push(readFileSync(env.GITHUB_OUTPUT, "utf8"));
   assert.match(lines[0], /created_at=2026-12-23T03:00:00Z/);
+});
+
+test("a re-run of an older run's gate reads the newest report, not its own", async () => {
+  const api = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [art(9, REPORT_AT, 90), art(10, "2026-12-23T03:00:00Z", 91)] } });
+  const { found } = await findReport(baseEnv({ VISUAL_ARTIFACT_ID: "9" }), api, noWait);
+  assert.equal(found.id, 10);
+  // This run's upload not listed yet: never read the older report instead.
+  const pending = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [art(9, REPORT_AT, 90)] } });
+  const missing = await quiet(() => findReport(baseEnv({ VISUAL_ARTIFACT_ID: "11" }), pending, noWait));
+  assert.equal(missing.found, null);
+  assert.equal(missing.ownMissing, true);
+  // Listed on a later try: picked.
+  let n = 0;
+  const later = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": () => ({ artifacts: n++ < 2 ? [art(9, REPORT_AT, 90)] : [art(9, REPORT_AT, 90), art(11, "2026-12-23T04:00:00Z", 91)] }) });
+  assert.equal((await quiet(() => findReport(baseEnv({ VISUAL_ARTIFACT_ID: "11" }), later, noWait))).found.id, 11);
+  // Its own upload expired: the newest live report, at once.
+  const old = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [art(9, REPORT_AT, 90, { expired: true }), art(10, "2026-12-23T03:00:00Z", 91)] } });
+  assert.equal((await findReport(baseEnv({ VISUAL_ARTIFACT_ID: "9" }), old, noWait)).found.id, 10);
 });
 
 test("findReport says when the only report has expired", async () => {

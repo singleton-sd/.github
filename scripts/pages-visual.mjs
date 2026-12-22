@@ -234,8 +234,9 @@ function need(env, name) {
 /**
  * The report for the head commit, uploaded by this same caller workflow
  * (another workflow's artifact with the same name never counts). Returns
- * { found, expired }: found is the newest unexpired report (or the one this
- * run uploaded, VISUAL_ARTIFACT_ID). The acceptance is tied to that exact
+ * { found, expired }: found is the newest unexpired report, once this
+ * run's own upload (VISUAL_ARTIFACT_ID) is listed. The acceptance is tied
+ * to that exact
  * report: a re-run or a reopen makes a new report, which needs a new review.
  */
 export async function findReport(env, api, wait = sleep) {
@@ -244,32 +245,46 @@ export async function findReport(env, api, wait = sleep) {
   const head = need(env, "VISUAL_HEAD_SHA");
   const runId = need(env, "GITHUB_RUN_ID");
   const runs = new Map();
-  const workflowOf = async (id) => {
+  // Same caller workflow and head repository as this run: a fork that
+  // pushes the same commits and uploads an artifact with this name never
+  // counts.
+  const runKey = async (id) => {
     if (!runs.has(id)) {
       const { data } = await api.request("GET", `/repos/${repo}/actions/runs/${encodeURIComponent(id)}`);
-      runs.set(id, data?.workflow_id ?? null);
+      // No head repository (deleted fork): matches nothing.
+      const key = data?.workflow_id == null || data?.head_repository?.id == null ? null : `${data.workflow_id}|${data.head_repository.id}`;
+      runs.set(id, key);
     }
     return runs.get(id);
   };
-  const workflowId = await workflowOf(runId);
+  const ownKey = await runKey(runId);
   const tries = env.VISUAL_ARTIFACT_ID ? 6 : Math.max(1, Math.ceil(Number(env.VISUAL_WAIT_SECONDS ?? 30) / 5) + 1);
   let expired = false;
+  let ownListed = false;
   for (let i = 0; i < tries; i += 1) {
     const listed = await api.paginate(`/repos/${repo}/actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`, "artifacts");
     const ours = [];
     for (const a of matchingArtifacts(listed, name, head)) {
-      if (workflowId !== null && (await workflowOf(a.workflow_run.id)) === workflowId) ours.push(a);
+      if (ownKey !== null && (await runKey(a.workflow_run.id)) === ownKey) ours.push(a);
     }
     const live = ours.filter((a) => !a.expired);
     expired = live.length === 0 && ours.length > 0;
-    const found = env.VISUAL_ARTIFACT_ID ? live.find((a) => String(a.id) === String(env.VISUAL_ARTIFACT_ID)) : live[0];
+    // Always the newest report for the head. With VISUAL_ARTIFACT_ID (this
+    // run's upload), a re-run of an older run's gate still reads the newest.
+    // This run's own upload must be listed (live or expired) first, so an
+    // older report is never read in its place.
+    const own = ours.find((a) => String(a.id) === String(env.VISUAL_ARTIFACT_ID));
+    ownListed = Boolean(own);
+    const ready = !env.VISUAL_ARTIFACT_ID || ownListed;
+    // Never a report older than this run's own, even if its own expired.
+    const found = ready ? live.find((a) => !own || Date.parse(a.created_at) >= Date.parse(own.created_at)) ?? null : null;
     if (found) return { found, expired: false };
     if (i + 1 < tries) {
       console.log(`No ${name} report for ${head} yet; waiting.`);
       await wait(5000);
     }
   }
-  return { found: null, expired };
+  return { found: null, expired, ownMissing: Boolean(env.VISUAL_ARTIFACT_ID) && !ownListed };
 }
 
 async function labelFacts(env, api) {
@@ -343,7 +358,8 @@ export async function gate(env, api, wait = sleep) {
   out(env, "verdict", verdict.pass ? "pass" : "fail");
   out(env, "accepted", verdict.accepted);
   out(env, "reason", verdict.reason);
-  summaryLine(env, `## visual-review\n\n${verdict.pass ? "✅" : "❌"} ${verdict.reason}`);
+  const from = env.VISUAL_REPORT_RUN_ID ? ` (report from run ${String(env.VISUAL_REPORT_RUN_ID).replace(/[^0-9]/g, "")})` : "";
+  summaryLine(env, `## visual-review\n\n${verdict.pass ? "✅" : "❌"} ${verdict.reason}${from}`);
   return verdict;
 }
 
@@ -366,7 +382,11 @@ export async function comment(env, api, wait = sleep) {
   // A stale label is left in place, never removed: the events API can lag,
   // so removing it could drop an acceptance just given. The comment and the
   // gate say to remove and add it again.
-  const links = linkLines({ previewUrl: env.VISUAL_PREVIEW_URL, reportUrl: env.VISUAL_REPORT_URL, runUrl: need(env, "VISUAL_RUN_URL") });
+  // The run that uploaded the report read here (the newest for the head).
+  const runUrl = env.VISUAL_REPORT_RUN_ID
+    ? `${env.GITHUB_SERVER_URL || "https://github.com"}/${repo}/actions/runs/${encodeURIComponent(env.VISUAL_REPORT_RUN_ID)}`
+    : need(env, "VISUAL_RUN_URL");
+  const links = linkLines({ previewUrl: env.VISUAL_PREVIEW_URL, reportUrl: env.VISUAL_REPORT_URL, runUrl });
   const comments = await api.paginate(`/repos/${repo}/issues/${pr}/comments?per_page=100`);
   for (const c of comments) {
     if (c.user?.type === "Bot" && (c.body ?? "").startsWith(m.comment)) {
@@ -415,10 +435,12 @@ export async function main(argv = process.argv.slice(2), env = process.env, api 
   try {
     switch (argv[0]) {
       case "find-report": {
-        const { found, expired } = await findReport(env, client, wait);
+        const { found, expired, ownMissing } = await findReport(env, client, wait);
         if (!found) {
           console.error(
-            expired
+            ownMissing
+              ? `::error::This run's ${env.VISUAL_ARTIFACT_NAME} upload is not listed by the artifacts API. Re-run the whole workflow run.`
+              : expired
               ? `::error::The ${env.VISUAL_ARTIFACT_NAME} report for ${env.VISUAL_HEAD_SHA} has expired. Re-run the capture job (or push), review the new report, then add the label.`
               : `::error::No ${env.VISUAL_ARTIFACT_NAME} report for ${env.VISUAL_HEAD_SHA} from this workflow. The capture job must pass on this commit first.`,
           );
