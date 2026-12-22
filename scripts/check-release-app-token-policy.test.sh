@@ -138,6 +138,28 @@ EOF
 )"
 expect_fail "$TREE" "runs no pnpm" "Cloudflare deploy job running npx is refused"
 
+TREE="$(tree_with sbuses lib-publish.yml <<'EOF'
+jobs:
+  storybook-deploy:
+    permissions:
+      id-token: write
+    steps:
+      - uses: cloudflare/wrangler-action@0000000000000000000000000000000000000000
+EOF
+)"
+expect_fail "$TREE" "may use only" "Cloudflare deploy job with another action is refused"
+
+TREE="$(tree_with sbnode lib-publish.yml <<'EOF'
+jobs:
+  storybook-deploy:
+    permissions:
+      id-token: write
+    steps:
+      - run: node "$RUNNER_TEMP/storybook/x.js"
+EOF
+)"
+expect_fail "$TREE" "node/bash only on .github-workflows-src/" "Cloudflare deploy job running an artifact script is refused"
+
 TREE="$(tree_with sbref lib-publish.yml <<'EOF'
 jobs:
   storybook-deploy:
@@ -188,6 +210,8 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
       - run: npm ci --ignore-scripts --prefix .github-workflows-src/tools/wrangler
+      - run: bash .github-workflows-src/scripts/azure-oidc-guard.sh
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
 EOF
 )"
 bash "$SCRIPT" "$TREE" >"$OUT" 2>&1 || {

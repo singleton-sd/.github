@@ -22,8 +22,9 @@
 #            Key Vault over main-only OIDC and deploy the output with
 #            pinned wrangler (tools/wrangler). Never on a dry run, a pull
 #            request event or a ref other than the default branch
-#            (engineering#434). No caller checkout, no install. A failure
-#            here fails the run but never undoes the npm publish.
+#            (engineering#434), and only while this release is still the
+#            newest tag. No caller checkout, no install. A failure here
+#            fails the run but never undoes the npm publish.
 #
 # Callers set their own concurrency group (cancel-in-progress: false) so two
 # merges never race, and grant id-token: write on the calling job for the tag
@@ -1061,9 +1062,20 @@ jobs:
         with:
           node-version: 24
 
+      # Re-running an old run's failed jobs, or a resume_tag of an old
+      # release, must not put an older Storybook back in production.
+      - name: Check this is the newest release
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+        run: node .github-workflows-src/scripts/lib-publish-storybook-latest.mjs
+
       # Before any token exists: exact versions and integrity from the
       # lockfile, no install scripts.
       - name: Install pinned wrangler
+        if: ${{ steps.newest.outputs.newest == 'true' }}
         run: |
           set -euo pipefail
           npm ci --ignore-scripts --no-audit --no-fund --prefix .github-workflows-src/tools/wrangler
@@ -1071,12 +1083,14 @@ jobs:
           "${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" --version
 
       - name: Download the Storybook
+        if: ${{ steps.newest.outputs.newest == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.storybook-build.outputs.artifact }}
           path: ${{ runner.temp }}/storybook
 
       - name: Check the Storybook output
+        if: ${{ steps.newest.outputs.newest == 'true' }}
         env:
           SITE: ${{ runner.temp }}/storybook
           FUNCTIONS: "false"
@@ -1089,9 +1103,11 @@ jobs:
           fi
 
       - name: Guard OIDC-only login
+        if: ${{ steps.newest.outputs.newest == 'true' }}
         run: bash .github-workflows-src/scripts/azure-oidc-guard.sh
 
       - name: Log in to Azure with OIDC
+        if: ${{ steps.newest.outputs.newest == 'true' }}
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ inputs.storybook_azure_client_id || vars.AZURE_RELEASE_CLIENT_ID }}
@@ -1102,6 +1118,7 @@ jobs:
       # A step output (never GITHUB_ENV), passed to the deploy step only.
       - name: Read the Cloudflare token from Key Vault
         id: kv
+        if: ${{ steps.newest.outputs.newest == 'true' }}
         env:
           KEY_VAULT_NAME: ${{ inputs.storybook_key_vault_name }}
           AZURE_OIDC_SECRETS: CLOUDFLARE_API_TOKEN=${{ inputs.storybook_token_secret_name }}
@@ -1119,6 +1136,7 @@ jobs:
 
       - name: Deploy the Storybook to Cloudflare Pages
         id: deploy
+        if: ${{ steps.newest.outputs.newest == 'true' }}
         env:
           SITE: ${{ runner.temp }}/storybook
           PROJECT: ${{ inputs.storybook_pages_project }}
@@ -1162,6 +1180,8 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
           COMMIT: ${{ needs.storybook-build.outputs.sha }}
           URL: ${{ steps.deploy.outputs.url }}
+          NEWEST: ${{ steps.newest.outputs.newest }}
+          LATEST: ${{ steps.newest.outputs.latest }}
           JOB_STATUS: ${{ job.status }}
         run: |
           set -euo pipefail
@@ -1170,6 +1190,9 @@ jobs:
             echo
             echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
             echo "- Pages project: \`${PROJECT}\`, release \`${TAG}\` at \`${COMMIT}\`"
+            if [ "${NEWEST}" = "false" ]; then
+              echo "- Not deployed: \`${LATEST}\` is newer, so production keeps its Storybook"
+            fi
             echo "- Deployment URL: ${URL:-none}"
             echo "- Result: \`${JOB_STATUS}\`"
           } >> "${GITHUB_STEP_SUMMARY}"

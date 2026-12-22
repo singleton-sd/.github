@@ -9,8 +9,10 @@
 #     release workflows no other job does, except lib-publish's optional
 #     storybook-deploy (.github#125), which reads the Cloudflare Pages token
 #     over OIDC: it may not mint the App token, check out anything but this
-#     repository at the workflow's own SHA, or run a package manager other
-#     than npm ci --ignore-scripts (pinned wrangler).
+#     repository at the workflow's own SHA, use an action other than
+#     checkout, setup-node, download-artifact and azure/login, run node or
+#     bash on anything but this repository's helpers, or run a package
+#     manager other than npm ci --ignore-scripts (pinned wrangler).
 # Usage: check-release-app-token-policy.sh [repo-root]
 set -euo pipefail
 
@@ -37,6 +39,10 @@ RELEASE_WORKFLOWS = {"release-version.yml", "lib-publish.yml"}
 CLOUDFLARE_DEPLOY_JOBS = {("lib-publish.yml", "storybook-deploy")}
 WORKFLOW_REPO = "${{ job.workflow_repository }}"
 WORKFLOW_SHA = "${{ job.workflow_sha }}"
+# Actions the Cloudflare deploy job may use (pinned by SHA elsewhere).
+DEPLOY_ACTIONS = ("actions/checkout@", "actions/setup-node@", "actions/download-artifact@", "azure/login@")
+# node/bash/sh may only run this repository's own helpers.
+FOREIGN_SCRIPT = re.compile(r"(?:^|(?<=[\s;&|(]))(node|bash|sh)\s+(?!\.github-workflows-src/)", re.M)
 CALLER_CODE = re.compile(r"\b(pnpm|npx|yarn|corepack|bun)\b|\bnpm\s+(?!ci\s+--ignore-scripts\b)[a-z]")
 TOKEN_ACTION = re.compile(r"(^|/)actions/release-app-token(@|$)")
 SECRET = re.compile(r"secrets\.RELEASE_APP_PRIVATE_KEY")
@@ -108,6 +114,10 @@ for path in sorted(WORKFLOWS.glob("*.yml")):
                 with_block = step.get("with") if isinstance(step.get("with"), dict) else {}
                 if "actions/checkout@" in uses and (with_block.get("repository") != WORKFLOW_REPO or with_block.get("ref") != WORKFLOW_SHA):
                     errors.append(f"{where}: the Cloudflare deploy job checks out this repository only (repository: {WORKFLOW_REPO}, ref: {WORKFLOW_SHA})")
+                if uses and not uses.startswith(DEPLOY_ACTIONS):
+                    errors.append(f"{where}: the Cloudflare deploy job may use only {', '.join(a.rstrip('@') for a in DEPLOY_ACTIONS)}")
+                if FOREIGN_SCRIPT.search(str(step.get("run", ""))):
+                    errors.append(f"{where}: the Cloudflare deploy job runs node/bash only on .github-workflows-src/ helpers")
                 if CALLER_CODE.search(str(step.get("run", ""))):
                     errors.append(f"{where}: the Cloudflare deploy job runs no pnpm, npx, yarn or npm other than npm ci --ignore-scripts (no caller code)")
             continue

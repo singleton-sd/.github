@@ -129,3 +129,15 @@ test('the Storybook deploy holds id-token, checks out only this repository and r
   assert.match(body, /allow-no-subscriptions: true/);
   assert.match(body, /vars\.AZURE_RELEASE_CLIENT_ID/);
 });
+
+test('the Storybook deploy goes ahead only for the newest release', () => {
+  const body = all['storybook-deploy'];
+  const check = body.indexOf('lib-publish-storybook-latest.mjs');
+  assert.ok(check > body.indexOf('lib-publish-storybook-guard.sh'));
+  for (const later of ['npm ci --ignore-scripts', 'azure/login@', 'azure-kv-read.sh', 'pages deploy']) {
+    assert.ok(body.indexOf(later) > check, `${later} must come after the newest-release check`);
+  }
+  // Every step from wrangler to the deploy is gated on it.
+  const gated = body.split("if: ${{ steps.newest.outputs.newest == 'true' }}").length - 1;
+  assert.equal(gated, 7);
+});
