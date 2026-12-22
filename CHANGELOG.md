@@ -10,7 +10,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   unchanged). It runs the site's own browser tests against the built site
   before the upload; a failure, or a change to the built files, fails the
   build. Both workflows now output
-  `site_url` (the home page's canonical URL, empty when it has none) and
+  `site_url` (the home page's canonical URL, empty when it has none or it
+  is over 2000 characters) and
   `site_title`, so callers can pass them to `pages-smoke.yml`. New
   `scripts/pages-build-site-meta.test.sh` (`self-ci`) and a `self-test`
   check of the fixture's outputs. `pages-build-app-config.yml` now signs the

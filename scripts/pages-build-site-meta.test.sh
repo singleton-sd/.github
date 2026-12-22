@@ -76,7 +76,7 @@ fixture="$T/site"
 cp -R "$ROOT/tests/fixtures/pages-astro" "$fixture"
 (cd "$fixture" && node ./build.mjs)
 run_browser() {
-  (cd "$fixture" && PATH="$T/bin:$PATH" BROWSER_TEST_SCRIPT="$1" DIST_PATH=dist bash "$T/browser-test-run.sh") >"$T/out" 2>&1
+  (cd "$fixture" && PATH="$T/bin:$PATH" GITHUB_WORKSPACE="$T" BROWSER_TEST_SCRIPT="$1" DIST_PATH=dist bash "$T/browser-test-run.sh") >"$T/out" 2>&1
 }
 run_browser test:browser || fail "passing browser script failed: $(cat "$T/out")"
 [ -f "$fixture/.browser-test-ran" ] || fail "passing browser script left no marker"
@@ -100,12 +100,26 @@ esac
 SH
 chmod +x "$T/bin2/pnpm"
 link_run() {
-  (cd "$fixture" && PATH="$T/bin2:$PATH" BROWSER_TEST_SCRIPT="$1" DIST_PATH=dist bash "$T/browser-test-run.sh") >"$T/out" 2>&1
+  (cd "$fixture" && PATH="$T/bin2:$PATH" GITHUB_WORKSPACE="$T" BROWSER_TEST_SCRIPT="$1" DIST_PATH=dist bash "$T/browser-test-run.sh") >"$T/out" 2>&1
 }
 link_run none || fail "an unchanged dist with symlinks and a loop should pass: $(cat "$T/out")"
 if link_run shot; then fail "a file added through a symlinked directory should fail"; fi
 if link_run edit; then fail "a file changed through a symlinked file should fail"; fi
 rm -f "$fixture/dist/assets" "$fixture/dist/report-link.html" "$fixture/dist/loop"
+# A symlink that leaves the workspace is refused before the walk follows it
+# (a link to / would read the whole runner), before and after the tests.
+ln -s / "$fixture/dist/root"
+if link_run none; then fail "a symlink to / in dist should fail the step"; fi
+grep -q 'is a symlink that leads outside the workspace' "$T/out" || fail "no error for a symlink to /: $(cat "$T/out")"
+grep -q '::error::dist must stay inside the workspace' "$T/out" || fail "no ::error:: for a symlink to /: $(cat "$T/out")"
+rm -f "$fixture/dist/root"
+cat >"$T/bin2/pnpm" <<SH
+#!/usr/bin/env bash
+ln -s / "$fixture/dist/root"
+SH
+if link_run none; then fail "a symlink to / made by the tests should fail the step"; fi
+grep -q 'is a symlink that leads outside the workspace' "$T/out" || fail "no error for a symlink to / made by the tests: $(cat "$T/out")"
+rm -f "$fixture/dist/root"
 if run_browser test:browser-fail; then fail "failing browser script should fail the step"; fi
 grep -q 'fixture browser test failed' "$T/out" || fail "failing script output missing: $(cat "$T/out")"
 
@@ -189,6 +203,10 @@ expect "" "a 😀 😀 b &#99999999999; c &#xFFFFFFFFFF;"
 # is still a prefix of what smoke-live.mjs reads.
 meta '<title>Acme &#xD800; tail</title>'
 expect "" "Acme"
+# Case folding is ASCII-only, as JavaScript /i without the u flag: a dotless
+# i or a long s is not "title" or "&apos;".
+meta '<tıtle>Promo</tıtle><title>Acme &apoſ; x</title>'
+expect "" "Acme &apoſ; x"
 # Only ASCII digits count, as JavaScript's \d.
 meta '<title>x &#١٢; y</title>'
 expect "" "x &#١٢; y"
@@ -232,6 +250,16 @@ done
 long="$(printf 'x%.0s' $(seq 1 400))"
 meta "<title>${long}</title>"
 [ "${#title}" = 300 ] || fail "title should be cut to 300 characters, got ${#title}"
+
+# site_url is never cut short: a prefix of a long canonical is a different
+# page, so over 2000 characters it is empty with a warning. 2000 is kept.
+base="https://x.example/?q="
+at_limit="${base}$(printf 'a%.0s' $(seq 1 $((2000 - ${#base}))))"
+meta "<link rel=\"canonical\" href=\"${at_limit}\"><title>T</title>"
+expect "$at_limit" "T"
+meta "<link rel=\"canonical\" href=\" ${at_limit}b \"><title>T</title>"
+expect "" "T"
+grep -q 'canonical link is longer than 2000 characters' "$T/meta/stderr" || fail "no warning for a canonical over 2000 characters"
 
 # 5. azure-logout (pages-build-app-config.yml only), with an az stub whose
 # "account show" result the test sets.
@@ -316,6 +344,13 @@ run = body("Run browser tests")
 need("if: ${{ inputs.browser_test_script != '' }}" in run, "browser tests must be skipped when the input is empty")
 need("continue-on-error" not in run, "browser tests must not continue on error")
 need("PREVIEW_BASE_PATH: ${{ inputs.preview_base_path }}" in run, "browser tests must get the base path the site was built with")
+if "Build site" in steps:
+    # pages-build.yml sets the public values per step (pages-build-app-config.yml
+    # exports them to the job), so the tests get the build's values.
+    build = body("Build site")
+    for var in ("PUBLIC_LEAD_INTAKE_ENABLED", "PUBLIC_TURNSTILE_SITE_KEY", "PUBLIC_LEADS_API_URL"):
+        line = next(l.strip() for l in build.splitlines() if l.strip().startswith(var + ":"))
+        need(line in run, f"browser tests must get {var} as the build does")
 upload = body("Upload dist")
 need("if:" not in upload, "the upload must not run after a failed step")
 need("${{ inputs.browser_test_script }}" not in re.sub(r"BROWSER_TEST_SCRIPT: \$\{\{ inputs.browser_test_script \}\}", "", text), "browser_test_script reaches run: only through env")

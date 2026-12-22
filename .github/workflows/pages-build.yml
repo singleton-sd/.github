@@ -280,8 +280,11 @@ jobs:
         env:
           BROWSER_TEST_SCRIPT: ${{ inputs.browser_test_script }}
           DIST_PATH: ${{ inputs.dist_path }}
-          # The same base path the site was built with (preview builds).
+          # The same base path and public values the site was built with.
           PREVIEW_BASE_PATH: ${{ inputs.preview_base_path }}
+          PUBLIC_LEAD_INTAKE_ENABLED: ${{ inputs.public_lead_intake_enabled || vars.PUBLIC_LEAD_INTAKE_ENABLED }}
+          PUBLIC_TURNSTILE_SITE_KEY: ${{ inputs.public_turnstile_site_key || vars.PUBLIC_TURNSTILE_SITE_KEY }}
+          PUBLIC_LEADS_API_URL: ${{ inputs.public_leads_api_url || vars.PUBLIC_LEADS_API_URL }}
         run: |
           set -euo pipefail
           # BEGIN browser-test-run
@@ -293,11 +296,21 @@ jobs:
             python3 -I -c '
           import hashlib, os, sys
           root = sys.argv[1]
+          workspace = os.path.realpath(sys.argv[2])
+          def inside(p):
+              p = os.path.realpath(p)
+              return p == workspace or p.startswith(workspace.rstrip(os.sep) + os.sep)
+          def unreadable(err):
+              sys.exit(f"cannot scan {err.filename}: {err.strerror}")
+          # Never walk outside the workspace (a link to / would read the
+          # whole runner); the step after the tests gives the #30 error too.
+          if not inside(root):
+              sys.exit("dist_path resolves outside the workspace.")
           total = hashlib.sha256()
           seen = set()
           # Symlinks are followed (the upload follows them too); each real
           # directory is hashed once.
-          for base, dirs, files in os.walk(root, followlinks=True):
+          for base, dirs, files in os.walk(root, followlinks=True, onerror=unreadable):
               real = os.path.realpath(base)
               if real in seen:
                   dirs[:] = []
@@ -307,6 +320,8 @@ jobs:
               for name in sorted(dirs + files):
                   path = os.path.join(base, name)
                   rel = os.path.relpath(path, root)
+                  if os.path.islink(path) and not inside(path):
+                      sys.exit(f"{path} is a symlink that leads outside the workspace.")
                   link = " -> " + os.readlink(path) if os.path.islink(path) else ""
                   if os.path.isfile(path):
                       with open(path, "rb") as f:
@@ -315,11 +330,18 @@ jobs:
                       entry = ("dir " if os.path.isdir(path) else "other ") + rel + link
                   total.update(entry.encode("utf-8", "surrogateescape") + b"\0")
           print(total.hexdigest())
-          ' "${DIST_PATH}"
+          ' "${DIST_PATH}" "${GITHUB_WORKSPACE:-$PWD}"
           }
-          before="$(dist_digest)"
+          if ! before="$(dist_digest)"; then
+            echo "::error::dist must stay inside the workspace (see the line above)."
+            exit 1
+          fi
           pnpm run "${BROWSER_TEST_SCRIPT}"
-          if [ "$(dist_digest)" != "${before}" ]; then
+          if ! after="$(dist_digest)"; then
+            echo "::error::dist must stay inside the workspace (see the line above)."
+            exit 1
+          fi
+          if [ "${after}" != "${before}" ]; then
             echo "::error::browser_test_script changed files under dist_path; the uploaded site must be the built one. Write test reports and screenshots outside dist_path."
             exit 1
           fi
@@ -385,9 +407,9 @@ jobs:
           # JavaScript \s, so titles collapse as in smoke-live.mjs; it holds
           # \n and \r, so every output stays on one line.
           JS_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
-          def one_line(value, limit):
+          def one_line(value, limit=None):
               value = re.sub(f"[{JS_SPACE}]+", " ", value).strip(" ")
-              return value[:limit].strip(" ")
+              return value if limit is None else value[:limit].strip(" ")
           def char(digits, base):
               try:
                   return chr(int(digits, base))
@@ -398,9 +420,9 @@ jobs:
               # expect_title: site_title matches what pages-smoke.yml reads.
               for pattern, value in ((r"&middot;", "\u00b7"), (r"&amp;", "&"), (r"&lt;", "<"),
                                      (r"&gt;", ">"), (r"&quot;", "\x22"), (r"&#39;|&apos;", "\x27")):
-                  text = re.sub(pattern, value, text, flags=re.I)
+                  text = re.sub(pattern, value, text, flags=re.I | re.A)
               text = re.sub(r"&#([0-9]+);", lambda m: char(m.group(1), 10) or m.group(0), text)
-              text = re.sub(r"&#x([0-9a-f]+);", lambda m: char(m.group(1), 16) or m.group(0), text, flags=re.I)
+              text = re.sub(r"&#x([0-9a-f]+);", lambda m: char(m.group(1), 16) or m.group(0), text, flags=re.I | re.A)
               # Surrogate entities join into one character, as JavaScript
               # strings (UTF-16) join them. A lone one cannot be written out,
               # so the title stops before it: a prefix still matches.
@@ -421,8 +443,9 @@ jobs:
           except OSError as err:
               warn(f"Cannot read {path} ({err.strerror}); site_url and site_title are empty.")
           try:
-              # The same match as smoke-live.mjs extractTitle.
-              m = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S)
+              # The same match as smoke-live.mjs extractTitle (re.A: ASCII-only
+              # case folding, as JavaScript /i without the u flag).
+              m = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S | re.A)
               title = one_line(decode(m.group(1)), 300) if m else ""
           except Exception as err:
               warn(f"Cannot read the title ({type(err).__name__}); site_title is empty.")
@@ -430,9 +453,14 @@ jobs:
               finder = Canonical(convert_charrefs=True)
               finder.feed(page)
               finder.close()
-              url = one_line(finder.url or "", 2000)
+              url = one_line(finder.url or "")
           except Exception as err:
               warn(f"Cannot read the canonical link ({type(err).__name__}); site_url is empty.")
+          # A URL cut short would point smoke at another page, so a
+          # canonical over 2000 characters gives no site_url at all.
+          if len(url) > 2000:
+              warn("The canonical link is longer than 2000 characters; site_url is empty.")
+              url = ""
           # An origin and path (a query is allowed, but not & or !): no quotes,
           # $, (, ), ;, &, !, backticks or spaces. Still pass it through env:.
           if url and not re.fullmatch(r"https?://[A-Za-z0-9._~:/?#@+,=%\[\]-]+", url):

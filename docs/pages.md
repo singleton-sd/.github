@@ -42,10 +42,12 @@ See the README for inputs, secrets, and caller shape.
   forms) against the built site. It runs after the build, `pnpm
   playwright:install` and the SEO and accessibility checks, with `DIST_PATH`
   and `PREVIEW_BASE_PATH` (the build's base path on preview builds) set, and
-  before the upload. If it fails, the job fails, no artifact is
+  the same `PUBLIC_*` lead-intake values the build had, and before the upload. If it fails, the job fails, no artifact is
   uploaded and the deploy job never starts. The tests must not change the
   built site: any file added, changed or removed under `dist_path` during
-  them fails the job, so reports and screenshots go elsewhere. Only letters, digits, `:`, `.`,
+  them fails the job, so reports and screenshots go elsewhere. A symlink in
+  `dist_path` that leads outside the workspace fails it too, before the tests
+  run. Only letters, digits, `:`, `.`,
   `_` and `-` are accepted, starting with a letter or digit; anything else
   fails the job before install. The script serves the built files itself
   (for example `astro preview` from Playwright's `webServer`), and
@@ -67,7 +69,8 @@ See the README for inputs, secrets, and caller shape.
   `index.html`. `site_url` is the `<link rel="canonical">` href; a missing
   link gives an empty output, and an href that is not an absolute `http(s)`
   origin and path (no `&`, `!`, quotes or other shell characters; see below)
-  gives an empty output and a warning. `site_title` is the first
+  or is over 2000 characters gives an empty output and a warning (a URL is
+  never cut short, since a prefix is another page). `site_title` is the first
   `<title>` read the way `pages-smoke.yml` reads the live page
   (`scripts/smoke-live.mjs`: the same match, the same few entities decoded,
   `&mdash;` and other named entities left as written, surrogate entities
@@ -108,7 +111,7 @@ artifact holds no test output and both outputs (`pages-build-check`).
 (`self-ci`) runs both workflows' inline blocks: the name check (shell
 characters refused), a passing and a failing fixture script, a script that
 writes into `dist` (fails), the outputs
-(missing canonical, unsafe URLs, a title that tries to add an output line,
+(missing canonical, unsafe or over-long URLs, a title that tries to add an output line,
 an unreadable page, titles compared with `smoke-live.mjs`), and the step
 order (tests before the upload).
 
