@@ -54,9 +54,10 @@ runs [`scripts/pages-publish-production.sh`](../scripts/pages-publish-production
    with nothing pushed, because an empty clean-exclude would delete every PR
    preview (.github#94). It must be one folder name (letters, digits, `.`,
    `_`, `-`; not starting with `.` or `-`).
-2. Checks the site: `index.html` at the root, no symlinks, no `.git` entry
-   anywhere (it would replace the deploy clone's git config while the token
-   is in the environment), and no top-level
+2. Checks the site: `index.html` at the root, no symlinks, no `.git` or
+   `.gitattributes` entry anywhere (one would replace the deploy clone's git
+   config while the token is in the environment, the other could rewrite
+   file bytes), and no top-level
    folder with the preview folder's name.
 3. Refuses any ref but `refs/heads/main` (the credential accepts nothing
    else), mints the token for the caller repository only, by the name in
@@ -64,8 +65,9 @@ runs [`scripts/pages-publish-production.sh`](../scripts/pages-publish-production
    input, .github#92), and requires the key source to be `oidc`.
 4. Clones `gh-pages`, replaces everything except the preview folder (and
    `CNAME` and `.github`, unless the site ships its own), writes
-   `.nojekyll`, checks the preview folder is unchanged, and pushes as the
-   App. A push rejected because the branch moved (a preview landed first) is
+   `.nojekyll`, adds every file (a `.gitignore` in the site is ignored),
+   checks the preview folder is unchanged, and pushes as the App. The token
+   reaches git through the environment, never a command line. A push rejected because the branch moved (a preview landed first) is
    retried from a fresh clone, up to three times.
 
 **The `pages-publish` queue.** The job's concurrency group is
@@ -113,8 +115,9 @@ The release app needs a federated credential for the repository
 [`scripts/pages-publish-production.test.sh`](../scripts/pages-publish-production.test.sh):
 deploys into a local bare repository (previews kept, old pages removed, a
 missing `gh-pages` created, an unchanged site not pushed, a rejected push
-retried), refusals (empty or unsafe preview folder, symlinks, `.git` entries,
-no `index.html`) that leave `gh-pages` untouched, and the workflow's shape
+retried), refusals (empty or unsafe preview folder, symlinks, `.git` or `.gitattributes` entries,
+no `index.html`), a site `.gitignore` not dropping files, the token staying
+off git command lines that leave `gh-pages` untouched, and the workflow's shape
 (no secrets, no `repository` input, the queue, the step order, and
 `pages-deploy.yml`'s permissions unchanged).
 

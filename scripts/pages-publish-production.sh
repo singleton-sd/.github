@@ -70,6 +70,11 @@ gits="$(find "${SITE_DIST}" -iname .git -print | head -n 5)"
 if [ -n "${gits}" ]; then
   fail "The built site holds .git entries, which production deploys refuse: ${gits//$'\n'/, }"
 fi
+# .gitattributes could rewrite file bytes (eol, working-tree-encoding) on add.
+attrs="$(find "${SITE_DIST}" -iname .gitattributes -print | head -n 5)"
+if [ -n "${attrs}" ]; then
+  fail "The built site holds .gitattributes files, which production deploys refuse: ${attrs//$'\n'/, }"
+fi
 if [ -e "${SITE_DIST}/${PREVIEW_DIR}" ]; then
   fail "The built site has its own top-level '${PREVIEW_DIR}', which would replace the PR previews. Rename it in the site or pass another preview folder."
 fi
@@ -83,16 +88,30 @@ fi
 
 # 3. Sync and push.
 git_safe() {
-  git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
+  git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.excludesFile=/dev/null "$@"
 }
-auth=()
+encoded=""
 if [ -n "${GH_TOKEN:-}" ]; then
   encoded="$(printf '%s' "x-access-token:${GH_TOKEN}" | base64 | tr -d '\n')"
   if [ -n "${GITHUB_ACTIONS:-}" ]; then
     echo "::add-mask::${encoded}"
   fi
-  auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${encoded}")
 fi
+# Network git calls get the auth header through the environment of a
+# subshell, never on a command line (/proc/<pid>/cmdline is world-readable).
+with_auth() {
+  (
+    if [ -n "${encoded}" ]; then
+      # Appended after any GIT_CONFIG_* entries the runner already exports.
+      local n="${GIT_CONFIG_COUNT:-0}"
+      [[ "${n}" =~ ^[0-9]+$ ]] || n=0
+      export "GIT_CONFIG_KEY_${n}=http.https://github.com/.extraheader"
+      export "GIT_CONFIG_VALUE_${n}=AUTHORIZATION: basic ${encoded}"
+      export GIT_CONFIG_COUNT=$((n + 1))
+    fi
+    "$@"
+  )
+}
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
@@ -100,8 +119,8 @@ trap 'rm -rf "${work}"' EXIT
 publish_once() {
   local site="${work}/site"
   rm -rf "${site}"
-  if git_safe "${auth[@]}" ls-remote --exit-code --heads "${REPO_URL}" "${PAGES_BRANCH}" >/dev/null 2>&1; then
-    git_safe "${auth[@]}" clone --quiet --depth 1 --branch "${PAGES_BRANCH}" --single-branch "${REPO_URL}" "${site}"
+  if with_auth git_safe ls-remote --exit-code --heads "${REPO_URL}" "${PAGES_BRANCH}" >/dev/null 2>&1; then
+    with_auth git_safe clone --quiet --depth 1 --branch "${PAGES_BRANCH}" --single-branch "${REPO_URL}" "${site}"
   else
     echo "${PAGES_BRANCH} does not exist yet; creating it."
     git_safe init --quiet "${site}"
@@ -125,7 +144,9 @@ publish_once() {
   find "${site}" -mindepth 1 -maxdepth 1 "${keep[@]}" -exec rm -rf {} +
   cp -R "${SITE_DIST}/." "${site}/"
   touch "${site}/.nojekyll"
-  git_safe -C "${site}" add -A
+  # -f: a .gitignore in the site (or the runner's excludes) must not leave
+  # built files out after the old copies were deleted.
+  git_safe -C "${site}" add -A -f
 
   # The preview folder must be exactly what it was.
   if ! git_safe -C "${site}" diff --cached --quiet -- "${PREVIEW_DIR}"; then
@@ -143,7 +164,7 @@ publish_once() {
   git_safe -C "${site}" -c user.name="singleton-release[bot]" \
     -c user.email="singleton-release[bot]@users.noreply.github.com" \
     commit --quiet -m "chore(pages): deploy ${GITHUB_SHA:-site}"
-  git_safe -C "${site}" "${auth[@]}" push --quiet origin "HEAD:refs/heads/${PAGES_BRANCH}"
+  with_auth git_safe -C "${site}" push --quiet origin "HEAD:refs/heads/${PAGES_BRANCH}"
   echo "Pushed $(git_safe -C "${site}" rev-parse HEAD) to ${PAGES_BRANCH}."
 }
 

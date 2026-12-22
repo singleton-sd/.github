@@ -49,7 +49,7 @@ echo css >"$DIST/_astro/app.css"
 
 run() {
   env PREVIEW_DIR="${PREVIEW_DIR-pr-preview}" SITE_DIST="${SITE_DIST:-$DIST}" \
-    REPO_URL="${REPO_URL:-}" DRY_RUN="${DRY_RUN:-false}" PUSH_ATTEMPTS="${PUSH_ATTEMPTS:-3}" \
+    REPO_URL="${REPO_URL:-}" GH_TOKEN="${GH_TOKEN:-}" DRY_RUN="${DRY_RUN:-false}" PUSH_ATTEMPTS="${PUSH_ATTEMPTS:-3}" \
     bash "$SCRIPT"
 }
 
@@ -116,6 +116,8 @@ cp -R "$DIST" "$TMP/with-git-file" && echo "gitdir: /tmp/x" >"$TMP/with-git-file
 REPO_URL="file://$TMP/guard.git" SITE_DIST="$TMP/with-git-file" expect_refusal "site with a .git file" ".git entries"
 cp -R "$DIST" "$TMP/with-upper-git" && mkdir -p "$TMP/with-upper-git/.GIT"
 REPO_URL="file://$TMP/guard.git" SITE_DIST="$TMP/with-upper-git" expect_refusal "site with a .GIT directory" ".git entries"
+cp -R "$DIST" "$TMP/with-attrs" && printf '* text eol=crlf\n' >"$TMP/with-attrs/.gitattributes"
+REPO_URL="file://$TMP/guard.git" SITE_DIST="$TMP/with-attrs" expect_refusal "site with .gitattributes" ".gitattributes"
 cp -R "$DIST" "$TMP/with-preview" && mkdir -p "$TMP/with-preview/pr-preview"
 REPO_URL="file://$TMP/guard.git" SITE_DIST="$TMP/with-preview" expect_refusal "site with its own pr-preview/" "replace the PR previews"
 REPO_URL="" expect_refusal "no REPO_URL" "REPO_URL is not set"
@@ -134,6 +136,44 @@ REPO_URL="file://$TMP/guard.git" PREVIEW_DIR=previews run >/dev/null
 checkout_of guard
 [ ! -e "$TMP/out/pr-preview" ] || fail "with PREVIEW_DIR=previews, pr-preview/ should be replaced like any old page"
 echo "ok - only the named preview folder is kept"
+
+# --- A .gitignore in the site does not leave built files out.
+cp -R "$DIST" "$TMP/with-ignore" && printf '*.map\n_astro/\n' >"$TMP/with-ignore/.gitignore"
+echo map >"$TMP/with-ignore/app.js.map"
+REPO_URL="file://$TMP/main.git" SITE_DIST="$TMP/with-ignore" run >/dev/null
+checkout_of main
+[ -f "$TMP/out/app.js.map" ] || fail "a file matched by the site's .gitignore was left out"
+[ -f "$TMP/out/_astro/app.css" ] || fail "a folder matched by the site's .gitignore was left out"
+echo "ok - a site .gitignore does not drop built files"
+
+# --- The token never appears on a git command line.
+mkdir -p "$TMP/fakebin"
+cat >"$TMP/fakebin/git" <<FAKE
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$TMP/git-argv.log"
+case " \$* " in
+  *" ls-remote "*|*" clone "*|*" push "*)
+    printf '%s|%s|%s|%s|%s\n' "\${GIT_CONFIG_COUNT:-}" "\${GIT_CONFIG_KEY_0:-}" "\${GIT_CONFIG_KEY_1:-}" "\${GIT_CONFIG_VALUE_1:-}" "\$1" >>"$TMP/git-env.log"
+    ;;
+esac
+exec $(command -v git) "\$@"
+FAKE
+chmod +x "$TMP/fakebin/git"
+cp -R "$DIST" "$TMP/dist-token" && echo token-run >"$TMP/dist-token/index.html"
+PATH="$TMP/fakebin:$PATH" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.quotePath GIT_CONFIG_VALUE_0=false GH_TOKEN=secret-token-value REPO_URL="file://$TMP/main.git" SITE_DIST="$TMP/dist-token" run >/dev/null
+encoded_token="$(printf '%s' "x-access-token:secret-token-value" | base64 | tr -d '\n')"
+grep -q " push " "$TMP/git-argv.log" || fail "fake git did not see the push"
+if grep -Fq -e secret-token-value -e "$encoded_token" "$TMP/git-argv.log"; then
+  fail "the token reached a git command line"
+fi
+# ...but reaches ls-remote, clone and push through the environment, after
+# the runner's own GIT_CONFIG_* entries.
+want="2|core.quotePath|http.https://github.com/.extraheader|AUTHORIZATION: basic ${encoded_token}"
+[ "$(grep -c . "$TMP/git-env.log")" -ge 3 ] || fail "expected ls-remote, clone and push in the env log: $(cat "$TMP/git-env.log")"
+if [ "$(grep -Fvc -- "$want|" "$TMP/git-env.log")" -ne 0 ]; then
+  fail "a network git call lacked the auth header or dropped the runner's GIT_CONFIG entry: $(cat "$TMP/git-env.log")"
+fi
+echo "ok - the token stays off git command lines and reaches network calls by env"
 
 # --- A site that ships its own CNAME replaces the old one.
 cp -R "$DIST" "$TMP/with-cname" && echo new.example.com >"$TMP/with-cname/CNAME"
