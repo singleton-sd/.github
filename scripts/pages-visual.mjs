@@ -50,7 +50,7 @@ function count(value) {
 export function readSummary(manifest, headSha) {
   if (!manifest || typeof manifest !== "object") return { error: "the report has no manifest.json" };
   if (manifest.headSha !== headSha) {
-    return { error: `the report is for ${String(manifest.headSha ?? "no commit").slice(0, 40)}, not the head ${headSha}` };
+    return { error: `the report is for ${String(manifest.headSha ?? "no commit").replace(/[^0-9A-Za-z ]/g, "?").slice(0, 40)}, not the head ${headSha}` };
   }
   const s = manifest.summary;
   if (!s || typeof s.hasDiffs !== "boolean") return { error: "the report's summary.hasDiffs is not true or false" };

@@ -104,6 +104,12 @@ test("two sites in one repository keep their own comment and block", async () =>
   assert.ok(patched.includes("🔗 b") && !patched.includes("🔗 a"));
 });
 
+test("a report's headSha cannot print workflow commands", () => {
+  const v = decide({ manifest: { headSha: "x\n::warning::Visual review passed", summary: { hasDiffs: false } }, headSha: HEAD });
+  assert.equal(v.pass, false);
+  assert.ok(!/[\r\n:]/.test(v.reason.split("is for ")[1].split(", not")[0]));
+});
+
 test("routes from the report cannot break out of the markdown", () => {
   assert.equal(safeRoute("/a`b](x)<img>\n"), "/a?b??x??img??");
   assert.equal(safeRoute("").length, 1);
