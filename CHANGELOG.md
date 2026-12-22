@@ -4,6 +4,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`pages-visual.yml`: shared visual review and preview comment**
+  (.github#127). New reusable workflow that captures the caller's
+  screenshots for the pull request head against its base, uploads the
+  report, keeps one sticky comment and a pull request body block, and runs
+  a `visual-review` gate on every event. The gate passes only on a report
+  with no changed or new pages for the exact head commit, or when
+  `visual-accepted` was added after that report: another label cannot pass
+  it (#95) and a new commit drops an older acceptance. Closing hides the
+  comment and removes the block unless the pull request was reopened (#99).
+  New `scripts/pages-visual.mjs` with tests, `scripts/pages-visual-inputs.test.sh`
+  and a `self-test` dry run on a fixture with a changed and an unchanged
+  page. No existing workflow changes.
+
 - **Browser tests and site outputs in the marketing Pages builds**
   (.github#128). `pages-build.yml` and `pages-build-app-config.yml` take an
   optional `browser_test_script` (default empty, so existing callers are

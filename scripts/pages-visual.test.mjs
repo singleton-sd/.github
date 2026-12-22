@@ -1,0 +1,373 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import {
+  BLOCK_END,
+  BLOCK_START,
+  COMMENT_MARKER,
+  decide,
+  findReport,
+  latestLabelTime,
+  main,
+  markers,
+  pickArtifact,
+  removeBlock,
+  safeRoute,
+  upsertBlock,
+} from "./pages-visual.mjs";
+
+const HEAD = "a".repeat(40);
+const OLD = "b".repeat(40);
+const REPORT_AT = "2026-12-23T01:00:00Z";
+const diffs = (headSha = HEAD) => ({
+  headSha,
+  summary: { hasDiffs: true, changed: 1, new: 0, unchanged: 1, changedRoutes: ["/changed/"], newRoutes: [] },
+});
+const clean = { headSha: HEAD, summary: { hasDiffs: false, changed: 0, new: 0, unchanged: 2 } };
+
+test("no changed or new pages passes without a label", () => {
+  assert.equal(decide({ manifest: clean, headSha: HEAD, labelPresent: false }).pass, true);
+});
+
+test("changed pages fail until visual-accepted is added after the report", () => {
+  assert.equal(decide({ manifest: diffs(), headSha: HEAD, labelPresent: false, reportCreatedAt: REPORT_AT }).pass, false);
+  const ok = decide({ manifest: diffs(), headSha: HEAD, labelPresent: true, labelAddedAt: "2026-12-23T01:05:00Z", reportCreatedAt: REPORT_AT });
+  assert.equal(ok.pass, true);
+  assert.equal(ok.accepted, true);
+});
+
+test("an acceptance from before the new commit's report does not count", () => {
+  const v = decide({ manifest: diffs(), headSha: HEAD, labelPresent: true, labelAddedAt: "2026-12-23T00:50:00Z", reportCreatedAt: REPORT_AT });
+  assert.equal(v.pass, false);
+  assert.match(v.reason, /remove and add visual-accepted again/);
+});
+
+test("the label was removed: no pass even with an old added time", () => {
+  const v = decide({ manifest: diffs(), headSha: HEAD, labelPresent: false, labelAddedAt: "2026-12-23T01:05:00Z", reportCreatedAt: REPORT_AT });
+  assert.equal(v.pass, false);
+});
+
+test("a report for another commit, or a bad summary, never passes", () => {
+  assert.equal(decide({ manifest: { ...clean, headSha: OLD }, headSha: HEAD }).pass, false);
+  assert.equal(decide({ manifest: { headSha: HEAD, summary: { hasDiffs: "false" } }, headSha: HEAD }).pass, false);
+  assert.equal(decide({ manifest: { headSha: HEAD }, headSha: HEAD }).pass, false);
+  assert.equal(decide({ manifest: null, headSha: HEAD }).pass, false);
+  // A missing report time never lets a label count.
+  assert.equal(decide({ manifest: diffs(), headSha: HEAD, labelPresent: true, labelAddedAt: REPORT_AT }).pass, false);
+});
+
+test("a summary that says no changes but lists some never passes", () => {
+  for (const summary of [
+    { hasDiffs: false, changed: 2 },
+    { hasDiffs: false, new: 1 },
+    { hasDiffs: false, changedRoutes: ["/pricing/"] },
+    { hasDiffs: false, newRoutes: ["/new/"] },
+  ]) {
+    const v = decide({ manifest: { headSha: HEAD, summary }, headSha: HEAD });
+    assert.equal(v.pass, false);
+    assert.match(v.reason, /disagree|counts or lists/);
+  }
+});
+
+test("two sites in one repository keep their own comment and block", async () => {
+  const a = markers("site-a");
+  const b = markers("site-b");
+  assert.notEqual(a.comment, b.comment);
+  const both = upsertBlock(upsertBlock("Body.", ["🔗 a"], a), ["🔗 b"], b);
+  assert.ok(both.includes("🔗 a") && both.includes("🔗 b"));
+  assert.equal(removeBlock(removeBlock(both, a), b), "Body.");
+  const api = fakeApi({
+    "GET /repos/o/r/pulls/7": { state: "closed", body: both },
+    "GET /repos/o/r/issues/7/comments": [
+      { id: 1, node_id: "IC_A", user: { type: "Bot" }, body: `${a.comment}\nA` },
+      { id: 2, node_id: "IC_B", user: { type: "Bot" }, body: `${b.comment}\nB` },
+    ],
+    "POST https://api.github.com/graphql": (body) => {
+      assert.equal(body.variables.id, "IC_A");
+      return { data: {} };
+    },
+    "PATCH /repos/o/r/pulls/7": null,
+  });
+  assert.equal(await quiet(() => main(["cleanup"], baseEnv({ VISUAL_REPORT_NAME: "site-a" }), api)), 0);
+  const patched = api.calls.find((c) => c.key === "PATCH /repos/o/r/pulls/7").body.body;
+  assert.ok(patched.includes("🔗 b") && !patched.includes("🔗 a"));
+});
+
+test("routes from the report cannot break out of the markdown", () => {
+  assert.equal(safeRoute("/a`b](x)<img>\n"), "/a?b??x??img??");
+  assert.equal(safeRoute("").length, 1);
+  assert.ok(safeRoute("/" + "x".repeat(500)).length <= 201);
+});
+
+test("pickArtifact takes the newest unexpired report for the head", () => {
+  const a = (id, created_at, head_sha = HEAD, extra = {}) => ({ id, name: "r-pr-1", created_at, expired: false, workflow_run: { id: id * 10, head_sha }, ...extra });
+  const list = [a(1, "2026-12-23T01:00:00Z"), a(2, "2026-12-23T02:00:00Z"), a(3, "2026-12-23T03:00:00Z", OLD), a(4, "2026-12-23T04:00:00Z", HEAD, { expired: true }), a(5, "2026-12-23T05:00:00Z", HEAD, { name: "other" })];
+  assert.equal(pickArtifact(list, "r-pr-1", HEAD).id, 2);
+  assert.equal(pickArtifact(list, "r-pr-1", "c".repeat(40)), null);
+});
+
+test("latestLabelTime reads only the accept label's labeled events", () => {
+  const events = [
+    { event: "labeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T01:00:00Z" },
+    { event: "unlabeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T03:00:00Z" },
+    { event: "labeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T02:00:00Z" },
+    { event: "labeled", label: { name: "docs" }, created_at: "2026-12-23T04:00:00Z" },
+  ];
+  assert.equal(latestLabelTime(events, "visual-accepted"), "2026-12-23T02:00:00Z");
+  assert.equal(latestLabelTime([], "visual-accepted"), null);
+});
+
+test("the body block is replaced, not repeated, and removed cleanly", () => {
+  const links = ["🔗 x"];
+  const once = upsertBlock("Fixes the hero.", links);
+  assert.ok(once.startsWith(BLOCK_START));
+  assert.ok(once.endsWith("Fixes the hero."));
+  const twice = upsertBlock(once, ["🔗 y"]);
+  assert.equal(twice.split(BLOCK_START).length, 2);
+  assert.ok(twice.includes("🔗 y") && !twice.includes("🔗 x"));
+  assert.equal(removeBlock(twice), "Fixes the hero.");
+  assert.equal(removeBlock("no block"), "no block");
+  assert.equal(removeBlock(`${BLOCK_END} then ${BLOCK_START}`), `${BLOCK_END} then ${BLOCK_START}`);
+  assert.equal(removeBlock(null), "");
+});
+
+// A fake GitHub API: routes keyed by "METHOD path-without-query".
+function fakeApi(routes) {
+  const calls = [];
+  const handle = (method, path, body) => {
+    const key = `${method} ${path.split("?")[0]}`;
+    calls.push({ key, body });
+    if (!(key in routes)) throw new Error(`unexpected ${key}`);
+    const value = routes[key];
+    return typeof value === "function" ? value(body) : value;
+  };
+  return {
+    calls,
+    request: async (method, path, body) => ({ data: handle(method, path, body) }),
+    paginate: async (path, key) => {
+      const data = handle("GET", path);
+      return key ? data[key] : data;
+    },
+  };
+}
+
+function manifestFile(manifest) {
+  const dir = mkdtempSync(join(tmpdir(), "pages-visual-"));
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  return join(dir, "manifest.json");
+}
+
+const baseEnv = (extra) => ({
+  GITHUB_REPOSITORY: "o/r",
+  GITHUB_RUN_ID: "100",
+  VISUAL_HEAD_SHA: HEAD,
+  VISUAL_PR_NUMBER: "7",
+  VISUAL_REPORT_CREATED_AT: REPORT_AT,
+  VISUAL_ARTIFACT_NAME: "visual-report-pr-7",
+  VISUAL_RUN_URL: "https://github.com/o/r/actions/runs/1",
+  ...extra,
+});
+
+const noWait = async () => {};
+
+async function quiet(fn) {
+  const { log, error } = console;
+  console.log = console.error = () => {};
+  try {
+    return await fn();
+  } finally {
+    console.log = log;
+    console.error = error;
+  }
+}
+
+test("#95: another label never turns a failing gate into a pass", async () => {
+  const api = fakeApi({
+    "GET /repos/o/r/issues/7/labels": [{ name: "docs" }],
+    "GET /repos/o/r/issues/7/events": [{ event: "labeled", label: { name: "docs" }, created_at: "2026-12-23T02:00:00Z" }],
+  });
+  const code = await quiet(() => main(["gate"], baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()) }), api, noWait));
+  assert.equal(code, 1);
+});
+
+test("the label run passes the gate after review, with no rebuild", async () => {
+  const api = fakeApi({
+    "GET /repos/o/r/issues/7/labels": [{ name: "visual-accepted" }, { name: "docs" }],
+    "GET /repos/o/r/issues/7/events": [
+      { event: "labeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T01:10:00Z" },
+      { event: "labeled", label: { name: "docs" }, created_at: "2026-12-23T01:20:00Z" },
+    ],
+  });
+  assert.equal(await quiet(() => main(["gate"], baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()) }), api, noWait)), 0);
+});
+
+test("a new commit after acceptance fails the gate", async () => {
+  const api = fakeApi({
+    "GET /repos/o/r/issues/7/labels": [{ name: "visual-accepted" }],
+    "GET /repos/o/r/issues/7/events": [{ event: "labeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T00:30:00Z" }],
+  });
+  assert.equal(await quiet(() => main(["gate"], baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()) }), api, noWait)), 1);
+});
+
+test("dry_run reports the verdict without failing, and reads no labels without a pull request", async () => {
+  const api = fakeApi({});
+  const env = baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()), VISUAL_PR_NUMBER: "0", VISUAL_DRY_RUN: "true" });
+  assert.equal(await quiet(() => main(["gate"], env, api, noWait)), 0);
+  assert.equal(api.calls.length, 0);
+});
+
+const art = (id, created_at, run = 90, extra = {}) => ({ id, name: "visual-report-pr-7", created_at, expired: false, workflow_run: { id: run, head_sha: HEAD }, ...extra });
+const runs = { "GET /repos/o/r/actions/runs/100": { workflow_id: 1 }, "GET /repos/o/r/actions/runs/90": { workflow_id: 1 }, "GET /repos/o/r/actions/runs/91": { workflow_id: 1 }, "GET /repos/o/r/actions/runs/66": { workflow_id: 2 } };
+
+test("findReport waits for the capture run, then gives up", async () => {
+  let n = 0;
+  const api = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": () => ({ artifacts: n++ < 2 ? [] : [art(9, REPORT_AT)] }) });
+  const { found } = await quiet(() => findReport(baseEnv({ VISUAL_WAIT_SECONDS: "100" }), api, noWait));
+  assert.equal(found.id, 9);
+  const none = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [] } });
+  assert.equal((await quiet(() => findReport(baseEnv({ VISUAL_WAIT_SECONDS: "40" }), none, noWait))).found, null);
+  assert.equal(none.calls.filter((c) => c.key.endsWith("/artifacts")).length, 2);
+});
+
+test("findReport ignores another workflow's artifact with the same name", async () => {
+  const api = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [art(8, "2026-12-23T02:00:00Z", 66), art(9, REPORT_AT, 90)] } });
+  const { found } = await findReport(baseEnv({}), api, noWait);
+  assert.equal(found.id, 9);
+  const only = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [art(8, REPORT_AT, 66)] } });
+  assert.equal((await quiet(() => findReport(baseEnv({ VISUAL_WAIT_SECONDS: "20" }), only, noWait))).found, null);
+});
+
+test("a capture re-run makes a new report, which needs a new review", async () => {
+  const api = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [art(9, REPORT_AT, 90), art(10, "2026-12-23T03:00:00Z", 91)] } });
+  const { found } = await findReport(baseEnv({ VISUAL_ARTIFACT_ID: "10" }), api, noWait);
+  assert.equal(found.id, 10);
+  const lines = [];
+  const env = { ...baseEnv({ VISUAL_ARTIFACT_ID: "10" }), GITHUB_OUTPUT: join(mkdtempSync(join(tmpdir(), "pv-out-")), "out") };
+  writeFileSync(env.GITHUB_OUTPUT, "");
+  await quiet(() => main(["find-report"], env, api, noWait));
+  lines.push(readFileSync(env.GITHUB_OUTPUT, "utf8"));
+  assert.match(lines[0], /created_at=2026-12-23T03:00:00Z/);
+});
+
+test("findReport says when the only report has expired", async () => {
+  const api = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [art(9, REPORT_AT, 90, { expired: true })] } });
+  const env = baseEnv({ VISUAL_WAIT_SECONDS: "20" });
+  assert.equal((await quiet(() => findReport(env, api, noWait))).expired, true);
+  const lines = [];
+  const { error } = console;
+  console.error = (l) => lines.push(l);
+  try {
+    assert.equal(await main(["find-report"], env, api, noWait), 1);
+  } finally {
+    console.error = error;
+  }
+  assert.match(lines.join(" "), /has expired/);
+});
+
+test("findReport refuses this run's artifact if it is for another commit", async () => {
+  const api = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [{ ...art(5, REPORT_AT), workflow_run: { id: 90, head_sha: OLD } }] } });
+  assert.equal((await quiet(() => findReport(baseEnv({ VISUAL_ARTIFACT_ID: "5" }), api, noWait))).found, null);
+});
+
+test("a labeled event the events API has not listed yet is waited for, not guessed", async () => {
+  let n = 0;
+  const api = fakeApi({
+    "GET /repos/o/r/issues/7/labels": [{ name: "visual-accepted" }],
+    "GET /repos/o/r/issues/7/events": () =>
+      n++ < 2 ? [] : [{ event: "labeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T01:10:00Z" }],
+  });
+  assert.equal(await quiet(() => main(["gate"], baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()) }), api, noWait)), 0);
+  const never = fakeApi({ "GET /repos/o/r/issues/7/labels": [{ name: "visual-accepted" }], "GET /repos/o/r/issues/7/events": [] });
+  assert.equal(await quiet(() => main(["gate"], baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()) }), never, noWait)), 1);
+});
+
+test("comment: drops a stale acceptance, replaces only its own comment and the body block", async () => {
+  const api = fakeApi({
+    "GET /repos/o/r/pulls/7": (() => {
+      let reads = 0;
+      return () => ({ state: "open", head: { sha: HEAD }, body: reads++ === 0 ? "Old text." : "Fixes the hero." });
+    })(),
+    "GET /repos/o/r/issues/7/labels": [{ name: "visual-accepted" }],
+    "GET /repos/o/r/issues/7/events": [{ event: "labeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T00:30:00Z" }],
+    "DELETE /repos/o/r/issues/7/labels/visual-accepted": null,
+    "GET /repos/o/r/issues/7/comments": [
+      { id: 1, user: { type: "Bot" }, body: `${COMMENT_MARKER}\nold` },
+      { id: 2, user: { type: "User" }, body: `${COMMENT_MARKER}\nquoted by a person` },
+      { id: 3, user: { type: "Bot" }, body: "another bot" },
+    ],
+    "DELETE /repos/o/r/issues/comments/1": null,
+    "POST /repos/o/r/issues/7/comments": null,
+    "PATCH /repos/o/r/pulls/7": null,
+  });
+  const env = baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()), VISUAL_PREVIEW_URL: "https://p.example/pr-preview/pr-7/" });
+  assert.equal(await quiet(() => main(["comment"], env, api, noWait)), 0);
+  const keys = api.calls.map((c) => c.key);
+  assert.ok(keys.includes("DELETE /repos/o/r/issues/7/labels/visual-accepted"));
+  assert.deepEqual(keys.filter((k) => k.startsWith("DELETE /repos/o/r/issues/comments/")), ["DELETE /repos/o/r/issues/comments/1"]);
+  const posted = api.calls.find((c) => c.key === "POST /repos/o/r/issues/7/comments").body.body;
+  assert.ok(posted.startsWith(COMMENT_MARKER));
+  assert.match(posted, /Visual review needed/);
+  assert.match(posted, /`\/changed\/`/);
+  const patched = api.calls.find((c) => c.key === "PATCH /repos/o/r/pulls/7").body.body;
+  assert.ok(patched.startsWith(BLOCK_START) && patched.endsWith("Fixes the hero."));
+  assert.match(patched, /p\.example\/pr-preview\/pr-7/);
+});
+
+test("comment: never removes a label whose labeled event is not listed yet", async () => {
+  const api = fakeApi({
+    "GET /repos/o/r/pulls/7": { state: "open", head: { sha: HEAD }, body: "" },
+    "GET /repos/o/r/issues/7/labels": [{ name: "visual-accepted" }],
+    "GET /repos/o/r/issues/7/events": [],
+    "GET /repos/o/r/issues/7/comments": [],
+    "POST /repos/o/r/issues/7/comments": null,
+    "PATCH /repos/o/r/pulls/7": null,
+  });
+  assert.equal(await quiet(() => main(["comment"], baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()) }), api, noWait)), 0);
+  assert.ok(!api.calls.some((c) => c.key.startsWith("DELETE")));
+});
+
+test("comment: a current acceptance stays, and a closed or moved pull request gets nothing", async () => {
+  const keep = fakeApi({
+    "GET /repos/o/r/pulls/7": { state: "open", head: { sha: HEAD }, body: "" },
+    "GET /repos/o/r/issues/7/labels": [{ name: "visual-accepted" }],
+    "GET /repos/o/r/issues/7/events": [{ event: "labeled", label: { name: "visual-accepted" }, created_at: "2026-12-23T01:30:00Z" }],
+    "GET /repos/o/r/issues/7/comments": [],
+    "POST /repos/o/r/issues/7/comments": null,
+    "PATCH /repos/o/r/pulls/7": null,
+  });
+  assert.equal(await quiet(() => main(["comment"], baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()) }), keep, noWait)), 0);
+  assert.ok(!keep.calls.some((c) => c.key.startsWith("DELETE")));
+  for (const pull of [{ state: "closed", head: { sha: HEAD } }, { state: "open", head: { sha: OLD } }]) {
+    const api = fakeApi({ "GET /repos/o/r/pulls/7": pull });
+    assert.equal(await quiet(() => main(["comment"], baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()) }), api, noWait)), 0);
+    assert.equal(api.calls.length, 1);
+  }
+});
+
+test("#99: cleanup hides the comment and removes the block, unless reopened", async () => {
+  const reopened = fakeApi({ "GET /repos/o/r/pulls/7": { state: "open", body: `${BLOCK_START}\nx\n${BLOCK_END}` } });
+  assert.equal(await quiet(() => main(["cleanup"], baseEnv({}), reopened)), 0);
+  assert.equal(reopened.calls.length, 1);
+  const api = fakeApi({
+    "GET /repos/o/r/pulls/7": { state: "closed", body: `${BLOCK_START}\n## Preview\n${BLOCK_END}\n\nFixes the hero.` },
+    "GET /repos/o/r/issues/7/comments": [
+      { id: 1, node_id: "IC_1", user: { type: "Bot" }, body: `${COMMENT_MARKER}\nold` },
+      { id: 2, node_id: "IC_2", user: { type: "User" }, body: `${COMMENT_MARKER}\nquoted` },
+    ],
+    "POST https://api.github.com/graphql": (body) => {
+      assert.equal(body.variables.id, "IC_1");
+      return { data: {} };
+    },
+    "PATCH /repos/o/r/pulls/7": null,
+  });
+  assert.equal(await quiet(() => main(["cleanup"], baseEnv({}), api)), 0);
+  assert.equal(api.calls.filter((c) => c.key.includes("graphql")).length, 1);
+  assert.equal(api.calls.find((c) => c.key === "PATCH /repos/o/r/pulls/7").body.body, "Fixes the hero.");
+});
+
+test("unknown command is a usage error", async () => {
+  assert.equal(await quiet(() => main(["nope"], baseEnv({}), fakeApi({}))), 2);
+});

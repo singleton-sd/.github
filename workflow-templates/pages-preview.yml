@@ -2,8 +2,8 @@
 # Pin reusable workflows at @v1, never @main.
 # Secrets are not stored in singleton-sd/.github; pass them from the caller.
 #
-# Visual-review, sticky preview comments, and extra Playwright jobs stay in
-# the caller so the first consumer PRs stay small.
+# Visual review and the sticky preview comment: call pages-visual.yml from
+# its own workflow (docs/pages.md). Extra Playwright jobs stay in the caller.
 #
 # Replace the Pages origin and smoke title before using.
 name: Deploy pull request preview

@@ -69,3 +69,9 @@ paths:
       - 'property "workflow_repository" is not defined'
       - 'property "workflow_sha" is not defined'
       - 'unexpected key "queue" for "concurrency" section'
+  # pages-visual.yml (.github#127): job.workflow_* and queue: max, as above.
+  .github/workflows/pages-visual.yml:
+    ignore:
+      - 'property "workflow_repository" is not defined'
+      - 'property "workflow_sha" is not defined'
+      - 'unexpected key "queue" for "concurrency" section'

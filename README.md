@@ -72,8 +72,9 @@ Org starters (copied into a new repo from the workflow template picker):
 - [`workflow-templates/pages-production.yml`](workflow-templates/pages-production.yml) — production
 - [`workflow-templates/pages-preview.yml`](workflow-templates/pages-preview.yml) — PR preview + cleanup
 
-Visual-review, sticky preview comments, and extra Playwright jobs stay in the
-caller.
+Visual review and the sticky preview comment: `pages-visual.yml`
+([docs/pages.md](docs/pages.md#visual-review-pages-visualyml)). Extra
+Playwright jobs stay in the caller.
 
 ## Key Vault access (ADR-012)
 
