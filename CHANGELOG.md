@@ -4,6 +4,21 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`autofix.yml` and `app-verify.yml`: CI after an autofix push verifies
+  the PR merge result** (.github#55; Pato, 18 Dec 2026, option A). New
+  `app-verify.yml` input `pr_number` (default empty: no change). On a
+  `workflow_dispatch` run with it set, every verify job checks that
+  `refs/pull/<n>/head` is the dispatched commit, then checks out
+  `refs/pull/<n>/merge` once it merges that commit (retried for about 2.5
+  minutes while GitHub recomputes it), before any caller code runs; a merge
+  conflict or a wrong number fails the run instead of verifying other code
+  (`scripts/app-verify-merge-ref.sh`, tested in `self-ci`). `autofix.yml`
+  sends `inputs[pr_number]` on its dispatch when the PR head's
+  `ci_workflow` declares a `pr_number` `workflow_dispatch` input, and
+  dispatches as before, with a notice, when it does not. Callers opt in by
+  declaring the input and passing `pr_number: ${{ inputs.pr_number }}` to
+  app-verify (`docs/app.md#autofixyml`).
+
 - **`lib-publish.yml`: optional Storybook deploy to Cloudflare Pages**
   (.github#125, kit-ui D-KIT-3). New input `storybook_pages_project` (off
   by default; callers that don't set it see no change), with

@@ -1270,6 +1270,11 @@ jobs:
       audit: false
       image_smoke: false
       concurrency_group: min
+      # .github#55: pr_number acts on workflow_dispatch only. This workflow
+      # runs on pull_request and push, so the merge-ref step must run (the
+      # script path resolves) and leave the checkout alone. The ref
+      # resolution itself is tested in self-ci (app-verify-merge-ref.test.sh).
+      pr_number: "1"
     secrets:
       node_auth_token: ${{ secrets.GITHUB_TOKEN }}
 
