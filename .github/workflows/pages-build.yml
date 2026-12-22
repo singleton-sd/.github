@@ -396,8 +396,9 @@ jobs:
               url = one_line(finder.url or "", 2000)
           except Exception as err:
               warn(f"Cannot read the canonical link ({type(err).__name__}); site_url is empty.")
-          # URL characters only: no quotes, $, (, ), ;, backticks or spaces.
-          if url and not re.fullmatch(r"https?://[A-Za-z0-9._~:/?#@!&+,=%\[\]-]+", url):
+          # An origin and path (a query is allowed, but not & or !): no quotes,
+          # $, (, ), ;, &, !, backticks or spaces. Still pass it through env:.
+          if url and not re.fullmatch(r"https?://[A-Za-z0-9._~:/?#@+,=%\[\]-]+", url):
               warn("The canonical link is not an absolute http(s) URL; site_url is empty.")
               url = ""
           print(f"site_url={url}")

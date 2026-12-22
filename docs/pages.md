@@ -63,7 +63,8 @@ See the README for inputs, secrets, and caller shape.
 - **Outputs `site_url` and `site_title`**, read from the built
   `index.html`. `site_url` is the `<link rel="canonical">` href; a missing
   link gives an empty output, and an href that is not an absolute `http(s)`
-  URL gives an empty output and a warning. `site_title` is the first
+  origin and path (no `&`, `!`, quotes or other shell characters; see below)
+  gives an empty output and a warning. `site_title` is the first
   `<title>` read the way `pages-smoke.yml` reads the live page
   (`scripts/smoke-live.mjs`: the same match, the same few entities decoded,
   `&mdash;` and other named entities left as written, surrogate entities
@@ -94,9 +95,9 @@ jobs:
       expect_title: ${{ needs.build.outputs.site_title }}
 ```
 
-Both outputs are page content: pass them to a `run:` step through `env:`,
-never inline. `site_url` holds URL characters only (no quotes, `$`, `(`, `)`,
-`;` or spaces). `self-test` builds the fixture with a passing script and checks
+Both outputs are page content: pass them through `env:`, never inline in
+`run:`. `site_url` is an origin and path: a canonical link with quotes,
+`$`, `(`, `)`, `;`, `&`, `!`, backticks or spaces gives an empty `site_url`. `self-test` builds the fixture with a passing script and checks
 the marker it leaves and both outputs (`pages-build-check`).
 [`scripts/pages-build-site-meta.test.sh`](../scripts/pages-build-site-meta.test.sh)
 (`self-ci`) runs both workflows' inline blocks: the name check (shell

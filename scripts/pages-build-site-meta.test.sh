@@ -129,15 +129,17 @@ expect "" "T"
 meta '<html><head><link rel="canonical" href="https://x.example/&quot;onload"><title>T</title></head></html>'
 expect "" "T"
 
-# Shell characters that URLs rarely need are refused, so an inline use
-# cannot run a command.
+# site_url is an origin and path: shell characters (&, !, $, quotes, ;,
+# parentheses, backticks) are refused. Callers still pass it through env:,
+# never inline in run:.
 # shellcheck disable=SC2016 # literal shell characters
-for href in 'https://x.example/$(id)' "https://x.example/a'b" 'https://x.example/a;b' 'https://x.example/a(b)'; do
+for href in 'https://x.example/$(id)' "https://x.example/a'b" 'https://x.example/a;b' 'https://x.example/a(b)' \
+  'https://x.example/?a=1&amp;id' 'https://x.example/a!b' 'https://x.example/a`id`'; do
   meta "<link rel=\"canonical\" href=\"${href}\"><title>T</title>"
   expect "" "T"
 done
-meta '<link rel="canonical" href="https://x.example/a/b?c=1&amp;d=%20#e"><title>T</title>'
-expect "https://x.example/a/b?c=1&d=%20#e" "T"
+meta '<link rel="canonical" href="https://x.example/a/b-c_d.e~f/?p=1#top"><title>T</title>'
+expect "https://x.example/a/b-c_d.e~f/?p=1#top" "T"
 
 # The first <title> in the page, as smoke-live.mjs reads it.
 meta '<html><body><svg><title>Icon</title></svg></body><head><title>Page</title></head></html>'
