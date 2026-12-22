@@ -8,6 +8,9 @@
 #      echo "${SHA_VAR}  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
 #    SHA_VAR is a 64-hex env value of the step, or set in the run from one.
 #    The run starts with `set -euo pipefail` and never turns errexit off.
+#    The step is also run (bash -e, as GitHub runs it) with curl, sha256sum,
+#    tar and the rest stubbed, once per download with that download's check
+#    failing: it must reach that check, then exit non-zero before unpacking.
 # 2. self-ci's actionlint uses the same version and linux_amd64 sha256 as
 #    security-scan.yml, through ${ACTIONLINT_VERSION} and ${ACTIONLINT_SHA256}.
 # 3. Any other step in a workflow, workflow template or composite action
@@ -52,6 +55,15 @@ def steps(path):
     if isinstance(runs, dict):
         for st in runs.get("steps") or []:
             yield "composite", st
+
+def step_env(path, step):
+    doc = yaml.safe_load(open(path, encoding="utf-8")) or {}
+    env = dict(doc.get("env") or {})
+    for job in (doc.get("jobs") or {}).values():
+        if step in ((job or {}).get("steps") or []):
+            env.update((job or {}).get("env") or {})
+    env.update(step.get("env") or {})
+    return env
 
 def check_known(run, env):
     errs = []
@@ -107,6 +119,45 @@ def check_known(run, env):
         errs.append("no checked download found")
     return errs
 
+def run_with_failing_check(run, env, fail_at, arch):
+    """Run the step as GitHub does (bash -e) with curl, sha256sum, tar and
+    install stubbed; sha256sum passes fail_at-1 times, then fails. Returns
+    (exit code, uses of an archive, -c checks reached), or an error string."""
+    import subprocess, tempfile
+    with tempfile.TemporaryDirectory() as d:
+        stub = os.path.join(d, "stub"); os.mkdir(stub)
+        log = os.path.join(d, "used"); open(log, "w").close()
+        cnt = os.path.join(d, "n"); open(cnt, "w").write("0")
+        scripts = {
+            "curl": 'while [ $# -gt 0 ]; do [ "$1" = -o ] && { : > "$2"; shift; }; shift; done',
+            # Only `sha256sum -c` calls count; the fail_at-th one fails.
+            "sha256sum": f'[ "$1" = -c ] || exit 0; cat >/dev/null; n=$(( $(cat "{cnt}") + 1 )); echo $n > "{cnt}"; [ $n -lt {fail_at} ] || {{ echo FAILED >> "{log}"; exit 1; }}',
+        }
+        # Anything that could use an archive, or reach beyond the sandbox,
+        # is logged and does nothing.
+        for name in ("tar", "unzip", "install", "chmod", "mv", "cp", "sudo", "apt-get", "pip", "pip3", "python3", "node", "wget", "gh"):
+            scripts[name] = f'echo {name} >> "{log}"'
+
+        for name, body in scripts.items():
+            f = os.path.join(stub, name)
+            open(f, "w").write("#!/bin/bash\n" + body + "\n"); os.chmod(f, 0o755)
+        script = os.path.join(d, "step.sh"); open(script, "w").write(run)
+        e = {k: str(v) for k, v in env.items()}
+        e.update({"PATH": stub + ":/usr/bin:/bin", "HOME": d, "RUNNER_TEMP": d,
+                  "RUNNER_ARCH": arch, "GITHUB_PATH": os.path.join(d, "path")})
+        try:
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-e", script], env=e,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=30)
+        except subprocess.TimeoutExpired:
+            return "timed out"
+        used = open(log).read().split()
+        # Before the failed check: one tar/unzip per verified archive. After
+        # it: nothing at all may run.
+        before = used[:used.index("FAILED")] if "FAILED" in used else used
+        after = used[len(before) + 1:]
+        return r.returncode, before.count("tar") + before.count("unzip"), int(open(cnt).read()), after
+
 root = sys.argv[1]
 files = []
 for pat in (".github/workflows/*.y*ml", "workflow-templates/*.y*ml", "actions/**/action.y*ml"):
@@ -123,7 +174,27 @@ for path in sorted(set(files)):
         envs[key] = st.get("env") or {}
         if key in KNOWN:
             seen.add(key)
-            errors += [f"{rel} {where} step {key[1]!r}: {e}" for e in check_known(run, envs[key])]
+            errs = check_known(run, envs[key])
+            # Behaviour: a failed check must stop the step before anything
+            # unpacks or installs, for each download in turn.
+            n = sum(1 for l in run.splitlines() if CURL.match(l.strip())) if not errs else 0
+            if n and "${{" in run:
+                errs.append("uses ${{ }} in run; pass values through env: so the step can be run here")
+                n = 0
+            archs = ["X64", "ARM64"] if "ARM64" in run else ["X64"]
+            for k, arch in [(k, a) for a in archs for k in range(1, n + 1)]:
+                res = run_with_failing_check(run, step_env(path, st), k, arch)
+                if isinstance(res, str):
+                    errs.append(f"with check {k} of {n} failing, the step {res}")
+                    break
+                rc, used, reached, after = res
+                if reached != k:
+                    errs.append(f"with check {k} of {n} failing, the step stopped after {reached} check(s), before reaching check {k}")
+                    break
+                if rc == 0 or used != k - 1 or after:
+                    errs.append(f"{arch}: with check {k} of {n} failing, the step exits {rc} after {used} unpack call(s), then runs {after} (want non-zero after {k - 1}, then nothing)")
+                    break
+            errors += [f"{rel} {where} step {key[1]!r}: {e}" for e in errs]
         elif key in EXEMPT:
             seen.add(key)
         elif MENTION.search(run):
@@ -152,16 +223,19 @@ PY
 
 python3 "$TMP/check.py" "$ROOT" || { echo "FAIL: release downloads without a pinned checksum (above)"; exit 1; }
 
-# Fixtures: a copy of the repo with one step changed must fail.
+# Fixtures: a copy of the repo with self-ci changed must fail. Specs are
+# old=>new, several joined with &&&.
 mutate() { # desc python-replacement-on-self-ci [expected-text]
   rm -rf "$TMP/r" && mkdir -p "$TMP/r" && cp -R "$ROOT/.github" "$TMP/r/"
   python3 - "$TMP/r/.github/workflows/self-ci.yml" "$2" <<'PY2'
 import sys
-p, spec = sys.argv[1], sys.argv[2]
-old, new = spec.split("=>", 1)
+p = sys.argv[1]
 s = open(p).read()
-assert old in s, old
-open(p, "w").write(s.replace(old, new, 1))
+for spec in sys.argv[2].split("&&&"):
+    old, new = spec.split("=>", 1)
+    assert old in s, old
+    s = s.replace(old, new, 1)
+open(p, "w").write(s)
 PY2
   if python3 "$TMP/check.py" "$TMP/r" > "$TMP/out" 2>&1; then echo "FAIL: fixture '$1' passed"; exit 1; fi
   if [ -n "${3:-}" ] && ! grep -qF -- "$3" "$TMP/out"; then echo "FAIL: fixture '$1' text"; cat "$TMP/out"; exit 1; fi
@@ -203,6 +277,9 @@ mutate "download inside a function" "set -euo pipefail
           :
           }
           archive=\"actionlint_" "defines a function or block"
+mutate "download and check wrapped in if" "curl -sSLf -o=>if ! {
+          curl -sSLf -o&&&${chk}=>${chk}
+          }; then :; fi" "X64: with check 1 of 1 failing, the step exits 0"
 mutate "known step renamed" "name: Install actionlint=>name: Install linter" "listed step 'Install actionlint' not found"
 
 echo "release-download-checksum: every pinned release download is checked before use"
