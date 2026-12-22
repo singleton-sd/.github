@@ -10,10 +10,10 @@ on:
       runs_on:
         description: >-
           JSON list of runner labels for every job, for example
-          '["ubuntu-latest"]'. Empty (the default) picks singleton-ci
-          ([self-hosted, linux, arm64, singleton-ci]) when the event says the
+          '["ubuntu-latest"]'. Empty (the default) picks the singleton-home-1 amd64 runners
+          ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
           repo is private, and ubuntu-latest otherwise (public repos, and
-          schedule runs, whose event has no repository) (.github#70).
+          schedule runs, whose event has no repository) (.github#70, #120).
         type: string
         default: ""
       endpoint:
@@ -91,6 +91,14 @@ jobs:
           tenant-id: 00000000-0000-0000-0000-000000000000
           subscription-id: 00000000-0000-0000-0000-000000000000
       # END generated-nested-pins
+
+      # actions/app-config-read runs node; the singleton-home-1 runners have
+      # it in the tool cache only (.github#133).
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
 
       - name: Read App Configuration
         id: appconfig

@@ -113,6 +113,17 @@ jobs:
           persist-credentials: false
           path: .github-workflows-src
 
+      # Node for the shared scripts (.github#133): the singleton-home-1
+      # runners have Node in the tool cache only, not on PATH. Runs before
+      # the gate and before any caller checkout; no package-manager cache,
+      # so it reads no caller file. Set up pnpm and Node later installs the
+      # caller's own version.
+      - name: Set up Node for shared scripts
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
       - name: Gate (event, fork, inputs)
         id: gate
         env:
@@ -341,6 +352,14 @@ jobs:
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
           path: .github-workflows-src
+
+      # Node for the patch check and dispatch check (.github#133). Before the
+      # PR head checkout; no package-manager cache.
+      - name: Set up Node for shared scripts
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
 
       - name: Check out the PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

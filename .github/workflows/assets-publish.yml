@@ -123,6 +123,15 @@ jobs:
           persist-credentials: false
           path: .github-workflows-src
 
+      # Node for the plan script (.github#133): the singleton-home-1 runners
+      # have Node in the tool cache only. Set up pnpm and Node later installs
+      # the caller's own version.
+      - name: Set up Node for shared scripts
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
       - name: Plan
         id: plan
         env:
