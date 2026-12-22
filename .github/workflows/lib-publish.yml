@@ -825,9 +825,11 @@ jobs:
   # (install and the Storybook build) with read tokens only, after publish
   # succeeded, so a Storybook failure can never stop or undo a release. On
   # a dry run it builds and checks the output too (no deploy follows).
-  # A resume_tag or retry whose packages are all on the registry already
-  # (publish skipped, publish_count 0) still builds, so a failed Storybook
-  # can be redeployed for that release.
+  # A dispatched resume_tag or retry whose packages are all on the registry
+  # already (publish skipped, publish_count 0) still builds, so a failed
+  # Storybook can be redeployed for that release. Only on workflow_dispatch:
+  # the chore(release) push the tag job makes also plans publish_count 0,
+  # and must not build and deploy the same Storybook a second time.
   storybook-build:
     name: storybook-build
     needs: [plan, tag, record, publish]
@@ -835,7 +837,8 @@ jobs:
       ${{ !cancelled() && inputs.storybook_pages_project != '' &&
       needs.plan.result == 'success' && needs.plan.outputs.kind == 'release' &&
       (inputs.dry_run || needs.publish.result == 'success' ||
-      (needs.publish.result == 'skipped' && needs.plan.outputs.publish_count == '0' &&
+      (github.event_name == 'workflow_dispatch' && needs.publish.result == 'skipped' &&
+      needs.plan.outputs.publish_count == '0' &&
       needs.tag.result != 'failure' && needs.record.result != 'failure')) }}
     runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 15
@@ -1036,6 +1039,7 @@ jobs:
       # Nothing a caller job left in the workspace (a self-hosted runner
       # that kept _work) is reused: a fresh helper checkout only.
       - name: Clear the helper checkout path
+        id: clear-helper
         run: rm -rf "${GITHUB_WORKSPACE}/.github-workflows-src"
 
       - name: Check out shared actions and tools
@@ -1075,6 +1079,7 @@ jobs:
       # Before any token exists: exact versions and integrity from the
       # lockfile, no install scripts.
       - name: Install pinned wrangler
+        id: install-wrangler
         if: ${{ steps.newest.outputs.newest == 'true' }}
         run: |
           set -euo pipefail
@@ -1090,6 +1095,7 @@ jobs:
           path: ${{ runner.temp }}/storybook
 
       - name: Check the Storybook output
+        id: check-output
         if: ${{ steps.newest.outputs.newest == 'true' }}
         env:
           SITE: ${{ runner.temp }}/storybook
@@ -1127,6 +1133,7 @@ jobs:
 
       # Only the Cloudflare token goes on: wrangler gets no Azure session.
       - name: Log out of Azure
+        id: logout
         if: ${{ always() }}
         run: |
           az logout >/dev/null 2>&1 || true
@@ -1173,6 +1180,7 @@ jobs:
           echo "url=${url}" >> "${GITHUB_OUTPUT}"
 
       - name: Job summary
+        id: summary
         if: ${{ always() }}
         env:
           WORKFLOW_SHA: ${{ job.workflow_sha }}

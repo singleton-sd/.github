@@ -87,7 +87,9 @@ test('the Storybook build runs after publish succeeded (or on a dry run), with r
   assert.match(body, /needs: \[plan, tag, record, publish\]/);
   assert.match(cond(body), /\(inputs\.dry_run \|\| needs\.publish\.result == 'success' \|\|/);
   // Skipped publish counts only when every package is already on the registry.
-  assert.match(cond(body), /needs\.publish\.result == 'skipped' && needs\.plan\.outputs\.publish_count == '0' && needs\.tag\.result != 'failure' && needs\.record\.result != 'failure'/);
+  assert.match(cond(body), /github\.event_name == 'workflow_dispatch' && needs\.publish\.result == 'skipped' && needs\.plan\.outputs\.publish_count == '0' && needs\.tag\.result != 'failure' && needs\.record\.result != 'failure'/);
+  // The chore(release) push (a push event, publish_count 0) never rebuilds.
+  assert.equal(cond(body).split('publish_count').length - 1, 1);
   assert.match(cond(body), /^\$\{\{ !cancelled\(\)/);
   assert.doesNotMatch(perms(body), /write/);
 });

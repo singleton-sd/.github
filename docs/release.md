@@ -165,8 +165,15 @@ job allowed it is `lib-publish.yml`'s optional `storybook-deploy`
 (.github#125, [lib.md](lib.md#storybook-on-cloudflare-pages-github125)): it
 reads the Cloudflare Pages token from `ssd-global-kv-prod-ae` over the same
 main-only release identity, refuses pull request events and refs other than
-the default branch, and the policy checks it never mints the App token,
-checks out caller code or runs pnpm.
+the default branch. The policy checks that it never mints the App token or
+checks out caller code, and that it uses only an exact allow-list of
+actions and `run:` steps (a reviewed step id, or exactly one
+`.github-workflows-src/scripts/` helper). The whole job is pinned by the
+sha256 of its canonical JSON (`DEPLOY_JOB_SHA256`), so any edit to it, a
+step's `with:`, `env:`, `shell` or `working-directory`, `container` or
+`defaults` included, fails `self-ci` until it is reviewed and the hash is
+updated (the error prints the new one). `lib-publish.yml` may not have a
+workflow-level `env:` or `defaults:`.
 `self-test`'s `release-oidc-subject` job checks, on pushes to `main` and on
 same-repository pull requests, that `main` is accepted and a pull_request
 subject is refused (`AADSTS70021x`).

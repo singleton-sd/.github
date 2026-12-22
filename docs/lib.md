@@ -180,8 +180,9 @@ above:
   already published and are not affected; fix the cause and re-run the
   failed jobs (the release jobs are not re-run). The built Storybook is kept
   for 7 days; after that, dispatch the caller with `resume_tag: vX.Y.Z`: with
-  every package already on the registry, `storybook-build` still runs for
-  that release commit.
+  every package already on the registry, a dispatched run still builds the
+  Storybook for that release commit. The `chore(release)` push the `tag` job
+  makes does not (it would deploy the same Storybook twice).
 - **Push or dispatch only.** A non-dry run whose event names no default
   branch (`schedule`) fails in `storybook-build` instead of skipping the
   deploy.
