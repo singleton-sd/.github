@@ -67,8 +67,21 @@ runs [`scripts/pages-publish-production.sh`](../scripts/pages-publish-production
    `CNAME` and `.github`, unless the site ships its own), writes
    `.nojekyll`, adds every file (a `.gitignore` in the site is ignored),
    checks the preview folder is unchanged, and pushes as the App. The token
-   reaches git through the environment, never a command line. A push rejected because the branch moved (a preview landed first) is
-   retried from a fresh clone, up to three times.
+   reaches git through the environment, never a command line. Hooks,
+   signing, attribute files (filter drivers), askpass and credential helpers
+   are forced off, and the network calls that carry the header run with no
+   user config and outside any repository (not even the workspace's), so a file planted there by an earlier job on a
+   shared runner cannot start a program (keep a runner's proxy or CA bundle
+   in `/etc/gitconfig` or the proxy environment variables). A push
+   rejected because the branch moved (a preview landed first) is retried
+   from a fresh clone, up to three times.
+5. Production is `main`'s tip. When `main` has moved past this run's commit
+   (a newer merge finished building first, or an old deploy was re-run),
+   nothing is pushed, so an older commit never replaces a newer site. The
+   job stays green, with a notice and a "Not deployed" line in its summary;
+   the run for `main`'s tip deploys, or dispatch the caller on `main`.
+   So every push to `main` must start the caller's deploy: no `paths:`
+   filter on it, and no `[skip ci]` commits that change the site.
 
 **The `pages-publish` queue.** The job's concurrency group is
 `pages-publish-<owner>/<repo>` with `cancel-in-progress: false` and

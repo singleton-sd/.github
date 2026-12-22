@@ -13,8 +13,10 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   previews (#94). The token is always scoped to the caller repository (no
   `repository` input, #92). Deploys of one repository wait in the
   `pages-publish-<owner>/<repo>` queue (`queue: max`), so no waiting run is
-  cancelled. `pages-deploy.yml` and its callers are unchanged. New
-  `scripts/pages-publish-production.sh` and its test (`self-ci`).
+  cancelled, and a run whose commit `main` has moved past pushes
+  nothing instead of rolling production back. `pages-deploy.yml` and its callers are
+  unchanged. New `scripts/pages-publish-production.sh` and its test
+  (`self-ci`).
 
 - **`release-app-token` logs in to Azure without a subscription** (.github#122).
   The step only reads one Key Vault secret, so it now uses

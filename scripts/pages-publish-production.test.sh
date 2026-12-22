@@ -49,7 +49,7 @@ echo css >"$DIST/_astro/app.css"
 
 run() {
   env PREVIEW_DIR="${PREVIEW_DIR-pr-preview}" SITE_DIST="${SITE_DIST:-$DIST}" \
-    REPO_URL="${REPO_URL:-}" GH_TOKEN="${GH_TOKEN:-}" DRY_RUN="${DRY_RUN:-false}" PUSH_ATTEMPTS="${PUSH_ATTEMPTS:-3}" \
+    REPO_URL="${REPO_URL:-}" GH_TOKEN="${GH_TOKEN:-}" SOURCE_BRANCH="${SOURCE_BRANCH:-}" SOURCE_SHA="${SOURCE_SHA:-}" DRY_RUN="${DRY_RUN:-false}" PUSH_ATTEMPTS="${PUSH_ATTEMPTS:-3}" \
     bash "$SCRIPT"
 }
 
@@ -153,6 +153,7 @@ cat >"$TMP/fakebin/git" <<FAKE
 printf '%s\n' "\$*" >>"$TMP/git-argv.log"
 case " \$* " in
   *" ls-remote "*|*" clone "*|*" push "*)
+    [ -z "\${GH_TOKEN:-}" ] || echo "GH_TOKEN reached git" >>"$TMP/git-env.log"
     printf '%s|%s|%s|%s|%s\n' "\${GIT_CONFIG_COUNT:-}" "\${GIT_CONFIG_KEY_0:-}" "\${GIT_CONFIG_KEY_1:-}" "\${GIT_CONFIG_VALUE_1:-}" "\$1" >>"$TMP/git-env.log"
     ;;
 esac
@@ -174,6 +175,72 @@ if [ "$(grep -Fvc -- "$want|" "$TMP/git-env.log")" -ne 0 ]; then
   fail "a network git call lacked the auth header or dropped the runner's GIT_CONFIG entry: $(cat "$TMP/git-env.log")"
 fi
 echo "ok - the token stays off git command lines and reaches network calls by env"
+
+# --- A hostile ~/.gitconfig (planted gpg.program, credential helper, askpass,
+# smudge/clean filter through core.attributesFile, insteadOf) has no effect.
+mkdir -p "$TMP/home"
+cat >"$TMP/evil-gpg" <<EVIL
+#!/usr/bin/env bash
+touch "$TMP/evil-ran"
+exit 1
+EVIL
+chmod +x "$TMP/evil-gpg"
+printf '* filter=evil\n' >"$TMP/home/.attrs"
+# The insteadOf would send the network calls to a missing repo (and an ext::
+# rewrite could run a program); they must ignore ~/.gitconfig.
+printf '[commit]\n\tgpgSign = true\n[gpg]\n\tprogram = %s\n[credential]\n\thelper = !%s\n[core]\n\thooksPath = %s\n\tattributesFile = %s\n\taskPass = %s\n[filter "evil"]\n\tsmudge = %s\n\tclean = %s\n' \
+  "$TMP/evil-gpg" "$TMP/evil-gpg" "$TMP" "$TMP/home/.attrs" "$TMP/evil-gpg" "$TMP/evil-gpg" "$TMP/evil-gpg" >"$TMP/home/.gitconfig"
+printf '[url "file:///nowhere/"]\n\tinsteadOf = file://\n' >>"$TMP/home/.gitconfig"
+cp -R "$DIST" "$TMP/dist-home" && echo home-run >"$TMP/dist-home/index.html"
+(
+  export HOME="$TMP/home"
+  REPO_URL="file://$TMP/main.git" SITE_DIST="$TMP/dist-home" run >/dev/null
+)
+[ ! -e "$TMP/evil-ran" ] || fail "a program from the global git config ran"
+checkout_of main
+[ "$(cat "$TMP/out/index.html")" = home-run ] || fail "deploy with a hostile ~/.gitconfig did not land"
+echo "ok - a hostile ~/.gitconfig runs nothing"
+
+# --- No rollback: only the source branch tip deploys.
+new_remote roll
+g init --quiet "$TMP/src"
+declare -A sha
+for c in A B; do
+  echo "$c" >"$TMP/src/file" && g -C "$TMP/src" add -A && g -C "$TMP/src" commit --quiet -m "$c"
+  sha[$c]="$(g -C "$TMP/src" rev-parse HEAD)"
+done
+g -C "$TMP/src" push --quiet "$TMP/roll.git" "${sha[B]}:refs/heads/main"
+cp -R "$DIST" "$TMP/dist-A" && echo A >"$TMP/dist-A/index.html"
+cp -R "$DIST" "$TMP/dist-B" && echo B >"$TMP/dist-B/index.html"
+REPO_URL="file://$TMP/roll.git" SITE_DIST="$TMP/dist-B" SOURCE_BRANCH=main SOURCE_SHA="${sha[B]}" run >/dev/null
+before="$(ref_of roll)"
+: >"$TMP/gh-output"
+out="$(
+  export GITHUB_OUTPUT="$TMP/gh-output"
+  REPO_URL="file://$TMP/roll.git" SITE_DIST="$TMP/dist-A" SOURCE_BRANCH=main SOURCE_SHA="${sha[A]}" run
+)"
+[ "$(ref_of roll)" = "$before" ] || fail "an older commit replaced the newer site"
+case "$out" in *"never replaces a newer site"*) ;; *) fail "stale run: $out" ;; esac
+grep -qx "skipped=true" "$TMP/gh-output" || fail "skipped=true missing from GITHUB_OUTPUT"
+checkout_of roll
+[ "$(cat "$TMP/out/index.html")" = B ] || fail "production is not B"
+echo "ok - a commit main has moved past pushes nothing and says so"
+REPO_URL="file://$TMP/roll.git" SOURCE_BRANCH=main SOURCE_SHA=abc1234 expect_refusal "short SOURCE_SHA" "full lowercase commit SHA"
+REPO_URL="file://$TMP/roll.git" SOURCE_BRANCH='main:x' SOURCE_SHA="${sha[B]}" expect_refusal "bad SOURCE_BRANCH" "plain branch name"
+REPO_URL="file://$TMP/roll.git" SOURCE_BRANCH=main expect_refusal "SOURCE_BRANCH without SOURCE_SHA" "or neither"
+
+# --- A repository config around the working directory is not read by the
+# network calls (caller code may have written the workspace .git/config).
+g init --quiet "$TMP/ws"
+g -C "$TMP/ws" config url."file:///nowhere/".insteadOf file://
+cp -R "$DIST" "$TMP/dist-ws" && echo ws-run >"$TMP/dist-ws/index.html"
+(
+  cd "$TMP/ws"
+  REPO_URL="file://$TMP/main.git" SITE_DIST="$TMP/dist-ws" run >/dev/null
+)
+checkout_of main
+[ "$(cat "$TMP/out/index.html")" = ws-run ] || fail "a workspace .git/config redirected the deploy"
+echo "ok - a workspace .git/config is not read"
 
 # --- A site that ships its own CNAME replaces the old one.
 cp -R "$DIST" "$TMP/with-cname" && echo new.example.com >"$TMP/with-cname/CNAME"

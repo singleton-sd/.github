@@ -170,6 +170,7 @@ jobs:
           fi
 
       - name: Publish to gh-pages
+        id: publish
         if: ${{ !inputs.dry_run }}
         env:
           DRY_RUN: "false"
@@ -177,6 +178,10 @@ jobs:
           PREVIEW_DIR: ${{ inputs.preview_umbrella }}
           SITE_DIST: ${{ runner.temp }}/pages-site
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          # Production is main's tip: a run whose commit main has moved past
+          # pushes nothing instead of rolling the site back.
+          SOURCE_BRANCH: main
+          SOURCE_SHA: ${{ github.sha }}
         run: bash .github-workflows-src/scripts/pages-publish-production.sh
 
       - name: Write job summary
@@ -188,6 +193,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           KEY_SOURCE: ${{ steps.app-token.outputs.source }}
           PREVIEW_DIR: ${{ inputs.preview_umbrella }}
+          SKIPPED: ${{ steps.publish.outputs.skipped }}
         run: |
           set -euo pipefail
           {
@@ -198,4 +204,7 @@ jobs:
             echo "- dry_run: \`${DRY_RUN}\`"
             echo "- preview folder kept: \`${PREVIEW_DIR}\`"
             echo "- App key source: \`${KEY_SOURCE:-none}\`"
+            if [ "${SKIPPED:-}" = true ]; then
+              echo "- **Not deployed:** main has moved past this commit; the run for main's tip deploys it."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

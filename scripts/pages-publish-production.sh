@@ -18,6 +18,13 @@
 #                   https://github.com/, never written to disk or a URL.
 #   DRY_RUN         true: check the inputs and the site only; nothing is
 #                   cloned or pushed.
+#   SOURCE_BRANCH,  Optional pair (the workflow passes main and GITHUB_SHA).
+#   SOURCE_SHA      Production is the branch tip: when the branch has moved
+#                   past SOURCE_SHA (a newer commit merged while this one
+#                   built, or a re-run of an old deploy), nothing is pushed,
+#                   a notice says why and skipped=true goes to GITHUB_OUTPUT.
+#                   An older commit never overwrites a newer site; the newer
+#                   commit's own run deploys it.
 #   PAGES_BRANCH    Default gh-pages.
 #   CNAME and .github at the gh-pages root are kept unless the site has its own.
 #   PUSH_ATTEMPTS   Default 3. A push rejected because the branch moved
@@ -87,8 +94,16 @@ fi
 [ -n "${REPO_URL}" ] || fail "REPO_URL is not set."
 
 # 3. Sync and push.
+# Hooks, fsmonitor, signing, attribute files (filter drivers), askpass and
+# credential helpers are forced off on every call. The network calls, which
+# carry the auth header, also ignore ~/.gitconfig entirely (with_auth): an
+# earlier job on a shared runner could have planted insteadOf, protocol or
+# ssh settings there that start a program. A runner's proxy or CA bundle
+# therefore belongs in /etc/gitconfig or the proxy environment variables.
 git_safe() {
-  git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.excludesFile=/dev/null "$@"
+  git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.excludesFile=/dev/null \
+    -c commit.gpgSign=false -c credential.helper= -c core.attributesFile=/dev/null \
+    -c core.askPass= "$@"
 }
 encoded=""
 if [ -n "${GH_TOKEN:-}" ]; then
@@ -97,10 +112,28 @@ if [ -n "${GH_TOKEN:-}" ]; then
     echo "::add-mask::${encoded}"
   fi
 fi
+# Only the encoded header is needed from here on: git children do not get
+# GH_TOKEN in their environment (this process's initial environ still has it).
+unset GH_TOKEN GIT_ASKPASS SSH_ASKPASS
+export GIT_TERMINAL_PROMPT=0
+SOURCE_BRANCH="${SOURCE_BRANCH-}"
+SOURCE_SHA="${SOURCE_SHA-}"
+if [ -n "${SOURCE_BRANCH}${SOURCE_SHA}" ] && { [ -z "${SOURCE_BRANCH}" ] || [ -z "${SOURCE_SHA}" ]; }; then
+  fail "Set both SOURCE_BRANCH and SOURCE_SHA, or neither."
+fi
+if [ -n "${SOURCE_SHA}" ]; then
+  [[ "${SOURCE_SHA}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fail "SOURCE_SHA must be a full lowercase commit SHA (got '${SOURCE_SHA}')."
+  [[ "${SOURCE_BRANCH}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || fail "SOURCE_BRANCH '${SOURCE_BRANCH}' is not a plain branch name."
+fi
 # Network git calls get the auth header through the environment of a
 # subshell, never on a command line (/proc/<pid>/cmdline is world-readable).
 with_auth() {
   (
+    # No user config (any git version) and no repository around the
+    # current directory (a workspace .git/config left by caller code).
+    mkdir -p "${work}/home"
+    export GIT_CONFIG_GLOBAL=/dev/null HOME="${work}/home" XDG_CONFIG_HOME="${work}/home" GIT_CEILING_DIRECTORIES="${work}"
+    cd "${work}"
     if [ -n "${encoded}" ]; then
       # Appended after any GIT_CONFIG_* entries the runner already exports.
       local n="${GIT_CONFIG_COUNT:-0}"
@@ -126,6 +159,17 @@ publish_once() {
   if ! refs="$(with_auth git_safe ls-remote --heads "${REPO_URL}")"; then
     echo "::warning::Could not list the branches of ${REPO_URL}." >&2
     return 1
+  fi
+  if [ -n "${SOURCE_SHA}" ]; then
+    local tip
+    tip="$(awk -v want="refs/heads/${SOURCE_BRANCH}" '$2 == want { print $1 }' <<<"${refs}")"
+    if [ "${tip}" != "${SOURCE_SHA}" ]; then
+      echo "::notice::${SOURCE_BRANCH} is at ${tip:-nothing}, not this run's ${SOURCE_SHA}. Nothing pushed, so an older commit never replaces a newer site; the run for ${SOURCE_BRANCH}'s tip deploys it. If that commit started no deploy, dispatch the workflow on ${SOURCE_BRANCH}."
+      if [ -n "${GITHUB_OUTPUT:-}" ]; then
+        echo "skipped=true" >>"${GITHUB_OUTPUT}"
+      fi
+      return 0
+    fi
   fi
   if awk -v want="refs/heads/${PAGES_BRANCH}" '$2 == want { found = 1 } END { exit !found }' <<<"${refs}"; then
     with_auth git_safe clone --quiet --depth 1 --branch "${PAGES_BRANCH}" --single-branch "${REPO_URL}" "${site}"
@@ -171,7 +215,7 @@ publish_once() {
   fi
   git_safe -C "${site}" -c user.name="singleton-release[bot]" \
     -c user.email="singleton-release[bot]@users.noreply.github.com" \
-    commit --quiet -m "chore(pages): deploy ${GITHUB_SHA:-site}"
+    commit --quiet -m "chore(pages): deploy ${SOURCE_SHA:-${GITHUB_SHA:-site}}"
   with_auth git_safe -C "${site}" push --quiet origin "HEAD:refs/heads/${PAGES_BRANCH}"
   echo "Pushed $(git_safe -C "${site}" rev-parse HEAD) to ${PAGES_BRANCH}."
 }
