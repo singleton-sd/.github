@@ -1481,6 +1481,19 @@ jobs:
           fi
           echo "OK ${TAG}: ${PACKED} tarballs at ${VERSION}"
 
+      # .github#125: a caller without storybook_pages_project sees no change.
+      - name: No Storybook without storybook_pages_project
+        env:
+          STORYBOOK_ARTIFACT: ${{ needs.lib-publish-dry-run.outputs.storybook_artifact }}
+          STORYBOOK_URL: ${{ needs.lib-publish-dry-run.outputs.storybook_url }}
+        run: |
+          set -euo pipefail
+          if [ -n "${STORYBOOK_ARTIFACT}" ] || [ -n "${STORYBOOK_URL}" ]; then
+            echo "::error::Storybook jobs ran for a caller without storybook_pages_project (artifact=${STORYBOOK_ARTIFACT} url=${STORYBOOK_URL})"
+            exit 1
+          fi
+          echo "OK no Storybook build or deploy"
+
   lib-publish-redis:
     name: lib-publish-redis
     # redis: true starts Redis for the test step; the fixture's test:redis
@@ -1504,6 +1517,71 @@ jobs:
       redis: true
       tag_prefix: lib-publish-fixture-v
       dry_run: true
+
+  # .github#125: with storybook_pages_project set, a dry run builds and
+  # checks the Storybook (the fixture's build-storybook fails if
+  # NODE_AUTH_TOKEN reaches it) and never deploys: no Azure login, no
+  # Cloudflare token. The account id is a format-valid placeholder.
+  lib-publish-storybook-dry-run:
+    name: lib-publish-storybook-dry-run
+    permissions:
+      contents: write
+      packages: write
+      actions: read
+      # The tag and storybook-deploy jobs' Key Vault reads, checked at
+      # parse time; both are skipped on a dry run.
+      id-token: write
+    uses: ./.github/workflows/lib-publish.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: tests/fixtures/lib-publish-two
+      packages: |
+        packages/a
+        packages/b
+      test_script: "test:no-token"
+      tag_prefix: lib-publish-fixture-v
+      dry_run: true
+      storybook_pages_project: ssd-selftest-a
+      storybook_cloudflare_account_id: "00000000000000000000000000000000"
+
+  lib-publish-storybook-dry-run-check:
+    name: lib-publish-storybook-dry-run-check
+    needs: lib-publish-storybook-dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Built, not deployed
+        env:
+          STORYBOOK_ARTIFACT: ${{ needs.lib-publish-storybook-dry-run.outputs.storybook_artifact }}
+          STORYBOOK_URL: ${{ needs.lib-publish-storybook-dry-run.outputs.storybook_url }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STORYBOOK_ARTIFACT}" ]; then
+            echo "::error::storybook-build did not upload the Storybook"
+            exit 1
+          fi
+          if [ -n "${STORYBOOK_URL}" ]; then
+            echo "::error::a dry run deployed the Storybook (${STORYBOOK_URL})"
+            exit 1
+          fi
+          echo "OK built ${STORYBOOK_ARTIFACT}, nothing deployed"
+
+      - name: Download the Storybook
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.lib-publish-storybook-dry-run.outputs.storybook_artifact }}
+          path: ${{ runner.temp }}/storybook
+
+      - name: The artifact is the static Storybook output
+        env:
+          SITE: ${{ runner.temp }}/storybook
+        run: |
+          set -euo pipefail
+          test -f "${SITE}/index.html"
+          test -f "${SITE}/assets/stories.json"
+          grep -q 'lib-publish-two Storybook' "${SITE}/index.html"
+          echo "OK index.html and assets in the artifact"
 
   lib-publish-fail:
     name: lib-publish-fail
@@ -2295,6 +2373,8 @@ jobs:
         deploy-spool-dry-run,
         app-verify-secret,
         lib-publish-redis,
+        lib-publish-storybook-dry-run,
+        lib-publish-storybook-dry-run-check,
         db-migrate-dry-run,
         db-migrate-dry-run-digest,
         db-migrate-dry-run-check,
@@ -2342,6 +2422,8 @@ jobs:
           DEPLOY_SPOOL_DRY: ${{ needs.deploy-spool-dry-run.result }}
           APP_VERIFY_SECRET: ${{ needs.app-verify-secret.result }}
           LIB_REDIS: ${{ needs.lib-publish-redis.result }}
+          LIB_STORYBOOK_DRY: ${{ needs.lib-publish-storybook-dry-run.result }}
+          LIB_STORYBOOK_DRY_CHECK: ${{ needs.lib-publish-storybook-dry-run-check.result }}
           DB_MIGRATE_DRY: ${{ needs.db-migrate-dry-run.result }}
           DB_MIGRATE_DIGEST: ${{ needs.db-migrate-dry-run-digest.result }}
           DB_MIGRATE_CHECK: ${{ needs.db-migrate-dry-run-check.result }}
@@ -2370,7 +2452,7 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}" "db-migrate-dry-run:${DB_MIGRATE_DRY}" "db-migrate-dry-run-digest:${DB_MIGRATE_DIGEST}" "db-migrate-dry-run-check:${DB_MIGRATE_CHECK}" "pages-deploy-app-site:${PAGES_DEPLOY_SITE}" "pages-deploy-app-dry-run:${PAGES_DEPLOY_DRY}" "pages-deploy-app-live:${PAGES_DEPLOY_LIVE}" "pages-deploy-app-live-check:${PAGES_DEPLOY_LIVE_CHECK}" "autofix-dirty:${AUTOFIX_DIRTY}" "autofix-clean:${AUTOFIX_CLEAN}" "autofix-check:${AUTOFIX_CHECK}" "autofix-no-dispatch:${AUTOFIX_NO_DISPATCH}" "token-write-probe:${TOKEN_PROBE}" "db-template-sync-skip:${DB_SYNC_SKIP}" "db-template-sync-dry-run:${DB_SYNC_DRY}" "db-template-sync-check:${DB_SYNC_CHECK}" "pages-build-app-functions:${PAGES_FN_BUILD}" "pages-build-app-functions-check:${PAGES_FN_CHECK}" "pages-deploy-app-functions-dry-run:${PAGES_FN_DEPLOY}" "release-version-dry-run:${RV_DRY}" "release-version-dry-run-check:${RV_DRY_CHECK}" "release-version-scenarios:${RV_SCENARIOS}" "commitlint:${COMMITLINT}" "release-oidc-subject:${RELEASE_OIDC}" "assets-publish-dry-run:${ASSETS_DRY}" "assets-publish-dry-run-check:${ASSETS_DRY_CHECK}"; do
+          for pair in "pages-build:${BUILD}" "pages-deploy:${DEPLOY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}" "lib-publish-storybook-dry-run:${LIB_STORYBOOK_DRY}" "lib-publish-storybook-dry-run-check:${LIB_STORYBOOK_DRY_CHECK}" "db-migrate-dry-run:${DB_MIGRATE_DRY}" "db-migrate-dry-run-digest:${DB_MIGRATE_DIGEST}" "db-migrate-dry-run-check:${DB_MIGRATE_CHECK}" "pages-deploy-app-site:${PAGES_DEPLOY_SITE}" "pages-deploy-app-dry-run:${PAGES_DEPLOY_DRY}" "pages-deploy-app-live:${PAGES_DEPLOY_LIVE}" "pages-deploy-app-live-check:${PAGES_DEPLOY_LIVE_CHECK}" "autofix-dirty:${AUTOFIX_DIRTY}" "autofix-clean:${AUTOFIX_CLEAN}" "autofix-check:${AUTOFIX_CHECK}" "autofix-no-dispatch:${AUTOFIX_NO_DISPATCH}" "token-write-probe:${TOKEN_PROBE}" "db-template-sync-skip:${DB_SYNC_SKIP}" "db-template-sync-dry-run:${DB_SYNC_DRY}" "db-template-sync-check:${DB_SYNC_CHECK}" "pages-build-app-functions:${PAGES_FN_BUILD}" "pages-build-app-functions-check:${PAGES_FN_CHECK}" "pages-deploy-app-functions-dry-run:${PAGES_FN_DEPLOY}" "release-version-dry-run:${RV_DRY}" "release-version-dry-run-check:${RV_DRY_CHECK}" "release-version-scenarios:${RV_SCENARIOS}" "commitlint:${COMMITLINT}" "release-oidc-subject:${RELEASE_OIDC}" "assets-publish-dry-run:${ASSETS_DRY}" "assets-publish-dry-run-check:${ASSETS_DRY_CHECK}"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != success ]; then

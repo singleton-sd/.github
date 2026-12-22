@@ -92,6 +92,111 @@ EOF
 )"
 expect_fail "$TREE" "keep id-token in the token job only" "id-token on a non-token release job is refused"
 
+TREE="$(tree_with sbcaller lib-publish.yml <<'EOF'
+jobs:
+  storybook-deploy:
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+EOF
+)"
+expect_fail "$TREE" "checks out this repository only" "Cloudflare deploy job with a caller checkout is refused"
+
+TREE="$(tree_with sbpnpm lib-publish.yml <<'EOF'
+jobs:
+  storybook-deploy:
+    permissions:
+      id-token: write
+    steps:
+      - run: pnpm install
+EOF
+)"
+expect_fail "$TREE" "runs no pnpm" "Cloudflare deploy job running pnpm is refused"
+
+TREE="$(tree_with sbnpm lib-publish.yml <<'EOF'
+jobs:
+  storybook-deploy:
+    permissions:
+      id-token: write
+    steps:
+      - run: npm install some-tool
+EOF
+)"
+expect_fail "$TREE" "runs no pnpm" "Cloudflare deploy job running npm install is refused"
+
+TREE="$(tree_with sbnpx lib-publish.yml <<'EOF'
+jobs:
+  storybook-deploy:
+    permissions:
+      id-token: write
+    steps:
+      - run: npx wrangler pages deploy .
+EOF
+)"
+expect_fail "$TREE" "runs no pnpm" "Cloudflare deploy job running npx is refused"
+
+TREE="$(tree_with sbref lib-publish.yml <<'EOF'
+jobs:
+  storybook-deploy:
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ github.head_ref }}
+EOF
+)"
+expect_fail "$TREE" "checks out this repository only" "Cloudflare deploy job checking out another ref is refused"
+
+TREE="$(tree_with sbmint lib-publish.yml <<'EOF'
+jobs:
+  storybook-deploy:
+    permissions:
+      id-token: write
+    steps:
+      - uses: ./.github-workflows-src/actions/release-app-token
+        with:
+          app-id: "1"
+EOF
+)"
+expect_fail "$TREE" "must not mint the App token" "Cloudflare deploy job minting the App token is refused"
+
+TREE="$(tree_with sbbuild lib-publish.yml <<'EOF'
+jobs:
+  storybook-build:
+    permissions:
+      id-token: write
+    steps:
+      - run: pnpm run build-storybook
+EOF
+)"
+expect_fail "$TREE" "keep id-token in the token job only" "id-token on the Storybook build job is refused"
+
+TREE="$(tree_with sbok lib-publish.yml <<'EOF'
+jobs:
+  storybook-deploy:
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+      - run: npm ci --ignore-scripts --prefix .github-workflows-src/tools/wrangler
+EOF
+)"
+bash "$SCRIPT" "$TREE" >"$OUT" 2>&1 || {
+  echo "FAIL Cloudflare deploy job with the helper checkout only"
+  cat "$OUT"
+  exit 1
+}
+echo "OK the Cloudflare deploy job with the helper checkout only passes"
+
 TREE="$(tree_with ok release-version.yml <<'EOF'
 jobs:
   push:

@@ -1,5 +1,8 @@
 // #58: in lib-publish.yml only the record job holds contents: write, and it
 // checks out this repository's helper only (no caller code).
+// #125: the optional Storybook jobs run only after publish, and the deploy
+// job (Cloudflare token) never on a dry run, a pull request or a ref other
+// than the default branch.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -30,8 +33,8 @@ function jobs(src) {
 
 const all = jobs(text);
 
-test('lib-publish has plan, tag, record and publish jobs', () => {
-  assert.deepEqual(Object.keys(all), ['plan', 'tag', 'record', 'publish']);
+test('lib-publish has plan, tag, record, publish and the Storybook jobs', () => {
+  assert.deepEqual(Object.keys(all), ['plan', 'tag', 'record', 'publish', 'storybook-build', 'storybook-deploy']);
 });
 
 test('only the record job has contents: write', () => {
@@ -55,4 +58,74 @@ test('the tag job no longer writes the record; publish waits for record', () => 
   assert.doesNotMatch(all.tag, /lib-release\.mjs" record/);
   assert.match(all.publish, /needs: \[plan, tag, record\]/);
   assert.match(all.publish, /needs\.record\.result == 'success' \|\| needs\.record\.result == 'skipped'/);
+});
+
+/** The job's if: expression, folded onto one line. */
+function cond(body) {
+  const m = /\n {4}if: >-\n((?: {6}.*\n)+)/.exec(`\n${body}`);
+  return m ? m[1].replace(/\s+/g, ' ').trim() : (/\n {4}if: (.*)\n/.exec(`\n${body}`)?.[1] ?? '');
+}
+
+function perms(body) {
+  return /\n {4}permissions:\n((?: {6}.*\n)+)/.exec(`\n${body}`)?.[1] ?? '';
+}
+
+test('without storybook_pages_project the Storybook jobs never run', () => {
+  assert.match(text, /storybook_pages_project:\n(?: {8}.*\n)*? {8}default: ""\n/);
+  assert.match(cond(all['storybook-build']), /inputs\.storybook_pages_project != ''/);
+  // The deploy job needs a successful build, so it is off too.
+  assert.match(cond(all['storybook-deploy']), /needs\.storybook-build\.result == 'success'/);
+  // The four release jobs do not mention the Storybook at all.
+  for (const name of ['plan', 'tag', 'record', 'publish']) {
+    const code = all[name].split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
+    assert.doesNotMatch(code, /storybook/i, name);
+  }
+});
+
+test('the Storybook build runs after publish succeeded (or on a dry run), with read tokens only', () => {
+  const body = all['storybook-build'];
+  assert.match(body, /needs: \[plan, tag, record, publish\]/);
+  assert.match(cond(body), /\(inputs\.dry_run \|\| needs\.publish\.result == 'success' \|\|/);
+  // Skipped publish counts only when every package is already on the registry.
+  assert.match(cond(body), /needs\.publish\.result == 'skipped' && needs\.plan\.outputs\.publish_count == '0' && needs\.tag\.result != 'failure' && needs\.record\.result != 'failure'/);
+  assert.match(cond(body), /^\$\{\{ !cancelled\(\)/);
+  assert.doesNotMatch(perms(body), /write/);
+});
+
+test('the Storybook deploy refuses dry runs, pull requests and refs other than the default branch', () => {
+  const c = cond(all['storybook-deploy']);
+  assert.match(c, /!inputs\.dry_run/);
+  assert.match(c, /github\.event_name != 'pull_request'/);
+  assert.match(c, /github\.event_name != 'pull_request_target'/);
+  assert.match(c, /github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/);
+});
+
+test('the Storybook deploy checks the ref before installing wrangler or reading any token', () => {
+  const body = all['storybook-deploy'];
+  const guard = body.indexOf('lib-publish-storybook-guard.sh');
+  assert.ok(guard > 0, 'guard step missing');
+  assert.match(body, /CHECK_REF: "true"/);
+  for (const later of ['npm ci --ignore-scripts', 'azure/login@', 'azure-kv-read.sh', 'pages deploy']) {
+    const at = body.indexOf(later);
+    assert.ok(at > guard, `${later} must come after the guard`);
+  }
+  // Wrangler is installed from the lockfile before the Azure login.
+  assert.ok(body.indexOf('npm ci --ignore-scripts') < body.indexOf('azure/login@'));
+});
+
+test('the Storybook deploy holds id-token, checks out only this repository and runs no caller code', () => {
+  const body = all['storybook-deploy'];
+  assert.match(perms(body), /id-token: write/);
+  assert.doesNotMatch(perms(body), /contents: write|packages: write/);
+  const checkouts = body.split('uses: actions/checkout@').slice(1);
+  assert.equal(checkouts.length, 1);
+  assert.match(checkouts[0], /repository: \$\{\{ job\.workflow_repository \}\}/);
+  assert.match(checkouts[0], /ref: \$\{\{ job\.workflow_sha \}\}/);
+  assert.ok(body.indexOf('rm -rf "${GITHUB_WORKSPACE}/.github-workflows-src"') < body.indexOf('uses: actions/checkout@'));
+  assert.doesNotMatch(body, /pnpm|working-directory:/);
+  // The token reaches only the deploy step, as a step output, never GITHUB_ENV.
+  assert.match(body, /AZURE_KV_WRITE_TO: output/);
+  assert.equal(body.split('steps.kv.outputs.CLOUDFLARE_API_TOKEN').length - 1, 1);
+  assert.match(body, /allow-no-subscriptions: true/);
+  assert.match(body, /vars\.AZURE_RELEASE_CLIENT_ID/);
 });

@@ -6,7 +6,11 @@
 #   - secrets.RELEASE_APP_PRIVATE_KEY only ever reaches release-app-token's
 #     private-key input (the transition fallback), never an env or run line;
 #   - a job that uses release-app-token requests id-token: write, and in the
-#     release workflows no other job does.
+#     release workflows no other job does, except lib-publish's optional
+#     storybook-deploy (.github#125), which reads the Cloudflare Pages token
+#     over OIDC: it may not mint the App token, check out anything but this
+#     repository at the workflow's own SHA, or run a package manager other
+#     than npm ci --ignore-scripts (pinned wrangler).
 # Usage: check-release-app-token-policy.sh [repo-root]
 set -euo pipefail
 
@@ -29,6 +33,11 @@ DIRECT_TOKEN_ALLOWED = {"db-template-sync.yml"}
 DEFERRED = {"pages-deploy.yml"}
 # Jobs here may hold id-token: write only to mint the App token.
 RELEASE_WORKFLOWS = {"release-version.yml", "lib-publish.yml"}
+# The only other jobs in RELEASE_WORKFLOWS that may hold id-token: write.
+CLOUDFLARE_DEPLOY_JOBS = {("lib-publish.yml", "storybook-deploy")}
+WORKFLOW_REPO = "${{ job.workflow_repository }}"
+WORKFLOW_SHA = "${{ job.workflow_sha }}"
+CALLER_CODE = re.compile(r"\b(pnpm|npx|yarn|corepack|bun)\b|\bnpm\s+(?!ci\s+--ignore-scripts\b)[a-z]")
 TOKEN_ACTION = re.compile(r"(^|/)actions/release-app-token(@|$)")
 SECRET = re.compile(r"secrets\.RELEASE_APP_PRIVATE_KEY")
 errors = []
@@ -88,6 +97,20 @@ for path in sorted(WORKFLOWS.glob("*.yml")):
             errors.append(f"{name}: job '{job_id}': secrets.RELEASE_APP_PRIVATE_KEY in job env")
         if uses_token_action and not id_token:
             errors.append(f"{name}: job '{job_id}' uses release-app-token but does not request id-token: write")
+        if (name, job_id) in CLOUDFLARE_DEPLOY_JOBS:
+            if uses_token_action:
+                errors.append(f"{name}: job '{job_id}' is the Cloudflare deploy job; it must not mint the App token")
+            for index, step in enumerate(steps_of(job)):
+                if not isinstance(step, dict):
+                    continue
+                where = f"{name}: job '{job_id}' step {index + 1} ({step.get('name', 'unnamed')})"
+                uses = step.get("uses") if isinstance(step.get("uses"), str) else ""
+                with_block = step.get("with") if isinstance(step.get("with"), dict) else {}
+                if "actions/checkout@" in uses and (with_block.get("repository") != WORKFLOW_REPO or with_block.get("ref") != WORKFLOW_SHA):
+                    errors.append(f"{where}: the Cloudflare deploy job checks out this repository only (repository: {WORKFLOW_REPO}, ref: {WORKFLOW_SHA})")
+                if CALLER_CODE.search(str(step.get("run", ""))):
+                    errors.append(f"{where}: the Cloudflare deploy job runs no pnpm, npx, yarn or npm other than npm ci --ignore-scripts (no caller code)")
+            continue
         if name in RELEASE_WORKFLOWS and id_token and not uses_token_action:
             errors.append(f"{name}: job '{job_id}' requests id-token: write but does not mint the App token; keep id-token in the token job only")
 

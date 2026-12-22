@@ -156,6 +156,9 @@ jobs:
       - name: Test release App token policy
         run: bash scripts/check-release-app-token-policy.test.sh
 
+      - name: Test lib-publish Storybook deploy guard
+        run: bash scripts/lib-publish-storybook-guard.test.sh
+
       - name: Test db-template-sync check
         run: bash scripts/db-template-sync-check.test.sh
 

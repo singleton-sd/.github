@@ -160,7 +160,13 @@ callers move with their preview issues.
 [`scripts/check-release-app-token-policy.sh`](../scripts/check-release-app-token-policy.sh)
 (`self-ci`) keeps it that way: only `actions/release-app-token` mints the
 token, the key reaches nothing but its `private-key` input, and in the
-release workflows only the token job holds `id-token: write`.
+release workflows only the token job holds `id-token: write`. The one other
+job allowed it is `lib-publish.yml`'s optional `storybook-deploy`
+(.github#125, [lib.md](lib.md#storybook-on-cloudflare-pages-github125)): it
+reads the Cloudflare Pages token from `ssd-global-kv-prod-ae` over the same
+main-only release identity, refuses pull request events and refs other than
+the default branch, and the policy checks it never mints the App token,
+checks out caller code or runs pnpm.
 `self-test`'s `release-oidc-subject` job checks, on pushes to `main` and on
 same-repository pull requests, that `main` is accepted and a pull_request
 subject is refused (`AADSTS70021x`).

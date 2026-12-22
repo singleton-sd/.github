@@ -4,6 +4,22 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`lib-publish.yml`: optional Storybook deploy to Cloudflare Pages**
+  (.github#125, kit-ui D-KIT-3). New input `storybook_pages_project` (off
+  by default; callers that don't set it see no change), with
+  `storybook_cloudflare_account_id` and optional `storybook_script`,
+  `storybook_output`, `storybook_key_vault_name`,
+  `storybook_token_secret_name` and `storybook_azure_client_id`. After a
+  successful publish, `storybook-build` (read tokens only) builds the
+  Storybook from the release commit and `storybook-deploy` deploys it with
+  pinned wrangler, reading the Cloudflare token from Key Vault over the
+  main-only release identity. The deploy never runs on a dry run, a pull
+  request event or a ref other than the default branch (engineering#434),
+  and a failure there reports that the packages are already published.
+  New outputs `storybook_artifact` and `storybook_url`. The release identity
+  needs *get* on `cloudflare-pages-api-token` before a caller turns it on.
+  Docs: `docs/lib.md`.
+
 - **`release-app-token` logs in to Azure without a subscription** (.github#122).
   The step only reads one Key Vault secret, so it now uses
   `allow-no-subscriptions: true`. The OIDC path needs `azure-client-id`,
