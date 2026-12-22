@@ -4,6 +4,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Docs: the held `pull_request` run after an autofix push** (.github#53).
+  `docs/app.md#autofixyml` now records the second autofix push on
+  nest-service-template (PR #59; same held run with no jobs), that GitHub
+  marks the held run `failure` with no jobs when the PR merges or closes (not
+  a code failure), and Pato's reading of
+  the repository's Actions settings: fork-PR workflows are off, so no
+  setting is known to remove the run safely. It stays "expected, do not
+  approve". No workflow change.
+
 - **`app-verify.yml`: optional `.template-version` check** (.github#60;
   Pato, decision card on react-app-template#11, 18 Dec 2026: "Shared
   app-verify input"). New input `template_version_check` (default empty:
