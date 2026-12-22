@@ -4,6 +4,23 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Node is set up before shared scripts run on `singleton-home-1`**
+  (.github#133). Those runners keep Node in the tool cache only, so a step
+  that ran `node` before `actions/setup-node` failed with exit 127.
+  `autofix.yml` (the gate and loop guard in `fix`; the patch check and
+  dispatch check in `push`), `assets-publish.yml` (`build` plan) and
+  `config-read.yml` (`actions/app-config-read`) now run a pinned
+  `actions/setup-node` (Node 24, no package-manager cache) first. In
+  `autofix.yml` it runs before the gate and before any caller checkout.
+  New `scripts/check-node-setup.mjs` (tested in `self-ci`) fails when a
+  shared workflow step runs `node`, `npm`, `npx`, `pnpm` or `corepack`, or
+  uses a local composite that does (nested ones too), before a setup in its
+  job. A setup with an `if:` covers only later steps with the same `if:`.
+  It cannot see Node run inside a called script (`bash scripts/x.sh`),
+  remote `singleton-sd/.github/actions/X@v1` refs or third-party actions
+  (.github#137). The Pages workflows still have the problem (.github#134).
+  Callers need no change.
+
 - **`release-app-token` logs in to Azure without a subscription** (.github#122).
   The step only reads one Key Vault secret, so it now uses
   `allow-no-subscriptions: true`. The OIDC path needs `azure-client-id`,
