@@ -53,13 +53,23 @@ See the README for inputs, secrets, and caller shape.
   (for example `astro preview` from Playwright's `webServer`), and
   `playwright:install` must install the browsers it needs. The OIDC token
   request variables are unset for it (defence in depth only). In
-  `pages-build-app-config.yml` the Azure CLI keeps its session in a job-only
-  `AZURE_CONFIG_DIR` under `RUNNER_TEMP`, and right after the App
-  Configuration read the job signs it out (`az logout`, `az account clear`,
-  a check that `az account show` fails) and deletes that folder, so the
-  build, the checks and the browser tests get no Azure session. The job
-  still holds `id-token: write`, so caller scripts can still request an OIDC
-  token; closing that needs the read in its own job (.github#140).
+  `pages-build-app-config.yml` the App Configuration read runs in its own
+  `config` job, the only job with `id-token: write` (.github#140). It checks
+  out only this repository's helpers, runs no caller code, signs the Azure
+  CLI out right after the read (a job-only `AZURE_CONFIG_DIR`, `az logout`,
+  `az account clear`, a check that `az account show` fails) and hands the
+  values to the `build` job as outputs. The `build` job (install, format,
+  lint, tests, build, checks and browser tests) has `contents: read` only,
+  so caller scripts can neither use an Azure session nor request an OIDC
+  token. It writes the values into its environment after checking them
+  against `app_config_key_prefixes` and the config job's key count, so a
+  value GitHub drops from the outputs fails the build instead of building
+  without it. GitHub drops the whole output when a value contains a masked
+  string, for example the build identity's client ID, which `azure/login`
+  masks (it masks only the client ID, not the tenant or subscription ID):
+  keep such values out of the listed prefixes (none of the ADR-021 `GHA_*`
+  keys is one). The build then fails with "The config job read N key(s) but
+  0 arrived".
   Private repos build on the shared
   `singleton-home-1` runners, so the script must pick a free port (not a
   fixed one such as 4321) and must not reuse a server that is already

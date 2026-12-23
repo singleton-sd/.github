@@ -18,6 +18,20 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   any setup now fails the check. No shared workflow is flagged today. Test
   tooling only; no workflow input or output changes.
 
+- **`pages-build-app-config.yml`: App Configuration read in its own job**
+  (.github#140). A new `config` job, the only one with `id-token: write`,
+  checks out only this repository's helpers, reads the store, signs the
+  Azure CLI out and passes the values on as outputs. The `build` job, which
+  runs the caller's install, build, tests and browser tests, now has
+  `contents: read` only, so caller code can no longer request an OIDC token.
+  It writes the values into its environment through
+  `scripts/pages-env-apply.mjs` (new `APP_CONFIG_PUBLIC_ONLY=false` mode: any
+  well-formed prefix the caller lists, `GHA_` included, as before), checking
+  the prefixes and the key count. **Caller impact: none.** Inputs, outputs
+  and the caller job's permissions (`contents: read`, `id-token: write`)
+  stay the same. The run gains a `<caller job> / config` check, and
+  `<caller job> / build` keeps its name.
+
 - **`self-test`: the live Cloudflare deploy runs only on `main`** (.github#136).
   `pages-deploy-app-live` now runs with `dry_run: true` on every pull
   request (Dependabot's included), so no pull request run logs in to Azure or

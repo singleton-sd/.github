@@ -1,6 +1,7 @@
 /**
- * Write the App Configuration values that pages-build-app.yml's config job
- * read (its `applied` JSON output) into GITHUB_ENV for the build job.
+ * Write the App Configuration values that a config job read (its `applied`
+ * JSON output; pages-build-app.yml and pages-build-app-config.yml) into
+ * GITHUB_ENV for the build job.
  *
  * The build job never holds id-token: write, so install and build code
  * cannot mint an Azure token; it only gets these public values. Every key is
@@ -9,7 +10,8 @@
  *
  * Env: APP_CONFIG_ENABLED ("true"/"false"), APP_CONFIG_APPLIED (JSON object),
  * APP_CONFIG_COUNT (the config job's key count), APP_CONFIG_KEY_PREFIXES,
- * GITHUB_ENV.
+ * APP_CONFIG_PUBLIC_ONLY ("false" allows any well-formed prefix; used by
+ * pages-build-app-config.yml, .github#140), GITHUB_ENV.
  *
  * GitHub drops a job output that looks like a secret and caps its size, so
  * with App Configuration on, the number of keys must match the count the
@@ -57,6 +59,16 @@ export function checkPrefixes(rawPrefixes) {
   return prefixes;
 }
 
+/**
+ * The prefixes the config job read with: parsePrefixes, which turns a blank
+ * list into its defaults (PUBLIC_,NEXT_PUBLIC_,GHA_), exactly as
+ * actions/app-config-read does, so both jobs agree.
+ */
+export function anyPrefixes(rawPrefixes) {
+  const text = rawPrefixes == null ? "" : String(rawPrefixes);
+  return parsePrefixes(text.split(",").some((part) => part.trim() !== "") ? text : "");
+}
+
 export function checkCount(enabled, applied, rawCount) {
   if (String(enabled) !== "true") {
     if (Object.keys(applied).length > 0) {
@@ -76,8 +88,15 @@ export function checkCount(enabled, applied, rawCount) {
   }
 }
 
-export function envBlocks(applied, rawPrefixes, createDelimiter) {
-  const prefixes = checkPrefixes(rawPrefixes);
+/**
+ * publicOnly (the default, pages-build-app.yml) allows only PUBLIC_ or
+ * <NAME>_PUBLIC_ prefixes. pages-build-app-config.yml passes false: it has
+ * always exported every prefix its caller lists (GHA_ by default), so the
+ * list is only checked to be well formed, and a blank one means the
+ * defaults, as in the config job's read.
+ */
+export function envBlocks(applied, rawPrefixes, createDelimiter, { publicOnly = true } = {}) {
+  const prefixes = publicOnly ? checkPrefixes(rawPrefixes) : anyPrefixes(rawPrefixes);
   return Object.entries(applied)
     .map(([key, value]) => githubEnvBlock(key, value, prefixes, createDelimiter))
     .join("");
@@ -94,7 +113,8 @@ if (isCli) {
   }
   const applied = parseApplied(process.env.APP_CONFIG_APPLIED);
   checkCount(process.env.APP_CONFIG_ENABLED, applied, process.env.APP_CONFIG_COUNT);
-  const blocks = envBlocks(applied, process.env.APP_CONFIG_KEY_PREFIXES);
+  const publicOnly = process.env.APP_CONFIG_PUBLIC_ONLY !== "false";
+  const blocks = envBlocks(applied, process.env.APP_CONFIG_KEY_PREFIXES, undefined, { publicOnly });
   if (blocks) {
     appendFileSync(envPath, blocks);
   }
