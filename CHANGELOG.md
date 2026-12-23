@@ -24,6 +24,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   scanned). **Caller impact: none.** Inputs, outputs and push
   behaviour are unchanged.
 
+- **`pages-build-app-config.yml`: input `app_config_endpoint`**
+  (.github#186). A Pages site can read the prod App Configuration store on
+  its own, without a change of the default for every caller (ADR-031
+  migration plan, section 10). Only the build store and the prod store are
+  accepted, and the prod store needs `app_prefix`: both are checked before
+  the Azure sign-in. A prod store read that gives no public setting
+  fails before the build. Tests in `scripts/pages-build-app-config-store.test.sh`.
+  **Caller impact:** none. Empty reads the build store, as before.
+
 - **`actions/app-config-read` and `config-read.yml`: allowlist key
   prefixes before the read** (.github#167). The composite's first step,
   "Check key prefixes", runs before the OIDC guard and the Azure sign-in
