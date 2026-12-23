@@ -4,6 +4,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`pages-visual.yml`: a failed pull request read no longer fails the gate
+  by itself** (.github#185). When `visual-review` keeps the last verdict, it
+  first reads the pull request to see whether it is merged (#156). If that
+  read, or the open pull request list read after it, gets a 5xx or a rate
+  limit (429, or 403 with the rate-limit headers or message), the job now
+  logs one line and the existing last-verdict lookup decides, as before
+  #156. Any other error still fails the gate. `githubClient` errors now
+  carry `status` and `rateLimited`; their message is unchanged. Tests in
+  `scripts/pages-visual.test.mjs`. **Caller impact:** none.
+
 - **`pages-visual.yml`: a merged pull request stays green after its report
   expires** (.github#156). With no live report on a merged pull request (its
   `closed` event, or a later event for a label other than `visual-accepted`,

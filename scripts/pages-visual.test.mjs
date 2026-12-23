@@ -10,6 +10,7 @@ import {
   COMMENT_MARKER,
   decide,
   findReport,
+  githubClient,
   keepsLastVerdict,
   lastVerdict,
   latestLabelTime,
@@ -18,6 +19,7 @@ import {
   reportTime,
   pickArtifact,
   removeBlock,
+  transient,
   safeRoute,
   upsertBlock,
 } from "./pages-visual.mjs";
@@ -533,6 +535,79 @@ test("#156: a merged pull request with no live report passes and says why (close
   assert.equal((await lastVerdict(labeled, api({ state: "open", merged: false }))).pass, false);
   // dry_run still keeps no verdict.
   assert.equal((await lastVerdict({ ...env, VISUAL_DRY_RUN: "true" }, api())).pass, false);
+});
+
+test("#185: githubClient marks 5xx and rate limits; transient() picks only those", async () => {
+  const respond = (status, headers = {}, body = "") => async () => new Response(body, { status, headers });
+  const fail = async (fetchImpl) => {
+    try {
+      await githubClient({ token: "t", fetchImpl }).request("GET", "/repos/o/r/pulls/7?x=1");
+    } catch (err) {
+      return err;
+    }
+    assert.fail("expected an error");
+  };
+  const e503 = await fail(respond(503));
+  assert.equal(e503.message, "GET /repos/o/r/pulls/7 returned 503");
+  assert.equal(e503.status, 503);
+  assert.equal(transient(e503), true);
+  assert.equal(transient(await fail(respond(429))), true);
+  assert.equal(transient(await fail(respond(403, { "x-ratelimit-remaining": "0" }))), true);
+  assert.equal(transient(await fail(respond(403, { "retry-after": "60" }))), true);
+  const secondary = await fail(respond(403, {}, '{"message":"You have exceeded a secondary rate limit."}'));
+  assert.equal(transient(secondary), true);
+  assert.doesNotMatch(secondary.message, /secondary/);
+  // Not transient: a plain 403, a 404, a 401, or an error with no status.
+  assert.equal(transient(await fail(respond(403, {}, '{"message":"Resource not accessible by integration"}'))), false);
+  assert.equal(transient(await fail(respond(404))), false);
+  assert.equal(transient(await fail(respond(401))), false);
+  assert.equal(transient(new Error("unexpected")), false);
+});
+
+test("#185: a 5xx or rate limit on the pull request read falls through to the last-verdict lookup", async () => {
+  const httpError = (status, rateLimited = false) => () => {
+    const err = new Error(`GET /repos/o/r/pulls/7 returned ${status}`);
+    err.status = status;
+    err.rateLimited = rateLimited;
+    throw err;
+  };
+  const env = baseEnv({ VISUAL_EVENT_ACTION: "labeled", VISUAL_EVENT_LABEL: "docs", VISUAL_JOB_ID: "555" });
+  const routes = (pull, conclusion = "success", extra = {}) =>
+    fakeApi(
+      keepRoutes({ 90: [job(1, "visual / visual-review", conclusion, "2026-12-23T01:02:00Z")] }, {
+        ...expiredOnly,
+        "GET /repos/o/r/pulls/7": pull,
+        ...extra,
+      }),
+    );
+  for (const pull of [httpError(502), httpError(503), httpError(429, true), httpError(403, true)]) {
+    // An open pull request with a passing earlier verdict still passes.
+    const lines = [];
+    const { log } = console;
+    console.log = (l) => lines.push(l);
+    let v;
+    try {
+      v = await lastVerdict(env, routes(pull));
+    } finally {
+      console.log = log;
+    }
+    assert.equal(v.pass, true);
+    assert.equal(v.kept, true);
+    assert.match(v.reason, /passed in run 90/);
+    assert.match(lines.join(" "), /Could not read whether pull request #7 is merged \((HTTP 5\d\d|a rate limit)\); keeping the last verdict/);
+    // A failing earlier verdict still fails: the read error never passes by itself.
+    const red = await quiet(() => lastVerdict(env, routes(pull, "failure")));
+    assert.equal(red.pass, false);
+    assert.match(red.reason, /did not pass in run 90/);
+  }
+  // The open-list read of a merged pull request falls through the same way.
+  const merged = { number: 7, state: "closed", merged: true, head: { sha: HEAD } };
+  const listDown = await quiet(() => lastVerdict(env, routes(merged, "failure", { "GET /repos/o/r/pulls": httpError(500) })));
+  assert.equal(listDown.pass, false);
+  assert.doesNotMatch(listDown.reason, /merged/);
+  // Any other error still fails the gate.
+  await assert.rejects(lastVerdict(env, routes(httpError(404))), /returned 404/);
+  await assert.rejects(lastVerdict(env, routes(httpError(403))), /returned 403/);
 });
 
 test("findReport refuses this run's artifact if it is for another commit", async () => {

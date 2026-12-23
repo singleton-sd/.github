@@ -196,7 +196,20 @@ export function githubClient({ token, apiUrl = "https://api.github.com", fetchIm
       body: body ? JSON.stringify(body) : undefined,
     });
     if (res.status === 404 && method === "DELETE") return { data: null, res };
-    if (!res.ok) throw new Error(`${method} ${path.split("?")[0]} returned ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(`${method} ${path.split("?")[0]} returned ${res.status}`);
+      err.status = res.status;
+      // A primary or secondary rate limit: 429, or 403 with the limit headers
+      // or message. The body is only matched, never logged.
+      const limited =
+        res.status === 429 ||
+        (res.status === 403 &&
+          (res.headers.get("x-ratelimit-remaining") === "0" ||
+            res.headers.get("retry-after") != null ||
+            /rate limit/i.test(await res.text().catch(() => ""))));
+      err.rateLimited = limited;
+      throw err;
+    }
     const text = await res.text();
     return { data: text ? JSON.parse(text) : null, res };
   }
@@ -332,16 +345,24 @@ export async function lastVerdict(env, api) {
   // commit could stand in for a review that never happened. Not while
   // another open pull request has the same head commit: this check is on
   // that commit too and must not pass for it.
+  // If these reads hit a 5xx or a rate limit, the lookup below decides, as
+  // before #156 (.github#185); any other error still fails the gate.
   if (pr) {
-    const { data: pull } = await api.request("GET", `/repos/${repo}/pulls/${pr}`);
-    // Only for the merged head: a re-run for an older commit keeps its verdict.
-    if (pull?.state === "closed" && pull?.merged === true && pull?.head?.sha === head) {
-      const open = await api.paginate(`/repos/${repo}/pulls?state=open&per_page=100`);
-      const shared = open.find((p) => Number(p?.number) !== pr && p?.head?.sha === head);
-      if (!shared) {
-        return { pass: true, accepted: false, merged: true, reason: `${expired}; the pull request is merged, so this check blocks nothing.` };
+    try {
+      const { data: pull } = await api.request("GET", `/repos/${repo}/pulls/${pr}`);
+      // Only for the merged head: a re-run for an older commit keeps its verdict.
+      if (pull?.state === "closed" && pull?.merged === true && pull?.head?.sha === head) {
+        const open = await api.paginate(`/repos/${repo}/pulls?state=open&per_page=100`);
+        const shared = open.find((p) => Number(p?.number) !== pr && p?.head?.sha === head);
+        if (!shared) {
+          return { pass: true, accepted: false, merged: true, reason: `${expired}; the pull request is merged, so this check blocks nothing.` };
+        }
+        console.log(`Open pull request #${Number(shared.number)} has the same head; keeping the last verdict.`);
       }
-      console.log(`Open pull request #${Number(shared.number)} has the same head; keeping the last verdict.`);
+    } catch (err) {
+      if (!transient(err)) throw err;
+      const why = err.rateLimited ? "a rate limit" : `HTTP ${Number(err.status)}`;
+      console.log(`Could not read whether pull request #${pr} is merged (${why}); keeping the last verdict.`);
     }
   }
   const job = await ownJob(env, api, repo, runId);
@@ -380,6 +401,11 @@ export async function lastVerdict(env, api) {
     return { pass: true, accepted: false, kept: true, reason: `${expired}; kept the last visual-review verdict for it (passed in run ${run}).` };
   }
   return { pass: false, accepted: false, kept: true, reason: `${expired}; kept the last visual-review verdict for it (did not pass in run ${run}). Re-run the capture job (or push), review the new report, then add the label.` };
+}
+
+/** A 5xx or a rate limit from githubClient: worth falling back on, not a setup error. */
+export function transient(err) {
+  return Boolean(err?.rateLimited) || (Number.isInteger(err?.status) && err.status >= 500 && err.status <= 599);
 }
 
 /**
