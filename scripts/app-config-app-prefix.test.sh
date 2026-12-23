@@ -43,8 +43,8 @@ no_leak() {
 run app-prefix.json "leasemate,leasemate-marketing" || fail "app prefix read failed: $(cat "$T/out")"
 grep -q LABEL_READ "$T/out" && fail "the app prefix read fell through to the label read"
 [ "$(wc -l <"$T/az.log")" -eq 2 ] || fail "expected 2 az calls: $(cat "$T/az.log")"
-sed -n 1p "$T/az.log" | grep -qF 'key=leasemate:* label=\0 resolve=false' || fail "first call: $(cat "$T/az.log")"
-sed -n 2p "$T/az.log" | grep -qF 'key=leasemate-marketing:* label=\0 resolve=false' || fail "second call: $(cat "$T/az.log")"
+grep -qF 'key=leasemate:* label=\0 resolve=false' <<<"$(sed -n 1p "$T/az.log")" || fail "first call: $(cat "$T/az.log")"
+grep -qF 'key=leasemate-marketing:* label=\0 resolve=false' <<<"$(sed -n 2p "$T/az.log")" || fail "second call: $(cat "$T/az.log")"
 python3 -I - "$T/output" <<'PY' || fail "applied output"
 import json, re, sys
 text = open(sys.argv[1]).read()
@@ -84,6 +84,10 @@ grep -q 'count=4' "$T/output" || fail "snapshot: count must be 4"
 # shellcheck disable=SC2016 # literal backticks
 grep -qF 'snapshot `leasemate-marketing-20261223-abc1234`' "$T/summary" || fail "snapshot: the summary names it"
 no_leak "snapshot read"
+
+# The wrong snapshot (no key under the app prefixes) fails.
+if run unlabeled.json "leasemate" "inkads-20261223-abc1234"; then fail "a snapshot without the app's keys must fail"; fi
+grep -q 'has no unlabeled key under leasemate:' "$T/out" || fail "no wrong-snapshot error: $(cat "$T/out")"
 
 # A Key Vault reference in a public key still fails, without its value.
 if run app-prefix-keyvault-ref.json "leasemate,leasemate-marketing"; then fail "a public Key Vault reference must fail"; fi

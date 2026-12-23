@@ -188,6 +188,7 @@ export function applyAppPrefixedKv(items, options = {}) {
   const audit = [];
   const levels = appPrefixes.map(() => []);
   let skipped = 0;
+  let matched = 0;
   for (const item of items) {
     const key = itemKey(item);
     // Unlabeled only: labels are variants (ADR-031 §4), not read yet. A
@@ -197,6 +198,7 @@ export function applyAppPrefixedKv(items, options = {}) {
       skipped += 1;
       continue;
     }
+    matched += 1;
     const name = key.slice(appPrefixes[level].length + 1);
     if (!keyStartsWithAllowedPrefix(name, prefixes)) {
       skipped += 1;
@@ -216,6 +218,13 @@ export function applyAppPrefixedKv(items, options = {}) {
       etag: String(item?.etag ?? item?.eTag ?? ""),
       lastModified: String(item?.lastModified ?? item?.last_modified ?? ""),
     });
+  }
+  // A release snapshot holds the app's whole config (ADR-031 §6): one with
+  // no unlabeled key under the app prefixes is the wrong snapshot.
+  if (options.snapshot && matched === 0) {
+    throw new Error(
+      `Snapshot ${JSON.stringify(String(options.snapshot))} has no unlabeled key under ${appPrefixes.map((p) => `${p}:`).join(" or ")} (${skipped} other key(s)). Check the snapshot name and app_prefix.`,
+    );
   }
   // ADR-031 Amendment 1: <product> first, then <repo-or-service> wins.
   const byKey = new Map();
@@ -356,6 +365,7 @@ if (isCli) {
     const result = applyAppPrefixedKv(items, {
       prefixes: process.env.APP_CONFIG_KEY_PREFIXES,
       appPrefix: process.env.APP_CONFIG_APP_PREFIX,
+      snapshot,
     });
     ({ applied, audit, skipped } = result);
     summary = appPrefixSummaryMarkdown(audit, { store, snapshot, appPrefixes: result.appPrefixes });

@@ -277,6 +277,23 @@ test("#82: a bad name under an allowed prefix fails", () => {
   assert.throws(() => applyAppPrefixedKv(items, { prefixes: PREFIXES, appPrefix: "leasemate" }), /PUBLIC_BAD-NAME/);
 });
 
+test("#82: a snapshot with no key under the app prefixes fails; live keys may be empty", () => {
+  const other = [{ key: "inkads:PUBLIC_SITE_NAME", label: null, value: "x" }];
+  assert.throws(
+    () => applyAppPrefixedKv(other, { prefixes: PREFIXES, appPrefix: "leasemate", snapshot: "inkads-20261223-abc" }),
+    /Snapshot "inkads-20261223-abc" has no unlabeled key under leasemate: \(1 other key\(s\)\)/,
+  );
+  assert.equal(applyAppPrefixedKv(other, { prefixes: PREFIXES, appPrefix: "leasemate" }).applied.length, 0);
+  // Keys under the prefix but outside key_prefixes still make it the right snapshot.
+  const internal = [{ key: "leasemate:POSTGRES_HOST", label: null, value: "x" }];
+  assert.equal(applyAppPrefixedKv(internal, { prefixes: PREFIXES, appPrefix: "leasemate", snapshot: "s" }).applied.length, 0);
+});
+
+test("#82: key_prefixes with no prefix left still fails in app prefix mode", () => {
+  const items = [{ key: "leasemate:PUBLIC_X", label: null, value: "1" }];
+  assert.throws(() => applyAppPrefixedKv(items, { prefixes: " , ", appPrefix: "leasemate" }), /APP_CONFIG_KEY_PREFIXES is empty/);
+});
+
 test("#82: parseAppPrefixes accepts one or two lowercase prefixes", () => {
   assert.deepEqual(parseAppPrefixes("leasemate"), ["leasemate"]);
   assert.deepEqual(parseAppPrefixes(" leasemate ,\nleasemate-marketing "), ["leasemate", "leasemate-marketing"]);
