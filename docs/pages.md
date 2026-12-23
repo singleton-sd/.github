@@ -304,9 +304,10 @@ Outputs:
 - `skipped` is `true` when nothing was pushed because `main` has moved past
   this run's commit (.github#159). It is empty after a deploy and on a dry
   run. A caller that smokes the live site for its own commit should do so
-  only when `skipped` is not `true`, because a skipped commit never goes
-  live (for example `if: needs.deploy.outputs.skipped != 'true'` on the
-  smoke job).
+  only after a real deploy: not on a dry run (nothing is pushed) and not
+  when `skipped` is `true` (a skipped commit never goes live). For example,
+  on the smoke job: `if: ${{ !inputs.dry_run && needs.deploy.outputs.skipped != 'true' }}`,
+  using whatever decides the caller's `dry_run`.
 
 ```yaml
 on:

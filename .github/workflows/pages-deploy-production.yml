@@ -56,8 +56,8 @@ on:
         description: >-
           true when nothing was pushed because main has moved past this run's
           commit (the run for main's tip deploys it); empty after a deploy
-          and on a dry run. Check the live site for this commit only when it
-          is not true (.github#159).
+          and on a dry run. Check the live site for this commit only after a
+          non-dry run where it is not true (.github#159).
         value: ${{ jobs.deploy.outputs.skipped }}
 
 permissions: {}
