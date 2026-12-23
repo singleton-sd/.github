@@ -279,8 +279,9 @@ runs [`scripts/pages-publish-production.sh`](../scripts/pages-publish-production
 5. Production is `main`'s tip. When `main` has moved past this run's commit
    (a newer merge finished building first, or an old deploy was re-run),
    nothing is pushed, so an older commit never replaces a newer site. The
-   job stays green, with a notice and a "Not deployed" line in its summary;
-   the run for `main`'s tip deploys, or dispatch the caller on `main`.
+   job stays green, with a notice and a "Not deployed" line in its summary,
+   and the output `skipped` is `true`; the run for `main`'s tip deploys, or
+   dispatch the caller on `main`.
    So every push to `main` must start the caller's deploy: no `paths:`
    filter on it, and no `[skip ci]` commits that change the site.
 
@@ -298,7 +299,15 @@ same group. Dry runs use their own group.
 | `dry_run` | `false` | Checks the inputs and the site on any ref; no Azure login, no token, no push |
 | `runs_on` | `""` | Runner labels as JSON; empty picks by repository visibility |
 
-Output `key_source` is `oidc` after a deploy.
+Outputs:
+- `key_source` is `oidc` after a deploy.
+- `skipped` is `true` when nothing was pushed because `main` has moved past
+  this run's commit (.github#159). It is empty after a deploy and on a dry
+  run. A caller that smokes the live site for its own commit should do so
+  only after a real deploy: not on a dry run (nothing is pushed) and not
+  when `skipped` is `true` (a skipped commit never goes live). For example,
+  on the smoke job: `if: ${{ !inputs.dry_run && needs.deploy.outputs.skipped != 'true' }}`,
+  using whatever decides the caller's `dry_run`.
 
 ```yaml
 on:

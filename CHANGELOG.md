@@ -4,6 +4,12 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`pages-deploy-production.yml`: new output `skipped`** (.github#159).
+  `true` when nothing was pushed because `main` has moved past the run's
+  commit, empty after a deploy and on a dry run, so a caller can skip its
+  live check for a commit that never goes live. **Caller impact: none**
+  (a new output only; existing callers need no change).
+
 - **`pages-build-app-config.yml`: App Configuration read in its own job**
   (.github#140). A new `config` job, the only one with `id-token: write`,
   checks out only this repository's helpers, reads the store, signs the
