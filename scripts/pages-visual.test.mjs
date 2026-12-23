@@ -344,7 +344,7 @@ const prRun = () => ({ head_sha: HEAD, head_repository: { id: 5 }, event: "pull_
 const keepRoutes = (jobsByRun, extra = {}) => ({
   ...runs,
   // An open pull request unless a test says otherwise (#156).
-  "GET /repos/o/r/pulls/7": { number: 7, state: "open", head: { sha: HEAD } },
+  "GET /repos/o/r/pulls/7": { number: 7, state: "open", merged: false, head: { sha: HEAD } },
   "GET /repos/o/r/actions/jobs/555": { id: 555, name: "visual / visual-review" },
   "GET /repos/o/r/actions/workflows/1/runs": {
     workflow_runs: [
@@ -469,52 +469,69 @@ test("an expired report never keeps a verdict when the accept label changes (#95
   }
 });
 
-test("#156: a closed pull request with no live report passes and says why (closed or label event)", async () => {
+test("#156: a merged pull request with no live report passes and says why (closed or label event)", async () => {
   // "GET /repos/o/r/pulls" is the open pull requests (state=open).
-  const api = ({ open = [{ number: 3, state: "open", head: { sha: "f".repeat(40) } }], conclusion = "failure", prs = [], state = "closed" } = {}) =>
+  const api = ({ open = [{ number: 3, state: "open", head: { sha: "f".repeat(40) } }], conclusion = "failure", prs = [], state = "closed", merged = true } = {}) =>
     fakeApi(
       keepRoutes({ 90: [job(1, "visual / visual-review", conclusion, "2026-12-23T01:02:00Z")] }, {
         ...expiredOnly,
         // A merged pull request's runs list no pull request.
         "GET /repos/o/r/actions/workflows/1/runs": { workflow_runs: [{ id: 90, ...prRun(), pull_requests: prs }] },
         "GET /repos/o/r/pulls": open,
-        "GET /repos/o/r/pulls/7": { number: 7, state, head: { sha: HEAD } },
+        "GET /repos/o/r/pulls/7": { number: 7, state, merged, head: { sha: HEAD } },
       }),
     );
   const env = { ...baseEnv({ VISUAL_EVENT_ACTION: "closed", VISUAL_WAIT_SECONDS: "0", VISUAL_JOB_ID: "555" }), GITHUB_OUTPUT: join(mkdtempSync(join(tmpdir(), "pv-out-")), "out") };
   writeFileSync(env.GITHUB_OUTPUT, "");
   assert.equal(await quiet(() => main(["find-report"], env, api(), noWait)), 0);
   assert.match(readFileSync(env.GITHUB_OUTPUT, "utf8"), /keep_last=true/);
-  const closed = api();
-  const v = await lastVerdict(env, closed);
+  const merged = api();
+  const v = await lastVerdict(env, merged);
   assert.equal(v.pass, true);
   assert.equal(v.accepted, false);
-  assert.match(v.reason, /the pull request is closed, so this check blocks nothing/);
-  assert.ok(closed.calls.some((c) => c.key === "GET /repos/o/r/pulls" && c.path.includes("state=open")));
+  assert.match(v.reason, /the pull request is merged, so this check blocks nothing/);
+  assert.ok(merged.calls.some((c) => c.key === "GET /repos/o/r/pulls" && c.path.includes("state=open")));
   assert.equal(await quiet(() => main(["gate"], { ...env, VISUAL_KEEP_LAST: "true" }, api(), noWait)), 0);
   assert.match(readFileSync(env.GITHUB_OUTPUT, "utf8"), /verdict=pass/);
-  // Another open pull request with the same head: the closed one's check
+  // A later label event on the merged pull request passes too.
+  const labeled = baseEnv({ VISUAL_EVENT_ACTION: "labeled", VISUAL_EVENT_LABEL: "docs", VISUAL_JOB_ID: "555" });
+  assert.match((await lastVerdict(labeled, api())).reason, /the pull request is merged/);
+  // Another open pull request with the same head: the merged one's check
   // must not pass for it, so the last verdict decides as before.
   const shared = await lastVerdict(env, api({ open: [{ number: 8, state: "open", head: { sha: HEAD } }] }));
   assert.equal(shared.pass, false);
-  assert.doesNotMatch(shared.reason, /closed/);
+  assert.doesNotMatch(shared.reason, /merged/);
   const sharedPass = await lastVerdict(env, api({ open: [{ number: 8, state: "open", head: { sha: HEAD } }], conclusion: "success", prs: [{ number: 7 }] }));
   assert.match(sharedPass.reason, /passed in run 90/);
-  // A re-run of an old closed run after a reopen: the last verdict decides.
-  const reopened = api({ state: "open", open: [{ number: 7, state: "open", head: { sha: HEAD } }] });
-  const r = await lastVerdict(env, reopened);
-  assert.equal(r.pass, false);
-  assert.doesNotMatch(r.reason, /closed/);
-  assert.ok(!reopened.calls.some((c) => c.key === "GET /repos/o/r/pulls"));
   // The pull request itself in the open list does not count as another one.
   assert.equal((await lastVerdict(env, api({ open: [{ number: 7, state: "open", head: { sha: HEAD } }] }))).pass, true);
-  // A later label event on the closed pull request passes too.
-  const labeled = baseEnv({ VISUAL_EVENT_ACTION: "labeled", VISUAL_EVENT_LABEL: "docs", VISUAL_JOB_ID: "555" });
-  assert.match((await lastVerdict(labeled, api())).reason, /the pull request is closed/);
-  // An open pull request is unchanged: no earlier verdict, fail.
-  assert.equal((await lastVerdict(labeled, api({ state: "open" }))).pass, false);
-  assert.equal((await lastVerdict({ ...env, VISUAL_EVENT_ACTION: "synchronize" }, api({ state: "open" }))).pass, false);
-  // dry_run still keeps no verdict, closed or not.
+  // A re-run for an older head of the merged pull request keeps its verdict.
+  const older = fakeApi(
+    keepRoutes({ 90: [job(1, "visual / visual-review", "failure", "2026-12-23T01:02:00Z")] }, {
+      ...expiredOnly,
+      "GET /repos/o/r/actions/workflows/1/runs": { workflow_runs: [{ id: 90, ...prRun() }] },
+      "GET /repos/o/r/pulls/7": { number: 7, state: "closed", merged: true, head: { sha: "b".repeat(40) } },
+    }),
+  );
+  assert.equal((await lastVerdict(env, older)).pass, false);
+  // Closed but not merged: the last verdict decides (a failure stays red),
+  // and the open list is not read.
+  const unmerged = api({ merged: false, prs: [{ number: 7 }] });
+  const u = await lastVerdict(env, unmerged);
+  assert.equal(u.pass, false);
+  assert.match(u.reason, /did not pass in run 90/);
+  assert.ok(!unmerged.calls.some((c) => c.key === "GET /repos/o/r/pulls"));
+  // As on main, when its runs list no pull request the lookup finds nothing
+  // and fails: a closed, unmerged pull request never gets a pass here.
+  const unlisted = await lastVerdict(env, api({ merged: false, conclusion: "success" }));
+  assert.equal(unlisted.pass, false);
+  assert.match(unlisted.reason, /no earlier visual-review verdict/);
+  // Open (a re-run of an old closed run after a reopen, or any event): unchanged.
+  const reopened = api({ state: "open", merged: false });
+  assert.equal((await lastVerdict(env, reopened)).pass, false);
+  assert.ok(!reopened.calls.some((c) => c.key === "GET /repos/o/r/pulls"));
+  assert.equal((await lastVerdict(labeled, api({ state: "open", merged: false }))).pass, false);
+  // dry_run still keeps no verdict.
   assert.equal((await lastVerdict({ ...env, VISUAL_DRY_RUN: "true" }, api())).pass, false);
 });
 

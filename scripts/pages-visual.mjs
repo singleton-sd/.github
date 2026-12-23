@@ -310,7 +310,7 @@ export function keepsLastVerdict(env) {
  * pull requests never counts, so a fork, or a second pull request with the
  * same head, cannot lend its verdict). The gate jobs of one pull request
  * run one at a time, so that is the verdict now on the pull request.
- * Anything but success, or no such job, fails. A closed pull request
+ * Anything but success, or no such job, fails. A merged pull request
  * passes instead (.github#156, below).
  */
 export async function lastVerdict(env, api) {
@@ -322,22 +322,24 @@ export async function lastVerdict(env, api) {
   if (env.VISUAL_DRY_RUN === "true") {
     return { pass: false, accepted: false, reason: `${expired}; dry_run keeps no verdict. Re-run the capture job (or push).` };
   }
-  // A closed pull request cannot be merged, and reopening it runs capture
-  // again, so with no live report its visual-review passes and says why
-  // (.github#156): on its closed event, or a later label event. Otherwise a
-  // merged pull request older than the report turned red: GitHub empties
-  // pull_requests on its runs, so no earlier verdict matched. Read from the
-  // pull request itself, not the event (a re-run of an old closed run after
-  // a reopen keeps the closed payload). Not while another open pull request
-  // has the same head commit: this check is on that commit too and must not
-  // pass for it.
+  // A merged pull request's commit is already in the base, so with no live
+  // report its visual-review passes and says why (.github#156): on its
+  // closed event, or a later label event. Otherwise it turned red once the
+  // report expired: GitHub empties pull_requests on its runs, so no earlier
+  // verdict matched. Read from the pull request itself, not the event. A
+  // closed, unmerged pull request, or an older head, goes through the lookup
+  // below as before (and fails if it finds no verdict): a pass on such a
+  // commit could stand in for a review that never happened. Not while
+  // another open pull request has the same head commit: this check is on
+  // that commit too and must not pass for it.
   if (pr) {
     const { data: pull } = await api.request("GET", `/repos/${repo}/pulls/${pr}`);
-    if (pull?.state === "closed") {
+    // Only for the merged head: a re-run for an older commit keeps its verdict.
+    if (pull?.state === "closed" && pull?.merged === true && pull?.head?.sha === head) {
       const open = await api.paginate(`/repos/${repo}/pulls?state=open&per_page=100`);
       const shared = open.find((p) => Number(p?.number) !== pr && p?.head?.sha === head);
       if (!shared) {
-        return { pass: true, accepted: false, closed: true, reason: `${expired}; the pull request is closed, so this check blocks nothing. Reopening it runs capture again.` };
+        return { pass: true, accepted: false, merged: true, reason: `${expired}; the pull request is merged, so this check blocks nothing.` };
       }
       console.log(`Open pull request #${Number(shared.number)} has the same head; keeping the last verdict.`);
     }
