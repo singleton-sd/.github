@@ -4,6 +4,17 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Docs: the held `pull_request` run after an autofix push** (.github#53).
+  `docs/app.md#autofixyml` now records the second autofix push on
+  nest-service-template (PR #59; same held run with no jobs), that GitHub
+  marks the held run `failure` with no jobs when the PR merges (not a code
+  failure), and Pato's reading of
+  the repository's Actions settings: fork-PR workflows are off, so no
+  setting is known to remove the run safely. Pato decided engineering#476
+  on 23 Dec 2026: no CI-skip marker; autofix will push with an App token
+  instead (.github#154). Until that ships the held run stays "expected, do
+  not approve". No workflow change.
+
 - **`app-verify.yml` and `lib-publish.yml`: opt-in docs-only skip**
   (.github#142). New input `docs_only_skip` (default `false`: no change).
   When it is on, a pull request whose changed files are all docs (any
