@@ -25,7 +25,10 @@ inputs:
     required: false
     default: "public"
   tag:
-    description: string (optional). npm dist-tag.
+    description: >-
+      string (optional). npm dist-tag: ASCII letters, digits, '.', '_' and
+      '-'. A SemVer version or range (1.2.3, v1, x), which npm publish
+      refuses, fails before npm pack (.github#151).
     required: false
     default: "latest"
   dry_run:
