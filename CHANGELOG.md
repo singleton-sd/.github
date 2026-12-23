@@ -6,16 +6,26 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 - **`scripts/check-node-setup.mjs`: follow repo scripts and remote action
   refs** (.github#137). A run step that calls one of this repo's scripts
-  with `bash`, `sh`, `source` or `.` (a path ending in `scripts/NAME.sh`,
-  such as `bash .github-workflows-src/scripts/npm-publish.sh` or
-  `bash "${REPO_ROOT}/scripts/npm-publish.sh"` in a composite) now counts
-  as running Node when that script, or a script it calls, runs `node`,
-  `npm`, `npx`, `pnpm` or `corepack`. Comments, heredoc bodies, echo text,
-  quoted strings and `command -v`-style lookups in the script are ignored. A step with
-  `uses: singleton-sd/.github/actions/NAME@REF` is read as the local
-  `actions/NAME`, so `app-config-read@v1` or `npm-publish@v1` before any
-  setup now fails the check. No shared workflow is flagged today. Test
+  with `bash`, `sh`, `source` or `.` (through `.github-workflows-src`, or a
+  composite's `REPO_ROOT` or `GITHUB_ACTION_PATH`, such as
+  `bash .github-workflows-src/scripts/npm-publish.sh`) now counts as
+  running Node when that script, or a sibling script it calls, runs
+  `node`, `npm`, `npx`, `pnpm` or `corepack`. Comments, heredoc bodies,
+  echo text, quoted prose and `command -v`-style lookups in the script are
+  ignored; a bare `scripts/x.sh` is the caller's and is not followed. A
+  step with `uses: singleton-sd/.github/actions/NAME@REF` is read as the
+  local `actions/NAME`, so `app-config-read@v1` or `npm-publish@v1` before
+  any setup now fails the check. No shared workflow is flagged today. Test
   tooling only; no workflow input or output changes.
+
+- **`self-test`: the live Cloudflare deploy runs only on `main`** (.github#136).
+  `pages-deploy-app-live` now runs with `dry_run: true` on every pull
+  request (Dependabot's included), so no pull request run logs in to Azure or
+  gets the deploy token (Pato, engineering#147). The condition is computed once and shared by the deploy and the smoke. On a push to `main` (not by Dependabot, which stays dry with a warning) it deploys both
+  throwaway projects and smokes them. A failure there fails `self-test`, so
+  `self-release` does not move the tag. The pull request preview checks
+  (`pr-<n>` URL, production left alone) are gone with the pull request
+  deploy. No shared workflow changes.
 
 - **`pages-build-app.yml`, `pages-deploy-app.yml`, `pages-smoke.yml`: set up
   Node before running it** (.github#134). The `config`, `plan` and `smoke`

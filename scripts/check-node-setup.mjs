@@ -183,10 +183,10 @@ export function stripScript(text, { blankQuotes = false } = {}) {
     while (i < src.length) {
       const c = src[i];
       // A case pattern's ) does not close $( ).
-      const word = /^(case|esac)(?=[\s;)]|$)/.exec(src.slice(i, i + 5));
+      const word = /^(?:(case)\s+[^\s;]+\s+in(?=[\s;]|$)|(esac)(?=[\s;)]|$))/.exec(src.slice(i, i + 200));
       if (word && (i === 0 || /[\s;&|(]/.test(src[i - 1]))) {
-        cases = Math.max(0, cases + (word[1] === "case" ? 1 : -1));
-        out += word[1];
+        cases = Math.max(0, cases + (word[1] ? 1 : -1));
+        out += word[1] ? "case" : "esac";
         i += 4;
         continue;
       }
@@ -223,7 +223,11 @@ export function stripScript(text, { blankQuotes = false } = {}) {
       } else if (c === "#" && (i === 0 || /[\s;&|(]/.test(src[i - 1]))) {
         const end = src.indexOf("\n", i);
         i = end < 0 ? src.length : end;
-      } else if (c === "<" && src.startsWith("<<", i) && src[i + 2] !== "<") {
+      } else if (src.startsWith("<<<", i)) {
+        // A here-string, not a heredoc.
+        out += "<<<";
+        i += 3;
+      } else if (c === "<" && src.startsWith("<<", i)) {
         const m = /^<<(-?)\s*(\\?)(['"]?)([A-Za-z_][^\s;&|<>()'"]*)\3/.exec(src.slice(i));
         const opener = m ? m[0] : "<<";
         if (m) heredocs.push({ tag: m[4], tabs: m[1] === "-", quoted: Boolean(m[2] || m[3]) });

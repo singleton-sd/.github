@@ -204,6 +204,8 @@ test("stripScript drops comments, heredoc bodies and, with blankQuotes, quoted t
   assert.equal(blank("x=$'it\\'s'\nnpm ci"), "x=''\nnpm ci");
   assert.match(blank("x=$(case a in a) echo;; esac)\ny='q'\nnpm ci"), /\ny=''\nnpm ci$/);
   assert.match(blank("it's\nnpm ci"), /\nnpm ci$/);
+  assert.equal(blank('read -r a <<<"x"\nnpm ci\n'), 'read -r a <<<""\nnpm ci\n');
+  assert.equal(blank('x="$(echo case)"\ny="a b"\nnpm ci\n'), 'x="$(echo case)"\ny=""\nnpm ci\n');
   assert.equal(blank("mask=$((1<<3))\nnpm ci"), "mask=$((1<<3))\nnpm ci");
   assert.equal(blank("x=$(( a << b ))\n(( y <<= 1 ))\nz=\"$((c << d))\"\nnpm ci"), 'x=$(( a << b ))\n(( y <<= 1 ))\nz="$((c << d))"\nnpm ci');
   // A backslash-newline in a quoted heredoc body is not a continuation.
