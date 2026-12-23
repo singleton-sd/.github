@@ -13,10 +13,13 @@ if [ "${1:-}" != npm ]; then
   exit 2
 fi
 
-# npm waits 5 minutes for a silent download by default, as long as the whole
-# commitlint job. This limit counts silence only, so a slow download still
-# finishes.
+# npm's defaults (5 minutes of silence, 2 retries per request) outlast the
+# 5-minute commitlint job. With these, one download that never answers costs
+# 70 s per try, so three tries fit. In a full registry outage the job limit
+# may end the run first. The timeout counts silence only, so a slow download
+# still finishes.
 export npm_config_fetch_timeout="${npm_config_fetch_timeout:-30000}"
+export npm_config_fetch_retries="${npm_config_fetch_retries:-1}"
 
 read -r -a delays <<< "${NPM_RETRY_DELAYS-5 15}"
 tries=$((${#delays[@]} + 1))
@@ -29,7 +32,7 @@ for ((try = 1; try <= tries; try++)); do
   if [ "$code" -eq 0 ]; then
     exit 0
   fi
-  if ! grep -qE '^npm (error|ERR!) code (ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|EIDLETIMEOUT|ECONNECTIONTIMEOUT|ERESPONSETIMEOUT|ETRANSFERTIMEOUT|FETCH_ERROR|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|E50[0234])$' "$log"; then
+  if ! grep -qE '^npm (error|ERR!) code (ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|EIDLETIMEOUT|ECONNECTIONTIMEOUT|ERESPONSETIMEOUT|ETRANSFERTIMEOUT|FETCH_ERROR|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|E5[0-9][0-9])$' "$log"; then
     exit "$code"
   fi
   if [ "$try" -lt "$tries" ]; then

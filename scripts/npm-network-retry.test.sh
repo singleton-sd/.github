@@ -19,7 +19,7 @@ cat > "$T/bin/npm" <<'NPM'
 n=$(($(cat "$FAKE/count") + 1))
 echo "$n" > "$FAKE/count"
 printf '%s\n' "$*" >> "$FAKE/args"
-echo "${npm_config_fetch_timeout:-unset}" > "$FAKE/timeout"
+echo "${npm_config_fetch_timeout:-unset} ${npm_config_fetch_retries:-unset}" > "$FAKE/limits"
 read -r code err <<< "$(sed -n "${n}p" "$FAKE/plan")"
 [ "$code" = 0 ] || printf 'npm error code %s\nnpm error network read %s\n' "$err" "$err" >&2
 exit "$code"
@@ -43,8 +43,9 @@ check() {
 check "first try passes" 0 1 "0"
 check "one timeout, then passes" 0 2 "146 ETIMEDOUT" "0"
 check "two resets, then passes" 0 3 "1 ECONNRESET" "1 ECONNRESET" "0"
-# npm's own timeout codes, for a registry that stalls without closing.
-for err in EIDLETIMEOUT ECONNECTIONTIMEOUT ERESPONSETIMEOUT ETRANSFERTIMEOUT FETCH_ERROR; do
+# npm's own timeout codes, for a registry that stalls without closing, and
+# 5xx answers, Cloudflare's 52x included.
+for err in EIDLETIMEOUT ECONNECTIONTIMEOUT ERESPONSETIMEOUT ETRANSFERTIMEOUT FETCH_ERROR E503 E522; do
   check "$err, then passes" 0 2 "1 $err" "0"
 done
 check "timeouts on every try" 146 3 "146 ETIMEDOUT" "146 ETIMEDOUT" "146 ETIMEDOUT"
@@ -53,9 +54,9 @@ check "lockfile mismatch is not retried" 1 1 "1 EUSAGE" "0"
 check "missing package is not retried" 1 1 "1 E404" "0"
 check "integrity error after a timeout stops" 1 2 "146 ETIMEDOUT" "1 EINTEGRITY" "0"
 
-[ "$(cat "$T/timeout")" = 30000 ] || fail "npm must give up on a silent download after 30 s"
-npm_config_fetch_timeout=1234 check "a timeout set by the caller is kept" 0 1 "0"
-[ "$(cat "$T/timeout")" = 1234 ] || fail "the caller's npm_config_fetch_timeout was replaced"
+[ "$(cat "$T/limits")" = "30000 1" ] || fail "npm limits: $(cat "$T/limits"), expected 30000 1"
+npm_config_fetch_timeout=1234 npm_config_fetch_retries=0 check "limits set by the caller are kept" 0 1 "0"
+[ "$(cat "$T/limits")" = "1234 0" ] || fail "the caller's npm limits were replaced"
 
 code=0
 bash "$SCRIPT" echo hi > /dev/null 2>&1 || code=$?
