@@ -300,25 +300,50 @@ mkdir -p "$T/noaz"
 ln -sf "$(command -v bash)" "$T/noaz/bash"
 env -u AZURE_CONFIG_DIR PATH="$T/noaz" "$T/noaz/bash" "$T/azure-logout.sh" >"$T/out" 2>&1 || fail "azure-logout without az failed: $(cat "$T/out")"
 
-# Order: right after the read, before every caller script that runs later.
-python3 -I - "$ROOT/.github/workflows/pages-build-app-config.yml" <<'PY' || fail "azure-logout order"
+# Jobs (.github#140): the read runs in its own config job, the only one with
+# id-token: write, with no caller checkout and no caller script; the build
+# job only receives the values.
+python3 -I - "$ROOT/.github/workflows/pages-build-app-config.yml" <<'PY' || fail "config/build job split"
 import re, sys
 text = open(sys.argv[1]).read()
-steps = re.findall(r"\n      - name: (.+)", text)
+jobs_text = text.split("\njobs:\n", 1)[1]
+parts = re.split(r"\n  ([a-z][a-z0-9_-]*):\n", "\n" + jobs_text)
+jobs = dict(zip(parts[1::2], parts[2::2]))
+if sorted(jobs) != ["build", "config"]:
+    sys.exit(f"expected jobs build and config, got {sorted(jobs)}")
+config, build = jobs["config"], jobs["build"]
+if "id-token: write" not in config:
+    sys.exit("the config job must hold id-token: write")
+if "id-token" in build:
+    sys.exit("the build job must not hold id-token")
+if not re.search(r"\n    needs: config\n", build):
+    sys.exit("the build job must need config")
+# No caller code in config: every checkout is this repo's own, no pnpm/npm.
+for m in re.finditer(r"uses: actions/checkout@\S+.*\n((?:        .*\n)*)", config):
+    if "repository: ${{ job.workflow_repository }}" not in m.group(1):
+        sys.exit("the config job may only check out this workflow's own repository")
+if re.search(r"\b(pnpm|npm|npx|yarn)\b", config):
+    sys.exit("the config job must not run a package manager")
+steps = re.findall(r"\n      - name: (.+)", config)
 read = steps.index("Read App Configuration")
 if steps.index("Use a job-only Azure CLI config") != read - 1:
     sys.exit("the job-only AZURE_CONFIG_DIR must be set right before Read App Configuration")
-if 'echo "AZURE_CONFIG_DIR=${RUNNER_TEMP}/azure-config" >> "$GITHUB_ENV"' not in text:
+if 'echo "AZURE_CONFIG_DIR=${RUNNER_TEMP}/azure-config" >> "$GITHUB_ENV"' not in config:
     sys.exit("AZURE_CONFIG_DIR must point under RUNNER_TEMP")
-out = steps.index("Log out of Azure")
-if out != read + 1:
+if steps.index("Log out of Azure") != read + 1:
     sys.exit("Log out of Azure must come right after Read App Configuration")
-for later in ("Build site with App Configuration", "Install Playwright browsers", "SEO metadata checks", "Accessibility checks", "Run browser tests"):
-    if steps.index(later) < out:
-        sys.exit(f"{later} runs before Log out of Azure")
-for earlier in ("Install dependencies", "Check formatting", "Lint and type-check", "Run tests"):
-    if steps.index(earlier) > read:
-        sys.exit(f"{earlier} runs after the Azure sign-in")
+if "applied: ${{ steps.read.outputs.applied }}" not in config or "count: ${{ steps.read.outputs.count }}" not in config:
+    sys.exit("the config job must output applied and count")
+bsteps = re.findall(r"\n      - name: (.+)", build)
+if "Read App Configuration" in bsteps or "app-config-read" in build or "azure/login" in build:
+    sys.exit("the build job must not sign in to Azure")
+apply = bsteps.index("Apply App Configuration values")
+for later in ("Apply public_* input overrides", "Require Turnstile site key from App Configuration", "Build site with App Configuration"):
+    if bsteps.index(later) < apply:
+        sys.exit(f"{later} runs before the values are applied")
+for need in ("APP_CONFIG_APPLIED: ${{ needs.config.outputs.applied }}", "APP_CONFIG_COUNT: ${{ needs.config.outputs.count }}", 'APP_CONFIG_ENABLED: "true"'):
+    if need not in build:
+        sys.exit(f"the build job must pass {need}")
 PY
 
 # 6. Workflow shape, in both files.
