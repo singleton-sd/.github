@@ -4,6 +4,17 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`security-scan.yml`: new caller-contract rule `job-permissions`**
+  (.github#124). The caller contract now fails a job that calls a reusable
+  workflow, or runs steps, with no `permissions:` block of its own. A
+  top-level block does not count; `permissions: {}` does. It also fails
+  `read-all` and `write-all`, at job or top level (docs/contract.md). **Caller
+  impact:** after this release, a caller with such a job fails
+  `security-scan` until the job declares its scopes. db-template,
+  nest-service-template, react-app-template and leasemate-marketing (every
+  caller this session could read) already pass. sdk-template and
+  marketing-template could not be read from here.
+
 - **`actions/npm-publish`: the guard refuses an invalid package name or
   version** (.github#91). A newline in `package.json`'s `name` or `version`
   used to add forged lines to the step outputs (`name=…@version=9.9.9`).

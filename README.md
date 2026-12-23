@@ -271,6 +271,8 @@ jobs:
   smoke:
     needs: deploy
     uses: singleton-sd/.github/.github/workflows/pages-smoke.yml@v1
+    permissions:
+      contents: read
     with:
       url: https://example.singletonsd.com/
       expect_title: Example
