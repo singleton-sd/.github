@@ -43,9 +43,12 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   `singleton-ci-docker` on `coolify-1`: an amd64 runner would need a
   privileged QEMU container, which both hosts refuse. `db-migrate.yml` keeps
   its required `runs_on`. `lib-publish.yml` `tag` and `publish` default to
-  coolify-1's Docker-less `["self-hosted","linux","arm64","singleton-ci"]`
-  until singleton-sd/infra#51 and singleton-sd/engineering#423 are closed
-  (.github#170; Pato, 23 Dec 2026). Public repos stay on `ubuntu-latest`. This repo is public: its own
+  the dedicated release runner `["self-hosted","linux","arm64","singleton-release"]`,
+  which runs no PR code (.github#170, singleton-sd/engineering#506; Pato,
+  23 Dec 2026, decision card "Release host"). Credential jobs must not share a
+  runner with PR code; never move these two back to `singleton-home-1` or
+  `singleton-ci`. The other shared credential jobs still run on
+  `singleton-home-1` until .github#171 moves them. Public repos stay on `ubuntu-latest`. This repo is public: its own
   `self-ci`, `self-test` and `self-release` stay on GitHub-hosted runners.
 - Do not add community health files or `profile/` without the owner's
   approval; they become org-wide defaults.

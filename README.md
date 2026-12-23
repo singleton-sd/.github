@@ -84,8 +84,8 @@ via `azure/login`). OIDC only: no client secret, log secret names never
 values. Ordinary CI runs
 on the self-hosted org runners in private repos (the `singleton-home-1` amd64
 runners, `singleton-ci-docker` on coolify-1 for `linux/arm64` image
-builds, and `singleton-ci` on coolify-1 for `lib-publish.yml` `tag` and
-`publish`, .github#170) and on `ubuntu-latest` in public ones, never on the
+builds, and the dedicated `singleton-release` runner on coolify-1 for
+`lib-publish.yml` `tag` and `publish`, .github#170) and on `ubuntu-latest` in public ones, never on the
 `singleton-oracle` deploy runners (.github#70, .github#120).
 
 ## Inputs and secrets
@@ -146,6 +146,8 @@ Turnstile key). Empty inputs leave the store values.
 | `public_lead_intake_enabled` | `""` | Non-empty values win over App Configuration |
 | `public_leads_api_url` | `""` | Non-empty values win over App Configuration |
 | `app_config_key_prefixes` | `PUBLIC_,NEXT_PUBLIC_,GHA_` | Comma-separated prefixes to export. Only `PUBLIC_`, `<NAME>_PUBLIC_` and `GHA_`; any other entry fails before the Azure sign-in (#161) |
+| `app_prefix` | `""` | Opt-in ADR-031 app prefix read (#82): `<product>` or `<product>,<repo-or-service>`. Reads unlabeled `<prefix>:*` keys instead of the repo label, strips the prefix, the later prefix wins. See [`docs/config.md`](docs/config.md#app-prefix-read-opt-in) |
+| `app_config_snapshot` | `""` | Opt-in (#82): read this App Configuration snapshot instead of live keys. Needs `app_prefix` |
 
 Outputs: `site_url` and `site_title`, as for `pages-build.yml`.
 

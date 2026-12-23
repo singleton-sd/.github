@@ -5,8 +5,8 @@ Azure with GitHub OIDC (`azure/login`) and optionally reads Key Vault secrets.
 OIDC only: no client secret, log secret names never values. Ordinary CI runs
 on the self-hosted org runners in private repos (the `singleton-home-1` amd64
 runners, `singleton-ci-docker` on coolify-1 for `linux/arm64` image
-builds, and `singleton-ci` on coolify-1 for `lib-publish.yml` `tag` and
-`publish`, .github#170) and on `ubuntu-latest` in public ones, never on the
+builds, and the dedicated `singleton-release` runner on coolify-1 for
+`lib-publish.yml` `tag` and `publish`, .github#170) and on `ubuntu-latest` in public ones, never on the
 `singleton-oracle` deploy runners (.github#70, .github#120).
 
 Callers that read Key Vault must use this action. A live Azure login is not
@@ -86,30 +86,43 @@ The runner policy wants CI in private repos on the self-hosted org runners:
 the shared workflows default to `[self-hosted, linux, amd64, singleton-home-1]`
 (with or without Docker, .github#120), `linux/arm64` image builds use
 `[self-hosted, linux, arm64, singleton-ci-docker]`, and `lib-publish.yml`
-`tag` and `publish` use `[self-hosted, linux, arm64, singleton-ci]` until
-singleton-sd/infra#51 and singleton-sd/engineering#423 are closed
-(.github#170); repo-local workflows may
-still use `[self-hosted, linux, arm64, singleton-ci]`, so `tag` and
-`publish` share that pool with private repos' own CI, PR code included.
-`singleton-ci` takes away the Docker engine (each runner is an
-unprivileged user with the Docker and containerd sockets hidden,
-singleton-sd/infra#69), not the sharing. The gap that remains is
-singleton-sd/infra#72: runner 1 can read runner 2's folders. So `tag` and
-`publish` leave no credential in a file another user can read: both make
-`RUNNER_TEMP` (where the runner writes step outputs) and the workspace 0700
-before any credential exists, `tag` keeps the az session in a 0700 `AZURE_CONFIG_DIR`
-that an `always()` step logs out of and removes, and the App token reaches
-git only through `GIT_CONFIG_*` env vars, never `.git/config`. Environment
-variables are safe across runners because `/proc/<pid>/environ` is readable
-only by the process's own user and each runner is its own user (`gha-ci`,
-`gha-ci-2`). Not covered yet (singleton-sd/engineering#500):
-`azure/login` passes the GitHub OIDC token to `az login` on its command
-line, which every user can read through `/proc/<pid>/cmdline` until the
-runner units hide other users' processes; and a process that a PR job on
-the same runner left running (same user). This repo does not verify a
-clean-slate hook on `singleton-ci`. None has sudo, and
-the Docker engines refuse privileged containers. Unlike `singleton-ci`, the
-`singleton-home-1` runners have a Docker engine, so the other write-token and
+`tag` and `publish` use the dedicated release runner
+`[self-hosted, linux, arm64, singleton-release]` (.github#170; Pato, 23 Dec
+2026, decision card "Release host"); repo-local workflows may still use
+`[self-hosted, linux, arm64, singleton-ci]`.
+
+Why a dedicated runner: round 2 of the review on PR #172 found that on
+coolify-1 `singleton-ci` private repos' PR jobs run as the runner's own user,
+and that user can write to the runner install (`ReadWritePaths` includes
+`/opt/gha-runner-ci`, singleton-sd/infra#69). A PR job could rewrite the
+runner and capture the tokens of every later job on it; no workflow change
+can stop that. `singleton-home-1` has the same problem plus its Docker guard
+escapes (singleton-sd/infra#51). Per singleton-sd/engineering#506,
+`singleton-release` runs no PR code and has its own system user, an install
+owned by root and read-only to that user, a clean slate after every job
+(the only writable folders are wiped), the `singleton-ci` hardening (Docker
+and containerd sockets hidden, `NoNewPrivileges=yes`, empty
+`CapabilityBoundingSet`) plus `ProtectProc=invisible`, and its own runner
+group limited to the private repos that call the shared publish workflows.
+This is permanent: credential jobs must not share a runner with PR code.
+The other shared credential jobs still run on `singleton-home-1` until
+.github#171 moves them. Known gap until engineering#506 reports otherwise:
+a runner group admits repositories, and limiting it to the shared workflows
+depends on the plan, so a workflow of an allowed repo (including one a pull
+request changes) could still ask for `singleton-release` (a runner-policy
+check for that is .github#183).
+Retire `singleton-release` only if fresh runners per job
+(singleton-sd/engineering#467) give the same guarantee.
+
+Defence in depth in `tag` and `publish`: both make `RUNNER_TEMP` (where the
+runner writes step outputs) and the workspace 0700 before any credential
+exists; `tag` keeps the az session in a 0700 `AZURE_CONFIG_DIR` that an
+`always()` step logs out of and removes (only that folder, never `~/.azure`),
+and the App token reaches git only through `GIT_CONFIG_*` env vars, never
+`.git/config`; `publish` keeps `NODE_AUTH_TOKEN` in the publish step's
+environment. None has sudo, and
+the Docker engines refuse privileged containers. The `singleton-home-1`
+runners have a Docker engine, so the other write-token and
 `id-token: write` jobs share a runner pool with Docker jobs that run
 caller test code; each runner's job-completed clean-slate hook and idle prune
 timer reset it between jobs (singleton-sd/infra#42). A separate Docker-less

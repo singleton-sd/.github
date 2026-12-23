@@ -4,32 +4,37 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
-- **`lib-publish.yml`: `tag` and `publish` run on coolify-1's
-  `singleton-ci` runners in private repos** (.github#170; Pato, 23 Dec
-  2026, decision card "Publish host"). `tag` reads the release App key from
-  Key Vault (`id-token: write`) and `publish` holds `packages: write`; since
-  .github#120 both shared the Docker-enabled `singleton-home-1` pool with
-  every private repo's Docker PR jobs, whose Docker guard has known escapes
-  (singleton-sd/infra#51). With `runs_on` empty, a private caller's `tag`
-  and `publish` now default to `["self-hosted","linux","arm64","singleton-ci"]`
-  (no Docker engine). `changes`, `plan`, `record` and the Storybook jobs
-  stay on `singleton-home-1`; public callers stay on `ubuntu-latest`; an
-  explicit `runs_on` still wins. **Moving back:** once singleton-sd/infra#51
-  and singleton-sd/engineering#423 are both closed, the two jobs return to
-  `singleton-home-1`. Releases may be slower while coolify-1's disk is slow
-  (singleton-sd/engineering#466). Because `singleton-ci` runners can read
-  each other's folders (singleton-sd/infra#72), `tag` now passes the App
-  token to git through `GIT_CONFIG_*` env vars instead of `.git/config`,
-  keeps the az session in a 0700 `AZURE_CONFIG_DIR` removed in an
-  `always()` step, and both jobs make `RUNNER_TEMP` 0700 first.
-  **Caller impact:** a private caller now needs access to the `default`
-  runner group that holds coolify-1's `singleton-ci` runners. The five
-  private callers today (config-kit, db-lib, db-template, kit-ui, nest-lib)
-  have all had jobs run there. If `tag` or `publish` cannot get a runner,
-  the release stops part-way: plan and record may have run, the tag may
-  exist. Fix the access and re-run the failed jobs, or finish the release
-  with `workflow_dispatch` and `resume_tag` (see docs/lib.md, Versioning).
-  Callers that pass `runs_on` are unchanged.
+- **`lib-publish.yml`: `tag` and `publish` run on the dedicated
+  `singleton-release` runner in private repos** (.github#170; Pato, 23 Dec
+  2026, decision cards "Publish host" and "Release host"). `tag` reads the
+  release App key from Key Vault (`id-token: write`) and `publish` holds
+  `packages: write`. Since .github#120 both shared the Docker-enabled
+  `singleton-home-1` pool with every private repo's PR jobs, whose Docker
+  guard has known escapes (singleton-sd/infra#51). coolify-1 `singleton-ci`
+  is no safer: PR jobs run there as the runner's own user, which can write
+  to the runner install (singleton-sd/infra#69). With `runs_on` empty, a
+  private caller's `tag` and `publish` now default to
+  `["self-hosted","linux","arm64","singleton-release"]`: a coolify-1 runner
+  that runs no PR code, with its own user, a read-only install, a clean slate
+  per job and `ProtectProc=invisible` (singleton-sd/engineering#506).
+  `changes`, `plan`, `record` and the Storybook jobs stay on
+  `singleton-home-1`; public callers stay on `ubuntu-latest`; an explicit
+  `runs_on` still wins. **Permanent:** credential jobs must not share a runner
+  with PR code; the other shared credential jobs (still on
+  `singleton-home-1`) follow in .github#171. Retire `singleton-release`
+  only if fresh runners per job (singleton-sd/engineering#467) give the
+  same guarantee. As defence in depth, `tag` passes the App token to git through `GIT_CONFIG_*` env vars
+  instead of `.git/config`, keeps the az session in a 0700
+  `AZURE_CONFIG_DIR` that an `always()` step removes (only that folder), and
+  both jobs make `RUNNER_TEMP` and the workspace 0700 first.
+  **Caller impact:** a private caller needs access to the runner group of
+  `singleton-release` (engineering#506 asks for config-kit, db-lib,
+  db-template, kit-ui and nest-lib). If `tag` or `publish` cannot get a
+  runner, the release stops part-way: plan and record may have run, the tag
+  may exist. Fix the access and re-run the failed jobs, or finish the
+  release with `workflow_dispatch` and `resume_tag` (see docs/lib.md,
+  Versioning). Releases may be slower while coolify-1's disk is slow
+  (singleton-sd/engineering#466). Callers that pass `runs_on` are unchanged.
 
 - **`autofix.yml`: the push token stays off the git command line**
   (.github#145). The push job's `Push` step now runs

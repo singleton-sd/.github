@@ -68,9 +68,10 @@ echo "runner-routing: setup-buildx steps use the docker driver on self-hosted ru
 # .github#120: private callers default to the singleton-home-1 amd64 runners,
 # except linux/arm64 image builds (app-image.yml, app-verify with image_smoke),
 # which stay on singleton-ci-docker; db-migrate keeps its required runs_on;
-# lib-publish tag and publish default to singleton-ci (.github#170).
+# lib-publish tag and publish default to singleton-release (.github#170).
 HOME_LABELS="'[\"self-hosted\",\"linux\",\"amd64\",\"singleton-home-1\"]'"
 CI_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci\"]'"
+RELEASE_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-release\"]'"
 DOCKER_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci-docker\"]'"
 SMOKE_DOCKER="(inputs.image_smoke && ${DOCKER_LABELS} || ${HOME_LABELS})"
 bad=0
@@ -82,13 +83,13 @@ for f in .github/workflows/*.yml; do
     case "$base:$job" in
       lib-publish.yml:tag|lib-publish.yml:publish)
         # .github#170: lib-publish's credential jobs (tag: id-token: write
-        # for the release key; publish: packages: write) stay off the shared,
-        # Docker-enabled singleton-home-1 pool until singleton-sd/infra#51 and
-        # singleton-sd/engineering#423 are closed.
+        # for the release key; publish: packages: write) run on the dedicated
+        # release runner, which runs no PR code (singleton-sd/engineering#506),
+        # never on singleton-home-1 or singleton-ci.
         case "$line" in
-          *singleton-home-1*|*'"amd64"'*) echo "FAIL $f $job holds release credentials and must not default to singleton-home-1: $line"; bad=1 ;;
-          *"inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && ${CI_LABELS} || '[\"ubuntu-latest\"]')"*) ;;
-          *) echo "FAIL $f $job must default private callers to singleton-ci and public ones to ubuntu-latest, with runs_on first: $line"; bad=1 ;;
+          *singleton-home-1*|*'"amd64"'*|*"$CI_LABELS"*) echo "FAIL $f $job holds release credentials and must not default to a runner that runs PR code: $line"; bad=1 ;;
+          *"inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && ${RELEASE_LABELS} || '[\"ubuntu-latest\"]')"*) ;;
+          *) echo "FAIL $f $job must default private callers to singleton-release and public ones to ubuntu-latest, with runs_on first: $line"; bad=1 ;;
         esac
         continue ;;
     esac
@@ -128,4 +129,4 @@ if [ "$(grep -c -F "$SMOKE_DOCKER" .github/workflows/app-verify.yml)" -ne 4 ]; t
   bad=1
 fi
 if [ "$bad" -ne 0 ]; then exit 1; fi
-echo "runner-routing: private defaults are singleton-home-1, arm64 image builds stay on singleton-ci-docker, lib-publish tag and publish on singleton-ci"
+echo "runner-routing: private defaults are singleton-home-1, arm64 image builds stay on singleton-ci-docker, lib-publish tag and publish on singleton-release"

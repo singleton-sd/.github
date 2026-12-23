@@ -52,10 +52,10 @@ on:
           the event says the repo is private, and ubuntu-latest otherwise
           (public repos, and schedule runs, whose event has no repository)
           (.github#70, .github#120). Exception: in private repos the tag and
-          publish jobs default to coolify-1's [self-hosted, linux, arm64,
-          singleton-ci] until singleton-sd/infra#51 and
-          singleton-sd/engineering#423 are closed (.github#170). Jobs that
-          need Docker follow docker_runs_on.
+          publish jobs default to the dedicated release runner
+          [self-hosted, linux, arm64, singleton-release], which runs no PR
+          code (.github#170, singleton-sd/engineering#506). Jobs that need
+          Docker follow docker_runs_on.
         type: string
         default: ""
       working_directory:
@@ -646,24 +646,23 @@ jobs:
     # (.github#110): it reads the App key from Key Vault over main-only OIDC
     # and runs no npm install and no caller code (git and
     # scripts/lib-release.mjs, Node's standard library only).
-    # Private repos run it on coolify-1's Docker-less singleton-ci runners
-    # (arm64), not the shared, Docker-enabled singleton-home-1 pool, whose
-    # Docker guard has known escapes (Pato, 23 Dec 2026, decision card
-    # "Publish host", .github#170). Move it back to singleton-home-1 only
-    # when singleton-sd/infra#51 and singleton-sd/engineering#423 are both
-    # closed. An explicit runs_on still wins.
-    # singleton-ci runners can read each other's folders
-    # (singleton-sd/infra#72), so no credential lands in a file another
-    # user can read: RUNNER_TEMP (step output files included) and the
-    # workspace are 0700, the az session lives in a 0700 temp dir removed in
-    # an always() step, and the App token reaches git only through
-    # GIT_CONFIG_* env vars, never .git/config. /proc/<pid>/environ is
-    # readable only by the same user, and each runner is its own user
-    # (gha-ci, gha-ci-2). Open gap: azure/login passes the GitHub OIDC token
-    # to `az login` on its command line, which other users can read through
-    # /proc until the runner units hide other users' processes
-    # (singleton-sd/engineering#500).
-    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
+    # Private repos run it on the dedicated release runner (singleton-release,
+    # arm64, coolify-1): its own user, a read-only install, a clean slate per
+    # job and ProtectProc=invisible, and no PR code (Pato, 23 Dec 2026,
+    # decision cards "Publish host" and "Release host", .github#170,
+    # singleton-sd/engineering#506). Not singleton-home-1 (Docker guard
+    # escapes, singleton-sd/infra#51) and not singleton-ci, where PR jobs run
+    # as the runner's own user and can rewrite its install
+    # (singleton-sd/infra#69). This is permanent: credential jobs must not
+    # share a runner with PR code (the other shared credential jobs follow in
+    # .github#171). Retire singleton-release only if fresh runners per job
+    # (singleton-sd/engineering#467) give the same guarantee. An explicit
+    # runs_on still wins.
+    # Defence in depth: RUNNER_TEMP (step output files included) and the
+    # workspace are 0700, the az session lives in a 0700 temp dir that an
+    # always() step removes, and the App token reaches git only through
+    # GIT_CONFIG_* env vars, never .git/config.
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-release"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -754,8 +753,7 @@ jobs:
         run: |
           set -euo pipefail
           # The App token reaches git through the environment only, never
-          # .git/config, which other singleton-ci runners could read
-          # (.github#170, singleton-sd/infra#72).
+          # .git/config (.github#170, defence in depth).
           encoded="$(printf '%s' "x-access-token:${APP_TOKEN}" | base64 | tr -d '\n')"
           echo "::add-mask::${encoded}"
           unset APP_TOKEN
@@ -860,17 +858,16 @@ jobs:
       (needs.tag.result == 'success' || needs.tag.result == 'skipped') &&
       (needs.record.result == 'success' || needs.record.result == 'skipped') }}
     # Holds a write token (packages: write) and runs no caller code. Private
-    # repos run it on coolify-1's Docker-less singleton-ci runners (arm64),
-    # not the shared, Docker-enabled singleton-home-1 pool, whose Docker guard
-    # has known escapes (Pato, 23 Dec 2026, decision card "Publish host",
-    # .github#170). Move it back to singleton-home-1 only when
-    # singleton-sd/infra#51 and singleton-sd/engineering#423 are both closed.
-    # An explicit runs_on still wins. singleton-ci runners can read each
-    # other's folders (singleton-sd/infra#72): the token stays in the publish
-    # step's environment (setup-node's .npmrc holds only the
-    # ${NODE_AUTH_TOKEN} placeholder), and RUNNER_TEMP and the workspace are
-    # 0700.
-    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
+    # repos run it on the dedicated release runner (singleton-release), like
+    # tag, permanently: credential jobs must not share a runner with PR code
+    # (Pato, 23 Dec 2026, decision card "Release host", .github#170,
+    # singleton-sd/engineering#506). Retire singleton-release only if fresh
+    # runners per job (singleton-sd/engineering#467) give the same
+    # guarantee. An explicit runs_on still wins. Defence in depth: the token
+    # stays in the publish step's environment (setup-node's .npmrc holds only
+    # the ${NODE_AUTH_TOKEN} placeholder), and RUNNER_TEMP and the workspace
+    # are 0700.
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-release"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 15
     permissions:
       actions: read

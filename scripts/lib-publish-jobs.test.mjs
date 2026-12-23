@@ -4,7 +4,7 @@
 // job (Cloudflare token) never on a dry run, a pull request or a ref other
 // than the default branch.
 // #170: in private repos tag and publish (release credentials) default to
-// coolify-1's singleton-ci runners; every other job keeps singleton-home-1.
+// the dedicated singleton-release runner; every other job keeps singleton-home-1.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -207,11 +207,12 @@ function runsOn(body, { inputs = {}, repository } = {}) {
 
 const HOME = ['self-hosted', 'linux', 'amd64', 'singleton-home-1'];
 const CI = ['self-hosted', 'linux', 'arm64', 'singleton-ci'];
+const RELEASE = ['self-hosted', 'linux', 'arm64', 'singleton-release'];
 const HOSTED = ['ubuntu-latest'];
 
-test('#170: tag and publish default to singleton-ci in private repos', () => {
+test('#170: tag and publish default to singleton-release in private repos', () => {
   for (const name of ['tag', 'publish']) {
-    assert.deepEqual(runsOn(all[name], { repository: { private: true } }), CI, name);
+    assert.deepEqual(runsOn(all[name], { repository: { private: true } }), RELEASE, name);
     assert.deepEqual(runsOn(all[name], { repository: { private: false } }), HOSTED, name);
     // A schedule event has no repository: hosted, as before.
     assert.deepEqual(runsOn(all[name], {}), HOSTED, name);
@@ -220,7 +221,7 @@ test('#170: tag and publish default to singleton-ci in private repos', () => {
       assert.deepEqual(runsOn(all[name], { inputs: { runs_on: JSON.stringify(HOME) }, repository: { private: priv } }), HOME, name);
     }
     // docker_runs_on is for Docker jobs only.
-    assert.deepEqual(runsOn(all[name], { inputs: { docker_runs_on: JSON.stringify(HOME), docker: true }, repository: { private: true } }), CI, name);
+    assert.deepEqual(runsOn(all[name], { inputs: { docker_runs_on: JSON.stringify(HOME), docker: true }, repository: { private: true } }), RELEASE, name);
   }
 });
 
@@ -234,11 +235,13 @@ test('#170: the other lib-publish jobs still default to singleton-home-1 in priv
   assert.deepEqual(runsOn(all.plan, { inputs: { docker: true, docker_runs_on: JSON.stringify(CI) }, repository: { private: true } }), CI);
 });
 
-test('#170: tag and publish name the condition for moving back to singleton-home-1', () => {
+test('#170: tag and publish say they stay on singleton-release and when it may be retired', () => {
   for (const name of ['tag', 'publish']) {
     // Comments wrap, so join the comment lines first.
     const comments = all[name].split('\n').filter((l) => /^\s*#/.test(l)).map((l) => l.replace(/^\s*#\s?/, '')).join(' ');
-    assert.match(comments, /singleton-sd\/infra#51 and singleton-sd\/engineering#423 are both closed/, name);
+    assert.match(comments, /credential jobs must not\s+share a runner with PR code/, name);
+    assert.match(comments, /singleton-sd\/engineering#467/, name);
+    assert.match(comments, /singleton-sd\/engineering#506/, name);
   }
 });
 

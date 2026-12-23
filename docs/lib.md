@@ -28,23 +28,26 @@ only those `package.json` files).
 
 | Jobs | Private repo, `runs_on` empty | Public repo or schedule run |
 | --- | --- | --- |
-| `tag`, `publish` | coolify-1 `[self-hosted, linux, arm64, singleton-ci]` (no Docker engine) | `ubuntu-latest` |
+| `tag`, `publish` | dedicated release runner `[self-hosted, linux, arm64, singleton-release]` (coolify-1, runs no PR code) | `ubuntu-latest` |
 | `changes`, `plan`, `record`, `storybook-build`, `storybook-deploy` | `[self-hosted, linux, amd64, singleton-home-1]` | `ubuntu-latest` |
 | `plan` with `redis` or `docker` | `docker_runs_on`, default `[self-hosted, linux, amd64, singleton-home-1]` | `ubuntu-latest` |
 
 An explicit `runs_on` sends every job without Docker there, `tag` and
 `publish` included. `tag` (Key Vault release key over OIDC) and `publish`
-(`packages: write`) stay off the shared, Docker-enabled `singleton-home-1`
-runners until singleton-sd/infra#51 and singleton-sd/engineering#423 are
-both closed (Pato, 23 Dec 2026, decision card "Publish host", .github#170);
-then they move back. Both run only git, `actions/setup-node`, Node's
+(`packages: write`) run on `singleton-release` permanently: credential jobs
+must not share a runner with PR code (the other shared credential jobs
+follow in .github#171) (Pato, 23 Dec 2026, decision cards
+"Publish host" and "Release host", .github#170). Retire it only if fresh
+runners per job (singleton-sd/engineering#467) give the same guarantee.
+Why not `singleton-home-1` or `singleton-ci`, and what the release runner
+guarantees (singleton-sd/engineering#506): see
+[docs/security.md](security.md). A private caller needs access to that
+runner's group. Both jobs run only git, `actions/setup-node`, Node's
 standard library, `npm publish` and (in `tag`) the Key Vault read through
-`azure/login` (the Azure CLI and `python3`, both on the coolify-1 host);
-see [docs/security.md](security.md) for how they keep credentials out of
-files other `singleton-ci` runners can read (singleton-sd/infra#72);
-neither uses pnpm, nothing in them is amd64-only (`setup-node` picks the
-arm64 Node build), and both ran on `singleton-ci` before .github#120,
-Key Vault read included (kit-ui's release of 20 Dec 2026).
+`azure/login` (the Azure CLI and `python3`); neither uses pnpm, and nothing
+in them is amd64-only (`setup-node` picks the arm64 Node build). Both ran
+on coolify-1 arm64 (`singleton-ci`) before .github#120, Key Vault read
+included (kit-ui's release of 20 Dec 2026).
 
 ### Versioning
 
