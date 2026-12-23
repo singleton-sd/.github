@@ -4,6 +4,26 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`release-version.yml`, `assets-publish.yml`: the push token stays off
+  the git command line and out of `.git/config`** (.github#177). New
+  `scripts/git-auth-include.sh`, sourced by the step that runs git, writes
+  the auth header to a 0600 git config file under `RUNNER_TEMP`, includes it
+  through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n=include.path`, and removes it
+  when the step ends (the #145 approach). An empty `extraheader` first drops
+  any host-level header a stale `.git/config` still holds, so git sends
+  exactly one.
+  Before, `release-version`'s push job wrote the header to `.git/config`
+  with `git config` (header on that command's argv, file mode from the
+  umask), and `assets-publish`'s `pages` job passed it as `git -c` on every
+  `ls-remote`, `clone` and `push`. `lib-publish.yml`'s `tag` job is moved to
+  env-only auth by #172; the new check exempts its old line until then. New
+  `scripts/git-auth-include.test.sh` in `self-ci`: real git against a local
+  HTTP server, plus a policy check over the `run:` lines of every workflow,
+  action and workflow template that fails if one puts an auth header on a
+  git command line or in `.git/config` (scripts those lines call are not
+  scanned). **Caller impact: none.** Inputs, outputs and push
+  behaviour are unchanged.
+
 - **`pages-visual.yml`: GitHub API calls retry network errors, 5xx and
   rate limits** (.github#185). `githubClient` in `scripts/pages-visual.mjs`
   now retries a network error, a 5xx or a rate limit (429, or 403 with the
