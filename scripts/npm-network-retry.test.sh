@@ -42,6 +42,10 @@ check() {
 check "first try passes" 0 1 "0"
 check "one timeout, then passes" 0 2 "146 ETIMEDOUT" "0"
 check "two resets, then passes" 0 3 "1 ECONNRESET" "1 ECONNRESET" "0"
+# npm's own timeout codes, for a registry that stalls without closing.
+for err in EIDLETIMEOUT ECONNECTIONTIMEOUT ERESPONSETIMEOUT ETRANSFERTIMEOUT FETCH_ERROR; do
+  check "$err, then passes" 0 2 "1 $err" "0"
+done
 check "timeouts on every try" 146 3 "146 ETIMEDOUT" "146 ETIMEDOUT" "146 ETIMEDOUT"
 check "integrity error is not retried" 1 1 "1 EINTEGRITY" "0"
 check "lockfile mismatch is not retried" 1 1 "1 EUSAGE" "0"

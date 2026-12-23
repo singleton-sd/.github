@@ -24,7 +24,7 @@ for ((try = 1; try <= tries; try++)); do
   if [ "$code" -eq 0 ]; then
     exit 0
   fi
-  if ! grep -qE '^npm (error|ERR!) code (ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|E50[0234])$' "$log"; then
+  if ! grep -qE '^npm (error|ERR!) code (ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|EIDLETIMEOUT|ECONNECTIONTIMEOUT|ERESPONSETIMEOUT|ETRANSFERTIMEOUT|FETCH_ERROR|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|E50[0234])$' "$log"; then
     exit "$code"
   fi
   if [ "$try" -lt "$tries" ]; then
