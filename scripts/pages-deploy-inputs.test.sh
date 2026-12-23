@@ -18,9 +18,9 @@ open(sys.argv[2], "w").write("set -euo pipefail\n" + textwrap.dedent(found[0]) +
 PY
 
 run() {
-  # repository preview_umbrella [GITHUB_REPOSITORY]
+  # repository preview_umbrella [GITHUB_REPOSITORY] (MODE from the caller, default preview)
   : >"$T/gh-output"
-  GITHUB_REPOSITORY="${3-acme/site}" GITHUB_OUTPUT="$T/gh-output" REPOSITORY="$1" PREVIEW_UMBRELLA="$2" \
+  MODE="${MODE-preview}" GITHUB_REPOSITORY="${3-acme/site}" GITHUB_OUTPUT="$T/gh-output" REPOSITORY="$1" PREVIEW_UMBRELLA="$2" \
     bash "$T/inputs.sh" >"$T/out" 2>&1
 }
 
@@ -39,12 +39,18 @@ done
 if run "" pr-preview "acme"; then fail "a GITHUB_REPOSITORY without a name should fail"; fi
 if run "" pr-preview ""; then fail "an empty GITHUB_REPOSITORY should fail"; fi
 
-# #94: an empty or invalid preview folder fails.
-for bad in '' ' ' '.git' '-x' '../x' 'a/b' 'a b' 'x;id'; do
+# #94: an empty preview folder fails, and so do a second line, a leading
+# / or -, '.' and '..' segments, whitespace, quotes and glob characters.
+for bad in '' ' ' '	' '/pr-preview' '-x' ' -x' 'pr-preview ' '../x' 'a/../../b' 'docs/..' '..' '.' './' 'docs/.' '.git' 'a/.git' \
+  'pr-preview
+other' "pr-preview$(printf '\r')" 'a b' 'x;id' 'pr-preview" --delete-excluded --exclude "x' "a'b" '*' 'pr-[0-9]' 'a?' 'docs/' 'a//b'; do
   if run "" "$bad"; then fail "preview_umbrella '${bad}' should fail"; fi
   grep -q 'preview_umbrella' "$T/out" || fail "no preview_umbrella error for '${bad}'"
 done
-for good in pr-preview previews _p v1.2; do
+# Nested umbrellas keep working, in both modes.
+MODE=production run "" docs/pr-preview || fail "production with a nested umbrella should pass: $(cat "$T/out")"
+# Nested umbrellas keep working for previews.
+for good in pr-preview previews _p v1.2 docs/pr-preview a/b/c 'a..b' _x/y.z; do
   run "" "$good" || fail "preview_umbrella '${good}' should pass: $(cat "$T/out")"
 done
 
