@@ -220,6 +220,9 @@ jobs:
       - name: Test app-verify merge ref checkout
         run: bash scripts/app-verify-merge-ref.test.sh
 
+      - name: Test autofix push keeps the token off argv
+        run: bash scripts/autofix-push.test.sh
+
       - name: Test app-verify .template-version check
         run: bash scripts/template-version-check.test.sh
 
