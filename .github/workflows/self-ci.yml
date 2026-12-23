@@ -154,6 +154,9 @@ jobs:
       - name: Test release App token key source
         run: bash scripts/release-app-token-source.test.sh
 
+      - name: Test release App token repository scope
+        run: bash scripts/release-app-token-repo.test.sh
+
       - name: Test release OIDC subject probe
         run: bash scripts/release-oidc-probe.test.sh
 
