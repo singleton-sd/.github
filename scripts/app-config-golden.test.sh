@@ -26,6 +26,7 @@ for name in "${fixtures[@]}"; do
   : >"$d/env"; : >"$d/output"; : >"$d/summary"; : >"$d/az.log"
   set +e
   # The same environment the composite gives the pipeline in label mode.
+  # shellcheck disable=SC2016 # $1 expands in the inner bash
   env -u APP_CONFIG_APP_PREFIX -u APP_CONFIG_SNAPSHOT \
     PATH="$T/bin:$PATH" RUNNER_TEMP="$d/tmp" \
     APP_CONFIG_ENDPOINT="https://ssd-global-appcs-build-prod-ae.azconfig.io" \
