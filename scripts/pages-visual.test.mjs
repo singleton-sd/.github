@@ -537,34 +537,129 @@ test("#156: a merged pull request with no live report passes and says why (close
   assert.equal((await lastVerdict({ ...env, VISUAL_DRY_RUN: "true" }, api())).pass, false);
 });
 
-test("#185: githubClient marks 5xx and rate limits; transient() picks only those", async () => {
-  const respond = (status, headers = {}, body = "") => async () => new Response(body, { status, headers });
-  const fail = async (fetchImpl) => {
-    try {
-      await githubClient({ token: "t", fetchImpl }).request("GET", "/repos/o/r/pulls/7?x=1");
-    } catch (err) {
-      return err;
-    }
-    assert.fail("expected an error");
+// A fetch that answers from a list, one entry per call (a Response
+// factory, or an Error to reject with), and a fake clock.
+function scripted(steps) {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, method: init.method });
+    const step = steps[Math.min(calls.length - 1, steps.length - 1)];
+    if (step instanceof Error) throw step;
+    return step();
   };
-  const e503 = await fail(respond(503));
-  assert.equal(e503.message, "GET /repos/o/r/pulls/7 returned 503");
-  assert.equal(e503.status, 503);
-  assert.equal(transient(e503), true);
-  assert.equal(transient(await fail(respond(429))), true);
-  assert.equal(transient(await fail(respond(403, { "x-ratelimit-remaining": "0" }))), true);
-  assert.equal(transient(await fail(respond(403, { "retry-after": "60" }))), true);
-  const secondary = await fail(respond(403, {}, '{"message":"You have exceeded a secondary rate limit."}'));
-  assert.equal(transient(secondary), true);
-  assert.doesNotMatch(secondary.message, /secondary/);
-  // Not transient: a plain 403, a 404, a 401, or an error with no status.
-  assert.equal(transient(await fail(respond(403, {}, '{"message":"Resource not accessible by integration"}'))), false);
-  assert.equal(transient(await fail(respond(404))), false);
-  assert.equal(transient(await fail(respond(401))), false);
-  assert.equal(transient(new Error("unexpected")), false);
+  return { calls, fetchImpl };
+}
+const reply = (status, headers = {}, body = "") => () => new Response(status === 204 ? null : body, { status, headers });
+const ok = () => reply(200, {}, '{"number":7}');
+function clientWith(steps, opts = {}) {
+  const waits = [];
+  const f = scripted(steps);
+  const client = githubClient({ token: "t", fetchImpl: f.fetchImpl, sleep: async (ms) => waits.push(ms), now: () => 1_000_000, ...opts });
+  return { client, waits, calls: f.calls };
+}
+async function failWith(client, method = "GET") {
+  try {
+    await quiet(() => client.request(method, "/repos/o/r/pulls/7?x=1"));
+  } catch (err) {
+    return err;
+  }
+  assert.fail("expected an error");
+}
+
+test("#185: githubClient retries a 5xx, a network error and a rate limit, then succeeds", async () => {
+  // A 502, then 200.
+  let c = clientWith([reply(502), ok()]);
+  assert.deepEqual((await quiet(() => c.client.request("GET", "/repos/o/r/pulls/7"))).data, { number: 7 });
+  assert.deepEqual(c.waits, [1000]);
+  // A network reject (ECONNRESET), then 200.
+  const reset = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+  c = clientWith([reset, ok()]);
+  assert.deepEqual((await quiet(() => c.client.request("GET", "/repos/o/r/pulls/7"))).data, { number: 7 });
+  assert.deepEqual(c.waits, [1000]);
+  // A reset while a 200 body streams, then 200.
+  const cut = () => ({ ok: true, status: 200, headers: new Headers(), text: async () => { throw Object.assign(new TypeError("terminated"), { cause: { code: "ECONNRESET" } }); } });
+  c = clientWith([cut, ok()]);
+  assert.deepEqual((await quiet(() => c.client.request("GET", "/repos/o/r/pulls/7"))).data, { number: 7 });
+  c = clientWith([cut]);
+  const cutErr = await failWith(c.client);
+  assert.equal(cutErr.network, true);
+  assert.match(cutErr.message, /network error \(ECONNRESET\) after 3 tries/);
+  // A rate limit with retry-after waits that long (fake clock), then 200.
+  c = clientWith([reply(429, { "retry-after": "7" }), ok()]);
+  await quiet(() => c.client.request("GET", "/repos/o/r/pulls/7"));
+  assert.deepEqual(c.waits, [7000]);
+  // A primary limit waits until x-ratelimit-reset (now is 1000s).
+  c = clientWith([reply(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1030" }), ok()]);
+  await quiet(() => c.client.request("GET", "/repos/o/r/pulls/7"));
+  assert.deepEqual(c.waits, [30000]);
+  // A secondary limit with no header waits 60s.
+  c = clientWith([reply(403, {}, '{"message":"You have exceeded a secondary rate limit."}'), ok()]);
+  await quiet(() => c.client.request("GET", "/repos/o/r/pulls/7"));
+  assert.deepEqual(c.waits, [60000]);
+  // Two retries at most: 503, 503, 200 passes.
+  c = clientWith([reply(503), reply(503), ok()]);
+  await quiet(() => c.client.request("PATCH", "/repos/o/r/pulls/7", { body: "x" }));
+  assert.deepEqual(c.waits, [1000, 3000]);
 });
 
-test("#185: a 5xx or rate limit on the pull request read falls through to the last-verdict lookup", async () => {
+test("#185: githubClient fails clearly when the error persists, and transient() marks it", async () => {
+  // A persistent 5xx: three tries, then a clear error.
+  let c = clientWith([reply(503)]);
+  const e503 = await failWith(c.client);
+  assert.equal(e503.message, "GET /repos/o/r/pulls/7 returned 503 after 3 tries");
+  assert.equal(e503.status, 503);
+  assert.equal(c.calls.length, 3);
+  assert.equal(transient(e503), true);
+  // A persistent network error.
+  c = clientWith([Object.assign(new TypeError("fetch failed"), { cause: { code: "ETIMEDOUT" } })]);
+  const net = await failWith(c.client);
+  assert.equal(net.message, "GET /repos/o/r/pulls/7 failed: network error (ETIMEDOUT) after 3 tries");
+  assert.equal(transient(net), true);
+  // A rate-limit wait over the cap fails at once and says why.
+  c = clientWith([reply(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1900" })]);
+  const capped = await failWith(c.client);
+  assert.match(capped.message, /rate limited, and GitHub asks to wait 900s, over the 60s cap/);
+  assert.equal(c.calls.length, 1);
+  assert.deepEqual(c.waits, []);
+  assert.equal(transient(capped), true);
+  // The body is matched, never put in the message.
+  c = clientWith([reply(403, {}, '{"message":"You have exceeded a secondary rate limit."}')], { retries: 0 });
+  const secondary = await failWith(c.client);
+  assert.equal(transient(secondary), true);
+  assert.doesNotMatch(secondary.message, /secondary/);
+  // Not retried and not transient: a plain 403, a 404, a 401.
+  for (const step of [reply(403, {}, '{"message":"Resource not accessible by integration"}'), reply(404), reply(401)]) {
+    c = clientWith([step]);
+    const err = await failWith(c.client);
+    assert.equal(c.calls.length, 1);
+    assert.equal(transient(err), false);
+    assert.doesNotMatch(err.message, /tries/);
+  }
+  assert.equal(transient(new Error("unexpected")), false);
+  // POST is never retried: a comment must not be posted twice.
+  c = clientWith([reply(502), ok()]);
+  assert.equal((await failWith(c.client, "POST")).message, "POST /repos/o/r/pulls/7 returned 502");
+  assert.equal(c.calls.length, 1);
+  // A rate-limited POST is retried (GitHub created nothing), and so is a
+  // POST marked idempotent (the cleanup's minimizeComment).
+  c = clientWith([reply(429, { "retry-after": "2" }), ok()]);
+  await quiet(() => c.client.request("POST", "/repos/o/r/issues/7/comments", { body: "x" }));
+  assert.deepEqual(c.waits, [2000]);
+  c = clientWith([reply(502), ok()]);
+  await quiet(() => c.client.request("POST", "https://api.github.com/graphql", { query: "q" }, { idempotent: true }));
+  assert.equal(c.calls.length, 2);
+  // Rate-limit waits share one budget per client (90s): a second 60s wait
+  // fails at once instead of sleeping into the job's timeout.
+  const secondaryLimit = reply(403, {}, '{"message":"You have exceeded a secondary rate limit."}');
+  c = clientWith([secondaryLimit, ok(), secondaryLimit]);
+  await quiet(() => c.client.request("GET", "/repos/o/r/pulls/7"));
+  const spent = await failWith(c.client);
+  assert.match(spent.message, /already waited 60s for rate limits \(cap 90s in all\)/);
+  assert.deepEqual(c.waits, [60000]);
+  assert.equal(transient(spent), true);
+});
+
+test("#185: a network error, 5xx or rate limit left after retries on the pull request read falls through to the last-verdict lookup", async () => {
   const httpError = (status, rateLimited = false) => () => {
     const err = new Error(`GET /repos/o/r/pulls/7 returned ${status}`);
     err.status = status;
@@ -580,7 +675,10 @@ test("#185: a 5xx or rate limit on the pull request read falls through to the la
         ...extra,
       }),
     );
-  for (const pull of [httpError(502), httpError(503), httpError(429, true), httpError(403, true)]) {
+  const networkError = () => {
+    throw Object.assign(new Error("GET /repos/o/r/pulls/7 failed: network error (ECONNRESET) after 3 tries"), { network: true });
+  };
+  for (const pull of [httpError(502), httpError(503), httpError(429, true), httpError(403, true), networkError]) {
     // An open pull request with a passing earlier verdict still passes.
     const lines = [];
     const { log } = console;
@@ -594,7 +692,7 @@ test("#185: a 5xx or rate limit on the pull request read falls through to the la
     assert.equal(v.pass, true);
     assert.equal(v.kept, true);
     assert.match(v.reason, /passed in run 90/);
-    assert.match(lines.join(" "), /Could not read whether pull request #7 is merged \((HTTP 5\d\d|a rate limit)\); keeping the last verdict/);
+    assert.match(lines.join(" "), /Could not read whether pull request #7 is merged \((HTTP 5\d\d|a rate limit|a network error), after retries\); the last-verdict lookup decides/);
     // A failing earlier verdict still fails: the read error never passes by itself.
     const red = await quiet(() => lastVerdict(env, routes(pull, "failure")));
     assert.equal(red.pass, false);

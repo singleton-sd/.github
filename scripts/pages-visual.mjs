@@ -181,37 +181,96 @@ export function commentBody({ summary, headSha, links, label, artifactName, base
   ].join("\n");
 }
 
-/** Minimal GitHub REST client on fetch. */
-export function githubClient({ token, apiUrl = "https://api.github.com", fetchImpl = fetch } = {}) {
-  async function request(method, path, body) {
+/**
+ * Minimal GitHub REST client on fetch. A network error, a 5xx or a rate
+ * limit is retried up to `retries` times (.github#185): after 1s and 3s, or,
+ * for a rate limit, after GitHub's retry-after or x-ratelimit-reset (60s
+ * when it gives neither). A rate-limit wait over `maxWaitMs`, or one that
+ * would take the client's rate-limit waits past `maxTotalWaitMs` in all,
+ * fails at once and says so, so a job cannot sleep into its timeout. A POST
+ * is retried only after a rate limit (GitHub created nothing), or when the
+ * caller marks it idempotent (`{ idempotent: true }`): a comment must not be
+ * posted twice.
+ * Errors carry `status`, `rateLimited` and `network`; the response body is
+ * only matched for "rate limit", never logged.
+ */
+export function githubClient({
+  token,
+  apiUrl = "https://api.github.com",
+  fetchImpl = fetch,
+  retries = 2,
+  maxWaitMs = 60_000,
+  maxTotalWaitMs = 90_000,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now = Date.now,
+} = {}) {
+  const backoff = [1000, 3000];
+  let rateWaited = 0;
+  async function request(method, path, body, { idempotent = method !== "POST" } = {}) {
     const url = path.startsWith("http") ? path : `${apiUrl}${path}`;
-    const res = await fetchImpl(url, {
-      method,
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-        ...(body ? { "content-type": "application/json" } : {}),
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    if (res.status === 404 && method === "DELETE") return { data: null, res };
-    if (!res.ok) {
-      const err = new Error(`${method} ${path.split("?")[0]} returned ${res.status}`);
-      err.status = res.status;
-      // A primary or secondary rate limit: 429, or 403 with the limit headers
-      // or message. The body is only matched, never logged.
+    const what = `${method} ${path.split("?")[0]}`;
+    for (let attempt = 0; ; attempt += 1) {
+      const tries = attempt > 0 ? ` after ${attempt + 1} tries` : "";
+      const left = attempt < retries;
+      let res;
+      let text = null;
+      try {
+        res = await fetchImpl(url, {
+          method,
+          headers: {
+            authorization: `Bearer ${token}`,
+            accept: "application/vnd.github+json",
+            "x-github-api-version": "2022-11-28",
+            ...(body ? { "content-type": "application/json" } : {}),
+          },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        // A connection reset while the body streams is a network error too.
+        if (res.ok) text = await res.text();
+      } catch (cause) {
+        if (idempotent && left) {
+          console.log(`${what}: network error; retrying.`);
+          await sleep(backoff[attempt] ?? 3000);
+          continue;
+        }
+        const err = new Error(`${what} failed: network error (${String(cause?.code ?? cause?.cause?.code ?? cause?.name ?? "unknown").replace(/[^A-Za-z0-9_]/g, "")})${tries}`);
+        err.network = true;
+        throw err;
+      }
+      if (res.status === 404 && method === "DELETE") return { data: null, res };
+      if (res.ok) return { data: text ? JSON.parse(text) : null, res };
+      // A primary or secondary rate limit: 429, or 403 with the limit
+      // headers or message.
+      const remaining = res.headers.get("x-ratelimit-remaining");
+      const after = res.headers.get("retry-after");
       const limited =
         res.status === 429 ||
         (res.status === 403 &&
-          (res.headers.get("x-ratelimit-remaining") === "0" ||
-            res.headers.get("retry-after") != null ||
-            /rate limit/i.test(await res.text().catch(() => ""))));
+          (remaining === "0" || after != null || /rate limit/i.test(await res.text().catch(() => ""))));
+      const err = new Error(`${what} returned ${res.status}${tries}`);
+      err.status = res.status;
       err.rateLimited = limited;
-      throw err;
+      if (!limited && res.status < 500) throw err;
+      if (!left || (!limited && !idempotent)) throw err;
+      let ms = backoff[attempt] ?? 3000;
+      if (limited) {
+        const reset = Number(res.headers.get("x-ratelimit-reset"));
+        if (after != null && Number.isFinite(Number(after))) ms = Number(after) * 1000;
+        else if (remaining === "0" && Number.isFinite(reset) && reset > 0) ms = Math.max(0, reset * 1000 - now());
+        else ms = 60_000;
+        if (ms > maxWaitMs) {
+          err.message = `${what} returned ${res.status}: rate limited, and GitHub asks to wait ${Math.ceil(ms / 1000)}s, over the ${Math.round(maxWaitMs / 1000)}s cap`;
+          throw err;
+        }
+        if (rateWaited + ms > maxTotalWaitMs) {
+          err.message = `${what} returned ${res.status}: rate limited, and this job already waited ${Math.ceil(rateWaited / 1000)}s for rate limits (cap ${Math.round(maxTotalWaitMs / 1000)}s in all)`;
+          throw err;
+        }
+        rateWaited += ms;
+      }
+      console.log(`${what} returned ${res.status}${limited ? " (rate limit)" : ""}; retrying in ${Math.ceil(ms / 1000)}s.`);
+      await sleep(ms);
     }
-    const text = await res.text();
-    return { data: text ? JSON.parse(text) : null, res };
   }
   async function paginate(path, key) {
     const out = [];
@@ -345,8 +404,9 @@ export async function lastVerdict(env, api) {
   // commit could stand in for a review that never happened. Not while
   // another open pull request has the same head commit: this check is on
   // that commit too and must not pass for it.
-  // If these reads hit a 5xx or a rate limit, the lookup below decides, as
-  // before #156 (.github#185); any other error still fails the gate.
+  // If these reads still hit a network error, a 5xx or a rate limit after
+  // githubClient's retries, the lookup below decides, as before #156
+  // (.github#185); any other error still fails the gate.
   if (pr) {
     try {
       const { data: pull } = await api.request("GET", `/repos/${repo}/pulls/${pr}`);
@@ -361,8 +421,11 @@ export async function lastVerdict(env, api) {
       }
     } catch (err) {
       if (!transient(err)) throw err;
-      const why = err.rateLimited ? "a rate limit" : `HTTP ${Number(err.status)}`;
-      console.log(`Could not read whether pull request #${pr} is merged (${why}); keeping the last verdict.`);
+      const why = err.network ? "a network error" : err.rateLimited ? "a rate limit" : `HTTP ${Number(err.status)}`;
+      console.log(
+        `Could not read whether pull request #${pr} is merged (${why}, after retries); the last-verdict lookup decides. ` +
+          "On a merged pull request it finds no earlier verdict (its runs list no pull request), so the gate fails: re-run this job.",
+      );
     }
   }
   const job = await ownJob(env, api, repo, runId);
@@ -403,9 +466,9 @@ export async function lastVerdict(env, api) {
   return { pass: false, accepted: false, kept: true, reason: `${expired}; kept the last visual-review verdict for it (did not pass in run ${run}). Re-run the capture job (or push), review the new report, then add the label.` };
 }
 
-/** A 5xx or a rate limit from githubClient: worth falling back on, not a setup error. */
+/** A network error, 5xx or rate limit from githubClient: worth falling back on, not a setup error. */
 export function transient(err) {
-  return Boolean(err?.rateLimited) || (Number.isInteger(err?.status) && err.status >= 500 && err.status <= 599);
+  return Boolean(err?.network) || Boolean(err?.rateLimited) || (Number.isInteger(err?.status) && err.status >= 500 && err.status <= 599);
 }
 
 /**
@@ -558,7 +621,7 @@ export async function cleanup(env, api) {
       const { data } = await api.request("POST", graphql, {
         query: "mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }",
         variables: { id: c.node_id },
-      });
+      }, { idempotent: true });
       if (data?.errors?.length) throw new Error("could not hide the preview comment");
     }
   }
