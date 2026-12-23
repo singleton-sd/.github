@@ -13,6 +13,59 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   setting is known to remove the run safely. It stays "expected, do not
   approve". No workflow change.
 
+- **`app-verify.yml` and `lib-publish.yml`: opt-in docs-only skip**
+  (.github#142). New input `docs_only_skip` (default `false`: no change).
+  When it is on, a pull request whose changed files are all docs (any
+  `*.md` except under `.changeset/` or `__snapshots__/`, or a `.md`, `.txt`,
+  image or `.pdf` file under `docs/` at the root)
+  skips the verify job, or lib-publish's `plan` on a dry run. A skipped job
+  reports success, so required checks stay green. A new `changes` job
+  (`contents: read`, no caller code) decides, from the merge commit and its
+  first parent. Renames count as both paths and deletions count, so code
+  moved into docs runs the full job. Any other file, event or error also
+  runs the full job. In app-verify, lint and format checks are skipped
+  with the rest (documented: leave it off if they read Markdown). New
+  output `docs_only`. Matcher in
+  `scripts/docs-only-changes.sh`, tested in `docs-only-changes.test.sh`
+  (`self-ci`). The verify jobs and `plan` now `need` `changes` and use
+  `!cancelled()`, and `changes` has `continue-on-error`, so a skipped or
+  failed `changes` job never skips them or fails the run. On a skipped
+  lib-publish plan, `version`, `tag` and `packed` are empty. lib-publish's
+  `tag` and `record` conditions now start with `!cancelled()` and check
+  `plan`'s (and `tag`'s) result explicitly. Without that, the `changes` job,
+  which is skipped on every release run, would skip them through the
+  implicit `success()`. The release behaviour is unchanged.
+
+- **`security-scan.yml`: new caller-contract rule `job-permissions`**
+  (.github#124). The caller contract now fails a job that calls a reusable
+  workflow, or runs steps, with no `permissions:` block of its own. A
+  top-level block does not count; `permissions: {}` does. It also fails
+  `read-all` and `write-all`, at job or top level (docs/contract.md). **Caller
+  impact:** after this release, a caller with such a job fails
+  `security-scan` until the job declares its scopes. db-template,
+  nest-service-template, react-app-template and leasemate-marketing (every
+  caller this session could read) already pass. sdk-template and
+  marketing-template could not be read from here.
+
+- **`actions/npm-publish`: the guard refuses an invalid package name or
+  version** (.github#91). A newline in `package.json`'s `name` or `version`
+  used to add forged lines to the step outputs (`name=…@version=9.9.9`).
+  The guard now refuses any control character in the name, version or
+  package directory, a name that is not a valid npm package name, and a
+  version that is not valid semver. It no longer trims spaces. Values in
+  errors are shown escaped. A kit with a valid `package.json` sees no
+  change. One with a leading `v` or spaces in `version`, which npm used to
+  clean up, now fails and must fix `package.json`.
+
+- **`self-ci` checks actionlint's sha256 before using it** (.github#93), with
+  the same pinned version and linux_amd64 checksum as `security-scan.yml`.
+  New `scripts/release-download-checksum.test.sh` (`self-ci`): each of this
+  repo's known tool-download steps must fetch every release archive in one
+  fixed form and check it with `sha256sum -c` against a pinned env hash on
+  the very next line; self-ci's actionlint pin must match security-scan's;
+  and any new step that mentions a release download fails until it is
+  checked and listed. This repo's CI only; callers need no change.
+
 - **`app-verify.yml`: optional `.template-version` check** (.github#60;
   Pato, decision card on react-app-template#11, 18 Dec 2026: "Shared
   app-verify input"). New input `template_version_check` (default empty:
