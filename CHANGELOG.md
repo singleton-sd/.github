@@ -5,18 +5,35 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 ## Unreleased
 
 - **`scripts/check-node-setup.mjs`: follow repo scripts and remote action
-  refs** (.github#137). A run step that calls one of this repo's scripts
-  with `bash`, `sh`, `source` or `.` (through `.github-workflows-src`, or a
-  composite's `REPO_ROOT` or `GITHUB_ACTION_PATH`, such as
-  `bash .github-workflows-src/scripts/npm-publish.sh`) now counts as
-  running Node when that script, or a sibling script it calls, runs
-  `node`, `npm`, `npx`, `pnpm` or `corepack`. Comments, heredoc bodies,
-  echo text, quoted prose and `command -v`-style lookups in the script are
-  ignored; a bare `scripts/x.sh` is the caller's and is not followed. A
-  step with `uses: singleton-sd/.github/actions/NAME@REF` is read as the
-  local `actions/NAME`, so `app-config-read@v1` or `npm-publish@v1` before
-  any setup now fails the check. No shared workflow is flagged today. Test
+  refs** (.github#137). A run step that starts a command with exactly
+  `bash`, `sh`, `source` or `.` and one of this repo's script paths
+  (through `.github-workflows-src`, or a composite's `REPO_ROOT` or
+  `GITHUB_ACTION_PATH`, such as
+  `bash .github-workflows-src/scripts/npm-publish.sh`), or runs
+  `./.github-workflows-src/scripts/NAME.sh`, now counts as running Node
+  when that script, or a sibling script it calls the same way, starts a
+  command with `node`, `npm`, `npx`, `pnpm` or `corepack`. Only the start
+  of a command is read (line start, or after `;`, `&&`, `||`, `|`, `then`,
+  `do` or `else`, outside quotes and `$( )`), so the check never fails on
+  prose, arguments or lookups; the header lists what it does not see
+  (absolute-path interpreters, wrappers such as `timeout`, `../` paths,
+  variables, `case` arms, `$( )`, heredoc bodies). A step with
+  `uses: singleton-sd/.github/actions/NAME@REF` is read as the local
+  `actions/NAME`, so `app-config-read@v1` or `npm-publish@v1` before any
+  setup now fails the check. No shared workflow is flagged today. Test
   tooling only; no workflow input or output changes.
+
+- **`actions/release-app-token`: mints only for the caller's own repository**
+  (.github#164). A new first step, `scripts/release-app-token-repo.sh`,
+  reads the repository name from `GITHUB_REPOSITORY` (set on every event)
+  instead of `github.event.repository.name`, which is empty on some events
+  and would have scoped the token to every repository the App can reach.
+  The `repositories` input is now accepted only when it is empty or exactly
+  that name; a list, an `owner/name` pair or another repository fails before
+  the key is read, with one encoded `::error::` line. **Caller impact:
+  none for current callers.** Every caller passes nothing or
+  `${{ github.event.repository.name }}` (its own name); a caller that passed
+  another repository or a list now fails.
 
 - **Shared workflows: `npm ci` tries again on a network error**
   (engineering#449). About 2% of installs on the `singleton-home-1` runners
