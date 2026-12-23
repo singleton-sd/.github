@@ -28,8 +28,10 @@
  *   new or existing, allow-list or not, and whatever its if: says. The label
  *   is also caught when written literally inside an expression, in a
  *   reusable-workflow input named like runs_on, runner or labels, or in
- *   the matrix key a runner reads as ${{ matrix.<key> }}. A workflow file
- *   this check cannot parse fails it too. A request with no pool label
+ *   the matrix key a runner reads as ${{ matrix.<key> }}. Anything it cannot
+ *   resolve exactly (an expression from inputs, needs or fromJSON, a
+ *   dynamic matrix, a file it cannot parse) is a warning, never this error,
+ *   unless the value literally contains the label. A request with no pool label
  *   ([self-hosted], [linux, arm64], also as a matrix value or a JSON
  *   runs_on; a runner group is a pool) fails the same way, because GitHub may give it any runner
  *   the repository is admitted to. --release-root (the repository root)
@@ -48,7 +50,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { listCallerWorkflowFiles, loadYaml } from "./check-caller-contract.mjs";
@@ -200,17 +202,39 @@ function groupOf(parsed) {
   return group.includes("${{") ? null : group;
 }
 
-/** A runner request read as { labels, group }, or null for an expression. */
-function request(value) {
+function safeJson(value) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * A runner request read as { labels, group }, or null for an expression.
+ * A string is parsed as JSON only when `json` is set (a shared workflow's
+ * runs_on, an input, or fromJSON()); a plain runs-on string is one label.
+ * With `json: "strict"` a string that is not JSON gives null (fromJSON would
+ * fail at run time, so the check cannot say what runs).
+ */
+function request(value, json = true) {
+  if (json === "strict" && typeof value !== "string") {
+    return null; // fromJSON() of a non-string fails at run time
+  }
   let parsed = value;
   if (typeof value === "string") {
     if (value.includes("${{")) {
       return null;
     }
-    try {
-      parsed = JSON.parse(value);
-    } catch {
-      parsed = value;
+    if (json) {
+      try {
+        parsed = JSON.parse(value);
+      } catch {
+        if (json === "strict") {
+          return null;
+        }
+        parsed = value;
+      }
     }
   }
   const labels = runnerLabels(parsed);
@@ -295,30 +319,46 @@ export function expandMatrix(matrix) {
 /**
  * Runner requests a matrix job can make, one per combination, when its
  * runner reads the matrix only through values (or labels, or a group) that
- * are exactly ${{ matrix.<key> }} or ${{ fromJSON(matrix.<key>) }}. Any other
- * expression, or a matrix that is itself an expression, gives none: the
- * runner stays an expression warning.
+ * are exactly ${{ matrix.<key> }} or ${{ fromJSON(matrix.<key>) }}, and the
+ * matrix holds no expression anywhere. [] when the value reads no matrix;
+ * null when it does but cannot be resolved exactly (the caller warns).
  */
-function matrixRequests(value, strategy) {
+function matrixRequests(value, strategy, json = true) {
   const whole = /^\$\{\{\s*(?:fromjson\(\s*)?matrix\.([A-Za-z0-9_-]+)\s*\)?\s*\}\}$/i;
   const raw = typeof value === "string" ? value : (JSON.stringify(value) ?? "");
   if (!/matrix\./i.test(raw)) {
     return [];
   }
-  const combos = expandMatrix(strategy && typeof strategy === "object" ? strategy.matrix : null);
+  const matrix = strategy && typeof strategy === "object" ? strategy.matrix : null;
+  if ((JSON.stringify(matrix) ?? "").includes("${{")) {
+    return null;
+  }
+  const combos = expandMatrix(matrix);
   if (!combos) {
-    return [];
+    return null;
   }
   if (typeof value === "string" && whole.test(value.trim())) {
     const key = whole.exec(value.trim())[1];
-    return combos.map((combo) => request(matrixValue(combo, key) ?? "")).filter(Boolean);
+    // A key some combination does not define gives '', whose effect on the
+    // runner is not certain: null (a warning). Without fromJSON() a string
+    // value is one label; with it, a value that is not a JSON string fails
+    // at run time: null too.
+    if (combos.some((combo) => matrixValue(combo, key) === undefined)) {
+      return null;
+    }
+    const viaJson = /fromjson\(/i.test(value) || json === "strict";
+    const out = combos.map((combo) => request(matrixValue(combo, key), viaJson ? "strict" : false));
+    return out.every(Boolean) ? out : null;
   }
   let parsed = value;
   if (typeof value === "string") {
+    if (!json) {
+      return null;
+    }
     try {
       parsed = JSON.parse(value);
     } catch {
-      return [];
+      return null;
     }
   }
   let labels;
@@ -329,32 +369,44 @@ function matrixRequests(value, strategy) {
     group = parsed.group === undefined || parsed.group === null ? "" : String(parsed.group).trim();
     labels = typeof parsed.labels === "string" ? [parsed.labels] : Array.isArray(parsed.labels) ? parsed.labels : [];
   } else {
-    return [];
+    return null;
   }
   labels = labels.map((label) => String(label).trim());
   const unreadable = (text) => text.includes("${{") && !whole.test(text);
   if (labels.some(unreadable) || unreadable(group)) {
-    return [];
+    return null;
   }
+  let lost = false;
   const fill = (text, combo) => {
     const m = whole.exec(text);
     if (!m) {
       return [text];
     }
     const got = matrixValue(combo, m[1]);
+    if (got === undefined) {
+      lost = true; // '' in GitHub, with no certain effect on the runner
+      return [];
+    }
     if (Array.isArray(got)) {
       return got.map(String);
     }
     // An object, or fromJSON() of a JSON string, gives its labels.
-    if ((got && typeof got === "object") || (typeof got === "string" && /fromjson\(/i.test(text))) {
-      return request(got)?.labels ?? [];
+    const viaJson = /fromjson\(/i.test(text);
+    if ((got && typeof got === "object") || viaJson) {
+      const req = request(got, viaJson ? "strict" : false);
+      if (!req) {
+        lost = true;
+        return [];
+      }
+      return req.labels;
     }
     return got === undefined || got === null ? [] : [String(got)];
   };
-  return combos.map((combo) => ({
+  const out = combos.map((combo) => ({
     labels: labels.flatMap((label) => fill(label, combo)).filter((label) => label.trim() !== ""),
     group: fill(group, combo)[0]?.trim() ?? "",
   }));
+  return lost ? null : out;
 }
 
 /**
@@ -405,28 +457,47 @@ export function releaseJobs(loaded) {
       continue;
     }
     const withs = job.with && typeof job.with === "object" ? job.with : {};
-    const fields = [
-      ["runs-on", job["runs-on"]],
+    // runs_on/docker_runs_on mean a runner only for singleton-sd/.github's
+    // shared workflows; for any other called workflow they are its own inputs.
+    const shared = typeof job.uses === "string" && /^singleton-sd\/\.github\/\.github\/workflows\//i.test(job.uses);
+    const present = ([, value]) => value !== undefined && value !== null && value !== "";
+    const withRunsOn = [
       ["with.runs_on", withs.runs_on],
       ["with.docker_runs_on", withs.docker_runs_on],
-    ].filter(([, value]) => value !== undefined && value !== null && value !== "");
+    ].filter(present);
+    const fields = [["runs-on", job["runs-on"]], ...(shared ? withRunsOn : [])].filter(present);
+    // A plain runs-on string is one label; the shared inputs are JSON that
+    // the shared workflow passes to fromJSON(), so anything else fails there.
+    const isJson = (name) => (name === "runs-on" ? false : "strict");
     // Inputs of a reusable-workflow call: the label is looked for in any
-    // input whose name has "run" or "label" in it (as a whole token, so an
+    // input whose name has "run" or "label" as a whole word (so an
     // App slug elsewhere does not count); the no-pool test reads only inputs
     // named like a runner request (runs_on, runner, runner_labels...).
     const norm = (key) => key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/-/g, "_").toLowerCase();
     const RUNNER_INPUTS = new Set(["runs_on", "docker_runs_on", "runner", "runners", "runner_label", "runner_labels", "runs_on_labels"]);
     const inputs = typeof job.uses === "string" ? Object.entries(withs).filter(([key]) => key !== "runs_on" && key !== "docker_runs_on") : [];
-    const labelFields = [...fields, ...inputs.filter(([key]) => /run|label/i.test(key)).map(([key, value]) => [`with.${key}`, value])];
-    const runnerInputs = inputs.filter(([key]) => RUNNER_INPUTS.has(norm(key))).map(([key, value]) => [`with.${key}`, value]);
+    const RUN_TOKENS = new Set(["run", "runs", "runner", "runners", "label", "labels"]);
+    const runToken = (key) => norm(key).split("_").some((part) => RUN_TOKENS.has(part));
+    const labelFields = [...fields, ...(shared ? [] : withRunsOn), ...inputs.filter(([key]) => runToken(key)).map(([key, value]) => [`with.${key}`, value])];
+    const runnerInputs = [
+      ...(shared ? [] : withRunsOn),
+      ...inputs.filter(([key]) => RUNNER_INPUTS.has(norm(key))).map(([key, value]) => [`with.${key}`, value]),
+    ];
     const named = labelFields.filter(([, value]) => namesRelease(text(value))).map(([name]) => name);
-    const fromMatrix = labelFields.flatMap(([, value]) => matrixRequests(value, job.strategy));
-    // A matrix that is itself partly an expression: look for the label in
-    // the literal values of the keys the runner names.
-    const dynamic = expandMatrix(job.strategy && typeof job.strategy === "object" ? job.strategy.matrix : null) === null;
+    // Looking for the label, a value is read leniently (JSON if it parses).
+    // The matrix is read only through the runner fields and inputs named
+    // for a runner (runner, ci_runner, build_runs_on), not labels or others.
+    const runnerNamed = inputs.filter(([key]) => {
+      const parts = norm(key).split("_");
+      return parts.includes("runner") || parts.includes("runners") || /(^|_)runs_on$/.test(norm(key));
+    }).map(([key, value]) => [`with.${key}`, value]);
+    const matrixFields = [...fields, ...(shared ? [] : withRunsOn), ...runnerNamed];
+    const fromMatrix = matrixFields.flatMap(([name, value]) => matrixRequests(value, job.strategy, name !== "runs-on") ?? []);
+    // A label written literally in a matrix key the runner names counts,
+    // whatever the rest of the matrix (expressions, missing keys, exclude).
     if (
       fromMatrix.some((req) => namesRelease(text(req.labels)) || namesRelease(req.group)) ||
-      (dynamic && labelFields.some(([, value]) => namesRelease(text(matrixKeyValues(value, job.strategy)))))
+      matrixFields.some(([, value]) => namesRelease(text(matrixKeyValues(value, job.strategy))))
     ) {
       named.push("strategy");
     }
@@ -437,18 +508,45 @@ export function releaseJobs(loaded) {
     // An input of a called workflow (runner: linux may pick an OS) counts as
     // no pool only when it asks for self-hosted itself.
     const selfHosted = (req) => Boolean(req) && req.labels.some((label) => label.trim().toLowerCase() === "self-hosted");
-    const open = [
-      ...fields.filter(([, value]) => noPool(request(value))),
-      ...runnerInputs.filter(([, value]) => noPool(request(value)) && selfHosted(request(value))),
-    ].map(([name]) => name);
-    if (
-      fields.some(([, value]) => matrixRequests(value, job.strategy).some(noPool)) ||
-      runnerInputs.some(([, value]) => matrixRequests(value, job.strategy).some((req) => noPool(req) && selfHosted(req)))
-    ) {
-      open.push("strategy");
-    }
+    // The no-pool test reads only runs-on and the shared workflows'
+    // runs_on/docker_runs_on: what a called workflow does with another input
+    // is unknown, so a generic one is a warning below, never an error.
+    // The no-pool error reads only literal values. A request built from the
+    // matrix is a warning (below): the expansion is a model of GitHub's, and
+    // a wrong guess there must never fail a scan.
+    const open = fields.filter(([name, value]) => noPool(request(value, isJson(name)))).map(([name]) => name);
     if (open.length) {
       found.push({ id, where: open.join(", "), why: "no-pool" });
+      continue;
+    }
+    // Anything else this check cannot resolve exactly is a warning, never a
+    // release error: a runner field or runner input set by an expression
+    // that the matrix expansion did not resolve. `covered` marks the ones
+    // scanJobs already warns about for files under the scan root.
+    const resolved = (value, name) => (matrixRequests(value, job.strategy, isJson(name)) ?? []).length > 0;
+    const genericInput = (value) => {
+      const direct = request(value);
+      const reqs = direct ? [direct] : (matrixRequests(value, job.strategy) ?? []);
+      return reqs.some((req) => noPool(req) && selfHosted(req));
+    };
+    const matrixOpen = fields.some(([name, value]) => (matrixRequests(value, job.strategy, isJson(name)) ?? []).some(noPool));
+    // A shared runs_on that fromJSON() cannot read fails at run time.
+    const badJson = fields.filter(([name, value]) => name !== "runs-on" && !text(value).includes("${{") && request(value, "strict") === null);
+    const unread = [
+      ...(matrixOpen ? [["strategy", null]] : []),
+      ...badJson,
+      ...fields.filter(([name, value]) => text(value).includes("${{") && !resolved(value, name)),
+      ...runnerInputs.filter(([name, value]) => (text(value).includes("${{") && !resolved(value, name)) || genericInput(value)),
+    ];
+    if (unread.length) {
+      // scanJobs warns for a runs-on whose labels are an expression, and a
+      // runs_on/docker_runs_on string with one, unless the job is public-only.
+      const scanned = ([name, value]) =>
+        !publicOnly(job.if) &&
+        ((name === "runs-on" && runnerLabels(value) === null) ||
+          ((name === "with.runs_on" || name === "with.docker_runs_on") && withRunsOnLabels(value) === null));
+      const covered = unread.every(scanned);
+      found.push({ id, where: unread.map(([name]) => name).join(", "), why: "unreadable", covered });
     }
   }
   return found;
@@ -499,6 +597,7 @@ export function checkRunnerPolicy(root, options = {}) {
   // repository root (where GitHub runs them), whatever working_directory says.
   const releaseRoot = String(options.releaseRoot || "") || root;
   const seen = new Set();
+  const inScanRoot = new Set(listCallerWorkflowFiles(root).map((file) => resolve(file)));
   for (const [base, file] of [
     ...listCallerWorkflowFiles(root).map((file) => [root, file]),
     ...listCallerWorkflowFiles(releaseRoot).map((file) => [releaseRoot, file]),
@@ -510,15 +609,40 @@ export function checkRunnerPolicy(root, options = {}) {
     seen.add(key);
     const rel = relative(base, file);
     let loaded;
+    let raw = "";
     try {
-      loaded = loadYaml(readFileSync(file, "utf8"));
+      raw = readFileSync(file, "utf8");
+      loaded = loadYaml(raw);
     } catch {
-      // Fail closed: a file this check cannot read cannot be cleared.
-      result.errors.push(`${rel}: cannot be read, so the singleton-release runner check (.github#183) cannot clear it`);
-      result.release += 1;
+      // Not resolvable: a warning here (a file under the scan root also gets
+      // the YAML parse error below), unless its text names the label.
+      // In raw YAML the label may sit next to brackets or quotes ([..., x]),
+      // but not be part of a longer name (singleton-release[bot]).
+      if (/(^|[^A-Za-z0-9_.-])singleton-release(?![A-Za-z0-9_.\-[])/i.test(raw)) {
+        result.errors.push(`${rel}: cannot be parsed, and its text names the singleton-release runner (.github#183, singleton-sd/engineering#506)`);
+        result.release += 1;
+        continue;
+      }
+      result.warnings.push(`${rel}: cannot be read, so the singleton-release runner check (.github#183) could not check it`);
       continue;
     }
-    for (const { id, where, why } of releaseJobs(loaded)) {
+    for (const { id, where, why, covered } of releaseJobs(loaded)) {
+      if (why === "unreadable") {
+        if (covered && inScanRoot.has(resolve(file))) {
+          continue; // scanJobs warns about it below
+        }
+        result.warnings.push(
+          `${rel}: job ${id} sets its runner (${where}) with an expression or an input the called workflow decides, which the singleton-release runner check (.github#183) cannot resolve`,
+        );
+        continue;
+      }
+      const runs = relative(releaseRoot, file).split(sep).join("/").startsWith(".github/workflows/");
+      if (why === "no-pool" && !runs) {
+        // GitHub runs only the repository root's .github/workflows: a
+        // template or a nested folder's copy is a warning.
+        result.warnings.push(`${rel}: job ${id} asks for a runner with no pool label (${where}); GitHub does not run this file, but one run from it would fail the singleton-release runner check (.github#183)`);
+        continue;
+      }
       const what =
         why === "label"
           ? `asks for the singleton-release runner (${where})`

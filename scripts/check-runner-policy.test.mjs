@@ -375,42 +375,7 @@ test("#183: a runner request with no pool label fails; the JSON counts it", () =
       "  a:\n    uses: singleton-sd/.github/.github/workflows/app-verify.yml@v1\n" +
       "    with:\n      runs_on: '[\"self-hosted\",\"linux\",\"amd64\"]'\n",
     noSelfHosted: job("a", "[linux, ARM64]"),
-    matrix:
-      "  a:\n    strategy:\n      matrix:\n        runner: [[self-hosted, linux, amd64, singleton-home-1], [self-hosted]]\n" +
-      "    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: echo\n",
-    runnerInput:
-      "  a:\n    uses: ./.github/workflows/x.yml\n    with:\n      runner: '[\"self-hosted\",\"linux\",\"arm64\"]'\n",
-    fromJsonLower:
-      "  a:\n    strategy:\n      matrix:\n        runner: ['[\"self-hosted\"]']\n" +
-      "    runs-on: ${{ fromJson(matrix.runner) }}\n    steps:\n      - run: echo\n",
     emptyGroup: "  a:\n    runs-on:\n      group: ''\n      labels: [self-hosted]\n    steps:\n      - run: echo\n",
-    matrixEmptyGroupRow:
-      "  a:\n    strategy:\n      matrix:\n        g: ['', pool]\n        l: [self-hosted]\n" +
-      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: ['${{ matrix.l }}']\n    steps:\n      - run: echo\n",
-    matrixIncludeNoGroup:
-      "  a:\n    strategy:\n      matrix:\n        include:\n          - g: pool\n          - l: self-hosted\n" +
-      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: ['${{ matrix.l }}']\n    steps:\n      - run: echo\n",
-    matrixGroupOnlyInclude:
-      "  a:\n    strategy:\n      matrix:\n        include:\n          - g: pool\n          - x: 1\n" +
-      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: [self-hosted]\n    steps:\n      - run: echo\n",
-    matrixNoKey:
-      "  a:\n    strategy:\n      matrix:\n        os: [a]\n" +
-      "    runs-on:\n      group: '${{ matrix.nokey }}'\n      labels: [self-hosted]\n    steps:\n      - run: echo\n",
-    matrixOverwrite:
-      "  a:\n    strategy:\n      matrix:\n        os: [a]\n        g: [pool]\n        l: [self-hosted]\n        include:\n          - os: b\n            l: self-hosted\n" +
-      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: ['${{ matrix.l }}']\n    steps:\n      - run: echo\n",
-    matrixExcludeInclude:
-      "  a:\n    strategy:\n      matrix:\n        os: [a, b]\n        g: [pool]\n        exclude:\n          - os: a\n        include:\n          - os: a\n" +
-      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: [self-hosted]\n    steps:\n      - run: echo\n",
-    matrixFromJsonLabel:
-      "  a:\n    strategy:\n      matrix:\n        r: ['[\"self-hosted\"]']\n" +
-      "    runs-on: ['${{ fromJSON(matrix.r) }}']\n    steps:\n      - run: echo\n",
-    matrixUpper:
-      "  a:\n    strategy:\n      matrix:\n        os: [self-hosted]\n" +
-      "    runs-on: ${{ matrix.OS }}\n    steps:\n      - run: echo\n",
-    matrixInclude:
-      "  a:\n    strategy:\n      matrix:\n        include:\n          - runner: linux\n" +
-      "    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: echo\n",
   };
   for (const [name, text] of Object.entries(forms)) {
     const root = repo();
@@ -456,10 +421,8 @@ test("#183: a runner request with no pool label fails; the JSON counts it", () =
       "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: ['${{ matrix.l }}']\n    steps:\n      - run: echo\n" +
       "  grpn:\n    runs-on:\n      group: 2024\n      labels: [self-hosted]\n    steps:\n      - run: echo\n" +
       "  rt:\n    uses: ./.github/workflows/build.yml\n    with:\n      runtime: linux\n      dry_run: x64\n      runner_os: linux\n      runnerArch: arm64\n      labels: linux\n      runner: linux\n" +
-      // An excluded value, or a field next to matrix.<key>.<field>, is not a request.
+      // A field next to matrix.<key>.<field> is not a request.
       "  osm:\n    strategy:\n      matrix:\n        os: [linux, windows, macos]\n    uses: ./.github/workflows/build.yml\n    with:\n      runner: '${{ matrix.os }}'\n" +
-      "  ex:\n    strategy:\n      matrix:\n        r: [singleton-home-1, singleton-release]\n        exclude:\n          - r: singleton-release\n" +
-      "    runs-on: [self-hosted, '${{ matrix.r }}']\n    steps:\n      - run: echo\n" +
       "  deep:\n    strategy:\n      matrix:\n        p: [{ label: singleton-home-1, note: 'not singleton-release' }]\n" +
       "    runs-on: [self-hosted, '${{ matrix.p.label }}']\n    steps:\n      - run: echo\n" +
       // A dynamic matrix stays an expression warning.
@@ -527,14 +490,15 @@ test("#183: the label in any input of a reusable-workflow call fails, and --rele
   assert.equal(checkRunnerPolicy(top, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: top }).errors.length, 1);
 });
 
-test("#183: a workflow the check cannot parse fails it, under either root", () => {
+test("#183: a workflow the check cannot parse is a warning, not a release error", () => {
   const top = repo();
   write(top, ".github/workflows/bad.yml", "jobs: [unclosed\n");
   write(top, "src/README.md", "x\n");
   commit(top);
   const result = checkRunnerPolicy(join(top, "src"), { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: top });
-  assert.equal(result.release, 1);
-  assert.match(result.errors[0], /bad\.yml: cannot be read, so the singleton-release runner check \(\.github#183\) cannot clear it/);
+  assert.equal(result.release, 0);
+  assert.deepEqual(result.errors, []);
+  assert.match(result.warnings.join("\n"), /bad\.yml: cannot be read, so the singleton-release runner check \(\.github#183\) could not check it/);
 });
 
 test("#183: a YAML date in a workflow is read, not failed closed", () => {
@@ -573,4 +537,210 @@ test("#183: expandMatrix follows GitHub's include and exclude rules", () => {
   assert.equal(expandMatrix({ os: "${{ fromJSON(x) }}" }), null);
   assert.equal(expandMatrix({ include: "${{ fromJSON(x) }}" }), null);
   assert.deepEqual(expandMatrix({}), [{}]);
+});
+
+test("#183: an unresolvable runner expression warns and exits 0", () => {
+  const root = repo();
+  write(root, ".github/workflows/ci.yml", wf(
+    job("e", "${{ fromJSON(needs.plan.outputs.runner) }}") +
+      "  g:\n    runs-on:\n      group: '${{ inputs.group }}'\n      labels: [self-hosted]\n    steps:\n      - run: echo\n" +
+      "  m:\n    strategy:\n      matrix:\n        r: ${{ fromJSON(inputs.runners) }}\n    runs-on: ${{ matrix.r }}\n    steps:\n      - run: echo\n" +
+      "  i:\n    uses: ./.github/workflows/x.yml\n    with:\n      runner: ${{ inputs.runner }}\n"));
+  commit(root);
+  const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: root });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.release, 0);
+  const warned = result.warnings.join("\n");
+  for (const id of ["e", "g", "m", "i"]) {
+    assert.match(warned, new RegExp(`job ${id} sets its runner`), id);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "runner-warn-"));
+  writeFileSync(join(dir, "allow.json"), JSON.stringify({ jobs: [] }));
+  const lines = [];
+  const { log } = console;
+  console.log = (l) => lines.push(l);
+  try {
+    assert.equal(main(["--root", root, "--repo", "o/r", "--private", "true", "--allowlist", join(dir, "allow.json"), "--release-root", root, "--json-out", join(dir, "o.json")]), 0);
+  } finally {
+    console.log = log;
+  }
+  assert.match(lines.join("\n"), /::warning::.*job e sets its runner/);
+  assert.equal(JSON.parse(readFileSync(join(dir, "o.json"), "utf8")).releaseCount, 0);
+});
+
+test("#183: unresolvable values stay warnings: release root, lost matrix values, expression excludes", () => {
+  const top = repo();
+  write(top, ".github/workflows/deploy.yml", wf(job("d", "${{ fromJSON(needs.plan.outputs.runner) }}")));
+  write(top, "src/README.md", "x\n");
+  commit(top);
+  const sub = checkRunnerPolicy(join(top, "src"), { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: top });
+  assert.deepEqual(sub.errors, []);
+  assert.match(sub.warnings.join("\n"), /deploy\.yml: job d sets its runner \(runs-on\) with an expression/);
+  // Under the scan root, one warning (from the hosted check), not two.
+  const once = checkRunnerPolicy(top, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: top });
+  assert.equal(once.warnings.filter((w) => w.includes("job d")).length, 1);
+  const root = repo();
+  write(root, ".github/workflows/ci.yml", wf(
+    "  a:\n    strategy:\n      matrix:\n        pool: ['[\"${{ inputs.pool }}\"]']\n" +
+      "    runs-on: [self-hosted, '${{ fromJSON(matrix.pool) }}']\n    steps:\n      - run: echo\n" +
+      "  b:\n    strategy:\n      matrix:\n        runner: [[self-hosted], [self-hosted, singleton-home-1]]\n        exclude:\n          - runner: ${{ fromJSON(inputs.skip) }}\n" +
+      "    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: echo\n" +
+      "  c:\n    strategy:\n      matrix:\n        g: ['${{ inputs.g }}']\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: [self-hosted]\n    steps:\n      - run: echo\n" +
+      "  d:\n    strategy:\n      matrix:\n        r: [linux-pool, '${{ inputs.r }}']\n" +
+      "    uses: ./.github/workflows/x.yml\n    with:\n      runner: '${{ matrix.r }}'\n"));
+  commit(root);
+  const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: root });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.release, 0);
+  for (const id of ["a", "b", "c", "d"]) {
+    assert.match(result.warnings.join("\n"), new RegExp(`job ${id} sets its runner`), id);
+  }
+});
+
+test("#183: rule bounds: a generic runner input warns; a literal label in a partly dynamic matrix still fails", () => {
+  const root = repo();
+  write(root, ".github/workflows/ci.yml", wf(
+    "  i:\n    uses: ./.github/workflows/x.yml\n    with:\n      runner: '[\"self-hosted\",\"linux\",\"arm64\"]'\n"));
+  commit(root);
+  const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: root });
+  assert.deepEqual(result.errors, []);
+  assert.match(result.warnings.join("\n"), /job i sets its runner \(with\.runner\)/);
+  for (const [name, matrix] of [
+    ["include", "        os: [singleton-release]\n        include:\n          - x: '${{ inputs.x }}'\n"],
+    ["value", "        os: [singleton-release, '${{ inputs.x }}']\n"],
+  ]) {
+    const r = repo();
+    write(r, ".github/workflows/ci.yml", wf("  a:\n    strategy:\n      matrix:\n" + matrix + "    runs-on: ${{ matrix.os }}\n    steps:\n      - run: echo\n"));
+    commit(r);
+    const got = checkRunnerPolicy(r, { repo: "o/r", private: "true", allowlist: ALLOW });
+    assert.equal(got.release, 1, name);
+    assert.match(got.errors[0], /job a asks for the singleton-release runner \(strategy\)/, name);
+  }
+});
+
+test("#183: JSON is read only where GitHub reads it; runs_on means a runner only for the shared workflows", () => {
+  const root = repo();
+  write(root, ".github/workflows/ci.yml", wf(
+    // One literal label no runner has: never reaches the release runner.
+    "  lit:\n    runs-on: '[\"self-hosted\"]'\n    steps:\n      - run: echo\n" +
+      "  mlit:\n    strategy:\n      matrix:\n        r: ['[\"self-hosted\"]']\n    runs-on: ${{ matrix.r }}\n    steps:\n      - run: echo\n" +
+      // fromJSON of a value that is not JSON fails at run time: a warning.
+      "  bad:\n    strategy:\n      matrix:\n        pool: [linux]\n    runs-on: [self-hosted, '${{ fromJSON(matrix.pool) }}']\n    steps:\n      - run: echo\n" +
+      // A local workflow's own runs_on input: the called workflow decides.
+      "  loc:\n    uses: ./.github/workflows/build.yml\n    with:\n      runs_on: linux\n" +
+      "  locsh:\n    uses: ./.github/workflows/build.yml\n    with:\n      runs_on: self-hosted\n"));
+  commit(root);
+  const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: root });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.release, 0);
+  const warned = result.warnings.join("\n");
+  assert.match(warned, /job bad sets its runner/);
+  assert.match(warned, /job locsh sets its runner \(with\.runs_on\)/);
+  assert.doesNotMatch(warned, /job loc sets/);
+});
+
+test("#183: a no-pool request built from the matrix, or a matrix key some combination does not define, is a warning, not a release error", () => {
+  const forms = {
+    matrix:
+      "  a:\n    strategy:\n      matrix:\n        runner: [[self-hosted, linux, amd64, singleton-home-1], [self-hosted]]\n" +
+      "    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: echo\n",
+    fromJsonLower:
+      "  a:\n    strategy:\n      matrix:\n        runner: ['[\"self-hosted\"]']\n" +
+      "    runs-on: ${{ fromJson(matrix.runner) }}\n    steps:\n      - run: echo\n",
+    matrixEmptyGroupRow:
+      "  a:\n    strategy:\n      matrix:\n        g: ['', pool]\n        l: [self-hosted]\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: ['${{ matrix.l }}']\n    steps:\n      - run: echo\n",
+    matrixFromJsonLabel:
+      "  a:\n    strategy:\n      matrix:\n        r: ['[\"self-hosted\"]']\n" +
+      "    runs-on: ['${{ fromJSON(matrix.r) }}']\n    steps:\n      - run: echo\n",
+    matrixUpper:
+      "  a:\n    strategy:\n      matrix:\n        os: [self-hosted]\n" +
+      "    runs-on: ${{ matrix.OS }}\n    steps:\n      - run: echo\n",
+    matrixInclude:
+      "  a:\n    strategy:\n      matrix:\n        include:\n          - runner: linux\n" +
+      "    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: echo\n",
+    matrixIncludeNoGroup:
+      "  a:\n    strategy:\n      matrix:\n        include:\n          - g: pool\n          - l: self-hosted\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: ['${{ matrix.l }}']\n    steps:\n      - run: echo\n",
+    matrixGroupOnlyInclude:
+      "  a:\n    strategy:\n      matrix:\n        include:\n          - g: pool\n          - x: 1\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: [self-hosted]\n    steps:\n      - run: echo\n",
+    matrixNoKey:
+      "  a:\n    strategy:\n      matrix:\n        os: [a]\n" +
+      "    runs-on:\n      group: '${{ matrix.nokey }}'\n      labels: [self-hosted]\n    steps:\n      - run: echo\n",
+    matrixOverwrite:
+      "  a:\n    strategy:\n      matrix:\n        os: [a]\n        g: [pool]\n        l: [self-hosted]\n        include:\n          - os: b\n            l: self-hosted\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: ['${{ matrix.l }}']\n    steps:\n      - run: echo\n",
+    matrixExcludeInclude:
+      "  a:\n    strategy:\n      matrix:\n        os: [a, b]\n        g: [pool]\n        exclude:\n          - os: a\n        include:\n          - os: a\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: [self-hosted]\n    steps:\n      - run: echo\n",
+  };
+  for (const [name, text] of Object.entries(forms)) {
+    const root = repo();
+    write(root, ".github/workflows/ci.yml", wf(text));
+    commit(root);
+    const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: root });
+    assert.deepEqual(result.errors, [], name);
+    assert.equal(result.release, 0, name);
+    assert.match(result.warnings.join("\n"), /job a sets its runner/, name);
+  }
+  // fromJSON() of a matrix value that is not a string fails at run time.
+  const root = repo();
+  write(root, ".github/workflows/ci.yml", wf(
+    "  a:\n    strategy:\n      matrix:\n        r: [{ labels: [self-hosted] }]\n    runs-on: ${{ fromJSON(matrix.r) }}\n    steps:\n      - run: echo\n"));
+  commit(root);
+  const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: root });
+  assert.deepEqual(result.errors, []);
+  assert.match(result.warnings.join("\n"), /job a sets its runner/);
+});
+
+test("#183: a template with no pool label warns; a shared runs_on fromJSON cannot read warns", () => {
+  const root = repo();
+  write(root, "workflow-templates/ci.yml", wf(job("a", "[self-hosted, linux]")));
+  write(root, ".github/workflows/ci.yml", wf(
+    "  s:\n    uses: singleton-sd/.github/.github/workflows/lib-publish.yml@v1\n    with:\n      runs_on: self-hosted\n" +
+      "  m:\n    strategy:\n      matrix:\n        r: [self-hosted]\n    uses: singleton-sd/.github/.github/workflows/lib-publish.yml@v1\n    with:\n      runs_on: ${{ matrix.r }}\n"));
+  commit(root);
+  const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: root });
+  assert.equal(result.release, 0, JSON.stringify(result.errors));
+  assert.match(result.warnings.join("\n"), /workflow-templates\/ci\.yml: job a asks for a runner with no pool label/);
+  assert.match(result.warnings.join("\n"), /job m sets its runner/);
+  assert.match(result.warnings.join("\n"), /job s sets its runner \(with\.runs_on\)/);
+  // A nested folder's .github/workflows is not run by GitHub either.
+  const top = repo();
+  write(top, "services/api/.github/workflows/ci.yml", wf(job("n", "[self-hosted, linux]")));
+  commit(top);
+  const nested = checkRunnerPolicy(join(top, "services/api"), { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: top });
+  assert.equal(nested.release, 0, JSON.stringify(nested.errors));
+  assert.match(nested.warnings.join("\n"), /job n asks for a runner with no pool label/);
+});
+
+test("#183: a label written literally in the matrix counts, whatever else the matrix holds; so does one in a file that cannot be parsed", () => {
+  for (const [name, matrix] of [
+    ["missing key", "        os: [x, y]\n        include:\n          - os: x\n            r: singleton-release\n"],
+    ["excluded", "        r: [singleton-home-1, singleton-release]\n        exclude:\n          - r: singleton-release\n"],
+  ]) {
+    const r = repo();
+    write(r, ".github/workflows/ci.yml", wf("  a:\n    strategy:\n      matrix:\n" + matrix + "    runs-on: [self-hosted, '${{ matrix.r }}']\n    steps:\n      - run: echo\n"));
+    commit(r);
+    const got = checkRunnerPolicy(r, { repo: "o/r", private: "true", allowlist: ALLOW });
+    assert.equal(got.release, 1, name);
+  }
+  const top = repo();
+  write(top, ".github/workflows/x.yml", "on: push\njobs:\n  a:\n    runs-on: [self-hosted, singleton-release]\n  bad: [\n");
+  write(top, "sub/README.md", "x\n");
+  commit(top);
+  const got = checkRunnerPolicy(join(top, "sub"), { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: top });
+  assert.equal(got.release, 1);
+  assert.match(got.errors.join("\n"), /x\.yml: cannot be parsed, and its text names the singleton-release runner/);
+});
+
+test("#183: a matrix value reaching a non-runner input is not a release request", () => {
+  const root = repo();
+  write(root, ".github/workflows/ci.yml", wf(
+    "  j:\n    strategy:\n      matrix:\n        pkg: [singleton-release, other]\n    uses: acme/tools/.github/workflows/build.yml@v1\n    with:\n      prune_dir: packages/${{ matrix.pkg }}\n      labels: ${{ matrix.pkg }}\n"));
+  commit(root);
+  const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: root });
+  assert.equal(result.release, 0, JSON.stringify(result.errors));
 });

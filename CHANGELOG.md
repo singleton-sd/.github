@@ -12,16 +12,27 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   shared workflow (also when written literally inside an expression, in a
   reusable-workflow input whose name has `run` or `label` in it, or
   in the matrix as GitHub expands it for a runner that reads
-  `${{ matrix.<key> }}`), or that asks for a runner with no
-  pool label (`[self-hosted]`, `[linux, arm64]`; a runner group counts as
+  `${{ matrix.<key> }}`), or that asks, in a literal value, for a runner
+  with no pool label (`[self-hosted]`, `[linux, arm64]`; one built from
+  the matrix, or in a file GitHub does not run (`workflow-templates/`, a
+  nested `.github/workflows`), is a warning; a runner group counts as
   a pool, and one named `singleton-release` as naming it; the release
   group's own name follows in #201), which
   GitHub may give the release runner. It fails on pull requests and
   pushes, for new and existing jobs, whatever the allow-list or the job's
   `if:` says. `security-scan.yml` checks the repository root's workflows
-  for it whatever `working_directory` says (`--release-root`), a workflow
-  it cannot parse fails it, and the scan fails on it even with
-  `fail_on_findings: false`.
+  for it whatever `working_directory` says (`--release-root`), and the
+  scan fails on it even with `fail_on_findings: false`. Anything the check
+  cannot resolve exactly (an expression from inputs, `needs` or
+  `fromJSON`, a dynamic matrix, a matrix key some combination leaves
+  undefined, a file it cannot parse (the existing YAML parse error still
+  applies to files under the scan root), or a generic
+  value such as `[self-hosted]` passed in a called workflow's own input,
+  `runs_on` included when the workflow is not one of `.github`'s shared
+  ones)
+  is a warning, not this error, unless the value literally contains the
+  label (a matrix value naming it counts whatever else the matrix holds;
+  an unparseable file whose text names it counts too).
   Labels not written literally (vars, inputs, `needs` outputs,
   `format()`) are not seen. The check reports a request; it cannot stop the
   job from running in that same event, so the runner-group gap
