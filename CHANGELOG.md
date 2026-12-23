@@ -15,6 +15,36 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   dropped after 30 s instead of 5 minutes, and npm's own retries per request
   go from 2 to 1, so three tries fit in the 5-minute commitlint job. The npm
   flags, lockfiles and step order are unchanged, and callers change nothing.
+  A try that hangs is stopped after 80 s, except the last one. npm reports
+  success when an optional package (wrangler's Linux binaries) fails to
+  download, so `scripts/npm-optional-missing.mjs` checks for that and the
+  install runs again.
+
+- **`pages-build-app.yml`, `pages-deploy-app.yml`, `pages-smoke.yml`: set up
+  Node before running it** (.github#134). The `config`, `plan` and `smoke`
+  jobs ran `node` before any `actions/setup-node` step, so on the
+  `singleton-home-1` runners (private callers), where Node is not on PATH
+  until setup runs, they failed with exit 127. Each job now has a pinned
+  `actions/setup-node` step (Node 24, `package-manager-cache: false`)
+  before that step. `scripts/check-node-setup.test.mjs` no longer allows
+  any exception. No input or output changes.
+
+- **`pages-visual.yml`: shared visual review and preview comment**
+  (.github#127). New reusable workflow that captures the caller's
+  screenshots for the pull request head against its base, uploads the
+  report, keeps one sticky comment and a pull request body block, and runs
+  a `visual-review` gate on every event. The gate passes only on a report
+  with no changed or new pages for the exact head commit, or when
+  `visual-accepted` was added after that report: another label cannot pass
+  it (#95) and a new commit or re-run makes an older acceptance stop counting. Closing hides the
+  comment and removes the block unless the pull request was reopened (#99).
+  New `scripts/pages-visual.mjs` with tests, `scripts/pages-visual-inputs.test.sh`
+  and a `self-test` dry run on a fixture with a changed and an unchanged
+  page. `dist_path` (default `dist`, validated like `pages-build.yml`'s)
+  names the base build folder. Once the report expires (14 days) or is gone, a run
+  started by another label keeps the last `visual-review` verdict for the
+  head instead of failing; a change to `visual-accepted` still needs a live
+  report. No existing workflow changes.
 
 - **Docs: the held `pull_request` run after an autofix push** (.github#53).
   `docs/app.md#autofixyml` now records the second autofix push on

@@ -17,8 +17,8 @@ Org starters (copied into a new repo from the workflow template picker):
 - [`workflow-templates/pages-production.yml`](../workflow-templates/pages-production.yml)
 - [`workflow-templates/pages-preview.yml`](../workflow-templates/pages-preview.yml)
 
-Visual-review, sticky preview comments, and extra Playwright jobs stay in the
-caller.
+Visual review and the sticky preview comment are in `pages-visual.yml` (see
+below). Extra Playwright jobs stay in the caller.
 
 `self-test.yml` calls the Pages workflows through the local `./` path against
 [`tests/fixtures/pages-astro/`](../tests/fixtures/pages-astro/) (`pages-deploy`
@@ -114,6 +114,114 @@ writes into `dist` (fails), the outputs
 (missing canonical, unsafe or over-long URLs, a title that tries to add an output line,
 an unreadable page, titles compared with `smoke-live.mjs`), and the step
 order (tests before the upload).
+
+## Visual review: `pages-visual.yml`
+
+`pages-visual.yml` (.github#127) replaces each site's own screenshot,
+report, visual-review and preview-comment jobs. Call it from a workflow on
+`pull_request` with the types below. The caller job grants `contents: read`,
+`actions: read` and `pull-requests: write` (GitHub checks every called job's
+permissions up front).
+
+```yaml
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, closed, labeled, unlabeled]
+
+# A new push cancels the older capture. Label runs each get their own group,
+# so they never cancel a capture or each other (their visual-review jobs
+# already run one at a time, in order).
+concurrency:
+  group: ${{ contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && format('visual-label-{0}-{1}', github.event.number, github.run_id) || format('visual-{0}', github.event.number) }}
+  cancel-in-progress: true
+
+jobs:
+  visual:
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    uses: singleton-sd/.github/.github/workflows/pages-visual.yml@v1
+    with:
+      preview_url: https://example.singletonsd.com/pr-preview/pr-${{ github.event.number }}/
+```
+
+Make **`visual / visual-review`** the required check.
+`working_directory` must be a relative path (the base is built from the same
+path outside the workspace).
+
+- **Capture** (`opened`, `reopened`, `synchronize`): builds the pull
+  request (its merge commit, so only its own changes differ) and its base
+  (`base_sha`, default the merge commit's first parent), then runs `visual_script`
+  (default `test:visual`) with `VISUAL_BASE_DIR` (the base build's
+  `dist_path`, default `dist`, outside the workspace; validated like
+  `pages-build.yml`'s `dist_path`), `VISUAL_SKIP_BASE`, `VISUAL_BASE_SHA`,
+  `VISUAL_HEAD_SHA` and `VISUAL_BASE_PATH=/`. A base with no site
+  `package.json`, or one that fails to build after one install retry, is
+  skipped with a note in the comment; with no base compared,
+  `visual-review` always needs `visual-accepted`, whatever the script
+  reports. The script writes `report_path` (default `test-results/visual`)
+  with a `manifest.json` holding `headSha` (from `VISUAL_HEAD_SHA`) and
+  `summary.hasDiffs`, `changed`, `new`, `unchanged`, `changedRoutes` and
+  `newRoutes`, as the sites' scripts already do. The report is always
+  uploaded as the artifact `<report_name>-pr-<number>`. Retargeting a pull
+  request to another base branch does not capture again: push, or re-run
+  the capture job, so the report compares against the new base. To host it in the
+  preview as well, download that artifact into `dist/visual` before your
+  preview deploy and pass `report_url`.
+- **Comment**: one sticky comment (the old one is deleted and a new one
+  posted) and a block at the top of the pull request body link the preview,
+  the report and the run, one of each per `report_name`. Not on fork pull
+  requests (read-only token).
+- **`visual-review`** runs on every event, labels and `closed` included, so
+  it is never skipped (a skipped required check counts as passed, #95). It
+  passes when the report for the exact head commit has no changed or new
+  pages, or when `visual-accepted` is on the pull request **and was added
+  after the report it reads was finished uploading**. A new commit, a
+  re-run of capture or a reopen makes a new report, so an older acceptance
+  no longer counts: remove the label and add it again after reviewing the
+  new report (the label is never removed for you, so an acceptance just
+  given cannot be lost). Any other label leaves the verdict as it was. Only
+  reports uploaded by the same caller workflow, from the same head
+  repository, count, and a summary that
+  says "no changes" but lists changed or new pages fails. A label run
+  reuses the head commit's report (no rebuild) and looks for it for
+  `report_wait_seconds` (default 30) only: a label added before the report
+  exists never counts, and the capture run's own `visual-review` decides
+  once it finishes. Reports are kept 14 days. After that (or once the
+  report is no longer listed, or was deleted), a run started by
+  another label (or any event that is neither capture nor a change to
+  `visual-accepted`) keeps the last `visual-review` verdict for the head
+  commit: the conclusion of the newest finished `visual-review` job with the
+  same name in another `pull_request` run of the same caller workflow, from
+  the same head repository and linked to this pull request only (none, or
+  anything but success, fails; fork pull requests, whose runs list no pull
+  request, keep the old behaviour and fail). It fails while a capture for
+  that head is still running (that run's `visual-review` decides), and with
+  `dry_run`, whose gates always finish as success. A cancelled gate counts
+  as not passed (a cancelled run that removed `visual-accepted` must not
+  bring back an older pass). Adding or removing
+  `visual-accepted` after expiry always fails until capture runs again (push
+  or re-run it), because acceptance is only decided against a live report. Who may add `visual-accepted`: the
+  rule recorded on .github#110. The `visual-review` jobs of one pull request
+  run one at a time, in order (`queue: max`), each reading the labels when it
+  starts.
+- **Cleanup** (`closed`): hides the comment and removes the body block,
+  unless the pull request was reopened before the job ran (#99). Comment
+  and cleanup jobs for one pull request (every `report_name`) run one at a
+  time, in order (`queue: max`), and each checks the pull request state
+  first.
+
+The report comes from the pull request's own code, so the gate is a review
+aid, not a security boundary: code review still covers changes to the
+screenshot script. `dry_run: true` captures and decides on any event but
+posts nothing, changes no label and outputs `verdict` instead of failing.
+`self-test` runs it on
+[`tests/fixtures/pages-visual/`](../tests/fixtures/pages-visual/) (one
+changed and one unchanged page) and checks the verdict and the manifest
+(`pages-visual-dry-run-check`). The gate, the comment and the cleanup are
+tested in `scripts/pages-visual.test.mjs`, and the input checks and the
+fixture in `scripts/pages-visual-inputs.test.sh` (`self-ci`).
 
 ## Production deploys: `pages-deploy-production.yml`
 

@@ -1,0 +1,577 @@
+# Reusable visual review for marketing sites (.github#127). Callers pin @v1,
+# never @main. No secrets.
+#
+# On opened, reopened and synchronize it builds the pull request (its merge
+# commit) and its base, runs the caller's screenshot script, uploads the report as an
+# artifact and keeps one sticky preview comment and a block in the pull
+# request body. The visual-review job runs on every event (labels included)
+# and decides the gate from the report for the exact head commit:
+# - no changed or new pages: pass;
+# - otherwise pass only when visual-accepted is on the pull request and was
+#   added after that report was uploaded. A new commit gets a new report, so
+#   an older acceptance no longer counts, and any other label leaves the
+#   verdict as it was (#95). Who may add the label: the rule on .github#110.
+# On closed it hides the comment and removes the body block, unless the pull
+# request was reopened first (#99).
+# Naming: ADR-011 (Singleton SD reusable workflow naming).
+name: Pages visual review
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: >-
+          JSON list of runner labels for every job, for example
+          '["ubuntu-latest"]'. Empty (the default) picks the singleton-home-1 amd64 runners
+          ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
+          repo is private, and ubuntu-latest otherwise (.github#70).
+        type: string
+        default: ""
+      node_version:
+        description: Node.js version for setup-node
+        type: string
+        default: "24"
+      working_directory:
+        description: Site package directory relative to the repository root
+        type: string
+        default: "."
+      visual_script:
+        description: >-
+          package.json script that captures the screenshots and writes the
+          report to report_path, with manifest.json holding headSha (from
+          VISUAL_HEAD_SHA) and summary.hasDiffs, changed, new, unchanged,
+          changedRoutes and newRoutes. Letters, digits, ':', '.', '_' and '-'.
+        type: string
+        default: "test:visual"
+      dist_path:
+        description: >-
+          Build output directory, relative to working_directory, the same as
+          pages-build.yml's dist_path. VISUAL_BASE_DIR is this folder in the
+          base build.
+        type: string
+        default: dist
+      report_path:
+        description: Report folder written by visual_script, relative to working_directory
+        type: string
+        default: test-results/visual
+      report_name:
+        description: >-
+          Artifact name prefix; the artifact is <report_name>-pr-<number>.
+          Change it only when one repository runs this workflow for more
+          than one site.
+        type: string
+        default: visual-report
+      base_sha:
+        description: >-
+          Full commit SHA to compare against. Empty (the default) uses the
+          first parent of the pull request's merge commit (the base it was
+          merged with). A base with no package.json in working_directory
+          is skipped (VISUAL_SKIP_BASE=1).
+        type: string
+        default: ""
+      playwright_install:
+        description: Run pnpm playwright:install before visual_script
+        type: boolean
+        default: true
+      preview_url:
+        description: Optional https URL of the hosted pull request preview, linked in the comment
+        type: string
+        default: ""
+      report_url:
+        description: >-
+          Optional https URL where the caller hosts the report (for example
+          the preview's /visual/ folder), linked in the comment. The report
+          is always an artifact too.
+        type: string
+        default: ""
+      report_wait_seconds:
+        description: >-
+          How long a label run looks for the head commit's report (polling
+          every 5 seconds) before it fails. Kept short: a label added before
+          the report exists never counts, and the capture run's own
+          visual-review decides when it finishes, so waiting only holds a
+          runner.
+        type: number
+        default: 30
+      dry_run:
+        description: >-
+          Capture and decide, but post no comment, change no label and do
+          not fail on the verdict (output verdict instead). Works on any
+          event; self-test uses it.
+        type: boolean
+        default: false
+    outputs:
+      verdict:
+        description: pass or fail, the visual-review decision for the head commit
+        value: ${{ jobs.visual-review.outputs.verdict }}
+      reason:
+        description: One line saying why visual-review passed or failed
+        value: ${{ jobs.visual-review.outputs.reason }}
+      artifact_name:
+        description: Name of the report artifact
+        value: ${{ jobs.capture.outputs.artifact_name }}
+
+permissions: {}
+
+jobs:
+  capture:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(fromJSON('["opened","reopened","synchronize"]'), github.event.action)
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_name: ${{ steps.names.outputs.artifact_name }}
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      BASE_INPUT: ${{ inputs.base_sha }}
+    steps:
+      # The pull request's merge commit (github.sha), so only this pull
+      # request's changes differ from the base; the report is still tied to
+      # the head commit (VISUAL_HEAD_SHA).
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # The base is the merge commit's first parent: exactly what the merge
+      # was computed against (the event's base.sha can be older).
+      - name: Resolve the base
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base="${BASE_INPUT}"
+          if [ -z "${base}" ] && [ "${EVENT_NAME}" = pull_request ]; then
+            base="$(git rev-parse --verify 'HEAD^1')"
+          fi
+          base="${base:-${EVENT_BASE_SHA}}"
+          if [ -n "${base}" ] && [[ ! "${base}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::base_sha must be a full 40-character commit SHA."
+            exit 1
+          fi
+          echo "base_sha=${base}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out shared helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Validate inputs
+        id: names
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          REPORT_PATH: ${{ inputs.report_path }}
+          DIST_PATH: ${{ inputs.dist_path }}
+          VISUAL_SCRIPT: ${{ inputs.visual_script }}
+          REPORT_NAME: ${{ inputs.report_name }}
+          PREVIEW_URL: ${{ inputs.preview_url }}
+          REPORT_URL: ${{ inputs.report_url }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/workspace-path.sh"
+          # BEGIN pages-visual-inputs
+          if [ "${EVENT_NAME}" != pull_request ] && [ "${DRY_RUN}" != true ]; then
+            echo "::error::pages-visual.yml runs on pull_request events (or with dry_run: true)."
+            exit 1
+          fi
+          if [[ ! "${VISUAL_SCRIPT}" =~ ^[A-Za-z0-9][A-Za-z0-9:._-]*$ ]]; then
+            echo "::error::visual_script must be one package.json script name: letters, digits, ':', '.', '_' and '-', starting with a letter or digit."
+            exit 1
+          fi
+          if [[ ! "${REPORT_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$ ]]; then
+            echo "::error::report_name may only contain letters, digits, '.', '_' and '-' (at most 61), starting with a letter or digit."
+            exit 1
+          fi
+          for url in "${PREVIEW_URL}" "${REPORT_URL}"; do
+            if [ -n "$url" ] && [[ ! "$url" =~ ^https://[A-Za-z0-9._~:/?#@+,=%-]+$ ]]; then
+              echo "::error::preview_url and report_url must be https URLs without spaces, quotes, brackets or parentheses."
+              exit 1
+            fi
+          done
+          # Relative only: the base is built from the same path under RUNNER_TEMP.
+          check_relative_path working_directory "${WORKING_DIRECTORY}"
+          check_workspace_path working_directory "${WORKING_DIRECTORY}"
+          check_relative_path report_path "${REPORT_PATH}"
+          check_workspace_path report_path "${WORKING_DIRECTORY}/${REPORT_PATH}"
+          # As in pages-build.yml; VISUAL_BASE_DIR is the same path in the base.
+          check_relative_path dist_path "${DIST_PATH}"
+          check_workspace_path dist_path "${WORKING_DIRECTORY}/${DIST_PATH}"
+          # END pages-visual-inputs
+          if [ -n "${PR_NUMBER}" ]; then
+            echo "artifact_name=${REPORT_NAME}-pr-${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+          else
+            echo "artifact_name=${REPORT_NAME}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          fi
+          # Out of the site's tree before its tools run (tsconfig, Tailwind
+          # and ESLint scan the project folder).
+          rm -rf .github-workflows-src
+
+      - name: Check out the base
+        if: ${{ steps.resolve.outputs.base_sha != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.resolve.outputs.base_sha }}
+          persist-credentials: false
+          path: .visual-base
+
+      # The base moves out of the workspace, so the pull request build never
+      # sees a second copy of the site in its project folder.
+      - name: Detect the base site
+        id: base
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          base="${RUNNER_TEMP}/visual-base"
+          rm -rf "${base}"
+          if [ -d .visual-base ]; then mv .visual-base "${base}"; fi
+          if [ -n "${BASE_SHA}" ] && [ -f "${base}/${WORKING_DIRECTORY}/package.json" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "dir=${base}/${WORKING_DIRECTORY}" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "The base has no site package.json; every page counts as new."
+          fi
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: ${{ inputs.working_directory }}/package.json
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node_version }}
+          cache: pnpm
+          cache-dependency-path: ${{ inputs.working_directory }}/pnpm-lock.yaml
+
+      # A base that no longer builds (main broken, or the pull request moves
+      # Node or pnpm) must not block the fix: every page then counts as new,
+      # so visual-accepted is still needed.
+      - name: Build the base
+        id: base_build
+        if: ${{ steps.base.outputs.present == 'true' }}
+        continue-on-error: true
+        working-directory: ${{ steps.base.outputs.dir }}
+        env:
+          PUBLIC_LEAD_INTAKE_ENABLED: ${{ vars.PUBLIC_LEAD_INTAKE_ENABLED }}
+          PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
+          PUBLIC_LEADS_API_URL: ${{ vars.PUBLIC_LEADS_API_URL }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          # One retry for a passing registry or network failure.
+          pnpm install --frozen-lockfile || { sleep 15; pnpm install --frozen-lockfile; }
+          pnpm build
+
+      - name: Build the pull request
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          PUBLIC_LEAD_INTAKE_ENABLED: ${{ vars.PUBLIC_LEAD_INTAKE_ENABLED }}
+          PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
+          PUBLIC_LEADS_API_URL: ${{ vars.PUBLIC_LEADS_API_URL }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Warn that the base did not build
+        if: ${{ steps.base_build.outcome == 'failure' }}
+        run: echo "::warning::The base did not build; every page counts as new, so visual-accepted is needed after review."
+
+      - name: Install Playwright browsers
+        if: ${{ inputs.playwright_install }}
+        working-directory: ${{ inputs.working_directory }}
+        run: pnpm playwright:install
+
+      - name: Capture screenshots
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          VISUAL_SCRIPT: ${{ inputs.visual_script }}
+          VISUAL_BASE_PATH: /
+          VISUAL_BASE_DIR: ${{ steps.base_build.outcome == 'success' && format('{0}/{1}', steps.base.outputs.dir, inputs.dist_path) || '' }}
+          VISUAL_SKIP_BASE: ${{ steps.base_build.outcome == 'success' && '0' || '1' }}
+          VISUAL_BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
+          VISUAL_HEAD_SHA: ${{ env.HEAD_SHA }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          pnpm run "${VISUAL_SCRIPT}"
+
+      - name: Check the report
+        env:
+          REPORT_DIR: ${{ inputs.working_directory }}/${{ inputs.report_path }}
+          BASE_STATUS: ${{ steps.base.outputs.present != 'true' && 'missing' || (steps.base_build.outcome == 'success' && 'built' || 'failed') }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "${REPORT_DIR}/manifest.json" ]; then
+            echo "::error::visual_script wrote no manifest.json in report_path."
+            exit 1
+          fi
+          # The upload follows symlinks: none may lead outside the workspace (#30).
+          if ! python3 -I -c '
+          import os, sys
+          base = os.path.realpath(sys.argv[1])
+          def inside(p):
+              p = os.path.realpath(p)
+              return p == base or p.startswith(base.rstrip(os.sep) + os.sep)
+          report = sys.argv[2]
+          if not inside(report):
+              sys.exit("report_path resolves outside the workspace.")
+          seen = set()
+          def unreadable(err):
+              sys.exit(f"cannot scan {err.filename}: {err.strerror}")
+          for root, dirs, files in os.walk(report, followlinks=True, onerror=unreadable):
+              real = os.path.realpath(root)
+              if real in seen:
+                  dirs[:] = []
+                  continue
+              seen.add(real)
+              for name in dirs + files:
+                  entry = os.path.join(root, name)
+                  if os.path.islink(entry) and not inside(entry):
+                      sys.exit(f"{entry} is a symlink that leads outside the workspace.")
+          ' "${GITHUB_WORKSPACE}" "${REPORT_DIR}"; then
+            echo "::error::The report must stay inside the workspace (see the line above)."
+            exit 1
+          fi
+          # Written after the site's script has run: the gate needs review
+          # whenever no base was compared, whatever the manifest says.
+          rm -f "${REPORT_DIR}/pages-visual-base.txt"
+          echo "${BASE_STATUS}" > "${REPORT_DIR}/pages-visual-base.txt"
+
+      - name: Upload the report
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.names.outputs.artifact_name }}
+          path: ${{ inputs.working_directory }}/${{ inputs.report_path }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  # Runs on every event, labels included, so no event can leave it skipped
+  # (a skipped required check counts as passed, #95).
+  visual-review:
+    name: visual-review
+    needs: capture
+    if: ${{ !cancelled() }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 20
+    # One gate per pull request at a time, in order, each reading the labels
+    # when it starts: the last one to finish saw the latest labels, so a
+    # remove-and-add cannot leave an older run's failure as the newest check.
+    concurrency:
+      group: pages-visual-gate-${{ github.repository }}-${{ inputs.report_name }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      verdict: ${{ steps.gate.outputs.verdict }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - name: Require a passing capture
+        env:
+          CAPTURE: ${{ needs.capture.result }}
+        run: |
+          set -euo pipefail
+          case "${CAPTURE}" in
+            success | skipped) echo "capture: ${CAPTURE}" ;;
+            *)
+              echo "::error::The capture job did not pass (${CAPTURE}); visual review cannot pass."
+              exit 1
+              ;;
+          esac
+
+      - name: Check out shared helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Find the report for the head commit
+        id: report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VISUAL_ARTIFACT_NAME: ${{ needs.capture.outputs.artifact_name || format('{0}-pr-{1}', inputs.report_name, github.event.pull_request.number) }}
+          VISUAL_ARTIFACT_ID: ${{ needs.capture.outputs.artifact_id }}
+          VISUAL_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          VISUAL_WAIT_SECONDS: ${{ inputs.report_wait_seconds }}
+          VISUAL_EVENT_ACTION: ${{ github.event.action }}
+          VISUAL_EVENT_LABEL: ${{ github.event.label.name }}
+          VISUAL_DRY_RUN: ${{ inputs.dry_run }}
+        run: node .github-workflows-src/scripts/pages-visual.mjs find-report
+
+      # No live report (expired) on an event that is not capture or the
+      # accept label: the gate keeps the last verdict for the head commit.
+      - name: Download the report
+        if: ${{ steps.report.outputs.keep_last != 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.report.outputs.artifact_id }}
+          run-id: ${{ steps.report.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: .visual-report
+
+      - name: Decide visual review
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VISUAL_MANIFEST: .visual-report/manifest.json
+          VISUAL_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          VISUAL_REPORT_CREATED_AT: ${{ steps.report.outputs.created_at }}
+          VISUAL_PR_NUMBER: ${{ github.event.pull_request.number || '0' }}
+          VISUAL_DRY_RUN: ${{ inputs.dry_run }}
+          VISUAL_EVENT_ACTION: ${{ github.event.action }}
+          VISUAL_EVENT_LABEL: ${{ github.event.label.name }}
+          VISUAL_REPORT_RUN_ID: ${{ steps.report.outputs.run_id }}
+          VISUAL_KEEP_LAST: ${{ steps.report.outputs.keep_last }}
+          VISUAL_JOB_ID: ${{ job.check_run_id }}
+        run: node .github-workflows-src/scripts/pages-visual.mjs gate
+
+      - name: Write job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          VERDICT: ${{ steps.gate.outputs.verdict }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Pages visual review"
+            echo "- workflow_ref: \`${WORKFLOW_REF}\`"
+            echo "- sha: \`${HEAD_SHA}\`"
+            echo "- workflow_sha: \`${WORKFLOW_SHA}\`"
+            echo "- verdict: \`${VERDICT:-none}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  comment:
+    needs: capture
+    if: >-
+      !cancelled() && !inputs.dry_run &&
+      needs.capture.result == 'success' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 10
+    # One comment writer per pull request at a time; each one checks the pull
+    # request state first, so a quick close and reopen cannot race (#99).
+    concurrency:
+      group: pages-visual-comment-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+      # Keep every waiting writer (GitHub keeps only the newest otherwise).
+      queue: max
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Check out shared helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Find the report
+        id: report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VISUAL_ARTIFACT_NAME: ${{ needs.capture.outputs.artifact_name }}
+          VISUAL_ARTIFACT_ID: ${{ needs.capture.outputs.artifact_id }}
+          VISUAL_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github-workflows-src/scripts/pages-visual.mjs find-report
+
+      - name: Download the report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.report.outputs.artifact_id }}
+          run-id: ${{ steps.report.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: .visual-report
+
+      - name: Update the preview comment and pull request body
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VISUAL_MANIFEST: .visual-report/manifest.json
+          VISUAL_ARTIFACT_NAME: ${{ needs.capture.outputs.artifact_name }}
+          VISUAL_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          VISUAL_REPORT_CREATED_AT: ${{ steps.report.outputs.created_at }}
+          VISUAL_PR_NUMBER: ${{ github.event.pull_request.number }}
+          VISUAL_PREVIEW_URL: ${{ inputs.preview_url }}
+          VISUAL_REPORT_URL: ${{ inputs.report_url }}
+          VISUAL_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          VISUAL_REPORT_NAME: ${{ inputs.report_name }}
+          VISUAL_REPORT_RUN_ID: ${{ steps.report.outputs.run_id }}
+        run: node .github-workflows-src/scripts/pages-visual.mjs comment
+
+  cleanup:
+    if: >-
+      !inputs.dry_run &&
+      github.event_name == 'pull_request' && github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 5
+    concurrency:
+      group: pages-visual-comment-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+      # Keep every waiting writer (GitHub keeps only the newest otherwise).
+      queue: max
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out shared helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Hide the comment and remove the body block
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VISUAL_PR_NUMBER: ${{ github.event.pull_request.number }}
+          VISUAL_REPORT_NAME: ${{ inputs.report_name }}
+        run: node .github-workflows-src/scripts/pages-visual.mjs cleanup
