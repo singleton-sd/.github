@@ -5,17 +5,17 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 ## Unreleased
 
 - **`actions/npm-publish`: the SemVer-tag check matches semver's grammar**
-  (.github#151 follow-up, post-merge review of #169). The check refused a
-  full version with more than one leading `v` (`vv1.2.3`), which no semver
-  7 treats as a range, so `npm publish` accepts it. It now refuses exactly
-  what semver 7.0 to 7.8 `validRange` treats as a range in any of those
-  versions, because npm's bundled semver varies by runner: `x.1` and
-  `1.x.0` are ranges before 7.8.4, so they stay refused. Checked on about 465k
-  structured and random candidate tags. New tests pin the x-part and
-  prerelease cases, and the comment now names the remaining gaps (huge
-  major/minor/patch numbers, versions over 256 characters). **Caller
-  impact: none.** It only accepts more tags, and no caller passes `tag`
-  today.
+  (.github#179, post-merge review of #169). The check refused a full
+  version with more than one leading `v` (`vv1.2.3`), which no semver 7
+  treats as a range, so `npm publish` accepts it. It now refuses everything
+  that semver 7.0 to 7.8 `validRange` treats as a range in any of those
+  versions, plus the documented cases below, because npm's bundled semver
+  varies by runner: `x.1` and `1.x.0` are ranges before 7.8.4, so they stay
+  refused. Checked on about 465k structured and random candidate tags. New
+  tests pin the x-part and prerelease cases. The comment names the
+  remaining over-refusals: some numbers at or near `MAX_SAFE_INTEGER`, and
+  versions over 256 characters. **Caller impact: none.** It only accepts
+  more tags, and no caller passes `tag` today.
 
 - **`actions/npm-publish`: encoded error lines and stricter inputs**
   (.github#151). `scripts/npm-publish.sh` now encodes `%`, CR and LF in its

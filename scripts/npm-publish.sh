@@ -61,9 +61,10 @@ fi
 #   takes at most one ("vv1.2" is a range, "vv1.2.3" is a valid tag).
 # - Prerelease identifiers: a number without a leading zero, or one that
 #   contains a letter or '-'; none empty ("1.2.3-01" is a valid tag).
-# Gaps (this check is stricter): semver also rejects a major, minor or patch
-# of Number.MAX_SAFE_INTEGER or more, and versions over 256 characters, so a
-# few such tags that npm would accept are refused here.
+# Gaps (this check is stricter): semver rejects some numbers at or near
+# Number.MAX_SAFE_INTEGER (bare "9007199254740991" is not a range) and any
+# version over 256 characters, so a few such tags that npm would accept are
+# refused here.
 semver_num='(0|[1-9][0-9]*)'
 semver_x='[xX*]'
 semver_id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
