@@ -4,6 +4,21 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`pages-build-app-config.yml`: allowlist `app_config_key_prefixes`**
+  (.github#161). The `config` job's first step now refuses any prefix other
+  than `PUBLIC_`, `<NAME>_PUBLIC_` and `GHA_`, before the checkout and the
+  Azure sign-in. Before, a prefix such as `A` read every matching non-secret
+  build-store key into the logs, the summary and the job output.
+  Every line is checked, because `app-config-list.sh` reads every line of
+  a multi-line list. The `pages-build-app.yml` guard
+  (`pages-build-app-guard.sh`) had the same gap, checking only the first
+  line, and now checks every line too.
+  Tests in `scripts/pages-build-app-config-prefixes.test.sh` (`self-ci`)
+  and `scripts/pages-build-app-guard.test.sh`.
+  **Caller impact:** none for callers that keep the default
+  (`PUBLIC_,NEXT_PUBLIC_,GHA_`), which includes leasemate-marketing; a
+  caller that lists another prefix now fails.
+
 - **`actions/npm-publish`: encoded error lines and stricter inputs**
   (.github#151). `scripts/npm-publish.sh` now encodes `%`, CR and LF in its
   `::error::` messages, as `npm-publish-guard.sh` does (#150), and refuses a
