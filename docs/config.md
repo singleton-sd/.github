@@ -57,7 +57,7 @@ cannot read the prod store yet (ADR-031 Amendment 2, engineering#456).
 | --- | --- |
 | `app_prefix` / `app_prefix` | `<product>` or `<product>,<repo-or-service>`, lowercase, no colon, for example `leasemate,leasemate-marketing` |
 | `snapshot` / `app_config_snapshot` | Snapshot name, for example `leasemate-marketing-20261223-abc1234`. Needs `app_prefix` |
-| `endpoint` / `app_config_endpoint` | The store's https address. `pages-build-app-config.yml` takes only the two stores above, and fails before the Azure sign-in when the prod store (`ssd-global-appcs-runtime-prod-ae`) is set without `app_prefix`: a label read finds no build keys there and does not fail. A prod store read that gives no setting fails too. Empty reads the build store |
+| `endpoint` / `app_config_endpoint` | The store's https address. `pages-build-app-config.yml` takes only the two stores above, and fails before the Azure sign-in when the prod store (`ssd-global-appcs-runtime-prod-ae`) is set without `app_prefix`: a label read finds no build keys there and does not fail. A prod store read that gives no public setting fails too (`GHA_` keys do not count); a missing single key is found by the compare step of the switch procedure, not here. Empty reads the build store |
 
 With `app_prefix`:
 

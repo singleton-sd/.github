@@ -9,8 +9,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   its own, without a change of the default for every caller (ADR-031
   migration plan, section 10). Only the build store and the prod store are
   accepted, and the prod store needs `app_prefix`: both are checked before
-  the Azure sign-in. A prod store read that gives no setting fails before
-  the build. Tests in `scripts/pages-build-app-config-store.test.sh`.
+  the Azure sign-in. A prod store read that gives no public setting
+  fails before the build. Tests in `scripts/pages-build-app-config-store.test.sh`.
   **Caller impact:** none. Empty reads the build store, as before.
 
 - **`actions/app-config-read` and `config-read.yml`: allowlist key

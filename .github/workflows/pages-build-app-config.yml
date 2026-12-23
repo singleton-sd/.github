@@ -253,20 +253,22 @@ jobs:
           # END azure-logout
 
       # The prod store also holds runtime keys under the same app prefix, so
-      # the read can succeed and still find no build setting: a site whose
+      # the read can succeed and still find no public setting: a site whose
       # keys or snapshot are not ready must not be built (.github#186).
+      # GHA_ keys do not count, they set up the pipeline, not the site.
       - name: Check that the prod store gave settings
         env:
           STORE_ENDPOINT: ${{ inputs.app_config_endpoint }}
-          COUNT: ${{ steps.read.outputs.count }}
+          APPLIED: ${{ steps.read.outputs.applied }}
         run: |
           set -euo pipefail
           # BEGIN pages-build-app-config-count
-          if [ "${STORE_ENDPOINT}" = "https://ssd-global-appcs-runtime-prod-ae.azconfig.io" ] && [[ ! "${COUNT}" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::The prod store has no build setting for this site: no key under app_prefix starts with app_config_key_prefixes. Check the keys and the snapshot (.github#186)."
+          count="$(node -e 'process.stdout.write(String(Object.keys(JSON.parse(process.env.APPLIED || "{}")).filter((name) => !name.startsWith("GHA_")).length))')"
+          if [ "${STORE_ENDPOINT}" = "https://ssd-global-appcs-runtime-prod-ae.azconfig.io" ] && [[ ! "${count}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::The prod store has no public setting for this site: no PUBLIC_ or <NAME>_PUBLIC_ key under app_prefix. Check the keys and the snapshot (.github#186)."
             exit 1
           fi
-          echo "OK settings read: ${COUNT}"
+          echo "OK public settings read: ${count}"
           # END pages-build-app-config-count
 
   build:

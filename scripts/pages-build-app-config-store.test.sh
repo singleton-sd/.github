@@ -2,7 +2,7 @@
 # Tests the store check of pages-build-app-config.yml (BEGIN/END
 # pages-build-app-config-store, .github#186): only the build and prod stores,
 # and the prod store only with app_prefix, before the Azure sign-in; and its
-# count check after the read: the prod store must give at least one setting.
+# count check after the read: the prod store must give at least one public setting.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WF="$ROOT/.github/workflows/pages-build-app-config.yml"
@@ -24,7 +24,7 @@ if steps[1] != "Check App Configuration store":
     sys.exit(f"Check App Configuration store must be the config job's second step, got {steps[:3]}")
 # Both checks see the real values and cannot be skipped or ignored.
 for step, last in (("Check App Configuration store", "APP_PREFIX: ${{ inputs.app_prefix }}"),
-                   ("Check that the prod store gave settings", "COUNT: ${{ steps.read.outputs.count }}")):
+                   ("Check that the prod store gave settings", "APPLIED: ${{ steps.read.outputs.applied }}")):
     check = config.split(f"- name: {step}\n", 1)[1].split("\n      - name: ", 1)[0]
     for line in ("STORE_ENDPOINT: ${{ inputs.app_config_endpoint }}", last):
         if f"\n          {line}\n" not in check:
@@ -65,15 +65,20 @@ for bad in "$prod/" "http://ssd-global-appcs-build-prod-ae.azconfig.io" ssd-glob
   grep -q 'must be empty or exactly one of' "$T/out" || fail "wrong error for '${bad}': $(cat "$T/out")"
 done
 
-# After the read: the prod store must give at least one setting.
-count() { STORE_ENDPOINT="$1" COUNT="$2" bash "$T/count.sh" >"$T/out" 2>&1; }
+# After the read: the prod store must give at least one public setting.
+count() { STORE_ENDPOINT="$1" APPLIED="$2" bash "$T/count.sh" >"$T/out" 2>&1; }
 for store in '' "$build"; do
-  count "$store" 0 || fail "'${store}' with no key should pass as before: $(cat "$T/out")"
+  count "$store" '{}' || fail "'${store}' with no key should pass as before: $(cat "$T/out")"
 done
-for n in 1 12; do count "$prod" "$n" || fail "the prod store with ${n} keys should pass: $(cat "$T/out")"; done
-for n in 0 '' x; do
-  if count "$prod" "$n"; then fail "the prod store with count '${n}' should fail"; fi
-  grep -q 'has no build setting for this site' "$T/out" || fail "wrong error for count '${n}': $(cat "$T/out")"
+for keys in '{"PUBLIC_A":"1"}' '{"GHA_B":"2","NEXT_PUBLIC_A":""}'; do
+  count "$prod" "$keys" || fail "the prod store with ${keys} should pass: $(cat "$T/out")"
 done
+for keys in '' '{}' '{"GHA_B":"2"}'; do
+  if count "$prod" "$keys"; then fail "the prod store with '${keys}' should fail"; fi
+  grep -q 'has no public setting for this site' "$T/out" || fail "wrong error for '${keys}': $(cat "$T/out")"
+done
+if FORCE_COLOR=1 count "$prod" '{}'; then fail "colour output must not hide an empty result"; fi
+FORCE_COLOR=1 count "$prod" '{"PUBLIC_A":"1"}' || fail "colour output must not fail a good result: $(cat "$T/out")"
+if count "$prod" 'not json'; then fail "an unreadable result should fail"; fi
 
 echo "pages-build-app-config store tests passed"
