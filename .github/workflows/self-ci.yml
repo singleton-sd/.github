@@ -186,6 +186,9 @@ jobs:
       - name: Test setup-pnpm-node guard
         run: bash scripts/setup-pnpm-node-guard.test.sh
 
+      - name: Test npm network retry
+        run: bash scripts/npm-network-retry.test.sh
+
       - name: Test npm-publish guard
         run: bash scripts/npm-publish-guard.test.sh
 

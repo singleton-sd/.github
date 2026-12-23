@@ -16,6 +16,22 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `${{ github.event.repository.name }}` (its own name); a caller that passed
   another repository or a list now fails.
 
+- **Shared workflows: `npm ci` tries again on a network error**
+  (engineering#449). About 2% of installs on the `singleton-home-1` runners
+  stop with `ETIMEDOUT` when one registry download goes silent. The six
+  pinned tool installs in `commitlint.yml`, `release-version.yml`,
+  `pages-build-app.yml`, `pages-deploy-app.yml` and `lib-publish.yml` now go
+  through `scripts/npm-network-retry.sh`: up to three tries, 5 s and 15 s
+  apart, for network errors and registry 408, 429 and 5xx answers only. A
+  lockfile, integrity or 404 error still fails at once. A silent download is
+  dropped after 30 s instead of 5 minutes, and npm's own retries per request
+  go from 2 to 1, so three tries fit in the 5-minute commitlint job. The npm
+  flags, lockfiles and step order are unchanged, and callers change nothing.
+  A try that hangs is stopped after 80 s, except the last one. npm reports
+  success when an optional package (wrangler's Linux binaries) fails to
+  download, so `scripts/npm-optional-missing.mjs` checks for that and the
+  install runs again.
+
 - **`pages-deploy-production.yml`: new output `skipped`** (.github#159).
   `true` when nothing was pushed because `main` has moved past the run's
   commit, empty after a deploy and on a dry run, so a caller can skip its

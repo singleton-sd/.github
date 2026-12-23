@@ -179,7 +179,7 @@ jobs:
 
       - name: Install semantic-release (pinned, no scripts)
         working-directory: .github-workflows-src/release/semantic
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: bash ../../scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Release into a local copy
         id: release

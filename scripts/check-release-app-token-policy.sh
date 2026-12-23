@@ -52,7 +52,7 @@ DEPLOY_ACTIONS = ("actions/checkout@", "actions/setup-node@", "actions/download-
 # messages for the common mistakes: inline run: steps only under these ids,
 # otherwise exactly one helper of this repository (no '..', no arguments).
 DEPLOY_JOB_SHA256 = {
-    ("lib-publish.yml", "storybook-deploy"): "686aeaaefa4b908a328f31e55ee744d5b8f7accdc5ade49279febb443f00db14",
+    ("lib-publish.yml", "storybook-deploy"): "62b0f30dcbf2ac685a7f6ff672221a10f35c74b2bb96c40fea769a4ab36cc2a8",
 }
 DEPLOY_RUN_IDS = {"clear-helper", "install-wrangler", "check-output", "logout", "deploy", "summary"}
 HELPER_RUN = re.compile(r"^(bash \.github-workflows-src/scripts/[A-Za-z0-9_-]+\.sh|node \.github-workflows-src/scripts/[A-Za-z0-9_-]+\.mjs)$")
