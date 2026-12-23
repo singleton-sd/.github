@@ -210,12 +210,15 @@ path outside the workspace).
   anything but success, fails; fork pull requests, whose runs list no pull
   request, keep the old behaviour and fail). It fails while a capture for
   that head is still running (that run's `visual-review` decides), and with
-  `dry_run`, whose gates always finish as success. On the `closed` event of
-  a merged pull request, runs that list no pull request count too, because
-  GitHub empties `pull_requests` on a merged pull request's runs; so it
-  keeps its own last verdict, and a failing one stays failing. Not when
-  another open pull request has the same head commit (.github#156). A
-  cancelled gate counts as not passed (a cancelled run that removed `visual-accepted` must not
+  `dry_run`, whose gates always finish as success. On the `closed` event
+  (merged or not), `visual-review` passes instead and says the pull
+  request is closed: it can no longer be merged, and reopening it runs
+  capture again. A merged pull request's earlier verdict could not be found
+  anyway, because GitHub empties `pull_requests` on its runs. Not while
+  another open pull request has the same head commit, because the check is
+  on that commit too; then the last verdict decides as above (.github#156).
+  A cancelled gate counts
+  as not passed (a cancelled run that removed `visual-accepted` must not
   bring back an older pass). Adding or removing
   `visual-accepted` after expiry always fails until capture runs again (push
   or re-run it), because acceptance is only decided against a live report. Who may add `visual-accepted`: the

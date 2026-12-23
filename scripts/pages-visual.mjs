@@ -310,9 +310,8 @@ export function keepsLastVerdict(env) {
  * pull requests never counts, so a fork, or a second pull request with the
  * same head, cannot lend its verdict). The gate jobs of one pull request
  * run one at a time, so that is the verdict now on the pull request.
- * Anything but success, or no such job, fails. On the closed event of a
- * merged pull request, runs that list no pull request count too
- * (.github#156).
+ * Anything but success, or no such job, fails. A closed pull request
+ * passes instead (.github#156, below).
  */
 export async function lastVerdict(env, api) {
   const repo = need(env, "GITHUB_REPOSITORY");
@@ -323,18 +322,19 @@ export async function lastVerdict(env, api) {
   if (env.VISUAL_DRY_RUN === "true") {
     return { pass: false, accepted: false, reason: `${expired}; dry_run keeps no verdict. Re-run the capture job (or push).` };
   }
-  // A merged pull request: GitHub empties pull_requests on its runs, so
-  // they would match nothing (.github#156). On its closed event, runs that
-  // list no pull request count too, so it keeps its own last verdict (a
-  // failing one stays failing). Not when another open pull request has the
-  // same head commit, whose runs could then be taken for this one's.
-  let mergedRuns = false;
+  // A closed pull request cannot be merged, and reopening it runs capture
+  // again, so with no live report its visual-review passes and says why
+  // (.github#156). Otherwise a merged pull request older than the report
+  // turned red: GitHub empties pull_requests on its runs, so no earlier
+  // verdict matched. Not while another open pull request has the same head
+  // commit: this check is on that commit too and must not pass for it.
   if (env.VISUAL_EVENT_ACTION === "closed" && pr) {
-    const { data: pull } = await api.request("GET", `/repos/${repo}/pulls/${pr}`);
-    if (pull?.merged === true && pull?.state === "closed") {
-      const open = await api.paginate(`/repos/${repo}/pulls?state=open&per_page=100`);
-      mergedRuns = !open.some((p) => Number(p?.number) !== pr && p?.head?.sha === head);
+    const open = await api.paginate(`/repos/${repo}/pulls?state=open&per_page=100`);
+    const shared = open.find((p) => Number(p?.number) !== pr && p?.head?.sha === head);
+    if (!shared) {
+      return { pass: true, accepted: false, closed: true, reason: `${expired}; the pull request is closed, so this check blocks nothing. Reopening it runs capture again.` };
     }
+    console.log(`Open pull request #${Number(shared.number)} has the same head; keeping the last verdict instead.`);
   }
   const job = await ownJob(env, api, repo, runId);
   const { data: own } = await api.request("GET", `/repos/${repo}/actions/runs/${encodeURIComponent(runId)}`);
@@ -353,8 +353,7 @@ export async function lastVerdict(env, api) {
   for (const r of listed) {
     if (String(r?.id) === runId || r?.head_sha !== head || r?.head_repository?.id !== own.head_repository.id) continue;
     const prs = Array.isArray(r.pull_requests) ? r.pull_requests : [];
-    const thisPr = prs.length === 1 && Number(prs[0]?.number) === pr;
-    if (r.event !== "pull_request" || !(thisPr || (mergedRuns && prs.length === 0))) continue;
+    if (r.event !== "pull_request" || prs.length !== 1 || Number(prs[0]?.number) !== pr) continue;
     const jobs = await api.paginate(`/repos/${repo}/actions/runs/${encodeURIComponent(r.id)}/jobs?filter=latest&per_page=100`, "jobs");
     for (const j of jobs) {
       if (j?.name === captureName && j.status !== "completed") capturing = true;
