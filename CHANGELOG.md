@@ -4,6 +4,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`pages-build-app.yml`, `pages-deploy-app.yml`, `pages-smoke.yml`: set up
+  Node before running it** (.github#134). The `config`, `plan` and `smoke`
+  jobs ran `node` before any `actions/setup-node` step, so on the
+  `singleton-home-1` runners (private callers), where Node is not on PATH
+  until setup runs, they failed with exit 127. Each job now has a pinned
+  `actions/setup-node` step (Node 24, `package-manager-cache: false`)
+  before that step. `scripts/check-node-setup.test.mjs` no longer allows
+  any exception. No input or output changes.
+
 - **`pages-visual.yml`: shared visual review and preview comment**
   (.github#127). New reusable workflow that captures the caller's
   screenshots for the pull request head against its base, uploads the
