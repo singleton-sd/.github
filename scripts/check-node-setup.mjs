@@ -132,11 +132,34 @@ const SHELL_OPTIONS =
 // composite's REPO_ROOT or GITHUB_ACTION_PATH/../.. (never the caller's).
 const STEP_SCRIPT_DIR =
   /(?:\.?github-workflows-src\/|\$\{?REPO_ROOT\}?\/|(?:GITHUB_ACTION_PATH\}?|github\.action_path\s*\}\})\/\.\.\/\.\.\/|GITHUB_ACTION_PATH.*pwd\)\/)scripts\/$/;
-// A script's path to a sibling: none, scripts/, $(dirname ...)/,
-// ${BASH_SOURCE%/*}/ or a script, dir, here or root variable (any case, not
-// a temp dir), optionally followed by scripts/.
-const SIBLING_DIR =
-  /^(?:\$\(dirname [^)]*\)\/|\$\{BASH_SOURCE(?:\[0\])?%\/\*\}\/|\$\{?(?![A-Za-z_]*(?:tmp|temp))[A-Za-z_]*(?:script|dir|here|root)[A-Za-z_]*\}?\/(?:scripts\/)?|(?:\.\/)?scripts\/)?$/i;
+// A script's own directory: $(dirname "$0")/ or $(dirname "${BASH_SOURCE[0]}")/
+// or ${BASH_SOURCE%/*}/.
+const SELF_DIR = /^(?:\$\(dirname \$\{?(?:0|BASH_SOURCE(?:\[0\])?)\}?\)\/|\$\{BASH_SOURCE(?:\[0\])?%\/\*\}\/)$/;
+// NAME="$(cd "$(dirname "${BASH_SOURCE[0]}")[/..]" && pwd)" or
+// NAME="$(dirname "$0")" (also with "$0", or inside ${1:-...}).
+const SELF_DIR_VAR =
+  /(?:^|[\s;])(?:local\s+|export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:\$\(cd\s+(?:\$\{1:-)?)?\$\(dirname \$\{?(?:0|BASH_SOURCE(?:\[0\])?)\}?\)(\/\.\.)?(?=\/?\s*(?:&&|;|\)|\}|$))/;
+
+/**
+ * The variables a script sets to its own directory (dirs) or to the repo
+ * root above it (roots).
+ */
+function selfDirVars(lines) {
+  const dirs = new Set();
+  const roots = new Set();
+  for (const line of lines) {
+    const m = SELF_DIR_VAR.exec(line.replace(/["']/g, ""));
+    if (m) (m[2] ? roots : dirs).add(m[1]);
+  }
+  return { dirs, roots };
+}
+
+/** True when before (quotes removed) is a script's path to a sibling. */
+function isSiblingDir(before, vars) {
+  if (SELF_DIR.test(before)) return true;
+  const m = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\/(scripts\/)?$/.exec(before);
+  return Boolean(m && (m[2] ? vars.roots : vars.dirs).has(m[1]));
+}
 // Text ending in bash -c or sh -c (options allowed) before its argument.
 const SHELL_C = /(?:^|[\s;&|(`"'])(?:bash|sh)\s+(?:-[A-Za-z-]+\s+)*-[A-Za-z]*c\s+$/;
 const LOOKUP = /(?:^|[\s;&|(`])(?:command\s+-[vV]|type(?:\s+-[a-zA-Z]+)?|which|hash)\s+\S+/g;
@@ -267,35 +290,65 @@ export function stripScript(text, { blankQuotes = false } = {}) {
 
   // The inside of a double-quoted string, up to its closing quote.
   function doubleQuoted(command) {
+    const r = parts('"');
+    return keep(r.literal, command) ? r.out : r.subs;
+  }
+
+  // Double-quoted text up to stop ('"', or the first "}", which ends a
+  // ${...}): all of it (out), its literal text and its $( ), backtick and
+  // $(( )) parts (subs). In ${x:-"..."} the inner quotes do not end the
+  // string, and a ' is a plain character. A ${{ }} expression is kept as
+  // it is, quotes and all.
+  function parts(stop) {
     let out = "";
     let literal = "";
     let subs = "";
-    while (i < src.length && src[i] !== '"') {
+    const add = (text, sub = false) => {
+      out += text;
+      if (sub) subs += text;
+      else literal += text;
+    };
+    while (i < src.length) {
       const c = src[i];
-      if (src.startsWith("$((", i)) {
-        const sub = arithmetic();
-        out += sub;
-        subs += sub;
+      if (c === stop) break;
+      if (src.startsWith("${{", i)) {
+        const end = src.indexOf("}}", i);
+        const stopAt = end < 0 ? src.length : end + 2;
+        add(src.slice(i, stopAt));
+        i = stopAt;
+      } else if (src.startsWith("$((", i)) {
+        add(arithmetic(), true);
+      } else if (src.startsWith("${", i)) {
+        i += 2;
+        const r = parts("}");
+        i += 1;
+        out += `\${${r.out}}`;
+        literal += `\${${r.literal}}`;
+        subs += r.subs;
+      } else if (stop === "}" && c === '"') {
+        i += 1;
+        const r = parts('"');
+        i += 1;
+        out += `"${r.out}"`;
+        literal += `"${r.literal}"`;
+        subs += r.subs;
       } else if (c === "$" && src[i + 1] === "(") {
         i += 2;
         const sub = `$(${shell(")")})`;
-        out += sub;
-        subs += sub;
         i += 1;
+        add(sub, true);
       } else if (c === "`") {
         i += 1;
         const sub = `\`${shell("`")}\``;
-        out += sub;
-        subs += sub;
         i += 1;
+        add(sub, true);
       } else {
         const piece = c === "\\" ? src.slice(i, i + 2) : c;
-        out += piece;
-        literal += piece;
+        add(piece);
         i += piece.length;
       }
     }
-    return keep(literal, command) ? out : subs;
+    return { out, literal, subs };
   }
 
   return shell("");
@@ -305,11 +358,15 @@ export function stripScript(text, { blankQuotes = false } = {}) {
  * The scripts/NAME.sh files a shell text runs with bash, sh, source or .
  * In a step (inScript false) the path must point into this repo
  * (.github-workflows-src/scripts/, or a composite's REPO_ROOT or
- * GITHUB_ACTION_PATH); in a script (inScript true) it must be a sibling.
+ * GITHUB_ACTION_PATH); in a script (inScript true) it must be a sibling:
+ * through $(dirname "$0"), ${BASH_SOURCE%/*} or a variable the script sets
+ * from them (SCRIPTS=..., or repo_root=.../.. then ${repo_root}/scripts/).
  */
 export function scriptCalls(text, inScript = false) {
   const names = [];
-  for (const raw of stripScript(text, { blankQuotes: "prose" }).split("\n")) {
+  const lines = stripScript(text, { blankQuotes: "prose" }).split("\n");
+  const vars = inScript ? selfDirVars(stripScript(text).split("\n")) : null;
+  for (const raw of lines) {
     const line = dropEcho(raw);
     for (const m of line.matchAll(SCRIPT_RUNNER)) {
       const rest = line.slice(m.index + m[0].length);
@@ -324,7 +381,8 @@ export function scriptCalls(text, inScript = false) {
       const bare = before.replace(/\$\([^()]*\)|\$\{[^}]*\}/g, "").replace(/"[^"]*"|'[^']*'/g, "");
       if (/[\s;&|]/.test(bare)) continue;
       // Quotes around a part of the path ("${REPO_ROOT}"/scripts/) do not matter.
-      if (!(inScript ? SIBLING_DIR : STEP_SCRIPT_DIR).test(before.replace(/["']/g, ""))) continue;
+      const path = before.replace(/["']/g, "");
+      if (inScript ? !isSiblingDir(path, vars) : !STEP_SCRIPT_DIR.test(path)) continue;
       if (!names.includes(file[1])) names.push(file[1]);
     }
   }
@@ -407,7 +465,7 @@ function compositeSetsUpNode(uses, root, seen) {
 
 // ./actions/X, ./.github-workflows-src/actions/X or singleton-sd/.github/actions/X@REF.
 const LOCAL_ACTION =
-  /^(?:\.\/(?:\.github-workflows-src\/)?actions\/([A-Za-z0-9_-]+)\/?|singleton-sd\/\.github\/actions\/([A-Za-z0-9_-]+)\/?@[^\s/]+)$/;
+  /^(?:\.\/(?:\.github-workflows-src\/)?actions\/([A-Za-z0-9_-]+)\/?|singleton-sd\/\.github\/actions\/([A-Za-z0-9_-]+)\/?@\S+)$/i;
 
 /** The if: of a step as text ("" when none, or always true). */
 function condition(step) {

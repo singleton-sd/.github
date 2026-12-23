@@ -206,6 +206,13 @@ test("stripScript drops comments, heredoc bodies and, with blankQuotes, quoted t
   assert.match(blank("it's\nnpm ci"), /\nnpm ci$/);
   assert.equal(blank('read -r a <<<"x"\nnpm ci\n'), 'read -r a <<<""\nnpm ci\n');
   assert.equal(blank('x="$(echo case)"\ny="a b"\nnpm ci\n'), 'x="$(echo case)"\ny=""\nnpm ci\n');
+  // Quotes inside ${x:-"..."} do not end the outer string.
+  assert.equal(blank('msg="${1:-"npm is not set up"}"\nz'), 'msg=""\nz');
+  assert.equal(blank(`echo "\${1:-don't}"\nnpm ci\n`), 'echo ""\nnpm ci\n');
+  assert.equal(blank('v="${NODE:-$(npm ci)} x"'), 'v="$(npm ci)"');
+  assert.equal(blank('echo "${x:-{}" ; npm ci "a b"\nnode x'), 'echo "" ; npm ci ""\nnode x');
+  assert.equal(blank('echo "${{ contains(x, \'"\') }}"\nnpm ci\n'), 'echo ""\nnpm ci\n');
+  assert.deepEqual(scriptCalls('r="${X:-$(bash .github-workflows-src/scripts/n.sh)}"'), ["n.sh"]);
   assert.equal(blank("mask=$((1<<3))\nnpm ci"), "mask=$((1<<3))\nnpm ci");
   assert.equal(blank("x=$(( a << b ))\n(( y <<= 1 ))\nz=\"$((c << d))\"\nnpm ci"), 'x=$(( a << b ))\n(( y <<= 1 ))\nz="$((c << d))"\nnpm ci');
   // A backslash-newline in a quoted heredoc body is not a continuation.
@@ -251,12 +258,22 @@ test("scriptCalls finds this repo's scripts run with bash, sh, source or .", () 
   assert.deepEqual(scriptCalls(`echo "bash ${src}/a.sh"`), []);
   assert.deepEqual(scriptCalls(`msg="run bash ${src}/a.sh to retry"; echo "$msg"`), []);
   assert.deepEqual(scriptCalls(`cat ./${src}/a.sh`), []);
-  // In a script only a sibling is followed.
+  // In a script only a sibling is followed: through its own directory or a
+  // variable it sets from it (as release-plan.sh and setup-pnpm-node-resolve.sh do).
   assert.deepEqual(scriptCalls('source "$(dirname "${BASH_SOURCE[0]}")/w.sh"', true), ["w.sh"]);
-  assert.deepEqual(scriptCalls('r="$(bash "${SCRIPTS}/n.sh")"', true), ["n.sh"]);
-  assert.deepEqual(scriptCalls("bash scripts/n.sh; bash n2.sh", true), ["n.sh", "n2.sh"]);
-  assert.deepEqual(scriptCalls('source "${repo_root}/scripts/n.sh"; . "${BASH_SOURCE%/*}/m.sh"', true), ["n.sh", "m.sh"]);
-  assert.deepEqual(scriptCalls('source "$(dirname "$0")"/w.sh', true), ["w.sh"]);
+  assert.deepEqual(scriptCalls('source "$(dirname "$0")"/w.sh; . "${BASH_SOURCE%/*}/m.sh"', true), ["w.sh", "m.sh"]);
+  const dirs = 'SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\nrepo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"\n';
+  assert.deepEqual(scriptCalls(`${dirs}r="$(bash "\${SCRIPTS}/n.sh")"\nsource "\${repo_root}/scripts/m.sh"`, true), ["n.sh", "m.sh"]);
+  // Not a variable it did not set from its own directory, the wrong level,
+  // a bare path (the caller's cwd), a temp or system path.
+  assert.deepEqual(scriptCalls('bash "${app_dir}/scripts/n.sh"; bash "${SCRIPTS}/n.sh"', true), []);
+  assert.deepEqual(scriptCalls(`${dirs}bash "\${SCRIPTS}/scripts/n.sh"; bash "\${repo_root}/n.sh"`, true), []);
+  assert.deepEqual(scriptCalls("bash scripts/n.sh; bash n2.sh", true), []);
+  assert.deepEqual(scriptCalls('a=1; D="$(dirname "$0")"\nbash "$a/x.sh"; bash "$D/y.sh"', true), ["y.sh"]);
+  assert.deepEqual(
+    scriptCalls('LIB="$(cd "$(dirname "$0")/lib" && pwd)"\nTOP="$(cd "$(dirname "$0")/../.." && pwd)"\nbash "$LIB/x.sh"; bash "$TOP/scripts/y.sh"', true),
+    [],
+  );
   assert.deepEqual(scriptCalls('bash "$tmp/bin/n.sh"; bash /usr/bin/n.sh; bash "${TMPDIR}/n.sh"', true), []);
 });
 
@@ -266,7 +283,7 @@ test("a step that runs a repo script that runs node counts as running node", () 
     "guard.sh": "#!/usr/bin/env bash\npython3 - <<'PY'\nprint('pnpm install')\nPY\nprintf 'node %s\\n' x\n",
     "outer.sh": 'source "$(dirname "${BASH_SOURCE[0]}")/inner.sh"\n',
     "inner.sh": "corepack enable\n",
-    "loop.sh": "bash scripts/loop.sh\n",
+    "loop.sh": 'bash "$(dirname "$0")/loop.sh"\n',
     "lookup.sh": "if ! command -v npm >/dev/null; then exit 1; fi\ntype -P node; which pnpm; hash npx\n",
   });
   assert.equal(scriptNodeCommand("pub.sh", root), "npm (in scripts/pub.sh)");
@@ -306,6 +323,9 @@ test("remote refs to this repo's actions are read as the local action", () => {
   assert.deepEqual(nodeBeforeSetup(wf([{ name: "Pub", uses: "singleton-sd/.github/actions/npm-publish@v1.2.3" }]), ROOT), [
     { job: "j", step: "Pub", command: "npm (in scripts/npm-publish.sh) (in actions/npm-publish)" },
   ]);
+  // A ref with a / and the owner in another case are read the same way.
+  assert.equal(nodeBeforeSetup(wf([{ uses: "singleton-sd/.github/actions/app-config-read@release/v1" }]), ROOT).length, 1);
+  assert.equal(nodeBeforeSetup(wf([{ uses: "Singleton-SD/.github/actions/app-config-read@v1" }]), ROOT).length, 1);
   // Another owner's or repo's action is not this repo's.
   assert.deepEqual(nodeBeforeSetup(wf([{ uses: "other/.github/actions/app-config-read@v1" }]), ROOT), []);
   assert.deepEqual(nodeBeforeSetup(wf([{ uses: "singleton-sd/.github/actions/app-config-read" }]), ROOT), []);
