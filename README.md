@@ -119,7 +119,10 @@ Outputs: `site_url` (canonical URL of the built home page, empty when it has non
 ### `pages-build-app-config.yml`
 
 Same build as `pages-build.yml`, then reads public prefixes from Azure App
-Configuration. Callers pin `@v1` and grant `id-token: write`. Local
+Configuration. Callers pin `@v1` and grant `id-token: write`. The read runs
+in a separate `config` job, the only one with `id-token: write`, which runs
+no caller code and passes the values to the `build` job (`contents: read`
+only; .github#140). Local
 `./actions/...` paths resolve against the **caller** workspace, so this
 workflow checks out `job.workflow_repository` at `job.workflow_sha` into
 `.github-workflows-src` (same pattern as `pages-smoke.yml`). Nested login

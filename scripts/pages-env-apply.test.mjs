@@ -48,6 +48,29 @@ test("blank or non-public prefixes are refused, not defaulted", () => {
   assert.throws(() => envBlocks({ GHA_X: "1" }, " "), /no prefix/);
 });
 
+test("publicOnly false (pages-build-app-config.yml) allows the caller's prefixes, GHA_ included", () => {
+  const block = envBlocks({ GHA_X: "1", PUBLIC_Y: "2" }, "PUBLIC_,NEXT_PUBLIC_,GHA_", () => "D", { publicOnly: false });
+  assert.equal(block, "GHA_X<<D\n1\nD\nPUBLIC_Y<<D\n2\nD\n");
+  // Still only the listed prefixes, valid names, and never a blank list.
+  assert.throws(() => envBlocks({ NODE_OPTIONS: "x" }, "PUBLIC_,GHA_", undefined, { publicOnly: false }), /Refusing/);
+  // A blank list means the defaults, as in the config job's read.
+  assert.equal(envBlocks({ GHA_X: "1" }, " , ", () => "D", { publicOnly: false }), "GHA_X<<D\n1\nD\n");
+  assert.equal(envBlocks({ PUBLIC_X: "1" }, "", () => "D", { publicOnly: false }), "PUBLIC_X<<D\n1\nD\n");
+  assert.throws(() => envBlocks({ GHA_X: "1" }, "GHA_;x", undefined, { publicOnly: false }), /Invalid/);
+  // The default stays public-only.
+  assert.throws(() => envBlocks({ GHA_X: "1" }, "PUBLIC_,GHA_"), /not PUBLIC_/);
+});
+
+test("CLI with APP_CONFIG_PUBLIC_ONLY=false writes GHA_ keys", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pages-env-"));
+  const envFile = join(dir, "env");
+  writeFileSync(envFile, "");
+  execFileSync(process.execPath, [SCRIPT], {
+    env: { GITHUB_ENV: envFile, APP_CONFIG_ENABLED: "true", APP_CONFIG_COUNT: "1", APP_CONFIG_APPLIED: '{"GHA_NODE":"24"}', APP_CONFIG_KEY_PREFIXES: "PUBLIC_,GHA_", APP_CONFIG_PUBLIC_ONLY: "false" },
+  });
+  assert.match(readFileSync(envFile, "utf8"), /^GHA_NODE<<APPCONFIG_[0-9a-f]{32}\n24\n/);
+});
+
 test("key count must match when App Configuration is on", () => {
   checkCount("true", { PUBLIC_A: "1" }, "1");
   checkCount("true", {}, "0");
