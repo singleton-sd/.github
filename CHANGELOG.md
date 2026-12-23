@@ -4,6 +4,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`self-test`: the live Cloudflare deploy runs only on `main`** (.github#136).
+  `pages-deploy-app-live` now runs with `dry_run: true` on every pull
+  request (Dependabot's included), so no pull request run logs in to Azure or
+  gets the deploy token (Pato, engineering#147). On every push to `main` it deploys both
+  throwaway projects and smokes them. A failure there fails `self-test`, so
+  `self-release` does not move the tag. The pull request preview checks
+  (`pr-<n>` URL, production left alone) are gone with the pull request
+  deploy. No shared workflow changes.
+
 - **`pages-build-app.yml`, `pages-deploy-app.yml`, `pages-smoke.yml`: set up
   Node before running it** (.github#134). The `config`, `plan` and `smoke`
   jobs ran `node` before any `actions/setup-node` step, so on the

@@ -2043,11 +2043,14 @@ jobs:
       functions: true
       dry_run: true
 
-  # #51: live proof of pages-deploy-app.yml against real Cloudflare Pages.
-  # Two throwaway projects (engineering#147): production on a push to main,
-  # a pr-<n> preview on a same-repo PR. A fork PR is skipped by the plan
-  # (no token requested); a Dependabot PR runs dry (no OIDC login). The
-  # login uses the dedicated Entra app from the repo's AZURE_* variables.
+  # #51: live proof of pages-deploy-app.yml against real Cloudflare Pages,
+  # two throwaway projects (engineering#147). Live only on a push to main:
+  # no pull request run gets the deploy token (Pato, engineering#147;
+  # .github#136), so every pull request (Dependabot's too) runs dry, with no
+  # OIDC login. Every push to main runs live, whoever pushed: a failed live
+  # deploy or smoke there fails self-test, so self-release does not move the
+  # tag. The login uses the dedicated Entra
+  # app from the repo's AZURE_* variables.
   pages-deploy-app-live-site:
     name: pages-deploy-app-live-site
     runs-on: ubuntu-latest
@@ -2091,7 +2094,7 @@ jobs:
       client_id: ${{ vars.AZURE_CLIENT_ID }}
       tenant_id: ${{ vars.AZURE_TENANT_ID }}
       subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      dry_run: ${{ github.actor == 'dependabot[bot]' }}
+      dry_run: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
 
   pages-deploy-app-live-check:
     name: pages-deploy-app-live-check
@@ -2107,35 +2110,19 @@ jobs:
           persist-credentials: false
       - name: Smoke the deployed sites
         env:
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          DRY_RUN: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
         run: |
           set -euo pipefail
-          if [ "${GITHUB_EVENT_NAME}" = pull_request ] && [ "${HEAD_REPO}" != "${GITHUB_REPOSITORY}" ]; then
-            echo "OK fork pull request: nothing deployed, no token requested"
-            exit 0
-          fi
-          if [ "${GITHUB_ACTOR}" = "dependabot[bot]" ]; then
-            echo "OK Dependabot: dry run only"
+          # Same condition as the deploy's dry_run above.
+          if [ "${DRY_RUN}" = true ]; then
+            echo "OK ${GITHUB_EVENT_NAME} on ${GITHUB_REF}: dry run, nothing deployed, no OIDC login (.github#136)"
+            echo "- dry run on ${GITHUB_EVENT_NAME}: nothing deployed (live only on main, .github#136)" >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
           for p in ssd-selftest-a ssd-selftest-b; do
-            if [ "${GITHUB_EVENT_NAME}" = pull_request ]; then
-              url="https://pr-${PR_NUMBER}.${p}.pages.dev/"
-            else
-              url="https://${p}.pages.dev/"
-            fi
+            url="https://${p}.pages.dev/"
             node scripts/smoke-live.mjs --url "${url}" --expect-title "${p} ${GITHUB_SHA}" --timeout-ms 300000
             echo "- \`${p}\`: ${url} serves ${GITHUB_SHA}" >> "${GITHUB_STEP_SUMMARY}"
-            if [ "${GITHUB_EVENT_NAME}" = pull_request ]; then
-              # A preview must leave production alone.
-              prod="$(curl -fsS --max-time 30 "https://${p}.pages.dev/" || true)"
-              if grep -qF "${GITHUB_SHA}" <<< "${prod}"; then
-                echo "::error::https://${p}.pages.dev/ (production) serves this PR's ${GITHUB_SHA}."
-                exit 1
-              fi
-              echo "OK production ${p}.pages.dev does not serve this PR's commit"
-            fi
           done
 
   # db-template-sync (engineering#162): only the paths that need no App.

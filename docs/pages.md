@@ -500,8 +500,16 @@ them (owner TODO in ADR-026).
 `pages-deploy-app-live` (#51) deploys a one-page site to the throwaway
 projects `ssd-selftest-a` and `ssd-selftest-b` for real, logging in with the
 dedicated Entra app `ssd-gha-pages-deploy-prod` (repo variables
-`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`; engineering#147):
-production on a push to `main`, `pr-<n>` on a same-repo PR. Then
-`pages-deploy-app-live-check` smokes each URL for this run's commit and, on a
-PR, checks that production does not serve it. Fork PRs deploy nothing;
-Dependabot PRs run dry (no OIDC login).
+`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`; engineering#147),
+**only on a push to `main`** (production of both projects). No pull request
+run gets the deploy token (Pato, engineering#147; #136): every pull request,
+fork, same-repo or Dependabot, runs it with `dry_run: true`, so there is no
+OIDC login. Every push to `main` runs live, whoever pushed, and
+`pages-deploy-app-live-check` then smokes each production URL for this run's
+commit. A failed live deploy or smoke fails `self-test` on `main`, so
+`self-release` does not move the tag. A broken live deploy therefore shows
+only after the merge, before the tag moves. Until the deploy app's federated
+credential stops trusting pull request runs (singleton-sd/engineering#461),
+this `dry_run` condition is the only thing that
+keeps a pull request from logging in, and a pull request that edits it would
+log in. Review changes to it as security changes.
