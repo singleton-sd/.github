@@ -55,6 +55,8 @@ run_fail "has no prefix" KEY_PREFIXES=' , '
 run_fail "is not allowed" KEY_PREFIXES=$'PUBLIC_\nGHA_'
 run_fail "is not allowed" KEY_PREFIXES=$'PUBLIC_\nA'
 run_ok KEY_PREFIXES=$'PUBLIC_\nNEXT_PUBLIC_'
+# A CR or % in a rejected entry is escaped: no second workflow command.
+run_fail "entry 'A%0D::stop-commands::x%25' is not allowed" KEY_PREFIXES=$'A\r::stop-commands::x%'
 run_fail "must be a path relative" WORKING_DIRECTORY="$ROOT/tests/fixtures/pages-app"
 
 echo "pages-build-app-guard tests passed"

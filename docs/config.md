@@ -111,6 +111,11 @@ Every key-value should carry these six tags. Tags are **not** overrides.
 | `GHA_` | build; prod store for a switched site | Non-secret pipeline bootstrap (ADR-021). Included in `app-config-read` / `config-read.yml` / `pages-build-app-config.yml` defaults. Callers that need `GHA_PAGES_BASE_URL` for preview should read it in their own job (with `id-token: write`) and pass `pages_base_url` into `pages-deploy.yml` — do not put OIDC on the reusable deploy job (keeps the `@v1` permission contract). |
 | Runtime keys | runtime | e.g. `CORS_ALLOWED_ORIGINS`, service env names — read by deploy/runtime, not `app-config-read` |
 
+`app-config-read` (and so `config-read.yml` and both `pages-build-app*.yml`
+workflows) reads only `PUBLIC_`, `<NAME>_PUBLIC_` and `GHA_` prefixes. Its
+first step refuses any other `key_prefixes` entry, on any line, before the
+Azure sign-in (.github#167, the same rule as .github#161).
+
 ### `GHA_*` catalog
 
 | Key | Purpose |

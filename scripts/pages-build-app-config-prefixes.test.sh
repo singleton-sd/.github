@@ -44,6 +44,9 @@ for bad in $'PUBLIC_\nA' $'GHA_\nAZURE_' $'PUBLIC_,\n A'; do
   if run "$bad"; then fail "a second line '${bad}' should fail"; fi
   grep -q 'is not allowed' "$T/out" || fail "no error for a second line: $(cat "$T/out")"
 done
+# A CR or % in a rejected entry is escaped: no second workflow command.
+if run $'A\r::stop-commands::x%'; then fail "a CR entry should fail"; fi
+grep -q "entry 'A%0D::stop-commands::x%25' is not allowed" "$T/out" || fail "the entry is not escaped: $(cat -v "$T/out")"
 run $'PUBLIC_\nGHA_' || fail "allowed prefixes on two lines should pass: $(cat "$T/out")"
 
 echo "pages-build-app-config prefix tests passed"

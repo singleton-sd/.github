@@ -149,6 +149,8 @@ jobs:
             p="${p%"${p##*[![:space:]]}"}"
             [ -z "${p}" ] && continue
             if [[ ! "${p}" =~ ${allowed} ]]; then
+              # Escape it for the workflow command (%, CR, LF).
+              p="${p//%/%25}"; p="${p//$'\r'/%0D}"; p="${p//$'\n'/%0A}"
               echo "::error::app_config_key_prefixes entry '${p}' is not allowed. Only PUBLIC_, <NAME>_PUBLIC_ and GHA_ may be read (.github#161)."
               exit 1
             fi

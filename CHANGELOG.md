@@ -13,6 +13,28 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   the build. Tests in `scripts/pages-build-app-config-store.test.sh`.
   **Caller impact:** none. Empty reads the build store, as before.
 
+- **`actions/app-config-read` and `config-read.yml`: allowlist key
+  prefixes before the read** (.github#167). The composite's first step,
+  "Check key prefixes", runs before the OIDC guard and the Azure sign-in
+  and refuses any `key_prefixes` entry other than `PUBLIC_`,
+  `<NAME>_PUBLIC_` and `GHA_`, on every line. It is the same rule and
+  error format as `pages-build-app-config.yml` (#161), so every route is
+  covered: `config-read.yml`, `pages-build-app.yml`,
+  `pages-build-app-config.yml` and direct callers. Before, any
+  `^[A-Za-z_][A-Za-z0-9_]*$` prefix (for example `A`) read every matching
+  non-secret build-store key into the log, the summary and `applied`. New
+  `scripts/app-config-read-prefixes.test.sh` (in `self-ci`). **Caller
+  impact:** none for the callers found. A search of the default branches
+  of the 41 org repos this session could clone (the org repo list itself
+  is not readable from it) found one direct caller, leasemate-marketing
+  `preview.yml` (the default list, and `GHA_`), and no `config-read.yml`
+  caller. A caller that lists another prefix now fails before the
+  sign-in; widen the allowlist in a PR here if one needs it. The three
+  prefix checks (this one, `pages-build-app-config.yml`'s and
+  `scripts/pages-build-app-guard.sh`) now escape `%`, CR and LF in the
+  message they print, so a rejected entry cannot start a second workflow
+  command.
+
 - **`pages-visual.yml`: GitHub API calls retry network errors, 5xx and
   rate limits** (.github#185). `githubClient` in `scripts/pages-visual.mjs`
   now retries a network error, a 5xx or a rate limit (429, or 403 with the
