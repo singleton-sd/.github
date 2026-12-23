@@ -44,8 +44,8 @@ check "first try passes" 0 1 "0"
 check "one timeout, then passes" 0 2 "146 ETIMEDOUT" "0"
 check "two resets, then passes" 0 3 "1 ECONNRESET" "1 ECONNRESET" "0"
 # npm's own timeout codes, for a registry that stalls without closing, and
-# 5xx answers, Cloudflare's 52x included.
-for err in EIDLETIMEOUT ECONNECTIONTIMEOUT ERESPONSETIMEOUT ETRANSFERTIMEOUT FETCH_ERROR E503 E522; do
+# answers that mean "try later": 408, 429 and 5xx, Cloudflare's 52x included.
+for err in EIDLETIMEOUT ECONNECTIONTIMEOUT ERESPONSETIMEOUT ETRANSFERTIMEOUT FETCH_ERROR E408 E429 E503 E522; do
   check "$err, then passes" 0 2 "1 $err" "0"
 done
 check "timeouts on every try" 146 3 "146 ETIMEDOUT" "146 ETIMEDOUT" "146 ETIMEDOUT"

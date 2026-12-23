@@ -10,10 +10,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   pinned tool installs in `commitlint.yml`, `release-version.yml`,
   `pages-build-app.yml`, `pages-deploy-app.yml` and `lib-publish.yml` now go
   through `scripts/npm-network-retry.sh`: up to three tries, 5 s and 15 s
-  apart, for network errors and registry 5xx only. A lockfile, integrity or
-  404 error still fails at once. A silent download is dropped after 30 s
-  instead of 5 minutes. The npm flags, lockfiles and step order are
-  unchanged, and callers change nothing.
+  apart, for network errors and registry 408, 429 and 5xx answers only. A
+  lockfile, integrity or 404 error still fails at once. A silent download is
+  dropped after 30 s instead of 5 minutes, and npm's own retries per request
+  go from 2 to 1, so three tries fit in the 5-minute commitlint job. The npm
+  flags, lockfiles and step order are unchanged, and callers change nothing.
 
 - **Docs: the held `pull_request` run after an autofix push** (.github#53).
   `docs/app.md#autofixyml` now records the second autofix push on
