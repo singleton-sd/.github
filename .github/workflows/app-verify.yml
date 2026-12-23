@@ -156,7 +156,10 @@ on:
           their old and new path, deletions included), skip the verify job (install, checks, build, test, image); a
           skipped job reports success, so the required check stays green.
           Any other file, any other event or any error in the check runs
-          the full jobs. Leave off if a build or test reads Markdown.
+          the full jobs. Lint and format checks are skipped too (they
+          need the install), so Markdown that fails prettier or markdownlint
+          can merge and fail the next code PR. Leave off if a build, test,
+          lint or format check reads Markdown.
         type: boolean
         default: false
       template_version_check:

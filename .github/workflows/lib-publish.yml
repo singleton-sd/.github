@@ -137,7 +137,7 @@ on:
           their old and new path, deletions included), skip the plan job (install, build, test, pack) on a dry_run, and with it the Storybook build; a
           skipped job reports success, so the required check stays green.
           Any other file, any other event or any error in the check runs
-          the full jobs. Leave off if a build or test reads Markdown.
+          the full jobs. Leave off if the build or tests read Markdown.
         type: boolean
         default: false
       storybook_pages_project:

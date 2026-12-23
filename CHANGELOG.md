@@ -14,7 +14,9 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   (`contents: read`, no caller code) decides, from the merge commit and its
   first parent. Renames count as both paths and deletions count, so code
   moved into docs runs the full job. Any other file, event or error also
-  runs the full job. New output `docs_only`. Matcher in
+  runs the full job. In app-verify, lint and format checks are skipped
+  with the rest (documented: leave it off if they read Markdown). New
+  output `docs_only`. Matcher in
   `scripts/docs-only-changes.sh`, tested in `docs-only-changes.test.sh`
   (`self-ci`). The verify jobs and `plan` now `need` `changes` and use
   `!cancelled()`, and `changes` has `continue-on-error`, so a skipped or
