@@ -73,6 +73,12 @@ With `app_prefix`:
 - The job summary and log name the full key (`leasemate:PUBLIC_SITE_NAME`),
   the store and the snapshot (or "live keys").
 - `label` (composite) must be empty; `label` and `app_prefix` together fail.
+- `platform:` keys (org-wide `GHA_*`) are not read: ADR-031 Amendment 1
+  loads only `<product>:*` then `<repo-or-service>:*`, and the label read's
+  `pipeline` layer has no counterpart. A caller that opts in passes a
+  `platform:` value it needs as an input (as `pages-deploy-app.yml` takes
+  the Cloudflare account id, ADR-031 Amendment 2), or the value is copied
+  under its own prefix (ADR-031 §3).
 
 ## Tags (metadata axis, ADR-021)
 
