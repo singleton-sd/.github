@@ -192,6 +192,9 @@ jobs:
       - name: Test npm-publish guard
         run: bash scripts/npm-publish-guard.test.sh
 
+      - name: Test npm-publish inputs and publish call (stubbed npm)
+        run: bash scripts/npm-publish.test.sh
+
       - name: Test App Configuration list
         run: bash scripts/app-config-list.test.sh
 
@@ -232,6 +235,8 @@ jobs:
         run: bash scripts/pages-build-site-meta.test.sh
       - name: Test pages-visual inputs and fixture
         run: bash scripts/pages-visual-inputs.test.sh
+      - name: Test pages-deploy inputs (repository, preview folder)
+        run: bash scripts/pages-deploy-inputs.test.sh
 
       - name: Test app-image input guard
         run: bash scripts/app-image-guard.test.sh
