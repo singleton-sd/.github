@@ -148,6 +148,17 @@ on:
           autofix.yml).
         type: string
         default: ""
+      docs_only_skip:
+        description: >-
+          Opt-in (.github#142). On a pull_request run, when every file the
+          pull request changes is docs (any *.md outside .changeset/, or
+          anything under docs/ at the repository root, renames counted as
+          their old and new path, deletions included), skip the verify job (install, checks, build, test, image); a
+          skipped job reports success, so the required check stays green.
+          Any other file, any other event or any error in the check runs
+          the full jobs. Leave off if a build or test reads Markdown.
+        type: boolean
+        default: false
       template_version_check:
         description: >-
           For repos made from a template that records a commit SHA
@@ -159,6 +170,13 @@ on:
           template repo itself. Empty (the default): not checked.
         type: string
         default: ""
+    outputs:
+      docs_only:
+        description: >-
+          With docs_only_skip on a pull_request run: true when only docs
+          changed and the verify job was skipped, false otherwise. Empty when
+          the check did not run (.github#142).
+        value: ${{ jobs.changes.outputs.docs_only }}
     secrets:
       node_auth_token:
         description: >-
@@ -174,9 +192,45 @@ on:
 permissions: {}
 
 jobs:
+  # .github#142: opt-in docs-only skip. Runs no caller code: it checks out
+  # the merge commit with depth 2 and compares it with its first parent.
+  # Any failure here runs the full jobs (they use !cancelled(), and the job
+  # has continue-on-error, so it does not fail the run either).
+  changes:
+    name: changes
+    # A failure here must not fail the run: the full jobs run instead.
+    continue-on-error: true
+    if: ${{ inputs.docs_only_skip && github.event_name == 'pull_request' }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.match.outputs.docs_only }}
+    steps:
+      - name: Check out the pull request merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          path: caller
+
+      - name: Check out shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Match changed files against docs patterns
+        id: match
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/docs-only-changes.sh" "${GITHUB_WORKSPACE}/caller"
+
   verify:
     name: verify
-    if: ${{ !inputs.redis && !inputs.postgres }}
+    needs: changes
+    if: ${{ !cancelled() && !inputs.redis && !inputs.postgres && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ${{ fromJSON((inputs.image_smoke || inputs.docker) && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
@@ -587,7 +641,8 @@ jobs:
   # scripts/app-verify-jobs.test.sh fails if the copies drift apart.
   verify-redis:
     name: verify-redis
-    if: ${{ inputs.redis && !inputs.postgres }}
+    needs: changes
+    if: ${{ !cancelled() && inputs.redis && !inputs.postgres && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
@@ -986,7 +1041,8 @@ jobs:
 
   verify-postgres:
     name: verify-postgres
-    if: ${{ inputs.postgres && !inputs.redis }}
+    needs: changes
+    if: ${{ !cancelled() && inputs.postgres && !inputs.redis && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
@@ -1390,7 +1446,8 @@ jobs:
 
   verify-postgres-redis:
     name: verify-postgres-redis
-    if: ${{ inputs.postgres && inputs.redis }}
+    needs: changes
+    if: ${{ !cancelled() && inputs.postgres && inputs.redis && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
