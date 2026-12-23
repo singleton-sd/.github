@@ -168,9 +168,9 @@ job allowed it is `lib-publish.yml`'s optional `storybook-deploy`
 (.github#125, [lib.md](lib.md#storybook-on-cloudflare-pages-github125)): it
 is written to read the Cloudflare Pages token from `ssd-global-kv-prod-ae`
 over a main-only identity, and refuses pull request events and refs other
-than the default branch. It stays off until #173 ships. The policy checks that it never mints the App token or
-checks out caller code, and that it uses only an exact allow-list of
-actions and `run:` steps (a reviewed step id, or exactly one
+than the default branch. It stays off until #173 ships. The policy checks
+that it never mints the App token or checks out caller code, and that it
+uses only an exact allow-list of actions and `run:` steps (a reviewed step id, or exactly one
 `.github-workflows-src/scripts/` helper). The whole job is pinned by the
 sha256 of its canonical JSON (`DEPLOY_JOB_SHA256`), so any edit to it, a
 step's `with:`, `env:`, `shell` or `working-directory`, `container` or
