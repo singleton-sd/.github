@@ -4,6 +4,32 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`autofix.yml`: the push token stays off the git command line**
+  (.github#145). The push job's `Push` step now runs
+  `scripts/autofix-push.sh`. It writes the auth header to a 0600 git config
+  file under `RUNNER_TEMP`, includes that file through
+  `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n=include.path`, and removes it on exit,
+  the same approach as `app-verify-merge-ref.sh` (#144). Before, the header
+  was a `git -c` argument, which other processes on the shared
+  `singleton-home-1` runners could read from `/proc/<pid>/cmdline`. The
+  script takes any token in `TOKEN`, so the App-token push in #154 reuses
+  it. New `scripts/autofix-push.test.sh` (real git with a logging wrapper)
+  in `self-ci`. **Caller impact: none.** Inputs, outputs and push behaviour
+  are unchanged.
+
+- **`actions/npm-publish`: the SemVer-tag check matches semver's grammar**
+  (.github#179, post-merge review of #169). The check refused a full
+  version with more than one leading `v` (`vv1.2.3`), which no semver 7
+  treats as a range, so `npm publish` accepts it. It now refuses everything
+  that semver 7.0 to 7.8 `validRange` treats as a range in any of those
+  versions, plus the documented cases below, because npm's bundled semver
+  varies by runner: `x.1` and `1.x.0` are ranges before 7.8.4, so they stay
+  refused. Checked on about 465k structured and random candidate tags. New
+  tests pin the x-part and prerelease cases. The comment names the
+  remaining over-refusals: some numbers at or near `MAX_SAFE_INTEGER`, and
+  versions over 256 characters. **Caller impact: none.** It only accepts
+  more tags, and no caller passes `tag` today.
+
 - **`app-config-read` and `pages-build-app-config.yml`: opt-in app prefix
   and snapshot read** (.github#82, ADR-031 plan P2, dual-mode). New
   optional inputs `app_prefix` (`<product>` or
