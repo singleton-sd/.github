@@ -27,11 +27,11 @@
  *   docker_runs_on to a shared workflow, fails: on pull requests and pushes,
  *   new or existing, allow-list or not, and whatever its if: says. The label
  *   is also caught when written literally inside an expression, in a
- *   reusable-workflow input whose name has "run" or "label" in it, or in
+ *   reusable-workflow input named like runs_on, runner or labels, or in
  *   the matrix key a runner reads as ${{ matrix.<key> }}. A workflow file
  *   this check cannot parse fails it too. A request with no pool label
- *   ([self-hosted], [linux, arm64], { group: g }, also as a matrix value or a
- *   JSON runs_on) fails the same way, because GitHub may give it any runner
+ *   ([self-hosted], [linux, arm64], also as a matrix value or a JSON
+ *   runs_on; a runner group is a pool) fails the same way, because GitHub may give it any runner
  *   the repository is admitted to. --release-root (the repository root)
  *   adds its workflows to this check whatever --root is. Any label not
  *   written literally in the workflow (vars, inputs, needs outputs,
@@ -188,6 +188,18 @@ function scanJobs(loaded) {
   return { hosted, unreadable };
 }
 
+/** The group of a runs-on object: its name, "" for none, or null for an expression. */
+function groupOf(parsed) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.group === undefined || parsed.group === null) {
+    return "";
+  }
+  if (typeof parsed.group === "object") {
+    return null;
+  }
+  const group = String(parsed.group).trim();
+  return group.includes("${{") ? null : group;
+}
+
 /** A runner request read as { labels, group }, or null for an expression. */
 function request(value) {
   let parsed = value;
@@ -202,40 +214,107 @@ function request(value) {
     }
   }
   const labels = runnerLabels(parsed);
-  if (labels === null) {
+  const group = groupOf(parsed);
+  if (labels === null || group === null) {
     return null;
   }
-  const group = Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed) && "group" in parsed);
   return { labels, group };
 }
 
-/** True when a request names no runner pool: a group alone, or only generic labels. */
+/**
+ * True when a request names no runner pool: only generic labels. A runner
+ * group is a pool (its jobs go only to its runners); a group whose name is
+ * the label is caught as naming it.
+ */
 function noPool(req) {
-  if (!req) {
+  if (!req || req.group) {
     return false;
   }
   const clean = req.labels.map((label) => label.trim().toLowerCase()).filter(Boolean);
-  if (clean.length === 0) {
-    return req.group;
-  }
-  return clean.every((label) => GENERIC.has(label));
+  return clean.length > 0 && clean.every((label) => GENERIC.has(label));
+}
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/** A combination's value for a matrix key; context properties are case-insensitive. */
+function matrixValue(combo, key) {
+  const want = key.toLowerCase();
+  const name = Object.keys(combo).find((k) => k.toLowerCase() === want);
+  return name === undefined ? undefined : combo[name];
 }
 
 /**
- * Runner requests a matrix can produce for one runner value. Only a value,
- * or one label of it, that is exactly ${{ matrix.<key> }} (or
- * ${{ fromJSON(matrix.<key>) }}) is read: each row and include value of that
- * key (not exclude), joined with the literal labels around it. Any other
- * use of the matrix stays an expression this check cannot read.
+ * The combinations GitHub runs for a matrix, or null when any part of it is
+ * an expression. Original combinations are the product of the base keys,
+ * minus those an exclude row matches. Each include row is added to every
+ * original combination whose original values it does not overwrite; when it
+ * fits none, it becomes a combination of its own.
+ */
+export function expandMatrix(matrix) {
+  if (!matrix || typeof matrix !== "object" || Array.isArray(matrix)) {
+    return null;
+  }
+  const base = [];
+  for (const [name, values] of Object.entries(matrix)) {
+    if (name === "include" || name === "exclude") {
+      if (values !== undefined && values !== null && !Array.isArray(values)) {
+        return null;
+      }
+      continue;
+    }
+    if (!Array.isArray(values)) {
+      return null;
+    }
+    base.push([name, values]);
+  }
+  const rows = (name) => (Array.isArray(matrix[name]) ? matrix[name] : []).filter((row) => row && typeof row === "object");
+  let originals = base.length ? [{}] : [];
+  for (const [name, values] of base) {
+    originals = originals.flatMap((combo) => values.map((value) => ({ ...combo, [name]: value })));
+  }
+  originals = originals.filter(
+    (combo) => !rows("exclude").some((row) => Object.entries(row).every(([k, v]) => same(combo[k], v))),
+  );
+  const baseNames = new Set(base.map(([name]) => name));
+  const extra = [];
+  for (const row of rows("include")) {
+    const fits = originals.filter((combo) =>
+      Object.entries(row).every(([k, v]) => !baseNames.has(k) || same(combo[k], v)),
+    );
+    for (const combo of fits) {
+      Object.assign(combo, row);
+    }
+    if (fits.length === 0) {
+      extra.push({ ...row });
+    }
+  }
+  const all = [...originals, ...extra];
+  return all.length ? all : [{}];
+}
+
+/**
+ * Runner requests a matrix job can make, one per combination, when its
+ * runner reads the matrix only through values (or labels, or a group) that
+ * are exactly ${{ matrix.<key> }} or ${{ fromJSON(matrix.<key>) }}. Any other
+ * expression, or a matrix that is itself an expression, gives none: the
+ * runner stays an expression warning.
  */
 function matrixRequests(value, strategy) {
-  const matrix = strategy && typeof strategy === "object" ? strategy.matrix : null;
-  if (!matrix || typeof matrix !== "object") {
+  const whole = /^\$\{\{\s*(?:fromjson\(\s*)?matrix\.([A-Za-z0-9_-]+)\s*\)?\s*\}\}$/i;
+  const raw = typeof value === "string" ? value : (JSON.stringify(value) ?? "");
+  if (!/matrix\./i.test(raw)) {
     return [];
   }
-  const whole = /^\$\{\{\s*(?:fromjson\(\s*)?matrix\.([A-Za-z0-9_-]+)\s*\)?\s*\}\}$/i;
+  const combos = expandMatrix(strategy && typeof strategy === "object" ? strategy.matrix : null);
+  if (!combos) {
+    return [];
+  }
+  if (typeof value === "string" && whole.test(value.trim())) {
+    const key = whole.exec(value.trim())[1];
+    return combos.map((combo) => request(matrixValue(combo, key) ?? "")).filter(Boolean);
+  }
   let parsed = value;
-  if (typeof value === "string" && !whole.test(value.trim())) {
+  if (typeof value === "string") {
     try {
       parsed = JSON.parse(value);
     } catch {
@@ -243,41 +322,65 @@ function matrixRequests(value, strategy) {
     }
   }
   let labels;
-  let group = false;
-  if (typeof parsed === "string") {
-    labels = [parsed];
-  } else if (Array.isArray(parsed)) {
+  let group = "";
+  if (Array.isArray(parsed)) {
     labels = parsed;
   } else if (parsed && typeof parsed === "object") {
-    group = "group" in parsed;
+    group = parsed.group === undefined || parsed.group === null ? "" : String(parsed.group).trim();
     labels = typeof parsed.labels === "string" ? [parsed.labels] : Array.isArray(parsed.labels) ? parsed.labels : [];
   } else {
     return [];
   }
   labels = labels.map((label) => String(label).trim());
-  const keys = labels.map((label) => whole.exec(label)?.[1]).filter(Boolean);
-  const rest = labels.filter((label) => !label.includes("${{"));
-  // Another expression among the labels: not readable.
-  if (keys.length !== 1 || labels.length !== rest.length + 1) {
+  const unreadable = (text) => text.includes("${{") && !whole.test(text);
+  if (labels.some(unreadable) || unreadable(group)) {
     return [];
   }
-  // Context properties are case-insensitive: matrix.OS reads the os key.
-  const want = keys[0].toLowerCase();
-  const pick = (object) => Object.keys(object).filter((name) => name.toLowerCase() === want).map((name) => object[name]);
-  const values = pick(matrix).flatMap((list) => (Array.isArray(list) ? list : []));
-  for (const entry of Array.isArray(matrix.include) ? matrix.include : []) {
-    if (entry && typeof entry === "object") {
-      values.push(...pick(entry));
+  const fill = (text, combo) => {
+    const m = whole.exec(text);
+    if (!m) {
+      return [text];
     }
+    const got = matrixValue(combo, m[1]);
+    if (Array.isArray(got)) {
+      return got.map(String);
+    }
+    // An object, or fromJSON() of a JSON string, gives its labels.
+    if ((got && typeof got === "object") || (typeof got === "string" && /fromjson\(/i.test(text))) {
+      return request(got)?.labels ?? [];
+    }
+    return got === undefined || got === null ? [] : [String(got)];
+  };
+  return combos.map((combo) => ({
+    labels: labels.flatMap((label) => fill(label, combo)).filter((label) => label.trim() !== ""),
+    group: fill(group, combo)[0]?.trim() ?? "",
+  }));
+}
+
+/**
+ * The literal values of every matrix key a runner value names
+ * (matrix.<key>), from the base list and include rows, even when other
+ * keys are expressions. Used only to look for the label.
+ */
+function matrixKeyValues(value, strategy) {
+  const matrix = strategy && typeof strategy === "object" ? strategy.matrix : null;
+  const raw = typeof value === "string" ? value : (JSON.stringify(value) ?? "");
+  if (!matrix || typeof matrix !== "object") {
+    return [];
   }
   const out = [];
-  for (const candidate of values) {
-    const req = request(candidate);
-    if (req) {
-      out.push({ labels: [...rest, ...req.labels], group: group || req.group });
+  for (const m of raw.matchAll(/matrix\.([A-Za-z0-9_-]+)(\.[A-Za-z0-9_.-]*)?/gi)) {
+    if (m[2]) {
+      continue; // matrix.<key>.<field>: not followed
+    }
+    out.push(matrixValue(matrix, m[1]));
+    for (const row of Array.isArray(matrix.include) ? matrix.include : []) {
+      if (row && typeof row === "object") {
+        out.push(matrixValue(row, m[1]));
+      }
     }
   }
-  return out;
+  return out.filter((item) => item !== undefined);
 }
 
 /**
@@ -285,9 +388,9 @@ function matrixRequests(value, strategy) {
  * where and why: they name its label (in runs-on, runs_on, docker_runs_on, a
  * reusable-workflow input named like a runner input, or the matrix key a
  * runner reads), or they ask for a runner with no pool label at all
- * ([self-hosted, linux, arm64], [linux], { group: g }, also from the matrix
+ * ([self-hosted, linux, arm64], [linux], also from the matrix
  * keys a runner reads, a JSON runs_on/docker_runs_on, or a reusable-workflow
- * input whose name has "run" or "label" in it), which GitHub may give any
+ * input named like runs_on, runner or labels), which GitHub may give any
  * runner the repository is admitted to.
  */
 export function releaseJobs(loaded) {
@@ -307,26 +410,41 @@ export function releaseJobs(loaded) {
       ["with.runs_on", withs.runs_on],
       ["with.docker_runs_on", withs.docker_runs_on],
     ].filter(([, value]) => value !== undefined && value !== null && value !== "");
-    // Inputs of a reusable-workflow call that look like a runner request
-    // (any other input, such as an App slug, is not read).
-    if (typeof job.uses === "string") {
-      for (const [key, value] of Object.entries(withs)) {
-        if (key !== "runs_on" && key !== "docker_runs_on" && /run|label/i.test(key)) {
-          fields.push([`with.${key}`, value]);
-        }
-      }
-    }
-    const named = fields.filter(([, value]) => namesRelease(text(value))).map(([name]) => name);
-    const fromMatrix = fields.flatMap(([, value]) => matrixRequests(value, job.strategy));
-    if (fromMatrix.some((req) => namesRelease(text(req.labels)))) {
+    // Inputs of a reusable-workflow call: the label is looked for in any
+    // input whose name has "run" or "label" in it (as a whole token, so an
+    // App slug elsewhere does not count); the no-pool test reads only inputs
+    // named like a runner request (runs_on, runner, runner_labels...).
+    const norm = (key) => key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/-/g, "_").toLowerCase();
+    const RUNNER_INPUTS = new Set(["runs_on", "docker_runs_on", "runner", "runners", "runner_label", "runner_labels", "runs_on_labels"]);
+    const inputs = typeof job.uses === "string" ? Object.entries(withs).filter(([key]) => key !== "runs_on" && key !== "docker_runs_on") : [];
+    const labelFields = [...fields, ...inputs.filter(([key]) => /run|label/i.test(key)).map(([key, value]) => [`with.${key}`, value])];
+    const runnerInputs = inputs.filter(([key]) => RUNNER_INPUTS.has(norm(key))).map(([key, value]) => [`with.${key}`, value]);
+    const named = labelFields.filter(([, value]) => namesRelease(text(value))).map(([name]) => name);
+    const fromMatrix = labelFields.flatMap(([, value]) => matrixRequests(value, job.strategy));
+    // A matrix that is itself partly an expression: look for the label in
+    // the literal values of the keys the runner names.
+    const dynamic = expandMatrix(job.strategy && typeof job.strategy === "object" ? job.strategy.matrix : null) === null;
+    if (
+      fromMatrix.some((req) => namesRelease(text(req.labels)) || namesRelease(req.group)) ||
+      (dynamic && labelFields.some(([, value]) => namesRelease(text(matrixKeyValues(value, job.strategy)))))
+    ) {
       named.push("strategy");
     }
     if (named.length) {
       found.push({ id, where: named.join(", "), why: "label" });
       continue;
     }
-    const open = fields.filter(([, value]) => noPool(request(value))).map(([name]) => name);
-    if (fromMatrix.some(noPool)) {
+    // An input of a called workflow (runner: linux may pick an OS) counts as
+    // no pool only when it asks for self-hosted itself.
+    const selfHosted = (req) => Boolean(req) && req.labels.some((label) => label.trim().toLowerCase() === "self-hosted");
+    const open = [
+      ...fields.filter(([, value]) => noPool(request(value))),
+      ...runnerInputs.filter(([, value]) => noPool(request(value)) && selfHosted(request(value))),
+    ].map(([name]) => name);
+    if (
+      fields.some(([, value]) => matrixRequests(value, job.strategy).some(noPool)) ||
+      runnerInputs.some(([, value]) => matrixRequests(value, job.strategy).some((req) => noPool(req) && selfHosted(req)))
+    ) {
       open.push("strategy");
     }
     if (open.length) {

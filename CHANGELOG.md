@@ -10,9 +10,12 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   workflows (and `workflow-templates/`) that names the `singleton-release`
   label in `runs-on`, or passes it in `runs_on` or `docker_runs_on` to a
   shared workflow (also when written literally inside an expression, in a
-  reusable-workflow input named like `runner` or `labels`, or in the
-  matrix key a runner reads as `${{ matrix.<key> }}`), or that asks for a runner with no
-  pool label (`[self-hosted]`, `[linux, arm64]`, `{ group: g }`), which
+  reusable-workflow input whose name has `run` or `label` in it, or
+  in the matrix as GitHub expands it for a runner that reads
+  `${{ matrix.<key> }}`), or that asks for a runner with no
+  pool label (`[self-hosted]`, `[linux, arm64]`; a runner group counts as
+  a pool, and one named `singleton-release` as naming it; the release
+  group's own name follows in #201), which
   GitHub may give the release runner. It fails on pull requests and
   pushes, for new and existing jobs, whatever the allow-list or the job's
   `if:` says. `security-scan.yml` checks the repository root's workflows
@@ -25,8 +28,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   (engineering#506) stays open. Tests in
   `scripts/check-runner-policy.test.mjs`; docs/security.md. The shared
   `loadYaml` (`scripts/check-caller-contract.mjs`) now reads a YAML date
-  (`SINCE: 2026-01-01`) as its string instead of failing with a parse
-  error, which also fixes caller-contract on such files. **Caller
+  (`SINCE: 2026-01-01`, as a value or a key) as its string instead of
+  failing with a parse error, which also fixes caller-contract on such files. **Caller
   impact:** none found: no job in the 41 org repos this session could
   clone names the label or asks for a self-hosted runner without a pool
   label. A caller that does now fails its security scan.

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   checkRunnerPolicy,
+  expandMatrix,
   isHosted,
   loadAllowlist,
   main,
@@ -307,10 +308,31 @@ test("#183: the label is caught in every form a caller can write", () => {
     docker_runs_on:
       "  a:\n    uses: singleton-sd/.github/.github/workflows/app-verify.yml@v1\n" +
       "    with:\n      docker_runs_on: '[\"self-hosted\",\"singleton-release\"]'\n",
+    ciRunner: "  a:\n    uses: ./.github/workflows/x.yml\n    with:\n      ci_runner: singleton-release\n",
+    ciRunnerMatrix:
+      "  a:\n    strategy:\n      matrix:\n        r: [singleton-release]\n    uses: ./.github/workflows/x.yml\n    with:\n      ci_runner: '${{ matrix.r }}'\n",
+    camelInput:
+      "  a:\n    uses: ./.github/workflows/x.yml\n    with:\n      runsOn: '[\"self-hosted\",\"singleton-release\"]'\n",
+    matrixOtherKeyDynamic:
+      "  a:\n    strategy:\n      matrix:\n        node: ${{ fromJSON(inputs.n) }}\n        r: [[self-hosted, singleton-release]]\n" +
+      "    runs-on: ${{ matrix.r }}\n    steps:\n      - run: echo\n",
+    matrixObjectLabel:
+      "  a:\n    strategy:\n      matrix:\n        r: [{ labels: [self-hosted, singleton-release] }]\n" +
+      "    runs-on:\n      labels: '${{ matrix.r }}'\n    steps:\n      - run: echo\n",
+    groupName: "  a:\n    runs-on:\n      group: singleton-release\n    steps:\n      - run: echo\n",
+    matrixGroupRow:
+      "  a:\n    strategy:\n      matrix:\n        r: [{ group: singleton-release }]\n" +
+      "    runs-on: ${{ matrix.r }}\n    steps:\n      - run: echo\n",
+    matrixGroupAndLabel:
+      "  a:\n    strategy:\n      matrix:\n        g: [singleton-release]\n        l: [self-hosted]\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: ['${{ matrix.l }}']\n    steps:\n      - run: echo\n",
+    matrixGroupName:
+      "  a:\n    strategy:\n      matrix:\n        g: [ubuntu-runners, singleton-release]\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n    steps:\n      - run: echo\n",
     public_only:
       "  a:\n    if: github.event.repository.visibility == 'public'\n    runs-on: [self-hosted, singleton-release]\n    steps:\n      - run: echo\n",
   };
-  const where = { matrix: "strategy", runs_on: "with.runs_on", docker_runs_on: "with.docker_runs_on" };
+  const where = { matrix: "strategy", matrixGroupRow: "strategy", matrixGroupName: "strategy", matrixGroupAndLabel: "strategy", camelInput: "with.runsOn", ciRunner: "with.ci_runner", ciRunnerMatrix: "strategy", matrixOtherKeyDynamic: "strategy", matrixObjectLabel: "strategy", runs_on: "with.runs_on", docker_runs_on: "with.docker_runs_on" };
   for (const [name, text] of Object.entries(forms)) {
     const root = repo();
     write(root, ".github/workflows/ci.yml", wf(text));
@@ -349,15 +371,10 @@ test("#183: a runner request with no pool label fails; the JSON counts it", () =
   const forms = {
     bare: job("a", "self-hosted"),
     generic: job("a", "[self-hosted, linux, arm64]"),
-    group: "  a:\n    runs-on:\n      group: some-group\n    steps:\n      - run: echo\n",
-    groupGeneric: "  a:\n    runs-on:\n      group: some-group\n      labels: [linux]\n    steps:\n      - run: echo\n",
     runs_on:
       "  a:\n    uses: singleton-sd/.github/.github/workflows/app-verify.yml@v1\n" +
       "    with:\n      runs_on: '[\"self-hosted\",\"linux\",\"amd64\"]'\n",
     noSelfHosted: job("a", "[linux, ARM64]"),
-    jsonGroup:
-      "  a:\n    uses: singleton-sd/.github/.github/workflows/db-migrate.yml@v1\n" +
-      "    with:\n      docker_runs_on: '{\"group\":\"g\"}'\n",
     matrix:
       "  a:\n    strategy:\n      matrix:\n        runner: [[self-hosted, linux, amd64, singleton-home-1], [self-hosted]]\n" +
       "    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: echo\n",
@@ -366,6 +383,28 @@ test("#183: a runner request with no pool label fails; the JSON counts it", () =
     fromJsonLower:
       "  a:\n    strategy:\n      matrix:\n        runner: ['[\"self-hosted\"]']\n" +
       "    runs-on: ${{ fromJson(matrix.runner) }}\n    steps:\n      - run: echo\n",
+    emptyGroup: "  a:\n    runs-on:\n      group: ''\n      labels: [self-hosted]\n    steps:\n      - run: echo\n",
+    matrixEmptyGroupRow:
+      "  a:\n    strategy:\n      matrix:\n        g: ['', pool]\n        l: [self-hosted]\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: ['${{ matrix.l }}']\n    steps:\n      - run: echo\n",
+    matrixIncludeNoGroup:
+      "  a:\n    strategy:\n      matrix:\n        include:\n          - g: pool\n          - l: self-hosted\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: ['${{ matrix.l }}']\n    steps:\n      - run: echo\n",
+    matrixGroupOnlyInclude:
+      "  a:\n    strategy:\n      matrix:\n        include:\n          - g: pool\n          - x: 1\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: [self-hosted]\n    steps:\n      - run: echo\n",
+    matrixNoKey:
+      "  a:\n    strategy:\n      matrix:\n        os: [a]\n" +
+      "    runs-on:\n      group: '${{ matrix.nokey }}'\n      labels: [self-hosted]\n    steps:\n      - run: echo\n",
+    matrixOverwrite:
+      "  a:\n    strategy:\n      matrix:\n        os: [a]\n        g: [pool]\n        l: [self-hosted]\n        include:\n          - os: b\n            l: self-hosted\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: ['${{ matrix.l }}']\n    steps:\n      - run: echo\n",
+    matrixExcludeInclude:
+      "  a:\n    strategy:\n      matrix:\n        os: [a, b]\n        g: [pool]\n        exclude:\n          - os: a\n        include:\n          - os: a\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: [self-hosted]\n    steps:\n      - run: echo\n",
+    matrixFromJsonLabel:
+      "  a:\n    strategy:\n      matrix:\n        r: ['[\"self-hosted\"]']\n" +
+      "    runs-on: ['${{ fromJSON(matrix.r) }}']\n    steps:\n      - run: echo\n",
     matrixUpper:
       "  a:\n    strategy:\n      matrix:\n        os: [self-hosted]\n" +
       "    runs-on: ${{ matrix.OS }}\n    steps:\n      - run: echo\n",
@@ -404,6 +443,33 @@ test("#183: a runner request with no pool label fails; the JSON counts it", () =
       "    with:\n      runs_on: '[\"self-hosted\",\"${{ matrix.arch }}\",\"singleton-home-1\"]'\n" +
       "  o:\n    strategy:\n      matrix:\n        arch: [amd64, arm64]\n" +
       "    runs-on:\n      labels: [self-hosted, singleton-home-1, '${{ matrix.arch }}']\n    steps:\n      - run: echo\n" +
+      // A runner group is a pool (a GitHub-hosted larger-runner group too),
+      // with or without generic labels, also as JSON.
+      "  grp:\n    runs-on:\n      group: ubuntu-runners\n    steps:\n      - run: echo\n" +
+      "  grpl:\n    runs-on:\n      group: some-group\n      labels: [linux]\n    steps:\n      - run: echo\n" +
+      "  grpm:\n    strategy:\n      matrix:\n        g: [ubuntu-runners]\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n    steps:\n      - run: echo\n" +
+      "  grpml:\n    strategy:\n      matrix:\n        g: [pool]\n        l: [self-hosted]\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: ['${{ matrix.l }}']\n    steps:\n      - run: echo\n" +
+      // An include row that only extends combinations keeps their group.
+      "  grpx:\n    strategy:\n      matrix:\n        g: [pool]\n        l: [self-hosted]\n        include:\n          - l: self-hosted\n            extra: 1\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: ['${{ matrix.l }}']\n    steps:\n      - run: echo\n" +
+      "  grpn:\n    runs-on:\n      group: 2024\n      labels: [self-hosted]\n    steps:\n      - run: echo\n" +
+      "  rt:\n    uses: ./.github/workflows/build.yml\n    with:\n      runtime: linux\n      dry_run: x64\n      runner_os: linux\n      runnerArch: arm64\n      labels: linux\n      runner: linux\n" +
+      // An excluded value, or a field next to matrix.<key>.<field>, is not a request.
+      "  osm:\n    strategy:\n      matrix:\n        os: [linux, windows, macos]\n    uses: ./.github/workflows/build.yml\n    with:\n      runner: '${{ matrix.os }}'\n" +
+      "  ex:\n    strategy:\n      matrix:\n        r: [singleton-home-1, singleton-release]\n        exclude:\n          - r: singleton-release\n" +
+      "    runs-on: [self-hosted, '${{ matrix.r }}']\n    steps:\n      - run: echo\n" +
+      "  deep:\n    strategy:\n      matrix:\n        p: [{ label: singleton-home-1, note: 'not singleton-release' }]\n" +
+      "    runs-on: [self-hosted, '${{ matrix.p.label }}']\n    steps:\n      - run: echo\n" +
+      // A dynamic matrix stays an expression warning.
+      "  dyn:\n    strategy:\n      matrix:\n        g: ${{ fromJSON(needs.a.outputs.groups) }}\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: [self-hosted]\n    steps:\n      - run: echo\n" +
+      // Include rows tie each group to its label: every real combination has a pool.
+      "  rows:\n    strategy:\n      matrix:\n        include:\n          - g: pool\n            l: self-hosted\n          - l: singleton-home-1\n" +
+      "    runs-on:\n      group: '${{ matrix.g }}'\n      labels: [self-hosted, '${{ matrix.l }}']\n    steps:\n      - run: echo\n" +
+      "  grpj:\n    uses: singleton-sd/.github/.github/workflows/db-migrate.yml@v1\n" +
+      "    with:\n      docker_runs_on: '{\"group\":\"g\"}'\n" +
       // The release App's bot name, or its slug in a non-runner input or a
       // matrix key the runner does not read, is not the runner label.
       "  bot:\n    uses: ./.github/workflows/x.yml\n    with:\n      skip_author: singleton-release[bot]\n      app_slug: singleton-release\n" +
@@ -473,10 +539,38 @@ test("#183: a workflow the check cannot parse fails it, under either root", () =
 
 test("#183: a YAML date in a workflow is read, not failed closed", () => {
   const root = repo();
-  write(root, ".github/workflows/ci.yml", "name: ci\non:\n  push:\nenv:\n  SINCE: 2026-01-01\npermissions: {}\njobs:\n" +
+  write(root, ".github/workflows/ci.yml", "name: ci\non:\n  push:\nenv:\n  SINCE: 2026-01-01\n  2026-01-02: y\npermissions: {}\njobs:\n" +
     job("a", "[self-hosted, linux, amd64, singleton-home-1]"));
   commit(root);
   const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: root });
   assert.deepEqual(result.errors, []);
   assert.equal(result.release, 0);
+});
+
+test("#183: expandMatrix follows GitHub's include and exclude rules", () => {
+  // GitHub docs example: include extends combinations it does not overwrite,
+  // else becomes its own combination.
+  const combos = expandMatrix({
+    fruit: ["apple", "pear"],
+    animal: ["cat", "dog"],
+    include: [
+      { color: "green" },
+      { color: "pink", animal: "cat" },
+      { fruit: "apple", shape: "circle" },
+      { fruit: "banana" },
+      { fruit: "banana", animal: "cat" },
+    ],
+  });
+  assert.deepEqual(combos, [
+    { fruit: "apple", animal: "cat", color: "pink", shape: "circle" },
+    { fruit: "apple", animal: "dog", color: "green", shape: "circle" },
+    { fruit: "pear", animal: "cat", color: "pink" },
+    { fruit: "pear", animal: "dog", color: "green" },
+    { fruit: "banana" },
+    { fruit: "banana", animal: "cat" },
+  ]);
+  assert.deepEqual(expandMatrix({ os: ["a", "b"], exclude: [{ os: "a" }] }), [{ os: "b" }]);
+  assert.equal(expandMatrix({ os: "${{ fromJSON(x) }}" }), null);
+  assert.equal(expandMatrix({ include: "${{ fromJSON(x) }}" }), null);
+  assert.deepEqual(expandMatrix({}), [{}]);
 });
