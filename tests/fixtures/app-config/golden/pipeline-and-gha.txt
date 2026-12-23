@@ -1,0 +1,36 @@
+exit=0
+--- az.log
+endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=PUBLIC_* label=\0,pipeline,leasemate-marketing resolve=false
+endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=NEXT_PUBLIC_* label=\0,pipeline,leasemate-marketing resolve=false
+endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=GHA_* label=\0,pipeline,leasemate-marketing resolve=false
+--- stdout
+appconfig key=GHA_PAGES_BASE_URL label=(none) value=https://default.example.test etag=etag-gha-unlabeled lastModified=2026-01-01T00:00:00+00:00
+appconfig key=GHA_PAGES_BASE_URL label=pipeline value=https://pipeline.example.test etag=etag-gha-pipeline lastModified=2026-01-02T00:00:00+00:00
+appconfig key=GHA_PAGES_BASE_URL label=leasemate-marketing value=https://leasemate.singletonsd.com etag=etag-gha-repo lastModified=2026-01-03T00:00:00+00:00
+appconfig key=GHA_USECASE label=pipeline value=U1 etag=etag-usecase-pipeline lastModified=2026-01-02T00:00:00+00:00
+appconfig applied 2 key(s)
+--- env
+GHA_PAGES_BASE_URL<<APPCONFIG_X
+https://leasemate.singletonsd.com
+APPCONFIG_X
+GHA_USECASE<<APPCONFIG_X
+U1
+APPCONFIG_X
+--- output
+count=2
+applied<<APPCONFIG_X
+{"GHA_PAGES_BASE_URL":"https://leasemate.singletonsd.com","GHA_USECASE":"U1"}
+APPCONFIG_X
+--- summary
+## Azure App Configuration audit
+
+Store: `ssd-global-appcs-build-prod-ae`. Unlabeled values apply first, then `pipeline`, then `leasemate-marketing` (repo wins).
+
+| Key | Label | Value | ETag | Last modified |
+| --- | --- | --- | --- | --- |
+| `GHA_PAGES_BASE_URL` | `(none)` | `https://default.example.test` | `etag-gha-unlabeled` | `2026-01-01T00:00:00+00:00` |
+| `GHA_PAGES_BASE_URL` | `pipeline` | `https://pipeline.example.test` | `etag-gha-pipeline` | `2026-01-02T00:00:00+00:00` |
+| `GHA_PAGES_BASE_URL` | `leasemate-marketing` | `https://leasemate.singletonsd.com` | `etag-gha-repo` | `2026-01-03T00:00:00+00:00` |
+| `GHA_USECASE` | `pipeline` | `U1` | `etag-usecase-pipeline` | `2026-01-02T00:00:00+00:00` |
+
+--- stderr (Error lines)
