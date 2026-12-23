@@ -1,0 +1,27 @@
+exit=0
+--- az.log
+endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=PUBLIC_* label=\0,pipeline,leasemate-marketing resolve=false
+endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=NEXT_PUBLIC_* label=\0,pipeline,leasemate-marketing resolve=false
+endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=GHA_* label=\0,pipeline,leasemate-marketing resolve=false
+--- stdout
+appconfig key=NEXT_PUBLIC_APP_URL label=(none) value=https://leasemate.example.test etag=etag-next lastModified=2026-01-03T00:00:00+00:00
+appconfig applied 1 key(s)
+--- env
+NEXT_PUBLIC_APP_URL<<APPCONFIG_X
+https://leasemate.example.test
+APPCONFIG_X
+--- output
+count=1
+applied<<APPCONFIG_X
+{"NEXT_PUBLIC_APP_URL":"https://leasemate.example.test"}
+APPCONFIG_X
+--- summary
+## Azure App Configuration audit
+
+Store: `ssd-global-appcs-build-prod-ae`. Unlabeled values apply first, then `pipeline`, then `leasemate-marketing` (repo wins).
+
+| Key | Label | Value | ETag | Last modified |
+| --- | --- | --- | --- | --- |
+| `NEXT_PUBLIC_APP_URL` | `(none)` | `https://leasemate.example.test` | `etag-next` | `2026-01-03T00:00:00+00:00` |
+
+--- stderr (Error lines)

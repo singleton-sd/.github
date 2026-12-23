@@ -42,6 +42,8 @@ so GitHub can mint an OIDC token.
 | `endpoint` | `https://ssd-global-appcs-build-prod-ae.azconfig.io` | Data-plane URL. Do not pass a store name. |
 | `label` | caller repo name | Repo-specific override label |
 | `key_prefixes` | `PUBLIC_,NEXT_PUBLIC_,GHA_` | Comma-separated prefixes (ADR-021) |
+| `app_prefix` | `""` | Opt-in ADR-031 app prefix read (#82): `<product>` or `<product>,<repo-or-service>`, no colon. Replaces the label read; `label` must be empty. See [`docs/config.md`](../../docs/config.md#app-prefix-read-opt-in) |
+| `snapshot` | `""` | Opt-in (#82): snapshot name to read instead of live keys. Needs `app_prefix` |
 | `client_id` | `4764ad98-0805-485d-8167-123cb7e90f63` | Entra app `ssd-appconfig-gha-oidc-prod`. Not a secret. |
 | `tenant_id` | `9a0e57d7-e58e-4e8b-814d-037cd7d9015c` | Not a secret. |
 | `subscription_id` | `01c0bb8b-3770-4765-979a-cb13ae7e3dd2` | Not a secret. |
