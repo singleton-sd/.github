@@ -324,17 +324,23 @@ export async function lastVerdict(env, api) {
   }
   // A closed pull request cannot be merged, and reopening it runs capture
   // again, so with no live report its visual-review passes and says why
-  // (.github#156). Otherwise a merged pull request older than the report
-  // turned red: GitHub empties pull_requests on its runs, so no earlier
-  // verdict matched. Not while another open pull request has the same head
-  // commit: this check is on that commit too and must not pass for it.
-  if (env.VISUAL_EVENT_ACTION === "closed" && pr) {
-    const open = await api.paginate(`/repos/${repo}/pulls?state=open&per_page=100`);
-    const shared = open.find((p) => Number(p?.number) !== pr && p?.head?.sha === head);
-    if (!shared) {
-      return { pass: true, accepted: false, closed: true, reason: `${expired}; the pull request is closed, so this check blocks nothing. Reopening it runs capture again.` };
+  // (.github#156): on its closed event, or a later label event. Otherwise a
+  // merged pull request older than the report turned red: GitHub empties
+  // pull_requests on its runs, so no earlier verdict matched. Read from the
+  // pull request itself, not the event (a re-run of an old closed run after
+  // a reopen keeps the closed payload). Not while another open pull request
+  // has the same head commit: this check is on that commit too and must not
+  // pass for it.
+  if (pr) {
+    const { data: pull } = await api.request("GET", `/repos/${repo}/pulls/${pr}`);
+    if (pull?.state === "closed") {
+      const open = await api.paginate(`/repos/${repo}/pulls?state=open&per_page=100`);
+      const shared = open.find((p) => Number(p?.number) !== pr && p?.head?.sha === head);
+      if (!shared) {
+        return { pass: true, accepted: false, closed: true, reason: `${expired}; the pull request is closed, so this check blocks nothing. Reopening it runs capture again.` };
+      }
+      console.log(`Open pull request #${Number(shared.number)} has the same head; keeping the last verdict.`);
     }
-    console.log(`Open pull request #${Number(shared.number)} has the same head; keeping the last verdict instead.`);
   }
   const job = await ownJob(env, api, repo, runId);
   const { data: own } = await api.request("GET", `/repos/${repo}/actions/runs/${encodeURIComponent(runId)}`);

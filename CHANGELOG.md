@@ -5,16 +5,18 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 ## Unreleased
 
 - **`pages-visual.yml`: a closed pull request stays green after its report
-  expires** (.github#156). On the `closed` event with no live report,
-  `visual-review` now passes and says the pull request is closed: it can
-  no longer be merged, and reopening it runs capture again. Before, a
-  merged pull request older than its 14-day report turned red, because
-  GitHub empties `pull_requests` on a merged pull request's runs, so no
-  earlier verdict matched. Not while another open pull request has the
-  same head commit (the check is on that commit too); then the last
-  verdict decides as before. Open pull requests and the #95 acceptance
-  rules are unchanged. Test in `scripts/pages-visual.test.mjs`.
-  **Caller impact:** none.
+  expires** (.github#156). With no live report on a closed pull request (its
+  `closed` event or a later event for a label other than `visual-accepted`,
+  whose #95 rule is unchanged), `visual-review` now passes and
+  says the pull request is closed: it can no longer be merged, and reopening
+  it runs capture again. Before, a merged pull request older than its 14-day
+  report turned red, because GitHub empties `pull_requests` on a merged pull
+  request's runs, so no earlier verdict matched. The state is read from the
+  pull request (a re-run of an old run after a reopen does not pass), and
+  not while another open pull request has the same head commit (the check is
+  on that commit too); then the last verdict decides as before. Open pull
+  requests and the #95 acceptance rules are unchanged. Test in
+  `scripts/pages-visual.test.mjs`. **Caller impact:** none.
 
 - **`app-config-read` and `pages-build-app-config.yml`: opt-in app prefix
   and snapshot read** (.github#82, ADR-031 plan P2, dual-mode). New
