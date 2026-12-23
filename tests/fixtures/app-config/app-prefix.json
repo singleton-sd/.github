@@ -1,0 +1,13 @@
+[
+  { "key": "leasemate:PUBLIC_SITE_NAME", "label": null, "value": "LeaseMate", "contentType": "", "etag": "e-product-site", "lastModified": "2026-12-01T00:00:00+00:00" },
+  { "key": "leasemate-marketing:PUBLIC_SITE_NAME", "label": null, "value": "LeaseMate Marketing", "contentType": "", "etag": "e-app-site", "lastModified": "2026-12-02T00:00:00+00:00" },
+  { "key": "leasemate:PUBLIC_LEAD_INTAKE_ENABLED", "label": null, "value": "false", "contentType": "", "etag": "e-product-lead", "lastModified": "2026-12-03T00:00:00+00:00" },
+  { "key": "leasemate-marketing:GHA_PAGES_BASE_URL", "label": null, "value": "https://leasemate.example.test", "contentType": "", "etag": "e-app-gha", "lastModified": "2026-12-04T00:00:00+00:00" },
+  { "key": "leasemate:NEXT_PUBLIC_APP_URL", "label": null, "value": "https://app.leasemate.example.test", "contentType": "", "etag": "e-product-next", "lastModified": "2026-12-05T00:00:00+00:00" },
+  { "key": "leasemate:POSTGRES_HOST", "label": null, "value": "internal-host-should-not-appear", "contentType": "", "etag": "e-internal", "lastModified": "2026-12-06T00:00:00+00:00" },
+  { "key": "leasemate:LEASEMATE_MARKETING_SMTP_PASSWORD", "label": null, "value": "{\"uri\":\"https://kv-should-not-appear.vault.azure.net/secrets/x\"}", "contentType": "application/vnd.microsoft.appconfig.keyvaultref+json;charset=utf-8", "etag": "e-ref", "lastModified": "2026-12-07T00:00:00+00:00" },
+  { "key": "leasemate-marketing:PUBLIC_SITE_NAME", "label": "preview", "value": "variant-should-not-appear", "contentType": "", "etag": "e-variant", "lastModified": "2026-12-08T00:00:00+00:00" },
+  { "key": "leasemate-app:PUBLIC_SITE_NAME", "label": null, "value": "other-repo-should-not-appear", "contentType": "", "etag": "e-other-repo", "lastModified": "2026-12-09T00:00:00+00:00" },
+  { "key": "inkads:PUBLIC_SITE_NAME", "label": null, "value": "other-product-should-not-appear", "contentType": "", "etag": "e-other-product", "lastModified": "2026-12-10T00:00:00+00:00" },
+  { "key": "PUBLIC_SITE_NAME", "label": null, "value": "unprefixed-should-not-appear", "contentType": "", "etag": "e-unprefixed", "lastModified": "2026-12-11T00:00:00+00:00" }
+]

@@ -1,0 +1,29 @@
+exit=0
+--- az.log
+endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=PUBLIC_* label=\0,pipeline,leasemate-marketing resolve=false
+endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=NEXT_PUBLIC_* label=\0,pipeline,leasemate-marketing resolve=false
+endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=GHA_* label=\0,pipeline,leasemate-marketing resolve=false
+--- stdout
+appconfig key=PUBLIC_FOOTER label=(none) value=line one
+line two etag=etag-multi lastModified=2026-01-04T00:00:00+00:00
+appconfig applied 1 key(s)
+--- env
+PUBLIC_FOOTER<<APPCONFIG_X
+line one
+line two
+APPCONFIG_X
+--- output
+count=1
+applied<<APPCONFIG_X
+{"PUBLIC_FOOTER":"line one\nline two"}
+APPCONFIG_X
+--- summary
+## Azure App Configuration audit
+
+Store: `ssd-global-appcs-build-prod-ae`. Unlabeled values apply first, then `pipeline`, then `leasemate-marketing` (repo wins).
+
+| Key | Label | Value | ETag | Last modified |
+| --- | --- | --- | --- | --- |
+| `PUBLIC_FOOTER` | `(none)` | `line one\nline two` | `etag-multi` | `2026-01-04T00:00:00+00:00` |
+
+--- stderr (Error lines)

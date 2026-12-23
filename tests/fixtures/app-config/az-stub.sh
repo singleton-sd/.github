@@ -23,6 +23,7 @@ key=""
 label=""
 resolve=""
 output=""
+snapshot=""
 all=0
 
 while [ $# -gt 0 ]; do
@@ -49,6 +50,10 @@ while [ $# -gt 0 ]; do
       ;;
     --resolve-keyvault)
       resolve="${2:-}"
+      shift 2
+      ;;
+    --snapshot)
+      snapshot="${2:-}"
       shift 2
       ;;
     --all)
@@ -102,8 +107,22 @@ if [ -z "${APP_CONFIG_FIXTURE:-}" ]; then
   exit 2
 fi
 
+# Like az: a snapshot takes no key or label filter, and returns all of it.
+if [ -n "$snapshot" ] && { [ -n "$key" ] || [ -n "$label" ]; }; then
+  echo "az stub: 'snapshot' cannot be specified with 'key', 'label', or 'datetime' filters." >&2
+  exit 2
+fi
+
 if [ -n "${APP_CONFIG_AZ_LOG:-}" ]; then
-  printf '%s\n' "endpoint=${endpoint} key=${key} label=${label} resolve=${resolve:-omit}" >> "${APP_CONFIG_AZ_LOG}"
+  if [ -n "$snapshot" ]; then
+    printf '%s\n' "endpoint=${endpoint} snapshot=${snapshot} resolve=${resolve:-omit}" >> "${APP_CONFIG_AZ_LOG}"
+  else
+    printf '%s\n' "endpoint=${endpoint} key=${key} label=${label} resolve=${resolve:-omit}" >> "${APP_CONFIG_AZ_LOG}"
+  fi
+fi
+if [ -n "$snapshot" ]; then
+  cat "$APP_CONFIG_FIXTURE"
+  exit 0
 fi
 
 python3 - "$APP_CONFIG_FIXTURE" "$key" "$label" <<'PY'
