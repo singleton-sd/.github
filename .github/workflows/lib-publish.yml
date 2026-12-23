@@ -683,12 +683,14 @@ jobs:
       # the runner writes step outputs (the Key Vault key, the App token)
       # under RUNNER_TEMP, and az keeps its session in AZURE_CONFIG_DIR.
       - name: Keep credential files private to this runner user
+        id: lock
         run: |
           set -euo pipefail
           chmod 0700 "${RUNNER_TEMP}" "${GITHUB_WORKSPACE}"
           azdir="$(mktemp -d "${RUNNER_TEMP}/azure-config.XXXXXX")"
           chmod 0700 "${azdir}"
           echo "AZURE_CONFIG_DIR=${azdir}" >> "${GITHUB_ENV}"
+          echo "az_dir=${azdir}" >> "${GITHUB_OUTPUT}"
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -763,15 +765,28 @@ jobs:
           cd "${WORKING_DIRECTORY}"
           node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-release.mjs" tag
 
+      # Only the az folder the lock step made: never the runner user's
+      # default ~/.azure session or a host-wide AZURE_CONFIG_DIR (for
+      # example when the ref check failed before the lock step ran).
       - name: Forget App git and Azure credentials
         if: ${{ always() }}
+        env:
+          AZ_DIR: ${{ steps.lock.outputs.az_dir }}
         run: |
           git config --local --unset-all http.https://github.com/.extraheader || true
-          if command -v az >/dev/null 2>&1; then
-            az logout >/dev/null 2>&1 || true
-            az account clear >/dev/null 2>&1 || true
-          fi
-          if [ -n "${AZURE_CONFIG_DIR:-}" ]; then rm -rf "${AZURE_CONFIG_DIR}"; fi
+          case "${AZ_DIR}" in
+            "${RUNNER_TEMP}"/azure-config.*/*)
+              echo "::warning::Refusing to remove ${AZ_DIR}: not a job-only Azure config folder." ;;
+            "${RUNNER_TEMP}"/azure-config.*)
+              if [ -d "${AZ_DIR}" ] && [ ! -L "${AZ_DIR}" ]; then
+                if command -v az >/dev/null 2>&1; then
+                  AZURE_CONFIG_DIR="${AZ_DIR}" az logout >/dev/null 2>&1 || true
+                  AZURE_CONFIG_DIR="${AZ_DIR}" az account clear >/dev/null 2>&1 || true
+                fi
+                rm -rf "${AZ_DIR}"
+              fi ;;
+            *) echo "No job-only Azure config folder to remove." ;;
+          esac
 
       - name: Job summary
         if: ${{ always() }}

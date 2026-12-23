@@ -262,9 +262,60 @@ test('#170: tag keeps the App token and the az session out of files other runner
   assert.match(push, /unset APP_TOKEN/);
   const forget = tag[idx('Forget App git and Azure credentials')].body;
   assert.match(forget, /if: \$\{\{ always\(\) \}\}/);
-  assert.match(forget, /az logout/);
-  assert.match(forget, /rm -rf "\$\{AZURE_CONFIG_DIR\}"/);
-  for (const s of tag) {
+  assert.match(tag[lock].body, /id: lock/);
+  assert.match(tag[lock].body, /echo "az_dir=\$\{azdir\}" >> "\$\{GITHUB_OUTPUT\}"/);
+  assert.match(forget, /AZ_DIR: \$\{\{ steps\.lock\.outputs\.az_dir \}\}/);
+  // Never the default ~/.azure session or a host-wide AZURE_CONFIG_DIR.
+  assert.doesNotMatch(forget, /\$\{AZURE_CONFIG_DIR/);
+  assert.doesNotMatch(forget, /^\s+az (logout|account clear)/m);
+  assert.match(forget, /AZURE_CONFIG_DIR="\$\{AZ_DIR\}" az logout/);
+  assert.match(forget, /rm -rf "\$\{AZ_DIR\}"/);
+});
+
+test('#170: the tag cleanup removes only the job-only az folder under RUNNER_TEMP', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, mkdirSync, existsSync, writeFileSync, chmodSync } = await import('node:fs');
+  const os = await import('node:os');
+  const step = steps(all.tag).find((s) => s.name === 'Forget App git and Azure credentials').body;
+  const script = step.slice(step.indexOf('run: |\n') + 7).replace(/^ {10}/gm, '');
+  const root = mkdtempSync(path.join(os.tmpdir(), 'lp170-'));
+  const temp = path.join(root, 'temp');
+  const bin = path.join(root, 'bin');
+  mkdirSync(bin);
+  // A fake az records every call, and the env it saw.
+  writeFileSync(path.join(bin, 'az'), `#!/bin/sh\necho "$AZURE_CONFIG_DIR $*" >> "${root}/az.log"\n`);
+  chmodSync(path.join(bin, 'az'), 0o755);
+  const run = (azDir, extra = {}) => execFileSync('bash', ['-c', script], {
+    cwd: root,
+    env: { PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: temp, AZ_DIR: azDir, ...extra },
+    encoding: 'utf8',
+  });
+  const hostDir = path.join(root, 'host-azure');
+  mkdirSync(hostDir);
+  // The lock step never ran: nothing is removed and az is not called.
+  run('', { AZURE_CONFIG_DIR: hostDir });
+  // A folder outside RUNNER_TEMP is refused too.
+  run(hostDir, { AZURE_CONFIG_DIR: hostDir });
+  // A path that climbs out of the job-only folder, or a symlink, is refused.
+  mkdirSync(path.join(temp, 'azure-config.a'), { recursive: true });
+  run(path.join(temp, 'azure-config.a', '..', '..', 'host-azure'));
+  const { symlinkSync } = await import('node:fs');
+  symlinkSync(hostDir, path.join(temp, 'azure-config.link'));
+  run(path.join(temp, 'azure-config.link'));
+  assert.ok(existsSync(hostDir));
+  assert.ok(!existsSync(path.join(root, 'az.log')));
+  // The job-only folder is logged out of and removed.
+  const jobDir = path.join(temp, 'azure-config.abc123');
+  mkdirSync(jobDir, { recursive: true });
+  run(jobDir, { AZURE_CONFIG_DIR: hostDir });
+  assert.ok(!existsSync(jobDir));
+  assert.ok(existsSync(hostDir));
+  const log = readFileSync(path.join(root, 'az.log'), 'utf8').trim().split('\n');
+  assert.deepEqual(log, [`${jobDir} logout`, `${jobDir} account clear`]);
+});
+
+test('#170: every tag checkout leaves no credentials behind', () => {
+  for (const s of steps(all.tag)) {
     if (/checkout@/.test(s.body)) assert.match(s.body, /persist-credentials: false/, s.name);
   }
 });
