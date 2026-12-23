@@ -18,6 +18,17 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   **Caller impact:** none for callers that keep the default
   (`PUBLIC_,NEXT_PUBLIC_,GHA_`), which includes leasemate-marketing; a
   caller that lists another prefix now fails.
+- **`actions/release-app-token`: mints only for the caller's own repository**
+  (.github#164). A new first step, `scripts/release-app-token-repo.sh`,
+  reads the repository name from `GITHUB_REPOSITORY` (set on every event)
+  instead of `github.event.repository.name`, which is empty on some events
+  and would have scoped the token to every repository the App can reach.
+  The `repositories` input is now accepted only when it is empty or exactly
+  that name; a list, an `owner/name` pair or another repository fails before
+  the key is read, with one encoded `::error::` line. **Caller impact:
+  none for current callers.** Every caller passes nothing or
+  `${{ github.event.repository.name }}` (its own name); a caller that passed
+  another repository or a list now fails.
 
 - **Shared workflows: `npm ci` tries again on a network error**
   (engineering#449). About 2% of installs on the `singleton-home-1` runners
