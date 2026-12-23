@@ -77,6 +77,7 @@ run_case() {
   : >"$tmp/http.log"
   : >"$tmp/state"
   set +e
+  # shellcheck disable=SC2016 # single quotes on purpose: the inner bash expands these, not this shell
   (cd "$tmp/repo" && env PATH="$tmp/bin:$PATH" RUNNER_TEMP="$tmp/runner" GITHUB_SERVER_URL="$SERVER" "$@" \
     bash -c '
       set -euo pipefail
