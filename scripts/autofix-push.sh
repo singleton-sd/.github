@@ -43,6 +43,9 @@ umask 077
 authcfg="$(mktemp "${RUNNER_TEMP}/autofix-push-auth.XXXXXX")"
 pusherr="$(mktemp "${RUNNER_TEMP}/autofix-push-err.XXXXXX")"
 trap 'rm -f "$authcfg" "$pusherr"' EXIT
+# Not guaranteed on a cancel: the runner may SIGKILL this process before the
+# trap runs. The file then stays until the runner's job-end or next-job temp
+# cleanup; the token itself expires when the job ends.
 chmod 600 "$authcfg"
 # Written by the shell builtin, so the header is on no command line.
 printf '[http "%s/"]\n\textraheader = AUTHORIZATION: basic %s\n' "$host" "$auth" >"$authcfg"
