@@ -1,0 +1,43 @@
+# Throwaway test for engineering#461. Never merge.
+# Proves that Azure refuses a pull request login to ssd-gha-pages-deploy-prod.
+# Reads no secret and checks out no code.
+name: Temporary login refusal test
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  login-refused:
+    name: login-refused
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - name: Try to log in to Azure from a pull request
+        id: login
+        continue-on-error: true
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: Log out if Azure accepted the login
+        if: ${{ always() && steps.login.outcome == 'success' }}
+        run: az logout
+
+      - name: Require the refusal
+        if: ${{ always() }}
+        env:
+          OUTCOME: ${{ steps.login.outcome }}
+        run: |
+          if [ "${OUTCOME}" != failure ]; then
+            echo "::error::Expected Azure to refuse the login, got: ${OUTCOME}"
+            exit 1
+          fi
+          echo "Login failed. The step above must show AADSTS700213 (no matching federated credential)."
