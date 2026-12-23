@@ -17,8 +17,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   explicit `runs_on` still wins. **Moving back:** once singleton-sd/infra#51
   and singleton-sd/engineering#423 are both closed, the two jobs return to
   `singleton-home-1`. Releases may be slower while coolify-1's disk is slow
-  (singleton-sd/engineering#466). **Caller impact: none**; callers that
-  pass `runs_on` are unchanged.
+  (singleton-sd/engineering#466). Because `singleton-ci` runners can read
+  each other's folders (singleton-sd/infra#72), `tag` now passes the App
+  token to git through `GIT_CONFIG_*` env vars instead of `.git/config`,
+  keeps the az session in a 0700 `AZURE_CONFIG_DIR` removed in an
+  `always()` step, and both jobs make `RUNNER_TEMP` 0700 first.
+  **Caller impact:** a private caller now needs access to the `default`
+  runner group that holds coolify-1's `singleton-ci` runners. The five
+  private callers today (config-kit, db-lib, db-template, kit-ui, nest-lib)
+  have all had jobs run there. If `tag` or `publish` cannot get a runner,
+  the release stops part-way: plan and record may have run, the tag may
+  exist. Fix the access and re-run the failed jobs, or finish the release
+  with `workflow_dispatch` and `resume_tag` (see docs/lib.md, Versioning).
+  Callers that pass `runs_on` are unchanged.
 
 - **`actions/release-app-token`: mints only for the caller's own repository**
   (.github#164). A new first step, `scripts/release-app-token-repo.sh`,

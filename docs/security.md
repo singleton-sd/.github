@@ -93,8 +93,21 @@ still use `[self-hosted, linux, arm64, singleton-ci]`, so `tag` and
 `publish` share that pool with private repos' own CI, PR code included.
 `singleton-ci` takes away the Docker engine (each runner is an
 unprivileged user with the Docker and containerd sockets hidden,
-singleton-sd/infra#69), not the sharing; runner 1 can still read runner 2's
-folders (singleton-sd/infra#72). None has sudo, and
+singleton-sd/infra#69), not the sharing. The gap that remains is
+singleton-sd/infra#72: runner 1 can read runner 2's folders. So `tag` and
+`publish` leave no credential in a file another user can read: both make
+`RUNNER_TEMP` (where the runner writes step outputs) and the workspace 0700
+before any credential exists, `tag` keeps the az session in a 0700 `AZURE_CONFIG_DIR`
+that an `always()` step logs out of and removes, and the App token reaches
+git only through `GIT_CONFIG_*` env vars, never `.git/config`. Environment
+variables are safe across runners because `/proc/<pid>/environ` is readable
+only by the process's own user and each runner is its own user (`gha-ci`,
+`gha-ci-2`). Not covered yet (singleton-sd/engineering#500):
+`azure/login` passes the GitHub OIDC token to `az login` on its command
+line, which every user can read through `/proc/<pid>/cmdline` until the
+runner units hide other users' processes; and a process that a PR job on
+the same runner left running (same user). This repo does not verify a
+clean-slate hook on `singleton-ci`. None has sudo, and
 the Docker engines refuse privileged containers. Unlike `singleton-ci`, the
 `singleton-home-1` runners have a Docker engine, so the other write-token and
 `id-token: write` jobs share a runner pool with Docker jobs that run

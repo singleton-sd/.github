@@ -40,6 +40,8 @@ both closed (Pato, 23 Dec 2026, decision card "Publish host", .github#170);
 then they move back. Both run only git, `actions/setup-node`, Node's
 standard library, `npm publish` and (in `tag`) the Key Vault read through
 `azure/login` (the Azure CLI and `python3`, both on the coolify-1 host);
+see [docs/security.md](security.md) for how they keep credentials out of
+files other `singleton-ci` runners can read (singleton-sd/infra#72);
 neither uses pnpm, nothing in them is amd64-only (`setup-node` picks the
 arm64 Node build), and both ran on `singleton-ci` before .github#120,
 Key Vault read included (kit-ui's release of 20 Dec 2026).

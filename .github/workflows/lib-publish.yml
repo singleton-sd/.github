@@ -652,6 +652,17 @@ jobs:
     # "Publish host", .github#170). Move it back to singleton-home-1 only
     # when singleton-sd/infra#51 and singleton-sd/engineering#423 are both
     # closed. An explicit runs_on still wins.
+    # singleton-ci runners can read each other's folders
+    # (singleton-sd/infra#72), so no credential lands in a file another
+    # user can read: RUNNER_TEMP (step output files included) and the
+    # workspace are 0700, the az session lives in a 0700 temp dir removed in
+    # an always() step, and the App token reaches git only through
+    # GIT_CONFIG_* env vars, never .git/config. /proc/<pid>/environ is
+    # readable only by the same user, and each runner is its own user
+    # (gha-ci, gha-ci-2). Open gap: azure/login passes the GitHub OIDC token
+    # to `az login` on its command line, which other users can read through
+    # /proc until the runner units hide other users' processes
+    # (singleton-sd/engineering#500).
     runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 10
     permissions:
@@ -667,6 +678,17 @@ jobs:
             echo "::error::Tagging is only allowed from main (ref is ${GITHUB_REF})."
             exit 1
           fi
+
+      # Before any credential exists (.github#170, singleton-sd/infra#72):
+      # the runner writes step outputs (the Key Vault key, the App token)
+      # under RUNNER_TEMP, and az keeps its session in AZURE_CONFIG_DIR.
+      - name: Keep credential files private to this runner user
+        run: |
+          set -euo pipefail
+          chmod 0700 "${RUNNER_TEMP}" "${GITHUB_WORKSPACE}"
+          azdir="$(mktemp -d "${RUNNER_TEMP}/azure-config.XXXXXX")"
+          chmod 0700 "${azdir}"
+          echo "AZURE_CONFIG_DIR=${azdir}" >> "${GITHUB_ENV}"
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -699,19 +721,15 @@ jobs:
           key-vault-name: ${{ vars.AZURE_RELEASE_KEY_VAULT_NAME }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
-      - name: Configure git identity and App HTTPS auth
+      - name: Configure git identity
         env:
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           slug="${APP_SLUG:-singleton-release}"
           git config user.name "${slug}[bot]"
           git config user.email "${slug}[bot]@users.noreply.github.com"
-          encoded="$(printf '%s' "x-access-token:${GH_TOKEN}" | base64 | tr -d '\n')"
-          echo "::add-mask::${encoded}"
           git config --local --unset-all http.https://github.com/.extraheader || true
-          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ${encoded}"
 
       - name: Commit, tag and push
         id: tag
@@ -723,6 +741,7 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
           SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
           NEEDS_BUMP_COMMIT: ${{ needs.plan.outputs.needs_bump_commit }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
           # No hooks or fsmonitor from the checkout while the token is here.
           HUSKY: "0"
           GIT_CONFIG_COUNT: "2"
@@ -732,12 +751,27 @@ jobs:
           GIT_CONFIG_VALUE_1: "false"
         run: |
           set -euo pipefail
+          # The App token reaches git through the environment only, never
+          # .git/config, which other singleton-ci runners could read
+          # (.github#170, singleton-sd/infra#72).
+          encoded="$(printf '%s' "x-access-token:${APP_TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${encoded}"
+          unset APP_TOKEN
+          export GIT_CONFIG_COUNT=3
+          export GIT_CONFIG_KEY_2=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_2="AUTHORIZATION: basic ${encoded}"
           cd "${WORKING_DIRECTORY}"
           node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-release.mjs" tag
 
-      - name: Forget App git credentials
+      - name: Forget App git and Azure credentials
         if: ${{ always() }}
-        run: git config --local --unset-all http.https://github.com/.extraheader || true
+        run: |
+          git config --local --unset-all http.https://github.com/.extraheader || true
+          if command -v az >/dev/null 2>&1; then
+            az logout >/dev/null 2>&1 || true
+            az account clear >/dev/null 2>&1 || true
+          fi
+          if [ -n "${AZURE_CONFIG_DIR:-}" ]; then rm -rf "${AZURE_CONFIG_DIR}"; fi
 
       - name: Job summary
         if: ${{ always() }}
@@ -816,7 +850,11 @@ jobs:
     # has known escapes (Pato, 23 Dec 2026, decision card "Publish host",
     # .github#170). Move it back to singleton-home-1 only when
     # singleton-sd/infra#51 and singleton-sd/engineering#423 are both closed.
-    # An explicit runs_on still wins.
+    # An explicit runs_on still wins. singleton-ci runners can read each
+    # other's folders (singleton-sd/infra#72): the token stays in the publish
+    # step's environment (setup-node's .npmrc holds only the
+    # ${NODE_AUTH_TOKEN} placeholder), and RUNNER_TEMP and the workspace are
+    # 0700.
     runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 15
     permissions:
@@ -824,6 +862,9 @@ jobs:
       contents: read
       packages: write
     steps:
+      - name: Keep job files private to this runner user
+        run: chmod 0700 "${RUNNER_TEMP}" "${GITHUB_WORKSPACE}"
+
       # No caller code runs in this job, so this repository's helper is safe
       # to check out here.
       - name: Check out shared helpers

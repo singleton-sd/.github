@@ -241,3 +241,38 @@ test('#170: tag and publish name the condition for moving back to singleton-home
     assert.match(comments, /singleton-sd\/infra#51 and singleton-sd\/engineering#423 are both closed/, name);
   }
 });
+
+/** Split a job body into its steps: [{ name, body }]. */
+function steps(body) {
+  return body.split(/\n {6}- /).slice(1).map((s) => ({ name: /^name: (.*)/.exec(s)?.[1] ?? '', body: s }));
+}
+
+test('#170: tag keeps the App token and the az session out of files other runner users can read', () => {
+  const tag = steps(all.tag);
+  const idx = (name) => tag.findIndex((s) => s.name === name);
+  const lock = idx('Keep credential files private to this runner user');
+  assert.ok(lock >= 0 && lock < idx('Mint the singleton-release App token'), 'RUNNER_TEMP is locked before the key is read');
+  assert.match(tag[lock].body, /chmod 0700 "\$\{RUNNER_TEMP\}" "\$\{GITHUB_WORKSPACE\}"/);
+  assert.match(tag[lock].body, /mktemp -d "\$\{RUNNER_TEMP\}\/azure-config\.XXXXXX"/);
+  assert.match(tag[lock].body, /AZURE_CONFIG_DIR=\$\{azdir\}" >> "\$\{GITHUB_ENV\}"/);
+  // No step writes the auth header to .git/config; the push step passes it by env.
+  assert.doesNotMatch(all.tag, /git config --local http\.https:\/\/github\.com\/\.extraheader/);
+  const push = tag[idx('Commit, tag and push')].body;
+  assert.match(push, /export GIT_CONFIG_KEY_2=http\.https:\/\/github\.com\/\.extraheader/);
+  assert.match(push, /unset APP_TOKEN/);
+  const forget = tag[idx('Forget App git and Azure credentials')].body;
+  assert.match(forget, /if: \$\{\{ always\(\) \}\}/);
+  assert.match(forget, /az logout/);
+  assert.match(forget, /rm -rf "\$\{AZURE_CONFIG_DIR\}"/);
+  for (const s of tag) {
+    if (/checkout@/.test(s.body)) assert.match(s.body, /persist-credentials: false/, s.name);
+  }
+});
+
+test('#170: publish locks RUNNER_TEMP first and gives the token to the publish step only', () => {
+  const pub = steps(all.publish);
+  assert.equal(pub[0].name, 'Keep job files private to this runner user');
+  assert.match(pub[0].body, /chmod 0700 "\$\{RUNNER_TEMP\}" "\$\{GITHUB_WORKSPACE\}"/);
+  const withToken = pub.filter((s) => /NODE_AUTH_TOKEN:/.test(s.body)).map((s) => s.name);
+  assert.deepEqual(withToken, ['Publish to GitHub Packages']);
+});
