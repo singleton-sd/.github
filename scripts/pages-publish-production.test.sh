@@ -338,6 +338,14 @@ if conc.get("cancel-in-progress") is not False:
     errors.append("concurrency cancel-in-progress must be false")
 if conc.get("queue") != "max":
     errors.append("concurrency queue must be max so three or more waiting runs are not cancelled")
+# .github#159: the publish step's skipped reaches the caller.
+outs = call.get("outputs") or {}
+if (outs.get("skipped") or {}).get("value") != "${{ jobs.deploy.outputs.skipped }}":
+    errors.append("workflow output skipped must be ${{ jobs.deploy.outputs.skipped }}")
+if (job.get("outputs") or {}).get("skipped") != "${{ steps.publish.outputs.skipped }}":
+    errors.append("deploy job output skipped must be ${{ steps.publish.outputs.skipped }}")
+if not any(s.get("id") == "publish" and "pages-publish-production.sh" in str(s.get("run", "")) and s.get("env", {}).get("DRY_RUN") != "true" for s in job["steps"]):
+    errors.append("the publish step must have id: publish")
 names = [s.get("name", "") for s in job["steps"]]
 uses = [str(s.get("uses", "")) for s in job["steps"]]
 def index(pred, what):

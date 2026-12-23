@@ -131,7 +131,7 @@ const SHELL_OPTIONS =
 // ${RUNNER_TEMP}/github-workflows-src copy), or a
 // composite's REPO_ROOT or GITHUB_ACTION_PATH/../.. (never the caller's).
 const STEP_SCRIPT_DIR =
-  /(?:\.?github-workflows-src\/|\$\{?REPO_ROOT\}?\/|(?:GITHUB_ACTION_PATH\}?|github\.action_path\s*\}\})\/\.\.\/\.\.\/|GITHUB_ACTION_PATH.*pwd\)\/)scripts\/$/;
+  /(?:\.?github-workflows-src\/|\$\{?REPO_ROOT\}?\/|(?:GITHUB_ACTION_PATH\}?|github\.action_path\s*\}\})\/\.\.\/\.\.\/|GITHUB_ACTION_PATH\}?\/\.\.\/\.\.\s*&&\s*pwd\)\/)scripts\/$/;
 // A script's own directory: $(dirname "$0")/ or $(dirname "${BASH_SOURCE[0]}")/
 // or ${BASH_SOURCE%/*}/.
 const SELF_DIR = /^(?:\$\(dirname \$\{?(?:0|BASH_SOURCE(?:\[0\])?)\}?\)\/|\$\{BASH_SOURCE(?:\[0\])?%\/\*\}\/)$/;
@@ -163,6 +163,8 @@ function isSiblingDir(before, vars) {
 // Text ending in bash -c or sh -c (options allowed) before its argument.
 const SHELL_C = /(?:^|[\s;&|(`"'])(?:bash|sh)\s+(?:-[A-Za-z-]+\s+)*-[A-Za-z]*c\s+$/;
 const LOOKUP = /(?:^|[\s;&|(`])(?:command\s+-[vV]|type(?:\s+-[a-zA-Z]+)?|which|hash)\s+\S+/g;
+// The right side of a test comparison ([ "$x" != npm ]).
+const COMPARED = /\s(?:==?|!=)\s+(?![^\s]*(?:\$\(|`))\S+/g;
 const SCRIPT_FILE = /([A-Za-z0-9_.-]+\.sh)(?![A-Za-z0-9_.-])/;
 
 /**
@@ -400,8 +402,9 @@ export function scriptNodeCommand(name, root, seen = new Set()) {
   if (!existsSync(path)) return null;
   const source = readFileSync(path, "utf8");
   for (const raw of stripScript(source, { blankQuotes: true }).split("\n")) {
-    // command -v npm, type node, which pnpm and hash npm only look Node up.
-    const m = NODE_COMMAND.exec(dropEcho(raw).replace(LOOKUP, " "));
+    // command -v npm, type node, which pnpm and hash npm only look Node up,
+    // and [ "$x" = npm ] only compares a word.
+    const m = NODE_COMMAND.exec(dropEcho(raw).replace(LOOKUP, " ").replace(COMPARED, " "));
     if (m) return `${m[1]} (in scripts/${name})`;
   }
   for (const next of scriptCalls(source, true)) {

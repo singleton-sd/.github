@@ -70,7 +70,7 @@ jobs:
 
       - name: Install commitlint (pinned, no scripts)
         working-directory: .github-workflows-src/release/commitlint
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: bash ../../scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Lint commits
         working-directory: ${{ inputs.working_directory }}

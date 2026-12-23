@@ -246,6 +246,8 @@ test("scriptCalls finds this repo's scripts run with bash, sh, source or .", () 
   assert.deepEqual(scriptCalls(`bash -O extglob --rcfile x ${src}/a.sh`), ["a.sh"]);
   assert.deepEqual(scriptCalls('bash "${{ github.action_path }}/../../scripts/a.sh"'), ["a.sh"]);
   assert.deepEqual(scriptCalls('bash "${REPO_ROOT}"/scripts/a.sh'), ["a.sh"]);
+  // The action's own folder is not the repo root.
+  assert.deepEqual(scriptCalls('bash "$(cd "$GITHUB_ACTION_PATH" && pwd)/scripts/a.sh"'), []);
   // Not this repo's path (a caller's scripts/), a later argument, an
   // argument to another command, a syntax check, a comment or echo text.
   assert.deepEqual(scriptCalls("bash scripts/a.sh"), []);
@@ -284,13 +286,15 @@ test("a step that runs a repo script that runs node counts as running node", () 
     "outer.sh": 'source "$(dirname "${BASH_SOURCE[0]}")/inner.sh"\n',
     "inner.sh": "corepack enable\n",
     "loop.sh": 'bash "$(dirname "$0")/loop.sh"\n',
-    "lookup.sh": "if ! command -v npm >/dev/null; then exit 1; fi\ntype -P node; which pnpm; hash npx\n",
+    "lookup.sh": 'if ! command -v npm >/dev/null; then exit 1; fi\ntype -P node; which pnpm; hash npx\n[ "$1" != npm ] && [[ "$t" == node ]]\n',
   });
   assert.equal(scriptNodeCommand("pub.sh", root), "npm (in scripts/pub.sh)");
   assert.equal(scriptNodeCommand("guard.sh", root), null);
   assert.equal(scriptNodeCommand("outer.sh", root), "corepack (in scripts/inner.sh) (in scripts/outer.sh)");
   assert.equal(scriptNodeCommand("loop.sh", root), null);
   assert.equal(scriptNodeCommand("lookup.sh", root), null);
+  writeFileSync(join(root, "scripts", "cmp.sh"), '[ "$want" != "$(node --version)" ] && exit 1\n');
+  assert.equal(scriptNodeCommand("cmp.sh", root), "node (in scripts/cmp.sh)");
   assert.equal(scriptNodeCommand("missing.sh", root), null);
   assert.equal(
     runNodeCommand("bash .github-workflows-src/scripts/guard.sh\nbash .github-workflows-src/scripts/pub.sh", root),
