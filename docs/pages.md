@@ -210,7 +210,18 @@ path outside the workspace).
   anything but success, fails; fork pull requests, whose runs list no pull
   request, keep the old behaviour and fail). It fails while a capture for
   that head is still running (that run's `visual-review` decides), and with
-  `dry_run`, whose gates always finish as success. A cancelled gate counts
+  `dry_run`, whose gates always finish as success. When the pull request is
+  merged (its `closed` event, or a later event for a label other than
+  `visual-accepted`, which keeps the #95 rule below), `visual-review` passes
+  instead and says so: the commit is already in the base, and its earlier
+  verdict could not be found anyway, because GitHub empties `pull_requests`
+  on a merged pull request's runs. The state and head are read from the pull
+  request, not the event. A closed, unmerged pull request, or a re-run for
+  an older head, goes through the lookup above as before, and fails if it
+  finds no verdict, so a pass never stands in for a review. Not while
+  another open pull request has the same head commit either, because the
+  check is on that commit too; then the last verdict decides as above
+  (.github#156). A cancelled gate counts
   as not passed (a cancelled run that removed `visual-accepted` must not
   bring back an older pass). Adding or removing
   `visual-accepted` after expiry always fails until capture runs again (push

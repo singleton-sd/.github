@@ -4,6 +4,20 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`pages-visual.yml`: a merged pull request stays green after its report
+  expires** (.github#156). With no live report on a merged pull request (its
+  `closed` event, or a later event for a label other than `visual-accepted`,
+  whose #95 rule is unchanged), `visual-review` now passes and says the pull
+  request is merged: its commit is already in the base. Before, a merged
+  pull request older than its 14-day report turned red, because GitHub
+  empties `pull_requests` on a merged pull request's runs, so no earlier
+  verdict matched. The state and head are read from the pull request, not
+  the event. A closed, unmerged pull request, a re-run for an older head,
+  and a merged pull request while another open pull request has the same
+  head commit go through the last-verdict lookup as before. Open pull
+  requests and the #95 acceptance rules are unchanged. Test in
+  `scripts/pages-visual.test.mjs`. **Caller impact:** none.
+
 - **`autofix.yml`: the push token stays off the git command line**
   (.github#145). The push job's `Push` step now runs
   `scripts/autofix-push.sh`. It writes the auth header to a 0600 git config
