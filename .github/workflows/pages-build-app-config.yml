@@ -78,7 +78,10 @@ on:
         type: string
         default: ""
       app_config_key_prefixes:
-        description: Comma-separated App Configuration key prefixes to export
+        description: >-
+          Comma-separated App Configuration key prefixes to export. Only
+          PUBLIC_, <NAME>_PUBLIC_ and GHA_ are allowed; any other entry fails
+          before the Azure sign-in (.github#161).
         type: string
         default: "PUBLIC_,NEXT_PUBLIC_,GHA_"
       app_prefix:
@@ -120,6 +123,32 @@ jobs:
       applied: ${{ steps.read.outputs.applied }}
       count: ${{ steps.read.outputs.count }}
     steps:
+      # Before any checkout or Azure sign-in: only browser-bound and build
+      # keys may be read, because every value read lands in the logs, the
+      # summary and this job's output (.github#161).
+      - name: Check key prefixes
+        env:
+          KEY_PREFIXES: ${{ inputs.app_config_key_prefixes }}
+        run: |
+          set -euo pipefail
+          # BEGIN pages-build-app-config-prefixes
+          allowed='^(([A-Z][A-Z0-9_]*_)?PUBLIC_|GHA_)$'
+          # app-config-list.sh reads every line (newlines become commas), so
+          # check every line too: read alone stops at the first newline.
+          IFS=',' read -r -a parts <<< "$(printf '%s' "${KEY_PREFIXES}" | tr '\n' ',')"
+          for raw in "${parts[@]}"; do
+            p="${raw#"${raw%%[![:space:]]*}"}"
+            p="${p%"${p##*[![:space:]]}"}"
+            [ -z "${p}" ] && continue
+            if [[ ! "${p}" =~ ${allowed} ]]; then
+              echo "::error::app_config_key_prefixes entry '${p}' is not allowed. Only PUBLIC_, <NAME>_PUBLIC_ and GHA_ may be read (.github#161)."
+              exit 1
+            fi
+          done
+          # A blank list reads app-config-read's defaults, which pass this check.
+          echo "OK app_config_key_prefixes"
+          # END pages-build-app-config-prefixes
+
       # Local ./actions paths resolve against the caller's workspace. Check
       # out this reusable workflow's own repo and SHA. No caller checkout:
       # nothing from the caller runs while id-token: write is held.

@@ -54,7 +54,9 @@ See the README for inputs, secrets, and caller shape.
   `playwright:install` must install the browsers it needs. The OIDC token
   request variables are unset for it (defence in depth only). In
   `pages-build-app-config.yml` the App Configuration read runs in its own
-  `config` job, the only job with `id-token: write` (.github#140). It checks
+  `config` job, the only job with `id-token: write` (.github#140). Its first
+  step refuses any `app_config_key_prefixes` entry other than `PUBLIC_`,
+  `<NAME>_PUBLIC_` and `GHA_`, before the Azure sign-in (.github#161). It checks
   out only this repository's helpers, runs no caller code, signs the Azure
   CLI out right after the read (a job-only `AZURE_CONFIG_DIR`, `az logout`,
   `az account clear`, a check that `az account show` fails) and hands the
