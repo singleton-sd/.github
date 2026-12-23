@@ -4,7 +4,12 @@
 set -euo pipefail
 
 fail() {
-  echo "::error::$1" >&2
+  # Workflow command data: encode %, CR and LF so a message is one line
+  # (.github#151, same as npm-publish-guard.sh).
+  local msg="${1//'%'/%25}"
+  msg="${msg//$'\r'/%0D}"
+  msg="${msg//$'\n'/%0A}"
+  echo "::error::${msg}" >&2
   exit 1
 }
 
@@ -20,6 +25,21 @@ TAG="${TAG:-latest}"
 DRY_RUN="${DRY_RUN:-false}"
 REGISTRY_CHECK="${REGISTRY_CHECK:-true}"
 
+# Refuse any control or non-ASCII character before a value is used or
+# printed: a newline could end a log line and start a forged workflow
+# command (.github#151). Every valid value is printable ASCII. The C locale
+# makes [:print:] exactly 0x20-0x7E on every runner. The value itself is not
+# echoed.
+check_printable() {
+  local LC_ALL=C
+  [[ "$2" != *[![:print:]]* ]] ||
+    fail "$1 contains a control or non-ASCII character (such as a newline); refusing to publish."
+}
+check_printable access "$ACCESS"
+check_printable tag "$TAG"
+check_printable dry_run "$DRY_RUN"
+check_printable registry_check "$REGISTRY_CHECK"
+
 case "$ACCESS" in
   public|restricted) ;;
   *) fail "access must be public or restricted. Got: ${ACCESS}" ;;
@@ -27,6 +47,21 @@ esac
 if [ -z "$TAG" ]; then
   fail "tag must be a non-empty dist-tag."
 fi
+# An npm dist-tag: ASCII letters, digits, '.', '_' and '-', starting with a
+# letter or digit (no whitespace). npm publish refuses a tag that is a valid
+# SemVer range (semver.validRange: "1.2.3", "v1", "x", "1.2.3-rc.1");
+# refuse those shapes here, before npm pack. Part = a number without a
+# leading zero, or x/X/*; up to three parts, a prerelease only after three.
+semver_part='(0|[1-9][0-9]*|[xX*])'
+semver_tag="^v*${semver_part}([.]${semver_part}([.]${semver_part}(-[0-9A-Za-z.-]+)?)?)?$"
+check_tag() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+    fail "tag must be an npm dist-tag (letters, digits, '.', '_' and '-'; no whitespace). Got: $1"
+  [[ ! "$1" =~ $semver_tag ]] ||
+    fail "tag must not be a SemVer version or range (npm refuses those). Got: $1"
+}
+check_tag "$TAG"
 case "$DRY_RUN" in
   true|false) ;;
   *) fail "dry_run must be true or false. Got: ${DRY_RUN}" ;;

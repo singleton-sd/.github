@@ -4,6 +4,20 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`actions/npm-publish`: encoded error lines and stricter inputs**
+  (.github#151). `scripts/npm-publish.sh` now encodes `%`, CR and LF in its
+  `::error::` messages, as `npm-publish-guard.sh` does (#150), and refuses a
+  control or non-ASCII character in `access`, `tag`, `dry_run` or
+  `registry_check` before the value is used or printed, so a newline can no
+  longer start a forged workflow command. `tag` must be an npm dist-tag
+  (ASCII letters, digits, `.`, `_`, `-`, starting with a letter or digit)
+  and must not be a SemVer version or range (`1.2.3`, `v1`, `x`,
+  `1.2.3-rc.1`), which `npm publish` refuses; such a tag now fails before
+  `npm pack`. New `scripts/npm-publish.test.sh` (stubbed npm) in `self-ci`.
+  **Caller impact:** a caller passing a `tag` with whitespace, `/`, `+` or
+  another character outside that set now fails; no caller in the org
+  passes `tag` today.
+
 - **`actions/release-app-token`: mints only for the caller's own repository**
   (.github#164). A new first step, `scripts/release-app-token-repo.sh`,
   reads the repository name from `GITHUB_REPOSITORY` (set on every event)
