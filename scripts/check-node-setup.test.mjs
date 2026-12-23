@@ -203,9 +203,25 @@ test("commandStarts reads only the start of each command", () => {
     `cp "$f" . x; echo 'a; b' "c && d" $(e; f) \`g; h\` (i; j)`,
     `echo 'a; b' "c && d" $(e; f) \`g; h\` (i; j)`,
   ]);
-  assert.deepEqual(commandStarts("[[ a || b ]] && c"), ["[[ a || b ]] && c", "c"]);
+  // A line with [[ or ]] (a test or a regex) is not read.
+  assert.deepEqual(commandStarts("[[ a || b ]] && c\nif [[ $l =~ [[:space:]]npm|pnpm ]]; then :; fi\n([[ a || npm == b ]])\nd"), ["d"]);
+  assert.deepEqual(commandStarts("if [[ -n $a ||\n  npm == $b ]]; then :; fi\ne"), ["e"]);
+  assert.deepEqual(commandStarts('if [[ -n "$a" ||\n      npm == "$b" ||\n      -z "$c" ]]; then :; fi\ne'), ["e"]);
+  // A function definition and its body are not read, up to the } line that closes it.
+  assert.deepEqual(
+    commandStarts("f() {\n  echo }\n  foo ||{ :; }\n  case $x in\n    }) : ;;\n  esac\n  if x; then {\n    a\n  }\n  fi\n  npm ci\n}\nb"),
+    ["b"],
+  );
+  assert.deepEqual(commandStarts("f() { case $x in a) :;; esac; npm ci; }\nset -e; g() {\n  npm x\n}\nf+g() {\n  npm y\n}\nc"), ["c"]);
+  assert.deepEqual(commandStarts("f()\n{\n  npm a\n}\ng()\n(\n  npm b\n)\nh() (\n  npm c\n)\nfunction k {\n  npm d\n}\nz"), ["z"]);
+  assert.deepEqual(commandStarts('f() (\n  case "$1" in\n    a) : ;;\n  esac\n  npm test\n)\ng()\n(\n  case "$1" in\n    a) : ;;\n  esac\n  npm test\n)\nz'), ["z"]);
+  assert.deepEqual(commandStarts("g()\n(\n  args=(\n    --foo\n  )\n  v=$(\n    x\n  )\n  npm ci\n)\nh() {\n  echo ${X:-\n}\n  npm ci\n}\nz"), ["z"]);
+  // A command inside a ( ) on the line of its ) is not read (it may be a
+  // case pattern); a subshell's other lines are.
+  assert.deepEqual(commandStarts("( cd x; npm ci )\ncd x && (npm ci)\nfunction setup() {\n  :\n}\nnpm x"), ["( cd x; npm ci )", "cd x && (npm ci)", "(npm ci)", "npm x"]);
+  assert.deepEqual(commandStarts('(\n  case "$pm" in\n    node | bun) echo js ;;\n    (yarn | npm ) : ;;\n  esac\n)\nz'), ["(", 'case "$pm" in', ";", "(yarn | npm ) : ;;", ";", "esac", "z"]);
   // A subshell's own lines are read; an array's are not.
-  assert.deepEqual(commandStarts("(\n  cd x\n  npm pack\n)\na=(\n  npm\n)\nb"), ["(", "cd x", "npm pack", ")", "b"]);
+  assert.deepEqual(commandStarts("(\n  cd x\n  npm pack\n)\na=(\n  npm\n)\nb"), ["(", "cd x", "npm pack", "b"]);
   // Heredoc bodies are skipped, with any tag form; a here-string is not one.
   assert.deepEqual(commandStarts("cat <<'PY'\nnpm x\nPY\nnode y"), ["cat <<'PY'", "node y"]);
   assert.deepEqual(commandStarts("cat <<-EOF\n\tnpm x\n\tEOF\nz"), ["cat <<-EOF", "z"]);
@@ -232,12 +248,45 @@ test("scriptCalls follows only bash, sh, source, . or ./ and a literal repo path
   assert.deepEqual(scriptCalls(`bash ${src}/npm-publish.sh`), ["npm-publish.sh"]);
   assert.deepEqual(scriptCalls(`bash "\${GITHUB_WORKSPACE}/${src}/a.sh" x`), ["a.sh"]);
   assert.deepEqual(scriptCalls(`bash \${{ github.workspace }}/${src}/a.sh`), ["a.sh"]);
-  assert.deepEqual(scriptCalls(`bash "\${REPO_ROOT}/scripts/a.sh"\nbash $REPO_ROOT/scripts/b.sh`), ["a.sh", "b.sh"]);
-  assert.deepEqual(scriptCalls('bash "$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)/scripts/a.sh"'), ["a.sh"]);
-  assert.deepEqual(scriptCalls('bash "${GITHUB_ACTION_PATH}/../../scripts/a.sh"'), ["a.sh"]);
-  assert.deepEqual(scriptCalls('bash "${{ github.action_path }}/../../scripts/a.sh"'), ["a.sh"]);
   assert.deepEqual(scriptCalls('bash "${RUNNER_TEMP}/github-workflows-src/scripts/a.sh"'), ["a.sh"]);
-  assert.deepEqual(scriptCalls('bash "${REPO_ROOT}"/scripts/a.sh'), ["a.sh"]);
+  // In a composite: GITHUB_ACTION_PATH/../.., or REPO_ROOT set from it in the same step.
+  const setRoot = 'REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"\n';
+  assert.deepEqual(scriptCalls(`${setRoot}bash "\${REPO_ROOT}/scripts/a.sh"\nbash $REPO_ROOT/scripts/b.sh`, "composite"), ["a.sh", "b.sh"]);
+  assert.deepEqual(scriptCalls(`${setRoot}bash "\${REPO_ROOT}"/scripts/a.sh`, "composite"), ["a.sh"]);
+  assert.deepEqual(scriptCalls('bash "$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)/scripts/a.sh"', "composite"), ["a.sh"]);
+  assert.deepEqual(scriptCalls('bash "${GITHUB_ACTION_PATH}/../../scripts/a.sh"', "composite"), ["a.sh"]);
+  assert.deepEqual(scriptCalls('bash "${{ github.action_path }}/../../scripts/a.sh"', "composite"), ["a.sh"]);
+  // Round 3 (#160): REPO_ROOT not set from GITHUB_ACTION_PATH in the step,
+  // set again, or in a workflow step (it may be the caller's tree), and the
+  // action paths in a workflow step, are not followed.
+  assert.deepEqual(scriptCalls('bash "${REPO_ROOT}/scripts/a.sh"', "composite"), []);
+  assert.deepEqual(scriptCalls(`${setRoot}REPO_ROOT="$1"\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`${setRoot}bash "\${REPO_ROOT}/a.sh"; bash .github-workflows-src/scripts/b.sh`, "composite"), []);
+  assert.deepEqual(scriptCalls(`${setRoot}bash "\${REPO_ROOT}/scripts/a.sh"`), []);
+  assert.deepEqual(scriptCalls(`${setRoot}source ./ci/env.sh\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  // Round 3: set in a branch, a subshell, after && or in a function; a
+  // source on a dropped line or in a function before the set.
+  assert.deepEqual(scriptCalls('if [ -z "${REPO_ROOT:-}" ]; then REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"; fi\nbash "${REPO_ROOT}/scripts/a.sh"', "composite"), []);
+  assert.deepEqual(scriptCalls(`(\n  ${setRoot})\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`true &&\n${setRoot}bash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`if x; then\n  ${setRoot}fi\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`true &&\n  # only in CI\n\n${setRoot}bash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`if x; then log() { :; }\n  ${setRoot}fi\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`case $s in\n  done|fi)\n    ${setRoot}    ;;\nesac\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`case $s in\n  done )\n    ${setRoot}    ;;\nesac\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`if x; then\n  for((i=0;i<3;i++)); do :; done\n  ${setRoot}fi\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`log() { :; }\n${setRoot}bash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), ["a.sh"]);
+  assert.deepEqual(scriptCalls(`  ${setRoot}bash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`if ! { true; }; then\n${setRoot}fi\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`coproc {\n${setRoot}}\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`(\ncase "$x" in\na) : ;;\nesac\n${setRoot})\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`! if a; then\n${setRoot}fi\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`time while a; do\n${setRoot}done\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`f() { :; }; if a; then\n${setRoot}fi\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`g() {\n  :\n} && if a; then\n${setRoot}fi\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`sleep 1 & if a; then\n${setRoot}fi\nbash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), []);
+  assert.deepEqual(scriptCalls(`{ true; }\n(cd x && make)\n${setRoot}bash "\${REPO_ROOT}/scripts/a.sh"`, "composite"), ["a.sh"]);
+  assert.deepEqual(scriptCalls('bash "${GITHUB_ACTION_PATH}/../../scripts/a.sh"'), []);
   assert.deepEqual(scriptCalls(`sh ${src}/a.sh; source ${src}/b.sh && . ${src}/c.sh || ./${src}/d.sh`), ["a.sh", "b.sh", "c.sh", "d.sh"]);
   assert.deepEqual(scriptCalls(`if true; then bash ${src}/a.sh; else bash ${src}/b.sh; fi`), ["a.sh", "b.sh"]);
   assert.deepEqual(scriptCalls(`for x in y; do bash ${src}/a.sh; done | tee log`), ["a.sh"]);
@@ -262,22 +311,39 @@ test("scriptCalls follows only bash, sh, source, . or ./ and a literal repo path
   assert.deepEqual(scriptCalls(`bash ${src}/a.sh.bak; bash ${src}/a.sh"x"`), []);
   // In a script only a sibling is followed: through its own directory or a
   // variable it sets from it (as release-plan.sh and setup-pnpm-node-resolve.sh do).
-  assert.deepEqual(scriptCalls('source "$(dirname "${BASH_SOURCE[0]}")/w.sh"', true), ["w.sh"]);
-  assert.deepEqual(scriptCalls('source "$(dirname "$0")"/w.sh; . "${BASH_SOURCE%/*}/m.sh"', true), ["w.sh", "m.sh"]);
+  assert.deepEqual(scriptCalls('source "$(dirname "${BASH_SOURCE[0]}")/w.sh"', "script"), ["w.sh"]);
+  assert.deepEqual(scriptCalls('source "$(dirname "$0")"/w.sh; . "${BASH_SOURCE%/*}/m.sh"', "script"), ["w.sh", "m.sh"]);
   const dirs = 'SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\nrepo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"\n';
-  assert.deepEqual(scriptCalls(`${dirs}bash "\${SCRIPTS}/n.sh"\nsource "\${repo_root}/scripts/m.sh"`, true), ["n.sh", "m.sh"]);
-  assert.deepEqual(scriptCalls(`${dirs}r="$(bash "\${SCRIPTS}/n.sh")"`, true), []);
+  assert.deepEqual(scriptCalls(`${dirs}bash "\${SCRIPTS}/n.sh"\nsource "\${repo_root}/scripts/m.sh"`, "script"), ["n.sh", "m.sh"]);
+  assert.deepEqual(scriptCalls(`${dirs}r="$(bash "\${SCRIPTS}/n.sh")"`, "script"), []);
   // Not a variable it did not set from its own directory, the wrong level,
   // a bare path (the caller's cwd), a temp or system path, ./ in a script.
-  assert.deepEqual(scriptCalls('bash "${app_dir}/scripts/n.sh"; bash "${SCRIPTS}/n.sh"', true), []);
-  assert.deepEqual(scriptCalls(`${dirs}bash "\${SCRIPTS}/scripts/n.sh"; bash "\${repo_root}/n.sh"`, true), []);
-  assert.deepEqual(scriptCalls("bash scripts/n.sh; bash n2.sh; ./n3.sh", true), []);
-  assert.deepEqual(scriptCalls('a=1; D="$(dirname "$0")"\nbash "$a/x.sh"; bash "$D/y.sh"', true), ["y.sh"]);
+  assert.deepEqual(scriptCalls('bash "${app_dir}/scripts/n.sh"; bash "${SCRIPTS}/n.sh"', "script"), []);
+  assert.deepEqual(scriptCalls(`${dirs}bash "\${SCRIPTS}/scripts/n.sh"; bash "\${repo_root}/n.sh"`, "script"), []);
+  assert.deepEqual(scriptCalls("bash scripts/n.sh; bash n2.sh; ./n3.sh", "script"), []);
+  assert.deepEqual(scriptCalls('a=1\nD="$(dirname "$0")"\nbash "$a/x.sh"; bash "$D/y.sh"', "script"), ["y.sh"]);
   assert.deepEqual(
-    scriptCalls('LIB="$(cd "$(dirname "$0")/lib" && pwd)"\nTOP="$(cd "$(dirname "$0")/../.." && pwd)"\nbash "$LIB/x.sh"; bash "$TOP/scripts/y.sh"', true),
+    scriptCalls('LIB="$(cd "$(dirname "$0")/lib" && pwd)"\nTOP="$(cd "$(dirname "$0")/../.." && pwd)"\nbash "$LIB/x.sh"; bash "$TOP/scripts/y.sh"', "script"),
     [],
   );
-  assert.deepEqual(scriptCalls('bash "$tmp/bin/n.sh"; bash /usr/bin/n.sh; bash "${TMPDIR}/n.sh"', true), []);
+  assert.deepEqual(scriptCalls('bash "$tmp/bin/n.sh"; bash /usr/bin/n.sh; bash "${TMPDIR}/n.sh"', "script"), []);
+  // Round 3 (#160): a caller default (${1:-...}, as the policy checks use),
+  // a second assignment, read or for: the variable may point elsewhere.
+  assert.deepEqual(scriptCalls('ROOT="$(cd "${1:-$(dirname "$0")/..}" && pwd)"\nbash "$ROOT/scripts/b.sh"', "script"), []);
+  assert.deepEqual(scriptCalls('D="$(dirname "$0")"\nD="$1"\nbash "$D/y.sh"', "script"), []);
+  assert.deepEqual(scriptCalls('D="$(dirname "$0")"\nread -r D\nbash "$D/y.sh"\nfor D in a; do :; done', "script"), []);
+  assert.deepEqual(scriptCalls('D="$(cd "$(dirname "$0")" && pwd)/lib"\nbash "$D/y.sh"', "script"), []);
+  // Set only in a function, used before it is set, or after a source or eval.
+  assert.deepEqual(scriptCalls('f() { local D="$(dirname "$0")"; }\nbash "$D/y.sh"', "script"), []);
+  assert.deepEqual(scriptCalls('bash "$D/y.sh"\nD="$(dirname "$0")"', "script"), []);
+  assert.deepEqual(scriptCalls('D="$(dirname "$0")"\nbash "$D/a.sh"\nsource ./env.sh\nbash "$D/b.sh"\neval "$x"', "script"), ["a.sh"]);
+  assert.deepEqual(scriptCalls('D="$(cd "$(dirname "$0")" && pwd)"\n[[ -f env.sh ]] && source env.sh\nbash "$D/n.sh"', "script"), []);
+  assert.deepEqual(scriptCalls('load() { . "$1"; }\nD="$(dirname "$0")"\nload env.sh\nbash "$D/n.sh"', "script"), []);
+  // The repo's own pattern still works: set at the top, then used.
+  assert.deepEqual(scriptCalls('set -euo pipefail\nD="$(dirname "$0")"\nif x; then\n  bash "$D/n.sh"\nfi', "script"), ["n.sh"]);
+  for (const change of ["D+=/lib", "printf -v D x", "mapfile -t D < f", "readarray D < f", "unset D", "declare -n D=E", "D[0]=/opt", ": ${D:=/x}"]) {
+    assert.deepEqual(scriptCalls(`D="$(dirname "$0")"\n${change}\nbash "$D/y.sh"`, "script"), [], change);
+  }
 });
 
 test("a step that runs a repo script that runs node counts as running node", () => {
@@ -293,6 +359,14 @@ test("a step that runs a repo script that runs node counts as running node", () 
     // Round 2 case 4: $( ) in a heredoc body is not read (listed in the header).
     "heredoc.sh": 'cat > out.json <<EOF\n{"version": "$(node -p "require(\'./package.json\').version")"}\nEOF\n',
     "subst.sh": 'registry="$(npm config get registry)"\n[ "$want" != "$(node --version)" ] && exit 1\ntimeout 9 npm ci\n',
+    // Round 3 (#160): case patterns, [[ ]] tests and regexes, and function
+    // bodies (which may never run) are not read as commands.
+    "pattern.sh": 'case "$t" in\n  node | npm) echo js ;;\n  a) foo ;; npm ) bar ;;\nesac\n',
+    "tests.sh": 'if [[ $pm =~ yarn|npm ]]; then echo js; fi\n[[ $pm =~ ^(yarn)|npm ]] && echo y\nif [[ -z "$x" || node == "$x" ]]; then :; fi\nwhile ! [[ a && npm == b ]]; do :; done\n',
+    "fn.sh": 'bump() {\n  npm version patch\n}\nfunction pack {\n  if x; then\n    npm pack\n  fi\n}\nlater()\n{\n  node x\n}\none() { :; npm x; }\necho done\n',
+    "afterfn.sh": 'f() { :; }\nnpm ci\n',
+    "fn2.sh": 'set -e; bump() {\n  npm version patch\n}\ntrue && g() {\n  echo }\n  printf a }\n  [[ $x == } ]]\n  npm x\n}\n',
+    "arm.sh": 'case "$t" in\n  a)\n    npm ci\n    ;;\nesac\n',
   });
   assert.equal(scriptNodeCommand("pub.sh", root), "npm (in scripts/pub.sh)");
   assert.equal(scriptNodeCommand("guard.sh", root), null);
@@ -302,6 +376,13 @@ test("a step that runs a repo script that runs node counts as running node", () 
   assert.equal(scriptNodeCommand("case.sh", root), null);
   assert.equal(scriptNodeCommand("heredoc.sh", root), null);
   assert.equal(scriptNodeCommand("subst.sh", root), null);
+  assert.equal(scriptNodeCommand("pattern.sh", root), null);
+  assert.equal(scriptNodeCommand("tests.sh", root), null);
+  assert.equal(scriptNodeCommand("fn.sh", root), null);
+  assert.equal(scriptNodeCommand("fn2.sh", root), null);
+  assert.equal(scriptNodeCommand("afterfn.sh", root), "npm (in scripts/afterfn.sh)");
+  // A command alone on its line in a case arm still runs, and is read.
+  assert.equal(scriptNodeCommand("arm.sh", root), "npm (in scripts/arm.sh)");
   assert.equal(scriptNodeCommand("missing.sh", root), null);
   assert.equal(
     runNodeCommand("bash .github-workflows-src/scripts/guard.sh\nbash .github-workflows-src/scripts/pub.sh", root),
@@ -326,11 +407,13 @@ test("a step that runs a repo script that runs node counts as running node", () 
   mkdirSync(join(root, "actions", "pub"), { recursive: true });
   writeFileSync(
     join(root, "actions", "pub", "action.yml"),
-    'runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: bash "${REPO_ROOT}/scripts/pub.sh"\n',
+    'runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: |\n        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"\n        bash "${REPO_ROOT}/scripts/pub.sh"\n',
   );
   assert.deepEqual(nodeBeforeSetup(wf([{ name: "P", uses: "./actions/pub" }]), root), [
     { job: "j", step: "P", command: "npm (in scripts/pub.sh) (in actions/pub)" },
   ]);
+  // Round 3: a workflow step's REPO_ROOT may be the caller's tree.
+  assert.deepEqual(nodeBeforeSetup(wf([{ run: 'bash "${REPO_ROOT}/scripts/pub.sh"' }]), root), []);
 });
 
 test("remote refs to this repo's actions are read as the local action", () => {
