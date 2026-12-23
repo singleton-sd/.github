@@ -52,6 +52,13 @@ on:
       key_source:
         description: Where the App key came from (oidc), empty on a dry run
         value: ${{ jobs.deploy.outputs.key_source }}
+      skipped:
+        description: >-
+          true when nothing was pushed because main has moved past this run's
+          commit (the run for main's tip deploys it); empty after a deploy
+          and on a dry run. Check the live site for this commit only after a
+          non-dry run where it is not true (.github#159).
+        value: ${{ jobs.deploy.outputs.skipped }}
 
 permissions: {}
 
@@ -73,6 +80,7 @@ jobs:
       id-token: write
     outputs:
       key_source: ${{ steps.app-token.outputs.source }}
+      skipped: ${{ steps.publish.outputs.skipped }}
     steps:
       - name: Check out shared tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

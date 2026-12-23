@@ -20,6 +20,35 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   download, so `scripts/npm-optional-missing.mjs` checks for that and the
   install runs again.
 
+- **`pages-deploy-production.yml`: new output `skipped`** (.github#159).
+  `true` when nothing was pushed because `main` has moved past the run's
+  commit, empty after a deploy and on a dry run, so a caller can skip its
+  live check for a commit that never goes live. **Caller impact: none**
+  (a new output only; existing callers need no change).
+
+- **`pages-build-app-config.yml`: App Configuration read in its own job**
+  (.github#140). A new `config` job, the only one with `id-token: write`,
+  checks out only this repository's helpers, reads the store, signs the
+  Azure CLI out and passes the values on as outputs. The `build` job, which
+  runs the caller's install, build, tests and browser tests, now has
+  `contents: read` only, so caller code can no longer request an OIDC token.
+  It writes the values into its environment through
+  `scripts/pages-env-apply.mjs` (new `APP_CONFIG_PUBLIC_ONLY=false` mode: any
+  well-formed prefix the caller lists, `GHA_` included, as before), checking
+  the prefixes and the key count. **Caller impact: none.** Inputs, outputs
+  and the caller job's permissions (`contents: read`, `id-token: write`)
+  stay the same. The run gains a `<caller job> / config` check, and
+  `<caller job> / build` keeps its name.
+
+- **`self-test`: the live Cloudflare deploy runs only on `main`** (.github#136).
+  `pages-deploy-app-live` now runs with `dry_run: true` on every pull
+  request (Dependabot's included), so no pull request run logs in to Azure or
+  gets the deploy token (Pato, engineering#147). The condition is computed once and shared by the deploy and the smoke. On a push to `main` (not by Dependabot, which stays dry with a warning) it deploys both
+  throwaway projects and smokes them. A failure there fails `self-test`, so
+  `self-release` does not move the tag. The pull request preview checks
+  (`pr-<n>` URL, production left alone) are gone with the pull request
+  deploy. No shared workflow changes.
+
 - **`pages-build-app.yml`, `pages-deploy-app.yml`, `pages-smoke.yml`: set up
   Node before running it** (.github#134). The `config`, `plan` and `smoke`
   jobs ran `node` before any `actions/setup-node` step, so on the

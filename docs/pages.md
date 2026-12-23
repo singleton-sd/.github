@@ -53,13 +53,23 @@ See the README for inputs, secrets, and caller shape.
   (for example `astro preview` from Playwright's `webServer`), and
   `playwright:install` must install the browsers it needs. The OIDC token
   request variables are unset for it (defence in depth only). In
-  `pages-build-app-config.yml` the Azure CLI keeps its session in a job-only
-  `AZURE_CONFIG_DIR` under `RUNNER_TEMP`, and right after the App
-  Configuration read the job signs it out (`az logout`, `az account clear`,
-  a check that `az account show` fails) and deletes that folder, so the
-  build, the checks and the browser tests get no Azure session. The job
-  still holds `id-token: write`, so caller scripts can still request an OIDC
-  token; closing that needs the read in its own job (.github#140).
+  `pages-build-app-config.yml` the App Configuration read runs in its own
+  `config` job, the only job with `id-token: write` (.github#140). It checks
+  out only this repository's helpers, runs no caller code, signs the Azure
+  CLI out right after the read (a job-only `AZURE_CONFIG_DIR`, `az logout`,
+  `az account clear`, a check that `az account show` fails) and hands the
+  values to the `build` job as outputs. The `build` job (install, format,
+  lint, tests, build, checks and browser tests) has `contents: read` only,
+  so caller scripts can neither use an Azure session nor request an OIDC
+  token. It writes the values into its environment after checking them
+  against `app_config_key_prefixes` and the config job's key count, so a
+  value GitHub drops from the outputs fails the build instead of building
+  without it. GitHub drops the whole output when a value contains a masked
+  string, for example the build identity's client ID, which `azure/login`
+  masks (it masks only the client ID, not the tenant or subscription ID):
+  keep such values out of the listed prefixes (none of the ADR-021 `GHA_*`
+  keys is one). The build then fails with "The config job read N key(s) but
+  0 arrived".
   Private repos build on the shared
   `singleton-home-1` runners, so the script must pick a free port (not a
   fixed one such as 4321) and must not reuse a server that is already
@@ -269,8 +279,9 @@ runs [`scripts/pages-publish-production.sh`](../scripts/pages-publish-production
 5. Production is `main`'s tip. When `main` has moved past this run's commit
    (a newer merge finished building first, or an old deploy was re-run),
    nothing is pushed, so an older commit never replaces a newer site. The
-   job stays green, with a notice and a "Not deployed" line in its summary;
-   the run for `main`'s tip deploys, or dispatch the caller on `main`.
+   job stays green, with a notice and a "Not deployed" line in its summary,
+   and the output `skipped` is `true`; the run for `main`'s tip deploys, or
+   dispatch the caller on `main`.
    So every push to `main` must start the caller's deploy: no `paths:`
    filter on it, and no `[skip ci]` commits that change the site.
 
@@ -288,7 +299,15 @@ same group. Dry runs use their own group.
 | `dry_run` | `false` | Checks the inputs and the site on any ref; no Azure login, no token, no push |
 | `runs_on` | `""` | Runner labels as JSON; empty picks by repository visibility |
 
-Output `key_source` is `oidc` after a deploy.
+Outputs:
+- `key_source` is `oidc` after a deploy.
+- `skipped` is `true` when nothing was pushed because `main` has moved past
+  this run's commit (.github#159). It is empty after a deploy and on a dry
+  run. A caller that smokes the live site for its own commit should do so
+  only after a real deploy: not on a dry run (nothing is pushed) and not
+  when `skipped` is `true` (a skipped commit never goes live). For example,
+  on the smoke job: `if: ${{ !inputs.dry_run && needs.deploy.outputs.skipped != 'true' }}`,
+  using whatever decides the caller's `dry_run`.
 
 ```yaml
 on:
@@ -500,8 +519,21 @@ them (owner TODO in ADR-026).
 `pages-deploy-app-live` (#51) deploys a one-page site to the throwaway
 projects `ssd-selftest-a` and `ssd-selftest-b` for real, logging in with the
 dedicated Entra app `ssd-gha-pages-deploy-prod` (repo variables
-`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`; engineering#147):
-production on a push to `main`, `pr-<n>` on a same-repo PR. Then
-`pages-deploy-app-live-check` smokes each URL for this run's commit and, on a
-PR, checks that production does not serve it. Fork PRs deploy nothing;
-Dependabot PRs run dry (no OIDC login).
+`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`; engineering#147),
+**only on a push to `main`** (production of both projects). No pull request
+run gets the deploy token (Pato, engineering#147; #136): every pull request,
+fork, same-repo or Dependabot, runs it with `dry_run: true`, so there is no
+OIDC login. A push to `main` runs live (a Dependabot push stays dry, with a
+warning, because it gets no OIDC token or variables; such a commit can move
+the tag with no live proof, and the next push to `main` proves it again; any
+other dry run on `main` fails the check), and
+`pages-deploy-app-live-check` then smokes each production URL for this run's
+commit. A failed live deploy or smoke fails `self-test` on `main`, so
+`self-release` does not move the tag. A broken live deploy therefore shows
+only after the merge, before the tag moves. Until the deploy app's federated
+credential stops trusting pull request runs (singleton-sd/engineering#461),
+this `dry_run` condition is the only thing that
+keeps a pull request from logging in, and a pull request that edits it would
+log in. It is computed once, as the `dry_run` output of
+`pages-deploy-app-live-site`, and both the deploy and the smoke use that
+value. Review changes to it as security changes.
