@@ -19,6 +19,7 @@ cat > "$T/bin/npm" <<'NPM'
 n=$(($(cat "$FAKE/count") + 1))
 echo "$n" > "$FAKE/count"
 printf '%s\n' "$*" >> "$FAKE/args"
+echo "${npm_config_fetch_timeout:-unset}" > "$FAKE/timeout"
 read -r code err <<< "$(sed -n "${n}p" "$FAKE/plan")"
 [ "$code" = 0 ] || printf 'npm error code %s\nnpm error network read %s\n' "$err" "$err" >&2
 exit "$code"
@@ -51,6 +52,10 @@ check "integrity error is not retried" 1 1 "1 EINTEGRITY" "0"
 check "lockfile mismatch is not retried" 1 1 "1 EUSAGE" "0"
 check "missing package is not retried" 1 1 "1 E404" "0"
 check "integrity error after a timeout stops" 1 2 "146 ETIMEDOUT" "1 EINTEGRITY" "0"
+
+[ "$(cat "$T/timeout")" = 30000 ] || fail "npm must give up on a silent download after 30 s"
+npm_config_fetch_timeout=1234 check "a timeout set by the caller is kept" 0 1 "0"
+[ "$(cat "$T/timeout")" = 1234 ] || fail "the caller's npm_config_fetch_timeout was replaced"
 
 code=0
 bash "$SCRIPT" echo hi > /dev/null 2>&1 || code=$?

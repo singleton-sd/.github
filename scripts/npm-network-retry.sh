@@ -13,6 +13,11 @@ if [ "${1:-}" != npm ]; then
   exit 2
 fi
 
+# npm waits 5 minutes for a silent download by default, as long as the whole
+# commitlint job. This limit counts silence only, so a slow download still
+# finishes.
+export npm_config_fetch_timeout="${npm_config_fetch_timeout:-30000}"
+
 read -r -a delays <<< "${NPM_RETRY_DELAYS-5 15}"
 tries=$((${#delays[@]} + 1))
 log="$(mktemp)"
