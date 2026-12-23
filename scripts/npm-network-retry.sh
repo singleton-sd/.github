@@ -6,6 +6,8 @@
 # Usage: npm-network-retry.sh npm ci --ignore-scripts ...
 # NPM_RETRY_DELAYS: seconds to wait before each new try (default "5 15", so
 # three tries in all).
+# NPM_RETRY_TRY_LIMIT: seconds before a hanging try is stopped (default 80).
+# The last try has no limit, so a very slow network can still finish.
 set -euo pipefail
 
 if [ "${1:-}" != npm ]; then
@@ -23,16 +25,33 @@ export npm_config_fetch_retries="${npm_config_fetch_retries:-1}"
 
 read -r -a delays <<< "${NPM_RETRY_DELAYS-5 15}"
 tries=$((${#delays[@]} + 1))
+limit="${NPM_RETRY_TRY_LIMIT:-80}"
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 
+project=.
+args=("$@")
+for ((i = 0; i < $#; i++)); do
+  if [ "${args[i]}" = --prefix ]; then project="${args[i + 1]:-.}"; fi
+done
+
 for ((try = 1; try <= tries; try++)); do
   code=0
-  "$@" 2>&1 | tee "$log" || code="${PIPESTATUS[0]}"
-  if [ "$code" -eq 0 ]; then
-    exit 0
+  # npm does not time out a connection that hangs in the TLS handshake.
+  if [ "$try" -lt "$tries" ]; then
+    timeout -k 5 "$limit" "$@" 2>&1 | tee "$log" || code="${PIPESTATUS[0]}"
+  else
+    "$@" 2>&1 | tee "$log" || code="${PIPESTATUS[0]}"
   fi
-  if ! grep -qE '^npm (error|ERR!) code (ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|EIDLETIMEOUT|ECONNECTIONTIMEOUT|ERESPONSETIMEOUT|ETRANSFERTIMEOUT|FETCH_ERROR|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|E408|E429|E5[0-9][0-9])$' "$log"; then
+  if [ "$code" -eq 0 ]; then
+    missing="$(node "$(dirname "$0")/npm-optional-missing.mjs" "$project")"
+    if [ -z "$missing" ]; then
+      exit 0
+    fi
+    echo "::warning::npm skipped optional packages it could not download: ${missing//$'\n'/, }"
+  elif [ "$try" -lt "$tries" ] && { [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; }; then
+    echo "::warning::npm did not finish in ${limit}s"
+  elif ! grep -qE '^npm (error|ERR!) code (ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|EIDLETIMEOUT|ECONNECTIONTIMEOUT|ERESPONSETIMEOUT|ETRANSFERTIMEOUT|FETCH_ERROR|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|E408|E429|E5[0-9][0-9])$' "$log"; then
     exit "$code"
   fi
   if [ "$try" -lt "$tries" ]; then
@@ -41,5 +60,8 @@ for ((try = 1; try <= tries; try++)); do
     sleep "$delay"
   fi
 done
-echo "::error::npm still fails on a network error after ${tries} tries"
+# As npm does: a missing optional package alone is not a failure.
+if [ "$code" -ne 0 ]; then
+  echo "::error::npm still fails on a network error after ${tries} tries"
+fi
 exit "$code"
