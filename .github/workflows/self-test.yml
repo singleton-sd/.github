@@ -552,6 +552,29 @@ jobs:
           esac
           echo "OK secrets-inherit failed with secrets-inherit"
 
+      - name: Job without permissions must fail
+        env:
+          ROOT: tests/fixtures/security-scan-job-permissions
+        run: |
+          set -euo pipefail
+          set +e
+          out="$(node scripts/check-caller-contract.mjs --root "${ROOT}" 2>&1)"
+          code=$?
+          set -e
+          printf '%s\n' "${out}"
+          if [ "${code}" -eq 0 ]; then
+            echo "::error::job-permissions fixture unexpectedly passed"
+            exit 1
+          fi
+          case "${out}" in
+            *job-permissions*) ;;
+            *)
+              echo "::error::job-permissions fixture did not report job-permissions"
+              exit 1
+              ;;
+          esac
+          echo "OK job-permissions failed with job-permissions"
+
       - name: inline azure/login must fail
         env:
           ROOT: tests/fixtures/security-scan-azure-login

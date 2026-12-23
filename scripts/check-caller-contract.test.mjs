@@ -95,6 +95,7 @@ test("clean SHA-pinned caller passes", () => {
     uses: singleton-sd/.github/.github/workflows/security-scan.yml@v1
   ci:
     runs-on: ubuntu-latest
+    permissions: {}
     permissions:
       contents: read
     steps:
@@ -114,6 +115,7 @@ test("tag-pinned checkout fails", () => {
     ".github/workflows/ci.yml",
     workflow(`  ci:
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - uses: actions/checkout@v4
 `),
@@ -136,6 +138,119 @@ test("secrets: inherit fails", () => {
   assert.ok(result.errors.some((item) => item.rule === "secrets-inherit"));
 });
 
+test("job-permissions: a job without its own permissions fails (.github#124)", () => {
+  const root = tempRoot();
+  write(
+    root,
+    ".github/workflows/ci.yml",
+    workflow(`  security:
+    uses: singleton-sd/.github/.github/workflows/security-scan.yml@v1
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+  scoped:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - run: echo ok
+  none:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: echo ok
+  empty:
+    runs-on: ubuntu-latest
+    permissions:
+    steps:
+      - run: echo ok
+`),
+  );
+  const result = checkCallerContract(root);
+  const hits = result.errors.filter((item) => item.rule === "job-permissions");
+  assert.deepEqual(
+    hits.map((item) => item.message),
+    [
+      '.github/workflows/ci.yml: job "security" has no permissions: block of its own; declare the scopes it needs (permissions: {} for none)',
+      '.github/workflows/ci.yml: job "build" has no permissions: block of its own; declare the scopes it needs (permissions: {} for none)',
+      '.github/workflows/ci.yml: job "empty" has no permissions: block of its own; declare the scopes it needs (permissions: {} for none)',
+    ],
+  );
+});
+
+test("job-permissions: a top-level block does not count; read-all and write-all fail", () => {
+  const root = tempRoot();
+  write(
+    root,
+    ".github/workflows/ci.yml",
+    `name: ci
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  inherits:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo x
+  reads:
+    runs-on: ubuntu-latest
+    permissions: read-all
+    steps:
+      - run: echo x
+  writes:
+    uses: singleton-sd/.github/.github/workflows/pages-build.yml@v1
+    permissions: write-all
+`,
+  );
+  const result = checkCallerContract(root);
+  const hits = result.errors.filter((item) => item.rule === "job-permissions");
+  assert.deepEqual(
+    hits.map((item) => item.message),
+    [
+      '.github/workflows/ci.yml: job "inherits" has no permissions: block of its own; declare the scopes it needs (permissions: {} for none)',
+      '.github/workflows/ci.yml: job "reads" uses permissions: read-all; list the scopes it needs instead',
+      '.github/workflows/ci.yml: job "writes" uses permissions: write-all; list the scopes it needs instead',
+    ],
+  );
+
+  const top = tempRoot();
+  write(
+    top,
+    ".github/workflows/ci.yml",
+    `name: ci
+on: pull_request
+permissions: write-all
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: echo x
+`,
+  );
+  const topHits = checkCallerContract(top).errors.filter((item) => item.rule === "job-permissions");
+  assert.equal(topHits.length, 1);
+  assert.match(topHits[0].message, /top-level permissions: write-all/);
+});
+
+test("job-permissions: the CLI fails and names the rule", () => {
+  const root = tempRoot();
+  write(
+    root,
+    "workflow-templates/ci.yml",
+    workflow(`  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ${PIN}
+`),
+  );
+  const failed = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stdout, /rules: job-permissions/);
+  assert.match(failed.stderr, /workflow-templates\/ci.yml: job "ci" has no permissions/);
+});
+
 test("inline azure/login is enforced", () => {
   const root = tempRoot();
   write(
@@ -143,6 +258,7 @@ test("inline azure/login is enforced", () => {
     ".github/workflows/ci.yml",
     workflow(`  login:
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
 `),
@@ -158,6 +274,7 @@ test("inline azure/login warns when enforce-banned-steps is false", () => {
     ".github/workflows/ci.yml",
     workflow(`  login:
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
 `),
@@ -174,6 +291,7 @@ test("inline create-github-app-token warns until the shared action ships", () =>
     ".github/workflows/ci.yml",
     workflow(`  mint:
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
 `),
@@ -190,6 +308,7 @@ test("inline release-it commit-back warns", () => {
     ".github/workflows/release.yml",
     workflow(`  release:
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - run: npx release-it --ci
 `),
@@ -206,6 +325,7 @@ test("inline spool-deploy protocol warns", () => {
     ".github/workflows/deploy.yml",
     workflow(`  deploy:
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - run: echo spool-deploy --env prod
 `),
@@ -222,6 +342,7 @@ test("workflow-templates are scanned", () => {
     "workflow-templates/ci.yml",
     workflow(`  ci:
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - uses: actions/checkout@v4
 `),
@@ -237,6 +358,7 @@ test("CLI exits 1 on tag-pinned caller and 0 on clean", () => {
     ".github/workflows/ci.yml",
     workflow(`  ci:
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - uses: actions/checkout@v4
 `),
@@ -250,6 +372,8 @@ test("CLI exits 1 on tag-pinned caller and 0 on clean", () => {
     good,
     ".github/workflows/ci.yml",
     workflow(`  security:
+    permissions:
+      contents: read
     uses: singleton-sd/.github/.github/workflows/security-scan.yml@v1
 `),
   );
@@ -265,9 +389,12 @@ test("isolated python ignores caller yaml.py", () => {
     root,
     ".github/workflows/ci.yml",
     workflow(`  security:
+    permissions:
+      contents: read
     uses: singleton-sd/.github/.github/workflows/security-scan.yml@v1
   ci:
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - uses: ${PIN}
 `),
@@ -289,6 +416,7 @@ test("schema positions: env uses passes and unpinned step fails", () => {
     ".github/workflows/ci.yml",
     workflow(`  ci:
     runs-on: ubuntu-latest
+    permissions: {}
     env:
       uses: production
     steps:
@@ -308,6 +436,7 @@ test("schema positions: env uses passes and unpinned step fails", () => {
     ".github/workflows/ci.yml",
     workflow(`  ci:
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - uses: actions/checkout@v4
 `),
@@ -327,6 +456,7 @@ on: pull_request
 jobs:
   ci:
     runs-on: ubuntu-latest
+    permissions: {}
     env:
       TOKEN: ${marker}
       BROKEN: ]

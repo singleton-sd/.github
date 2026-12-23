@@ -1,0 +1,12 @@
+# Fixture: a caller job with no permissions block of its own, which
+# security-scan must fail with rule job-permissions (.github#124).
+name: ci
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  build:
+    uses: singleton-sd/.github/.github/workflows/pages-build.yml@v1

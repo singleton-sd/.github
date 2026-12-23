@@ -186,12 +186,39 @@ function collectFindings(rel, loaded, banned, enforceBannedSteps) {
     loaded.jobs && typeof loaded.jobs === "object" && !Array.isArray(loaded.jobs)
       ? loaded.jobs
       : {};
-  for (const job of Object.values(jobs)) {
+  if (loaded.permissions === "read-all" || loaded.permissions === "write-all") {
+    errors.push({
+      rule: "job-permissions",
+      message: `${rel}: top-level permissions: ${loaded.permissions}; list the scopes instead (permissions: {} at the top is usual)`,
+    });
+  }
+  for (const [jobId, job] of Object.entries(jobs)) {
     if (!job || typeof job !== "object" || Array.isArray(job)) {
       continue;
     }
     if (typeof job.uses === "string") {
       checkUses(job.uses);
+    }
+    // .github#124: a job that calls a reusable workflow or runs steps must
+    // declare its own permissions (least privilege per job, rules/ci.md).
+    // A top-level block does not count; `permissions: {}` does.
+    const runsSomething = typeof job.uses === "string" || Array.isArray(job.steps);
+    const hasOwn =
+      Object.prototype.hasOwnProperty.call(job, "permissions") &&
+      job.permissions !== null &&
+      job.permissions !== undefined;
+    if (runsSomething && !hasOwn) {
+      errors.push({
+        rule: "job-permissions",
+        message: `${rel}: job ${JSON.stringify(jobId)} has no permissions: block of its own; declare the scopes it needs (permissions: {} for none)`,
+      });
+    }
+    // docs/contract.md: never read-all or write-all, at job or top level.
+    if (job.permissions === "read-all" || job.permissions === "write-all") {
+      errors.push({
+        rule: "job-permissions",
+        message: `${rel}: job ${JSON.stringify(jobId)} uses permissions: ${job.permissions}; list the scopes it needs instead`,
+      });
     }
     if (job.secrets === "inherit") {
       errors.push({
