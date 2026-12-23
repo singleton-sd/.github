@@ -54,7 +54,9 @@ fi
 
 prefixes="${KEY_PREFIXES:-}"
 [ -n "$prefixes" ] || fail "app_config_key_prefixes is empty."
-IFS=',' read -r -a parts <<< "$prefixes"
+# app-config-list.sh reads every line (newlines become commas), so check
+# every line too: read alone stops at the first newline.
+IFS=',' read -r -a parts <<< "$(printf '%s' "$prefixes" | tr '\n' ',')"
 kept=0
 for raw in "${parts[@]}"; do
   p="${raw#"${raw%%[![:space:]]*}"}"

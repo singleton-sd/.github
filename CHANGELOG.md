@@ -4,6 +4,21 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`pages-build-app-config.yml`: allowlist `app_config_key_prefixes`**
+  (.github#161). The `config` job's first step now refuses any prefix other
+  than `PUBLIC_`, `<NAME>_PUBLIC_` and `GHA_`, before the checkout and the
+  Azure sign-in. Before, a prefix such as `A` read every matching non-secret
+  build-store key into the logs, the summary and the job output.
+  Every line is checked, because `app-config-list.sh` reads every line of
+  a multi-line list. The `pages-build-app.yml` guard
+  (`pages-build-app-guard.sh`) had the same gap, checking only the first
+  line, and now checks every line too.
+  Tests in `scripts/pages-build-app-config-prefixes.test.sh` (`self-ci`)
+  and `scripts/pages-build-app-guard.test.sh`.
+  **Caller impact:** none for callers that keep the default
+  (`PUBLIC_,NEXT_PUBLIC_,GHA_`), which includes leasemate-marketing; a
+  caller that lists another prefix now fails.
+
 - **Shared workflows: `npm ci` tries again on a network error**
   (engineering#449). About 2% of installs on the `singleton-home-1` runners
   stop with `ETIMEDOUT` when one registry download goes silent. The six
