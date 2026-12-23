@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { loadYaml } from "./check-caller-contract.mjs";
 import {
+  commandStarts,
   isNodeSetup,
   isShared,
   main,
@@ -19,7 +20,6 @@ import {
   scriptCalls,
   scriptNodeCommand,
   stripComment,
-  stripScript,
 } from "./check-node-setup.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -185,92 +185,93 @@ function scriptRoot(scripts) {
   return root;
 }
 
-test("stripScript drops comments, heredoc bodies and, with blankQuotes, quoted text", () => {
-  assert.equal(stripScript("a # node\nb"), "a \nb");
-  assert.equal(stripScript("echo 'x # y'"), "echo 'x # y'");
-  assert.equal(stripScript("cat <<'PY'\nnpm x\nPY\nnode y"), "cat <<'PY'\nnode y");
-  assert.equal(stripScript("cat <<-EOF\n\tnpm x\n\tEOF\nz"), "cat <<-EOF\nz");
-  assert.equal(stripScript("x <<< node"), "x <<< node");
-  const blank = (t) => stripScript(t, { blankQuotes: true });
-  assert.equal(blank('fail "npm rejects it"'), 'fail ""');
-  assert.equal(blank("python3 -c '\nprint(\"npm x\")\n# npm\n'"), "python3 -c ''");
-  assert.equal(blank('v="$(npm view "${n}" version)"'), 'v="$(npm view "" version)"');
-  assert.equal(blank('meta="$(python3 -c \'\nx = "pnpm"\n\' "$p")"'), 'meta="$(python3 -c \'\' "")"');
-  assert.equal(blank("a=`node -v`"), "a=`node -v`");
-  // Heredoc tags with - or a leading backslash, ANSI-C quotes, a case
-  // pattern's ) in $( ) and a lone apostrophe do not hide later commands.
-  assert.equal(blank("cat <<EOF-X\nit's\nEOF-X\nnpm ci\n"), "cat <<EOF-X\nnpm ci\n");
-  assert.equal(blank("cat <<\\EOF\nit's\nEOF\nnpm ci\n"), "cat <<\\EOF\nnpm ci\n");
-  assert.equal(blank("x=$'it\\'s'\nnpm ci"), "x=''\nnpm ci");
-  assert.match(blank("x=$(case a in a) echo;; esac)\ny='q'\nnpm ci"), /\ny=''\nnpm ci$/);
-  assert.match(blank("it's\nnpm ci"), /\nnpm ci$/);
-  assert.equal(blank('read -r a <<<"x"\nnpm ci\n'), 'read -r a <<<""\nnpm ci\n');
-  assert.equal(blank('x="$(echo case)"\ny="a b"\nnpm ci\n'), 'x="$(echo case)"\ny=""\nnpm ci\n');
-  // Quotes inside ${x:-"..."} do not end the outer string.
-  assert.equal(blank('msg="${1:-"npm is not set up"}"\nz'), 'msg=""\nz');
-  assert.equal(blank(`echo "\${1:-don't}"\nnpm ci\n`), 'echo ""\nnpm ci\n');
-  assert.equal(blank('v="${NODE:-$(npm ci)} x"'), 'v="$(npm ci)"');
-  assert.equal(blank('echo "${x:-{}" ; npm ci "a b"\nnode x'), 'echo "" ; npm ci ""\nnode x');
-  assert.equal(blank('echo "${{ contains(x, \'"\') }}"\nnpm ci\n'), 'echo ""\nnpm ci\n');
-  assert.deepEqual(scriptCalls('r="${X:-$(bash .github-workflows-src/scripts/n.sh)}"'), ["n.sh"]);
-  assert.equal(blank("mask=$((1<<3))\nnpm ci"), "mask=$((1<<3))\nnpm ci");
-  assert.equal(blank("x=$(( a << b ))\n(( y <<= 1 ))\nz=\"$((c << d))\"\nnpm ci"), 'x=$(( a << b ))\n(( y <<= 1 ))\nz="$((c << d))"\nnpm ci');
-  // A backslash-newline in a quoted heredoc body is not a continuation.
-  assert.equal(blank("cat <<'EOF'\nfoo \\\nEOF\nnpm ci\n"), "cat <<'EOF'\nnpm ci\n");
-  // An unquoted heredoc body still runs its $( ) parts.
-  assert.equal(blank("cat <<EOF > f\nv=$(node -v) `npx x`\nEOF\n"), "cat <<EOF > f\n$(node -v)\n`npx x`\n");
-  assert.equal(blank("cat <<\\EOF\n$(node -v)\nEOF\n"), "cat <<\\EOF\n");
-  assert.equal(blank("cat <<EOF\r\nx\r\nEOF\r\nnpm ci\r\n"), "cat <<EOF\nnpm ci\n");
-  assert.equal(blank('bash -c "npm ci"; python3 -c \'npm x\''), 'bash -c "npm ci"; python3 -c \'\'');
-  assert.equal(stripScript('a "b c" "d/e.sh"', { blankQuotes: "prose" }), 'a "" "d/e.sh"');
+test("commandStarts reads only the start of each command", () => {
+  assert.deepEqual(commandStarts("a # node\nb"), ["a ", "b"]);
+  assert.deepEqual(commandStarts("  x; y && z || w | v & u"), ["x; y && z || w | v & u", "y && z || w | v & u", "z || w | v & u", "w | v & u", "v & u"]);
+  assert.deepEqual(commandStarts("if a; then b; else c; fi\nwhile d; do e; done"), [
+    "if a; then b; else c; fi",
+    "b; else c; fi",
+    "c; fi",
+    "fi",
+    "while d; do e; done",
+    "e; done",
+    "done",
+  ]);
+  assert.deepEqual(commandStarts("then\n  npm ci\ndo npm x"), ["npm ci", "npm x"]);
+  // Not after a closing quote, inside quotes, $( ), backticks, ( ) or [[ ]].
+  assert.deepEqual(commandStarts(`cp "$f" . x; echo 'a; b' "c && d" $(e; f) \`g; h\` (i; j)`), [
+    `cp "$f" . x; echo 'a; b' "c && d" $(e; f) \`g; h\` (i; j)`,
+    `echo 'a; b' "c && d" $(e; f) \`g; h\` (i; j)`,
+  ]);
+  assert.deepEqual(commandStarts("[[ a || b ]] && c"), ["[[ a || b ]] && c", "c"]);
+  // A subshell's own lines are read; an array's are not.
+  assert.deepEqual(commandStarts("(\n  cd x\n  npm pack\n)\na=(\n  npm\n)\nb"), ["(", "cd x", "npm pack", ")", "b"]);
+  // Heredoc bodies are skipped, with any tag form; a here-string is not one.
+  assert.deepEqual(commandStarts("cat <<'PY'\nnpm x\nPY\nnode y"), ["cat <<'PY'", "node y"]);
+  assert.deepEqual(commandStarts("cat <<-EOF\n\tnpm x\n\tEOF\nz"), ["cat <<-EOF", "z"]);
+  assert.deepEqual(commandStarts("cat <<\\EOF-X\nnpm\nEOF-X\nz"), ["cat <<\\EOF-X", "z"]);
+  assert.deepEqual(commandStarts('cat <<"E" >f\nnpm\nE\nz'), ['cat <<"E" >f', "z"]);
+  assert.deepEqual(commandStarts("x <<< node\ny"), ["x <<< node", "y"]);
+  assert.deepEqual(commandStarts("cat <<EOF\r\nnpm\r\nEOF\r\nz\r\n"), ["cat <<EOF", "z"]);
+  // A heredoc tag it cannot read ends the reading.
+  assert.deepEqual(commandStarts('a\ncat <<"$t"\nnpm ci\n$t\nnpm x'), ["a"]);
+  // Arithmetic << is a shift, not a heredoc.
+  assert.deepEqual(commandStarts("m=$((1<<3))\n(( y <<= 1 ))\nz"), ["m=$((1<<3))", "(( y <<= 1 ))", "z"]);
+  // A line that starts inside, or leaves open, a string or $( ) gives nothing.
+  assert.deepEqual(commandStarts("a='x\nnpm ci\n'\nb"), ["b"]);
+  assert.deepEqual(commandStarts('v="$(\nnpm ci\n)"\nb'), ["b"]);
+  assert.deepEqual(commandStarts("python3 -c '\nnpm = 1\n'\nb"), ["b"]);
+  // A line continuation joins lines; quoting rules hold across ${ } and $'...'.
+  assert.deepEqual(commandStarts("a \\\n  b; c"), ["a    b; c", "c"]);
+  assert.deepEqual(commandStarts('msg="${1:-"npm is not set up"}"\nx=$\'it\\\'s\'\nz'), ['msg="${1:-"npm is not set up"}"', "x=$'it\\'s'", "z"]);
+  assert.deepEqual(commandStarts("echo ${#a} a#b # c"), ["echo ${#a} a#b "]);
 });
 
-test("scriptCalls finds this repo's scripts run with bash, sh, source or .", () => {
+test("scriptCalls follows only bash, sh, source, . or ./ and a literal repo path", () => {
   const src = ".github-workflows-src/scripts";
   assert.deepEqual(scriptCalls(`bash ${src}/npm-publish.sh`), ["npm-publish.sh"]);
   assert.deepEqual(scriptCalls(`bash "\${GITHUB_WORKSPACE}/${src}/a.sh" x`), ["a.sh"]);
-  assert.deepEqual(scriptCalls(`bash "\${REPO_ROOT}/scripts/a.sh"\nout="$(bash ${src}/b.sh)"`), ["a.sh", "b.sh"]);
+  assert.deepEqual(scriptCalls(`bash \${{ github.workspace }}/${src}/a.sh`), ["a.sh"]);
+  assert.deepEqual(scriptCalls(`bash "\${REPO_ROOT}/scripts/a.sh"\nbash $REPO_ROOT/scripts/b.sh`), ["a.sh", "b.sh"]);
   assert.deepEqual(scriptCalls('bash "$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)/scripts/a.sh"'), ["a.sh"]);
   assert.deepEqual(scriptCalls('bash "${GITHUB_ACTION_PATH}/../../scripts/a.sh"'), ["a.sh"]);
-  assert.deepEqual(scriptCalls('out="$(bash "${RUNNER_TEMP}/github-workflows-src/scripts/a.sh")"'), ["a.sh"]);
-  assert.deepEqual(scriptCalls(`X=1 sh ${src}/a.sh; source ${src}/b.sh; . ${src}/c.sh`), ["a.sh", "b.sh", "c.sh"]);
-  assert.deepEqual(scriptCalls(`if bash ${src}/a.sh; then bash ${src}/b.sh; fi`), ["a.sh", "b.sh"]);
-  assert.deepEqual(scriptCalls(`bash -euo pipefail ${src}/a.sh`), ["a.sh"]);
-  assert.deepEqual(scriptCalls(`bash --noprofile --norc -eo pipefail ${src}/a.sh`), ["a.sh"]);
-  assert.deepEqual(scriptCalls(`sh -c "bash ${src}/a.sh"`), ["a.sh"]);
-  assert.deepEqual(scriptCalls(`bash -c 'bash ${src}/b.sh'`), ["b.sh"]);
-  assert.deepEqual(scriptCalls(`bash -- ${src}/a.sh`), ["a.sh"]);
-  assert.deepEqual(scriptCalls(`bash \\\n  ${src}/a.sh`), ["a.sh"]);
-  assert.deepEqual(scriptCalls(`{ bash ${src}/a.sh; } 2>&1 | tee log`), ["a.sh"]);
-  assert.deepEqual(scriptCalls(`env A=1 bash ${src}/a.sh; sudo bash ${src}/b.sh`), ["a.sh", "b.sh"]);
-  assert.deepEqual(scriptCalls(`bash -O extglob --rcfile x ${src}/a.sh`), ["a.sh"]);
   assert.deepEqual(scriptCalls('bash "${{ github.action_path }}/../../scripts/a.sh"'), ["a.sh"]);
+  assert.deepEqual(scriptCalls('bash "${RUNNER_TEMP}/github-workflows-src/scripts/a.sh"'), ["a.sh"]);
   assert.deepEqual(scriptCalls('bash "${REPO_ROOT}"/scripts/a.sh'), ["a.sh"]);
-  // The action's own folder is not the repo root.
+  assert.deepEqual(scriptCalls(`sh ${src}/a.sh; source ${src}/b.sh && . ${src}/c.sh || ./${src}/d.sh`), ["a.sh", "b.sh", "c.sh", "d.sh"]);
+  assert.deepEqual(scriptCalls(`if true; then bash ${src}/a.sh; else bash ${src}/b.sh; fi`), ["a.sh", "b.sh"]);
+  assert.deepEqual(scriptCalls(`for x in y; do bash ${src}/a.sh; done | tee log`), ["a.sh"]);
+  assert.deepEqual(scriptCalls(`bash \\\n  ${src}/a.sh`), ["a.sh"]);
+  // The action's own folder is not the repo root; other paths are not this repo's.
   assert.deepEqual(scriptCalls('bash "$(cd "$GITHUB_ACTION_PATH" && pwd)/scripts/a.sh"'), []);
-  // Not this repo's path (a caller's scripts/), a later argument, an
-  // argument to another command, a syntax check, a comment or echo text.
-  assert.deepEqual(scriptCalls("bash scripts/a.sh"), []);
-  assert.deepEqual(scriptCalls("bash other/a.sh"), []);
-  assert.deepEqual(scriptCalls(`bash run.sh ${src}/a.sh`), []);
-  assert.deepEqual(scriptCalls(`shellcheck -s bash ${src}/a.sh`), []);
-  assert.deepEqual(scriptCalls(`git add . ${src}/a.sh`), []);
-  assert.deepEqual(scriptCalls(`bash -n ${src}/a.sh`), []);
-  assert.deepEqual(scriptCalls(`true # bash ${src}/a.sh`), []);
-  assert.deepEqual(scriptCalls(`echo "bash ${src}/a.sh"`), []);
+  assert.deepEqual(scriptCalls("bash scripts/a.sh; bash other/a.sh; bash x/.github-workflows-src/scripts/a.sh"), []);
+  // Round 2 (#160): a . after a closing quote is an argument, not source.
+  assert.deepEqual(scriptCalls(`cp "$f" . ${src}/npm-publish.sh`), []);
+  assert.deepEqual(scriptCalls(`git commit -m 'fix' . ${src}/a.sh`), []);
+  // Not followed, and listed in the header: an absolute-path interpreter, a
+  // wrapper, shell options, a VAR=value prefix, a ../ path, $( ), bash -c.
+  assert.deepEqual(scriptCalls(`/bin/bash ${src}/npm-publish.sh`), []);
+  assert.deepEqual(scriptCalls(`timeout 60 bash ${src}/a.sh; sudo -E bash ${src}/a.sh; env A=1 bash ${src}/a.sh`), []);
+  assert.deepEqual(scriptCalls(`bash -euo pipefail ${src}/a.sh; X=1 bash ${src}/a.sh; if bash ${src}/a.sh; then :; fi`), []);
+  assert.deepEqual(scriptCalls("bash ../../scripts/npm-publish.sh"), []);
+  assert.deepEqual(scriptCalls(`out="$(bash ${src}/b.sh)"; sh -c "bash ${src}/a.sh"; { bash ${src}/c.sh; }`), []);
+  // A later argument, an argument to another command, a comment, echo text.
+  assert.deepEqual(scriptCalls(`bash run.sh ${src}/a.sh; shellcheck -s bash ${src}/a.sh; git add . ${src}/a.sh`), []);
+  assert.deepEqual(scriptCalls(`true # bash ${src}/a.sh\necho "bash ${src}/a.sh"; cat ./${src}/a.sh`), []);
   assert.deepEqual(scriptCalls(`msg="run bash ${src}/a.sh to retry"; echo "$msg"`), []);
-  assert.deepEqual(scriptCalls(`cat ./${src}/a.sh`), []);
+  assert.deepEqual(scriptCalls(`bash ${src}/a.sh.bak; bash ${src}/a.sh"x"`), []);
   // In a script only a sibling is followed: through its own directory or a
   // variable it sets from it (as release-plan.sh and setup-pnpm-node-resolve.sh do).
   assert.deepEqual(scriptCalls('source "$(dirname "${BASH_SOURCE[0]}")/w.sh"', true), ["w.sh"]);
   assert.deepEqual(scriptCalls('source "$(dirname "$0")"/w.sh; . "${BASH_SOURCE%/*}/m.sh"', true), ["w.sh", "m.sh"]);
   const dirs = 'SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\nrepo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"\n';
-  assert.deepEqual(scriptCalls(`${dirs}r="$(bash "\${SCRIPTS}/n.sh")"\nsource "\${repo_root}/scripts/m.sh"`, true), ["n.sh", "m.sh"]);
+  assert.deepEqual(scriptCalls(`${dirs}bash "\${SCRIPTS}/n.sh"\nsource "\${repo_root}/scripts/m.sh"`, true), ["n.sh", "m.sh"]);
+  assert.deepEqual(scriptCalls(`${dirs}r="$(bash "\${SCRIPTS}/n.sh")"`, true), []);
   // Not a variable it did not set from its own directory, the wrong level,
-  // a bare path (the caller's cwd), a temp or system path.
+  // a bare path (the caller's cwd), a temp or system path, ./ in a script.
   assert.deepEqual(scriptCalls('bash "${app_dir}/scripts/n.sh"; bash "${SCRIPTS}/n.sh"', true), []);
   assert.deepEqual(scriptCalls(`${dirs}bash "\${SCRIPTS}/scripts/n.sh"; bash "\${repo_root}/n.sh"`, true), []);
-  assert.deepEqual(scriptCalls("bash scripts/n.sh; bash n2.sh", true), []);
+  assert.deepEqual(scriptCalls("bash scripts/n.sh; bash n2.sh; ./n3.sh", true), []);
   assert.deepEqual(scriptCalls('a=1; D="$(dirname "$0")"\nbash "$a/x.sh"; bash "$D/y.sh"', true), ["y.sh"]);
   assert.deepEqual(
     scriptCalls('LIB="$(cd "$(dirname "$0")/lib" && pwd)"\nTOP="$(cd "$(dirname "$0")/../.." && pwd)"\nbash "$LIB/x.sh"; bash "$TOP/scripts/y.sh"', true),
@@ -281,25 +282,38 @@ test("scriptCalls finds this repo's scripts run with bash, sh, source or .", () 
 
 test("a step that runs a repo script that runs node counts as running node", () => {
   const root = scriptRoot({
-    "pub.sh": '#!/usr/bin/env bash\n# npm publish below\nfail() { echo "npm: $1"; }\nfail "npm is not set up"\nregistry="$(npm config get registry)"\n',
+    "pub.sh": '#!/usr/bin/env bash\n# npm publish below\nfail() { echo "npm: $1"; }\nfail "npm is not set up"\nif [ -n "$x" ]; then\n  npm publish "$t"\nfi\n',
     "guard.sh": "#!/usr/bin/env bash\npython3 - <<'PY'\nprint('pnpm install')\nPY\nprintf 'node %s\\n' x\n",
     "outer.sh": 'source "$(dirname "${BASH_SOURCE[0]}")/inner.sh"\n',
     "inner.sh": "corepack enable\n",
     "loop.sh": 'bash "$(dirname "$0")/loop.sh"\n',
-    "lookup.sh": 'if ! command -v npm >/dev/null; then exit 1; fi\ntype -P node; which pnpm; hash npx\n[ "$1" != npm ] && [[ "$t" == node ]]\n',
+    "lookup.sh": 'if ! command -v npm >/dev/null; then exit 1; fi\ntype -P node; which pnpm; hash npx\n[ "$1" != npm ] && [[ "$t" == node ]]\nnpm() { :; }\nnode () { :; }\n',
+    // Round 2 (#160) case 1: a case word inside $( ) does not flip what follows.
+    "case.sh": 'label="$(echo case $x in use)"\nfail "npm is not on PATH"\n',
+    // Round 2 case 4: $( ) in a heredoc body is not read (listed in the header).
+    "heredoc.sh": 'cat > out.json <<EOF\n{"version": "$(node -p "require(\'./package.json\').version")"}\nEOF\n',
+    "subst.sh": 'registry="$(npm config get registry)"\n[ "$want" != "$(node --version)" ] && exit 1\ntimeout 9 npm ci\n',
   });
   assert.equal(scriptNodeCommand("pub.sh", root), "npm (in scripts/pub.sh)");
   assert.equal(scriptNodeCommand("guard.sh", root), null);
   assert.equal(scriptNodeCommand("outer.sh", root), "corepack (in scripts/inner.sh) (in scripts/outer.sh)");
   assert.equal(scriptNodeCommand("loop.sh", root), null);
   assert.equal(scriptNodeCommand("lookup.sh", root), null);
-  writeFileSync(join(root, "scripts", "cmp.sh"), '[ "$want" != "$(node --version)" ] && exit 1\n');
-  assert.equal(scriptNodeCommand("cmp.sh", root), "node (in scripts/cmp.sh)");
+  assert.equal(scriptNodeCommand("case.sh", root), null);
+  assert.equal(scriptNodeCommand("heredoc.sh", root), null);
+  assert.equal(scriptNodeCommand("subst.sh", root), null);
   assert.equal(scriptNodeCommand("missing.sh", root), null);
   assert.equal(
     runNodeCommand("bash .github-workflows-src/scripts/guard.sh\nbash .github-workflows-src/scripts/pub.sh", root),
     "npm (in scripts/pub.sh)",
   );
+  // Round 2 case 2: the quoted argument then . path is not a script run.
+  assert.equal(runNodeCommand('cp "$f" . .github-workflows-src/scripts/pub.sh', root), null);
+  // Round 2 case 3: an absolute-path interpreter, a wrapper or a ../ path
+  // is not followed (listed in the header).
+  assert.equal(runNodeCommand("/bin/bash .github-workflows-src/scripts/pub.sh", root), null);
+  assert.equal(runNodeCommand("timeout 60 bash .github-workflows-src/scripts/pub.sh", root), null);
+  assert.equal(runNodeCommand("bash ../../scripts/pub.sh", root), null);
   // Without root the script is not read.
   assert.equal(runNodeCommand("bash .github-workflows-src/scripts/pub.sh"), null);
   const w = wf([
