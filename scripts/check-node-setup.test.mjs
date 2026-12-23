@@ -14,13 +14,6 @@ import { isNodeSetup, isShared, main, nodeBeforeSetup, nodeCommand, stripComment
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SETUP = "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce";
 
-// Left for .github#134 (pages-* files are out of this PR's scope). Entries
-// may only be removed: a new violation fails the repository test.
-const KNOWN = new Set([
-  ".github/workflows/pages-build-app.yml config Read App Configuration",
-  ".github/workflows/pages-deploy-app.yml plan Plan the deploy",
-  ".github/workflows/pages-smoke.yml smoke Run live Pages smoke check",
-]);
 
 function wf(steps) {
   return { on: { workflow_call: {} }, jobs: { j: { "runs-on": "x", steps } } };
@@ -214,7 +207,7 @@ test("autofix.yml sets up Node before every node step, in fix and push", () => {
   assert.ok(fix.findIndex((s) => s.with?.path === "caller") > gate, "the gate still runs before the caller checkout");
 });
 
-test("no shared workflow runs node before setup (except .github#134)", () => {
+test("no shared workflow runs node before setup", () => {
   const dir = join(ROOT, ".github", "workflows");
   const found = [];
   for (const name of readdirSync(dir).filter((n) => n.endsWith(".yml"))) {
@@ -223,5 +216,5 @@ test("no shared workflow runs node before setup (except .github#134)", () => {
     if (!isShared(rel, workflow)) continue;
     for (const v of nodeBeforeSetup(workflow, ROOT)) found.push(`${rel} ${v.job} ${v.step}`);
   }
-  assert.deepEqual(found.filter((f) => !KNOWN.has(f)), []);
+  assert.deepEqual(found, []);
 });

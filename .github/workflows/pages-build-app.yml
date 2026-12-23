@@ -151,6 +151,13 @@ jobs:
           KEY_PREFIXES: ${{ inputs.app_config_key_prefixes }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/pages-build-app-guard.sh"
 
+      # Node is not on PATH on singleton-home-1 until setup-node runs (.github#134).
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
       - name: Read App Configuration
         id: read
         uses: ./.github-workflows-src/actions/app-config-read # zizmor: ignore[self-repository]
