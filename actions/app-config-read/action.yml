@@ -21,6 +21,8 @@ inputs:
     description: >-
       string (optional). Comma-separated key prefixes to export as
       environment variables. Includes GHA_ for ADR-021 pipeline bootstrap.
+      Only PUBLIC_, <NAME>_PUBLIC_ and GHA_ are allowed; any other entry
+      fails before the Azure sign-in (.github#167).
     required: false
     default: "PUBLIC_,NEXT_PUBLIC_,GHA_"
   app_prefix:
@@ -69,6 +71,35 @@ outputs:
 runs:
   using: composite
   steps:
+    # First, before the sign-in, on every route (config-read.yml,
+    # pages-build-app*.yml and direct callers): only PUBLIC_, <NAME>_PUBLIC_
+    # and GHA_ may be read (.github#167, the same check as .github#161).
+    - name: Check key prefixes
+      shell: bash
+      env:
+        KEY_PREFIXES: ${{ inputs.key_prefixes }}
+      run: |
+        set -euo pipefail
+        # BEGIN app-config-read-prefixes
+        allowed='^(([A-Z][A-Z0-9_]*_)?PUBLIC_|GHA_)$'
+        # app-config-list.sh reads every line (newlines become commas), so
+        # check every line too: read alone stops at the first newline.
+        IFS=',' read -r -a parts <<< "$(printf '%s' "${KEY_PREFIXES}" | tr '\n' ',')"
+        for raw in "${parts[@]}"; do
+          p="${raw#"${raw%%[![:space:]]*}"}"
+          p="${p%"${p##*[![:space:]]}"}"
+          [ -z "${p}" ] && continue
+          if [[ ! "${p}" =~ ${allowed} ]]; then
+            # Escape it for the workflow command (%, CR, LF).
+            p="${p//%/%25}"; p="${p//$'\r'/%0D}"; p="${p//$'\n'/%0A}"
+            echo "::error::key_prefixes entry '${p}' is not allowed. Only PUBLIC_, <NAME>_PUBLIC_ and GHA_ may be read (.github#167)."
+            exit 1
+          fi
+        done
+        # A blank list passes here, as in .github#161; the read needs a prefix.
+        echo "OK key_prefixes"
+        # END app-config-read-prefixes
+
     - name: Guard OIDC-only login
       if: ${{ inputs.login == 'true' }}
       shell: bash

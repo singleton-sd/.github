@@ -7,7 +7,11 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/workspace-path.sh"
 
 fail() {
-  echo "::error::$1" >&2
+  # Escape inputs quoted in the message for the workflow command (%, CR, LF).
+  local msg="${1//%/%25}"
+  msg="${msg//$'\r'/%0D}"
+  msg="${msg//$'\n'/%0A}"
+  echo "::error::${msg}" >&2
   exit 1
 }
 
