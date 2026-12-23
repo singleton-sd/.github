@@ -34,7 +34,38 @@ function jobs(src) {
 const all = jobs(text);
 
 test('lib-publish has plan, tag, record, publish and the Storybook jobs', () => {
-  assert.deepEqual(Object.keys(all), ['plan', 'tag', 'record', 'publish', 'storybook-build', 'storybook-deploy']);
+  assert.deepEqual(Object.keys(all), ['changes', 'plan', 'tag', 'record', 'publish', 'storybook-build', 'storybook-deploy']);
+});
+
+test('docs-only skip (.github#142): only on an opted-in dry_run pull request, and plan runs unless changes says docs_only', () => {
+  assert.equal(
+    cond(all.changes),
+    "${{ inputs.docs_only_skip && inputs.dry_run && github.event_name == 'pull_request' }}",
+  );
+  assert.match(perms(all.changes), /^ {6}contents: read\n$/);
+  assert.match(all.changes, /\n {4}continue-on-error: true\n/);
+  assert.doesNotMatch(all.changes, /pnpm|npm (ci|install)|working-directory:|secrets\./);
+  assert.match(all.changes, /scripts\/docs-only-changes\.sh/);
+  assert.match(all.plan, /\n {4}needs: changes\n/);
+  // !cancelled(): a skipped or failed changes job still runs plan.
+  assert.equal(cond(all.plan), "${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}");
+  // Every job after plan needs plan to have succeeded, so a skipped plan
+  // skips them too: none can publish or deploy on a docs-only skip.
+  for (const name of ['tag', 'record', 'publish', 'storybook-build', 'storybook-deploy']) {
+    assert.match(all[name], /needs: (plan|\[plan,)/, name);
+  }
+});
+
+test('docs-only skip (.github#142): the skipped changes job never skips a release job', () => {
+  // changes is skipped on every release run. A job whose if: has no status
+  // function gets the implicit success(), which is false when any job up
+  // the needs chain was skipped, so every job after plan must start with
+  // !cancelled() or always() and check the results it depends on.
+  for (const name of ['plan', 'tag', 'record', 'publish', 'storybook-build', 'storybook-deploy']) {
+    assert.match(cond(all[name]), /^\$\{\{ (!cancelled\(\)|always\(\)) && /, name);
+  }
+  assert.match(cond(all.tag), /needs\.plan\.result == 'success'/);
+  assert.match(cond(all.record), /needs\.plan\.result == 'success' && needs\.tag\.result == 'success'/);
 });
 
 test('only the record job has contents: write', () => {

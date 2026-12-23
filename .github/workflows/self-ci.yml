@@ -213,6 +213,9 @@ jobs:
       - name: Test release downloads are checksum-verified
         run: bash scripts/release-download-checksum.test.sh
 
+      - name: Test the docs-only matcher
+        run: bash scripts/docs-only-changes.test.sh
+
       - name: Test pages-build-app input guard
         run: bash scripts/pages-build-app-guard.test.sh
 

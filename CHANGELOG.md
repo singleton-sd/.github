@@ -4,6 +4,29 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`app-verify.yml` and `lib-publish.yml`: opt-in docs-only skip**
+  (.github#142). New input `docs_only_skip` (default `false`: no change).
+  When it is on, a pull request whose changed files are all docs (any
+  `*.md` except under `.changeset/` or `__snapshots__/`, or a `.md`, `.txt`,
+  image or `.pdf` file under `docs/` at the root)
+  skips the verify job, or lib-publish's `plan` on a dry run. A skipped job
+  reports success, so required checks stay green. A new `changes` job
+  (`contents: read`, no caller code) decides, from the merge commit and its
+  first parent. Renames count as both paths and deletions count, so code
+  moved into docs runs the full job. Any other file, event or error also
+  runs the full job. In app-verify, lint and format checks are skipped
+  with the rest (documented: leave it off if they read Markdown). New
+  output `docs_only`. Matcher in
+  `scripts/docs-only-changes.sh`, tested in `docs-only-changes.test.sh`
+  (`self-ci`). The verify jobs and `plan` now `need` `changes` and use
+  `!cancelled()`, and `changes` has `continue-on-error`, so a skipped or
+  failed `changes` job never skips them or fails the run. On a skipped
+  lib-publish plan, `version`, `tag` and `packed` are empty. lib-publish's
+  `tag` and `record` conditions now start with `!cancelled()` and check
+  `plan`'s (and `tag`'s) result explicitly. Without that, the `changes` job,
+  which is skipped on every release run, would skip them through the
+  implicit `success()`. The release behaviour is unchanged.
+
 - **`security-scan.yml`: new caller-contract rule `job-permissions`**
   (.github#124). The caller contract now fails a job that calls a reusable
   workflow, or runs steps, with no `permissions:` block of its own. A

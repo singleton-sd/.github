@@ -129,6 +129,17 @@ on:
           token or package is pushed. Allowed on any ref.
         type: boolean
         default: false
+      docs_only_skip:
+        description: >-
+          Opt-in (.github#142). On a dry_run pull_request run, when every file the
+          pull request changes is docs (any *.md outside .changeset/, or
+          anything under docs/ at the repository root, renames counted as
+          their old and new path, deletions included), skip the plan job (install, build, test, pack) on a dry_run, and with it the Storybook build; a
+          skipped job reports success, so the required check stays green.
+          Any other file, any other event or any error in the check runs
+          the full jobs. Leave off if the build or tests read Markdown.
+        type: boolean
+        default: false
       storybook_pages_project:
         description: >-
           Cloudflare Pages project to deploy the Storybook to after a
@@ -201,12 +212,56 @@ on:
       storybook_url:
         description: Cloudflare Pages deployment URL of the Storybook (empty when nothing was deployed)
         value: ${{ jobs.storybook-deploy.outputs.url }}
+      docs_only:
+        description: >-
+          With docs_only_skip on a dry_run pull_request run: true when only
+          docs changed and plan was skipped (version, tag and packed are then
+          empty), false otherwise. Empty when the check did not run
+          (.github#142).
+        value: ${{ jobs.changes.outputs.docs_only }}
 
 permissions: {}
 
 jobs:
+  # .github#142: opt-in docs-only skip. Runs no caller code: it checks out
+  # the merge commit with depth 2 and compares it with its first parent.
+  # Any failure here runs the full jobs (they use !cancelled(), and the job
+  # has continue-on-error, so it does not fail the run either).
+  changes:
+    name: changes
+    # A failure here must not fail the run: the full jobs run instead.
+    continue-on-error: true
+    if: ${{ inputs.docs_only_skip && inputs.dry_run && github.event_name == 'pull_request' }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.match.outputs.docs_only }}
+    steps:
+      - name: Check out the pull request merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          path: caller
+
+      - name: Check out shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Match changed files against docs patterns
+        id: match
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/docs-only-changes.sh" "${GITHUB_WORKSPACE}/caller"
+
   plan:
     name: plan
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ${{ fromJSON((inputs.redis || inputs.docker) && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     permissions:
@@ -575,8 +630,13 @@ jobs:
   tag:
     name: tag
     needs: plan
+    # !cancelled() and the explicit plan result: plan needs the changes job
+    # (.github#142), which is skipped on every release run, and a job with
+    # the implicit success() is skipped when any job up its needs chain was
+    # skipped.
     if: >-
-      ${{ !inputs.dry_run && needs.plan.outputs.kind == 'release' &&
+      ${{ !cancelled() && needs.plan.result == 'success' && !inputs.dry_run &&
+      needs.plan.outputs.kind == 'release' &&
       (needs.plan.outputs.needs_tag == 'true' || needs.plan.outputs.needs_bump_commit == 'true') }}
     # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
     # run it on the self-hosted runners too (since .github#120 the
@@ -697,7 +757,7 @@ jobs:
   record:
     name: record
     needs: [plan, tag]
-    if: ${{ !inputs.dry_run && needs.tag.result == 'success' }}
+    if: ${{ !cancelled() && !inputs.dry_run && needs.plan.result == 'success' && needs.tag.result == 'success' }}
     # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
     # run it on the self-hosted runners too (since .github#120 the
     # singleton-home-1 amd64 ones; the runner wipes HOME, tokens and _work
