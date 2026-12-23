@@ -145,7 +145,7 @@ Turnstile key). Empty inputs leave the store values.
 | `public_turnstile_site_key` | `""` | Non-empty values win over App Configuration |
 | `public_lead_intake_enabled` | `""` | Non-empty values win over App Configuration |
 | `public_leads_api_url` | `""` | Non-empty values win over App Configuration |
-| `app_config_key_prefixes` | `PUBLIC_,NEXT_PUBLIC_,GHA_` | Comma-separated prefixes to export |
+| `app_config_key_prefixes` | `PUBLIC_,NEXT_PUBLIC_,GHA_` | Comma-separated prefixes to export. Only `PUBLIC_`, `<NAME>_PUBLIC_` and `GHA_`; any other entry fails before the Azure sign-in (#161) |
 
 Outputs: `site_url` and `site_title`, as for `pages-build.yml`.
 
