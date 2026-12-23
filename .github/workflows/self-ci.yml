@@ -223,6 +223,9 @@ jobs:
       - name: Test autofix push keeps the token off argv
         run: bash scripts/autofix-push.test.sh
 
+      - name: Test git auth include keeps push tokens off argv and .git/config
+        run: bash scripts/git-auth-include.test.sh
+
       - name: Test app-verify .template-version check
         run: bash scripts/template-version-check.test.sh
 
