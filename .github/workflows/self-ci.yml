@@ -233,6 +233,8 @@ jobs:
 
       - name: Test pages-build browser tests and site outputs
         run: bash scripts/pages-build-site-meta.test.sh
+      - name: Test pages-build-app-config key prefix allowlist
+        run: bash scripts/pages-build-app-config-prefixes.test.sh
       - name: Test pages-visual inputs and fixture
         run: bash scripts/pages-visual-inputs.test.sh
       - name: Test pages-deploy inputs (repository, preview folder)
