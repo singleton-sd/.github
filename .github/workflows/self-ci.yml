@@ -223,6 +223,9 @@ jobs:
       - name: Test autofix push keeps the token off argv
         run: bash scripts/autofix-push.test.sh
 
+      - name: Test git auth include keeps push tokens off argv and .git/config
+        run: bash scripts/git-auth-include.test.sh
+
       - name: Test app-verify .template-version check
         run: bash scripts/template-version-check.test.sh
 
@@ -242,6 +245,8 @@ jobs:
         run: bash scripts/pages-build-site-meta.test.sh
       - name: Test pages-build-app-config key prefix allowlist
         run: bash scripts/pages-build-app-config-prefixes.test.sh
+      - name: Test Pages App Configuration store check
+        run: bash scripts/pages-build-app-config-store.test.sh
       - name: Test app-config-read key prefix allowlist
         run: bash scripts/app-config-read-prefixes.test.sh
       - name: Test pages-visual inputs and fixture

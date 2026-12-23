@@ -31,6 +31,35 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   clone names the label or asks for a self-hosted runner without a pool
   label. A caller that does now fails its security scan.
 
+- **`release-version.yml`, `assets-publish.yml`: the push token stays off
+  the git command line and out of `.git/config`** (.github#177). New
+  `scripts/git-auth-include.sh`, sourced by the step that runs git, writes
+  the auth header to a 0600 git config file under `RUNNER_TEMP`, includes it
+  through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n=include.path`, and removes it
+  when the step ends (the #145 approach). An empty `extraheader` first drops
+  any host-level header a stale `.git/config` still holds, so git sends
+  exactly one.
+  Before, `release-version`'s push job wrote the header to `.git/config`
+  with `git config` (header on that command's argv, file mode from the
+  umask), and `assets-publish`'s `pages` job passed it as `git -c` on every
+  `ls-remote`, `clone` and `push`. `lib-publish.yml`'s `tag` job is moved to
+  env-only auth by #172; the new check exempts its old line until then. New
+  `scripts/git-auth-include.test.sh` in `self-ci`: real git against a local
+  HTTP server, plus a policy check over the `run:` lines of every workflow,
+  action and workflow template that fails if one puts an auth header on a
+  git command line or in `.git/config` (scripts those lines call are not
+  scanned). **Caller impact: none.** Inputs, outputs and push
+  behaviour are unchanged.
+
+- **`pages-build-app-config.yml`: input `app_config_endpoint`**
+  (.github#186). A Pages site can read the prod App Configuration store on
+  its own, without a change of the default for every caller (ADR-031
+  migration plan, section 10). Only the build store and the prod store are
+  accepted, and the prod store needs `app_prefix`: both are checked before
+  the Azure sign-in. A prod store read that gives no public setting
+  fails before the build. Tests in `scripts/pages-build-app-config-store.test.sh`.
+  **Caller impact:** none. Empty reads the build store, as before.
+
 - **`actions/app-config-read` and `config-read.yml`: allowlist key
   prefixes before the read** (.github#167). The composite's first step,
   "Check key prefixes", runs before the OIDC guard and the Azure sign-in

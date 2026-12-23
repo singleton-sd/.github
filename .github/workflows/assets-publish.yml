@@ -387,7 +387,9 @@ jobs:
 
       - name: Update gh-pages
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          # Reaches git through a 0600 include file only, never argv
+          # (scripts/git-auth-include.sh, .github#177).
+          GIT_AUTH_TOKEN: ${{ steps.app-token.outputs.token }}
           VERSION: ${{ needs.build.outputs.version }}
           TAG: ${{ inputs.tag }}
           SITE_DIST: ${{ runner.temp }}/assets-publish/site
@@ -401,12 +403,10 @@ jobs:
           set -euo pipefail
           site="${RUNNER_TEMP}/gh-pages"
           rm -rf "${site}"
-          encoded="$(printf '%s' "x-access-token:${GH_TOKEN}" | base64 | tr -d '\n')"
-          echo "::add-mask::${encoded}"
-          auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${encoded}")
+          . .github-workflows-src/scripts/git-auth-include.sh
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          if git "${auth[@]}" ls-remote --exit-code --heads "${url}" gh-pages >/dev/null; then
-            git "${auth[@]}" clone --quiet --depth 1 --branch gh-pages --single-branch "${url}" "${site}"
+          if git ls-remote --exit-code --heads "${url}" gh-pages >/dev/null; then
+            git clone --quiet --depth 1 --branch gh-pages --single-branch "${url}" "${site}"
           else
             git init --quiet --initial-branch=gh-pages "${site}"
             git -C "${site}" remote add origin "${url}"
@@ -420,7 +420,7 @@ jobs:
           git -C "${site}" -c user.name="singleton-release[bot]" \
             -c user.email="singleton-release[bot]@users.noreply.github.com" \
             commit --quiet -m "chore(pages): publish ${TAG}"
-          git -C "${site}" "${auth[@]}" push --quiet origin HEAD:refs/heads/gh-pages
+          git -C "${site}" push --quiet origin HEAD:refs/heads/gh-pages
 
       - name: Attach the catalog archive to the GitHub Release
         env:

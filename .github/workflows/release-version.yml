@@ -323,19 +323,12 @@ jobs:
           key-vault-name: ${{ vars.AZURE_RELEASE_KEY_VAULT_NAME }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
-      - name: Configure App HTTPS auth
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          set -euo pipefail
-          encoded="$(printf '%s' "x-access-token:${GH_TOKEN}" | base64 | tr -d '\n')"
-          echo "::add-mask::${encoded}"
-          git config --local --unset-all http.https://github.com/.extraheader || true
-          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ${encoded}"
-
       - name: Push the release commit and tag
         id: push
         env:
+          # Reaches git through a 0600 include file only, never argv or
+          # .git/config (scripts/git-auth-include.sh, .github#177).
+          GIT_AUTH_TOKEN: ${{ steps.app-token.outputs.token }}
           BUNDLE: ${{ runner.temp }}/release-version-plan/release.bundle
           SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
           RELEASE_SHA: ${{ needs.plan.outputs.release_sha }}
@@ -345,8 +338,13 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           BUMP_PACKAGE_JSON: ${{ inputs.bump_package_json }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
-        run: node .github-workflows-src/scripts/release-version-push.mjs push
+        run: |
+          set -euo pipefail
+          . .github-workflows-src/scripts/git-auth-include.sh
+          node .github-workflows-src/scripts/release-version-push.mjs push
 
+      # Nothing writes the header to .git/config any more; this clears one a
+      # run of an older version may have left in a reused workspace.
       - name: Forget App git credentials
         if: ${{ always() }}
         run: git config --local --unset-all http.https://github.com/.extraheader || true
