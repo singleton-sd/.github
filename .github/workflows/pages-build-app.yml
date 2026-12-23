@@ -217,7 +217,7 @@ jobs:
           mkdir -p "${dest}/wrangler"
           cp .github-workflows-src/tools/wrangler/package.json .github-workflows-src/tools/wrangler/package-lock.json "${dest}/wrangler/"
           cp .github-workflows-src/scripts/pages-app-output-check.sh "${dest}/"
-          npm ci --ignore-scripts --no-audit --no-fund --prefix "${dest}/wrangler"
+          bash .github-workflows-src/scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund --prefix "${dest}/wrangler"
           "${dest}/wrangler/node_modules/.bin/wrangler" --version
 
       # Install, build and e2e must not see or change this repository's

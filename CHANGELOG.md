@@ -4,6 +4,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Shared workflows: `npm ci` tries again on a network error**
+  (engineering#449). About 2% of installs on the `singleton-home-1` runners
+  stop with `ETIMEDOUT` when one registry download goes silent. The six
+  pinned tool installs in `commitlint.yml`, `release-version.yml`,
+  `pages-build-app.yml`, `pages-deploy-app.yml` and `lib-publish.yml` now go
+  through `scripts/npm-network-retry.sh`: up to three tries, 5 s and 15 s
+  apart, for network errors and registry 5xx only. A lockfile, integrity or
+  404 error still fails at once. The npm flags, lockfiles and step order are
+  unchanged, and callers change nothing.
+
 - **Docs: the held `pull_request` run after an autofix push** (.github#53).
   `docs/app.md#autofixyml` now records the second autofix push on
   nest-service-template (PR #59; same held run with no jobs), that GitHub

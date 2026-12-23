@@ -158,7 +158,7 @@ jobs:
       - name: Install pinned wrangler
         run: |
           set -euo pipefail
-          npm ci --ignore-scripts --no-audit --no-fund --prefix .github-workflows-src/tools/wrangler
+          bash .github-workflows-src/scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund --prefix .github-workflows-src/tools/wrangler
           echo "WRANGLER=${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" >> "${GITHUB_ENV}"
           "${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" --version
 

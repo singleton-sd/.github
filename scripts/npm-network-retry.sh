@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Runs an npm command and tries again when it fails on a network error
+# (singleton-sd/engineering#449). Any other failure, such as a lockfile or
+# integrity error, fails at once with npm's own exit code.
+#
+# Usage: npm-network-retry.sh npm ci --ignore-scripts ...
+# NPM_RETRY_DELAYS: seconds to wait before each new try (default "5 15", so
+# three tries in all).
+set -euo pipefail
+
+if [ "${1:-}" != npm ]; then
+  echo "::error::npm-network-retry: usage: npm-network-retry.sh npm <args>"
+  exit 2
+fi
+
+read -r -a delays <<< "${NPM_RETRY_DELAYS-5 15}"
+tries=$((${#delays[@]} + 1))
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+
+for ((try = 1; try <= tries; try++)); do
+  code=0
+  "$@" 2>&1 | tee "$log" || code="${PIPESTATUS[0]}"
+  if [ "$code" -eq 0 ]; then
+    exit 0
+  fi
+  if ! grep -qE '^npm (error|ERR!) code (ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|E50[0234])$' "$log"; then
+    exit "$code"
+  fi
+  if [ "$try" -lt "$tries" ]; then
+    delay="${delays[try - 1]}"
+    echo "::warning::npm network error (try ${try} of ${tries}); trying again in ${delay}s"
+    sleep "$delay"
+  fi
+done
+echo "::error::npm still fails on a network error after ${tries} tries"
+exit "$code"

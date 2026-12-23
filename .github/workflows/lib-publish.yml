@@ -378,7 +378,7 @@ jobs:
           npm_config_ignore_scripts: 'true'
         run: |
           set -euo pipefail
-          npm ci --ignore-scripts --no-audit --no-fund
+          bash ../../scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Classify commits
         id: classify
@@ -1156,7 +1156,7 @@ jobs:
         if: ${{ steps.newest.outputs.newest == 'true' }}
         run: |
           set -euo pipefail
-          npm ci --ignore-scripts --no-audit --no-fund --prefix .github-workflows-src/tools/wrangler
+          bash .github-workflows-src/scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund --prefix .github-workflows-src/tools/wrangler
           echo "WRANGLER=${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" >> "${GITHUB_ENV}"
           "${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" --version
 
