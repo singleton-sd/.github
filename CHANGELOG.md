@@ -4,6 +4,24 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`pages-visual.yml`: GitHub API calls retry network errors, 5xx and
+  rate limits** (.github#185). `githubClient` in `scripts/pages-visual.mjs`
+  now retries a network error, a 5xx or a rate limit (429, or 403 with the
+  rate-limit headers or message) up to twice: after 1s and 3s, or, for a
+  rate limit, after GitHub's `retry-after` or `x-ratelimit-reset` (60s when
+  it gives neither). A rate-limit wait over 60s, or one that would take
+  the job's rate-limit waits past 90s in all, fails at once and says so. A
+  POST is retried only after a rate limit, or for the cleanup's
+  `minimizeComment` (idempotent): a comment is never posted twice. This
+  covers every call in the gate, comment and cleanup commands. If the
+  merged-pull-request read (#156) still fails after the retries, the
+  existing last-verdict lookup decides instead of the error failing the
+  gate: an open pull request with an earlier passing verdict stays green;
+  on a merged pull request the lookup finds no earlier verdict, so the gate
+  fails and the log says to re-run the job. Any other error still fails the
+  gate. Errors carry `status`, `rateLimited` and `network`. Tests in
+  `scripts/pages-visual.test.mjs`. **Caller impact:** none.
+
 - **`scripts/check-node-setup.mjs`: follow repo scripts and remote action
   refs** (.github#137). A run step that starts a command with exactly
   `bash`, `sh`, `source` or `.` and one of this repo's script paths, or
