@@ -4,6 +4,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`actions/npm-publish`: the guard refuses an invalid package name or
+  version** (.github#91). A newline in `package.json`'s `name` or `version`
+  used to add forged lines to the step outputs (`name=…@version=9.9.9`).
+  The guard now refuses any control character in the name, version or
+  package directory, a name that is not a valid npm package name, and a
+  version that is not valid semver. It no longer trims spaces. Values in
+  errors are shown escaped. A kit with a valid `package.json` sees no
+  change. One with a leading `v` or spaces in `version`, which npm used to
+  clean up, now fails and must fix `package.json`.
+
 - **`self-ci` checks actionlint's sha256 before using it** (.github#93), with
   the same pinned version and linux_amd64 checksum as `security-scan.yml`.
   New `scripts/release-download-checksum.test.sh` (`self-ci`): each of this

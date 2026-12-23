@@ -19,6 +19,12 @@ and an empty `_authToken`, which breaks the Trusted Publishing OIDC path).
 
 The caller job needs `permissions: id-token: write`.
 
+`package.json` must have a valid npm package `name` (lowercase, URL-safe,
+optional `@scope/`, at most 214 characters) and a valid semver `version`
+(for example `1.2.3` or `1.2.3-rc.1`, no leading `v`, no spaces). The guard
+refuses anything else, and any control character in the name, version or
+package directory, before it writes a step output (.github#91).
+
 ## Caller example
 
 Keep the existing `release.yml` filename. Pin `@v1` (or an immutable
