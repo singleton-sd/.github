@@ -15,7 +15,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   comment and removes the block unless the pull request was reopened (#99).
   New `scripts/pages-visual.mjs` with tests, `scripts/pages-visual-inputs.test.sh`
   and a `self-test` dry run on a fixture with a changed and an unchanged
-  page. No existing workflow changes.
+  page. `dist_path` (default `dist`, validated like `pages-build.yml`'s)
+  names the base build folder. Once the report expires (14 days) or is gone, a run
+  started by another label keeps the last `visual-review` verdict for the
+  head instead of failing; a change to `visual-accepted` still needs a live
+  report. No existing workflow changes.
 
 - **`app-verify.yml` and `lib-publish.yml`: opt-in docs-only skip**
   (.github#142). New input `docs_only_skip` (default `false`: no change).

@@ -12,12 +12,14 @@ import re, sys, textwrap
 found = re.findall(r"# BEGIN pages-visual-inputs\n(.*?)\n *# END pages-visual-inputs", open(sys.argv[1]).read(), re.S)
 if len(found) != 1:
     sys.exit(f"expected one pages-visual-inputs block, found {len(found)}")
-open(sys.argv[2], "w").write("set -euo pipefail\n" + textwrap.dedent(found[0]) + "\n")
+open(sys.argv[2], "w").write("set -euo pipefail\nsource \"$WORKSPACE_PATH_SH\"\n" + textwrap.dedent(found[0]) + "\n")
 PY
 
+mkdir -p "$T/ws"
 run() {
-  # event dry_run script report_name preview_url report_url
-  EVENT_NAME="$1" DRY_RUN="$2" VISUAL_SCRIPT="$3" REPORT_NAME="$4" PREVIEW_URL="${5:-}" REPORT_URL="${6:-}" \
+  # event dry_run script report_name preview_url report_url (DIST_PATH from the caller, default dist)
+  WORKSPACE_PATH_SH="$ROOT/scripts/workspace-path.sh" GITHUB_WORKSPACE="$T/ws" WORKING_DIRECTORY=. REPORT_PATH=test-results/visual \
+    DIST_PATH="${DIST_PATH-dist}" EVENT_NAME="$1" DRY_RUN="$2" VISUAL_SCRIPT="$3" REPORT_NAME="$4" PREVIEW_URL="${5:-}" REPORT_URL="${6:-}" \
     bash "$T/inputs.sh" >"$T/out" 2>&1
 }
 run pull_request false test:visual visual-report || fail "defaults should pass: $(cat "$T/out")"
@@ -37,6 +39,23 @@ for bad in 'http://x.example/' 'https://x.example/a b' 'https://x.example/)(' 'j
   if run pull_request false test:visual visual-report "$bad"; then fail "preview_url '${bad}' should fail"; fi
   if run pull_request false test:visual visual-report "" "$bad"; then fail "report_url '${bad}' should fail"; fi
 done
+
+# dist_path: validated like pages-build.yml's, and used for the base folder.
+for good in dist build out/site; do
+  DIST_PATH="$good" run pull_request false test:visual visual-report || fail "dist_path '${good}' should pass: $(cat "$T/out")"
+done
+for bad in '' '/tmp/dist' '../dist' 'dist/../..' 'a b' 'dist;id'; do
+  if DIST_PATH="$bad" run pull_request false test:visual visual-report; then fail "dist_path '${bad}' should fail"; fi
+  grep -q 'dist_path' "$T/out" || fail "no dist_path error for '${bad}'"
+done
+grep -qF "format('{0}/{1}', steps.base.outputs.dir, inputs.dist_path)" "$ROOT/.github/workflows/pages-visual.yml" \
+  || fail "VISUAL_BASE_DIR must use inputs.dist_path"
+grep -q "format('{0}/dist'" "$ROOT/.github/workflows/pages-visual.yml" && fail "VISUAL_BASE_DIR still hardcodes dist"
+python3 -I - "$ROOT/.github/workflows/pages-visual.yml" <<'PY' || fail "dist_path input must default to dist"
+import re, sys
+m = re.search(r"\n      dist_path:\n(?:        .*\n)*?        default: (\S+)\n", open(sys.argv[1]).read())
+sys.exit(0 if m and m.group(1) == "dist" else 1)
+PY
 
 # The fixture: one changed and one unchanged page against a base build.
 cp -R "$ROOT/tests/fixtures/pages-visual" "$T/head"

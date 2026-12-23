@@ -287,6 +287,94 @@ export async function findReport(env, api, wait = sleep) {
   return { found: null, expired, ownMissing: Boolean(env.VISUAL_ARTIFACT_ID) && !ownListed };
 }
 
+/**
+ * A run with no live report (expired after 14 days, then no longer listed,
+ * or deleted) keeps the last visual-review verdict for the head commit, unless it was
+ * started by capture (it uploads its own report) or by adding or removing
+ * the accept label (acceptance is always decided against a live report,
+ * #95). So a label event for another label cannot turn a passing gate red.
+ */
+export function keepsLastVerdict(env) {
+  // dry_run gates always finish as success, so their conclusion is no verdict.
+  if (env.VISUAL_ARTIFACT_ID || env.VISUAL_DRY_RUN === "true") return false;
+  const label = env.VISUAL_ACCEPT_LABEL || "visual-accepted";
+  const labelEvent = env.VISUAL_EVENT_ACTION === "labeled" || env.VISUAL_EVENT_ACTION === "unlabeled";
+  return !(labelEvent && env.VISUAL_EVENT_LABEL === label);
+}
+
+/**
+ * The last visual-review verdict for the head commit: the conclusion of the
+ * most recently completed job with this job's name, in another
+ * pull_request run of the same caller workflow, from the same head
+ * repository, for this pull request only (a run linked to no or several
+ * pull requests never counts, so a fork, or a second pull request with the
+ * same head, cannot lend its verdict). The gate jobs of one pull request
+ * run one at a time, so that is the verdict now on the pull request.
+ * Anything but success, or no such job, fails.
+ */
+export async function lastVerdict(env, api) {
+  const repo = need(env, "GITHUB_REPOSITORY");
+  const head = need(env, "VISUAL_HEAD_SHA");
+  const runId = String(need(env, "GITHUB_RUN_ID"));
+  const pr = Number(env.VISUAL_PR_NUMBER || 0);
+  const expired = `No live report for ${head} (expired or no longer listed)`;
+  if (env.VISUAL_DRY_RUN === "true") {
+    return { pass: false, accepted: false, reason: `${expired}; dry_run keeps no verdict. Re-run the capture job (or push).` };
+  }
+  const job = await ownJob(env, api, repo, runId);
+  const { data: own } = await api.request("GET", `/repos/${repo}/actions/runs/${encodeURIComponent(runId)}`);
+  if (!pr || !job?.name || own?.workflow_id == null || own?.head_repository?.id == null) {
+    return { pass: false, accepted: false, reason: `${expired}, and this job cannot be matched to an earlier verdict. Re-run the capture job (or push).` };
+  }
+  const listed = await api.paginate(
+    `/repos/${repo}/actions/workflows/${encodeURIComponent(own.workflow_id)}/runs?head_sha=${encodeURIComponent(head)}&per_page=100`,
+    "workflow_runs",
+  );
+  // The capture job of the same caller job: while one runs for this head,
+  // its own visual-review decides, not an older verdict.
+  const captureName = job?.name?.replace(/visual-review$/, "capture");
+  let last = null;
+  let capturing = false;
+  for (const r of listed) {
+    if (String(r?.id) === runId || r?.head_sha !== head || r?.head_repository?.id !== own.head_repository.id) continue;
+    const prs = Array.isArray(r.pull_requests) ? r.pull_requests : [];
+    if (r.event !== "pull_request" || prs.length !== 1 || Number(prs[0]?.number) !== pr) continue;
+    const jobs = await api.paginate(`/repos/${repo}/actions/runs/${encodeURIComponent(r.id)}/jobs?filter=latest&per_page=100`, "jobs");
+    for (const j of jobs) {
+      if (j?.name === captureName && j.status !== "completed") capturing = true;
+      if (j?.name !== job.name || j.status !== "completed" || !Number.isFinite(Date.parse(j.completed_at ?? ""))) continue;
+      if (!last || Date.parse(j.completed_at) > Date.parse(last.completed_at)) last = { ...j, run: r.id };
+    }
+  }
+  if (capturing) {
+    return { pass: false, accepted: false, reason: `${expired}, and capture is running for it; that run's visual-review decides.` };
+  }
+  if (!last) {
+    return { pass: false, accepted: false, reason: `${expired}, and no earlier visual-review verdict for it was found. Re-run the capture job (or push).` };
+  }
+  const run = String(last.run).replace(/[^0-9]/g, "");
+  if (last.conclusion === "success") {
+    return { pass: true, accepted: false, kept: true, reason: `${expired}; kept the last visual-review verdict for it (passed in run ${run}).` };
+  }
+  return { pass: false, accepted: false, kept: true, reason: `${expired}; kept the last visual-review verdict for it (did not pass in run ${run}). Re-run the capture job (or push), review the new report, then add the label.` };
+}
+
+/**
+ * This job, by job.check_run_id (VISUAL_JOB_ID), or else the in-progress job
+ * of this run attempt on this runner (a runner runs one job at a time).
+ */
+async function ownJob(env, api, repo, runId) {
+  if (env.VISUAL_JOB_ID) {
+    const { data } = await api.request("GET", `/repos/${repo}/actions/jobs/${encodeURIComponent(env.VISUAL_JOB_ID)}`);
+    return data;
+  }
+  if (!env.RUNNER_NAME) return null;
+  const attempt = encodeURIComponent(env.GITHUB_RUN_ATTEMPT || "1");
+  const jobs = await api.paginate(`/repos/${repo}/actions/runs/${encodeURIComponent(runId)}/attempts/${attempt}/jobs?per_page=100`, "jobs");
+  const mine = jobs.filter((j) => j?.runner_name === env.RUNNER_NAME && j.status === "in_progress");
+  return mine.length === 1 ? mine[0] : null;
+}
+
 async function labelFacts(env, api) {
   const repo = env.GITHUB_REPOSITORY;
   const pr = Number(env.VISUAL_PR_NUMBER || 0);
@@ -354,7 +442,7 @@ async function settledVerdict(env, api, wait) {
 }
 
 export async function gate(env, api, wait = sleep) {
-  const { verdict } = await settledVerdict(env, api, wait);
+  const verdict = env.VISUAL_KEEP_LAST === "true" ? await lastVerdict(env, api) : (await settledVerdict(env, api, wait)).verdict;
   out(env, "verdict", verdict.pass ? "pass" : "fail");
   out(env, "accepted", verdict.accepted);
   out(env, "reason", verdict.reason);
@@ -436,6 +524,12 @@ export async function main(argv = process.argv.slice(2), env = process.env, api 
     switch (argv[0]) {
       case "find-report": {
         const { found, expired, ownMissing } = await findReport(env, client, wait);
+        // Expired, or no longer listed once expired (or deleted): the same case.
+        if (!found && keepsLastVerdict(env)) {
+          out(env, "keep_last", "true");
+          console.log(`No live ${env.VISUAL_ARTIFACT_NAME} report for ${env.VISUAL_HEAD_SHA} (expired or no longer listed); the gate keeps the last verdict.`);
+          return 0;
+        }
         if (!found) {
           console.error(
             ownMissing

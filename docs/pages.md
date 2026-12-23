@@ -153,8 +153,9 @@ path outside the workspace).
 - **Capture** (`opened`, `reopened`, `synchronize`): builds the pull
   request (its merge commit, so only its own changes differ) and its base
   (`base_sha`, default the merge commit's first parent), then runs `visual_script`
-  (default `test:visual`) with `VISUAL_BASE_DIR` (the base build's `dist`,
-  outside the workspace), `VISUAL_SKIP_BASE`, `VISUAL_BASE_SHA`,
+  (default `test:visual`) with `VISUAL_BASE_DIR` (the base build's
+  `dist_path`, default `dist`, outside the workspace; validated like
+  `pages-build.yml`'s `dist_path`), `VISUAL_SKIP_BASE`, `VISUAL_BASE_SHA`,
   `VISUAL_HEAD_SHA` and `VISUAL_BASE_PATH=/`. A base with no site
   `package.json`, or one that fails to build after one install retry, is
   skipped with a note in the comment; with no base compared,
@@ -187,8 +188,21 @@ path outside the workspace).
   reuses the head commit's report (no rebuild) and looks for it for
   `report_wait_seconds` (default 30) only: a label added before the report
   exists never counts, and the capture run's own `visual-review` decides
-  once it finishes. Reports are kept 14 days; after that the gate says the report
-  expired and capture must run again. Who may add `visual-accepted`: the
+  once it finishes. Reports are kept 14 days. After that (or once the
+  report is no longer listed, or was deleted), a run started by
+  another label (or any event that is neither capture nor a change to
+  `visual-accepted`) keeps the last `visual-review` verdict for the head
+  commit: the conclusion of the newest finished `visual-review` job with the
+  same name in another `pull_request` run of the same caller workflow, from
+  the same head repository and linked to this pull request only (none, or
+  anything but success, fails; fork pull requests, whose runs list no pull
+  request, keep the old behaviour and fail). It fails while a capture for
+  that head is still running (that run's `visual-review` decides), and with
+  `dry_run`, whose gates always finish as success. A cancelled gate counts
+  as not passed (a cancelled run that removed `visual-accepted` must not
+  bring back an older pass). Adding or removing
+  `visual-accepted` after expiry always fails until capture runs again (push
+  or re-run it), because acceptance is only decided against a live report. Who may add `visual-accepted`: the
   rule recorded on .github#110. The `visual-review` jobs of one pull request
   run one at a time, in order (`queue: max`), each reading the labels when it
   starts.

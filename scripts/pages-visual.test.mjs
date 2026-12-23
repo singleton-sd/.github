@@ -10,6 +10,8 @@ import {
   COMMENT_MARKER,
   decide,
   findReport,
+  keepsLastVerdict,
+  lastVerdict,
   latestLabelTime,
   main,
   markers,
@@ -321,7 +323,8 @@ test("a re-run of an older run's gate reads the newest report, not its own", asy
 
 test("findReport says when the only report has expired", async () => {
   const api = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [art(9, REPORT_AT, 90, { expired: true })] } });
-  const env = baseEnv({ VISUAL_WAIT_SECONDS: "20" });
+  // Adding the accept label needs a live report (another label keeps the verdict).
+  const env = baseEnv({ VISUAL_WAIT_SECONDS: "20", VISUAL_EVENT_ACTION: "labeled", VISUAL_EVENT_LABEL: "visual-accepted" });
   assert.equal((await quiet(() => findReport(env, api, noWait))).expired, true);
   const lines = [];
   const { error } = console;
@@ -332,6 +335,136 @@ test("findReport says when the only report has expired", async () => {
     console.error = error;
   }
   assert.match(lines.join(" "), /has expired/);
+});
+
+// Round 5: after the report expires, a label event for another label keeps
+// the last verdict instead of turning a passing gate red.
+const job = (id, name, conclusion, completed_at, status = "completed") => ({ id, name, status, conclusion, completed_at });
+const prRun = () => ({ head_sha: HEAD, head_repository: { id: 5 }, event: "pull_request", pull_requests: [{ number: 7 }] });
+const keepRoutes = (jobsByRun, extra = {}) => ({
+  ...runs,
+  "GET /repos/o/r/actions/jobs/555": { id: 555, name: "visual / visual-review" },
+  "GET /repos/o/r/actions/workflows/1/runs": {
+    workflow_runs: [
+      { id: 100, ...prRun() },
+      { id: 90, ...prRun() },
+      { id: 91, ...prRun() },
+      { id: 77, ...prRun(), head_repository: { id: 999 } },
+      // Same head commit, but another pull request, two of them, none, or a push run.
+      { id: 81, ...prRun(), pull_requests: [{ number: 8 }] },
+      { id: 82, ...prRun(), pull_requests: [{ number: 7 }, { number: 8 }] },
+      { id: 83, ...prRun(), pull_requests: [] },
+      { id: 84, ...prRun(), event: "push" },
+    ],
+  },
+  "GET /repos/o/r/actions/runs/90/jobs": { jobs: jobsByRun[90] ?? [] },
+  "GET /repos/o/r/actions/runs/91/jobs": { jobs: jobsByRun[91] ?? [] },
+  "GET /repos/o/r/actions/runs/77/jobs": { jobs: jobsByRun[77] ?? [] },
+  "GET /repos/o/r/actions/runs/81/jobs": { jobs: jobsByRun[81] ?? [] },
+  "GET /repos/o/r/actions/runs/82/jobs": { jobs: jobsByRun[82] ?? [] },
+  "GET /repos/o/r/actions/runs/83/jobs": { jobs: jobsByRun[83] ?? [] },
+  "GET /repos/o/r/actions/runs/84/jobs": { jobs: jobsByRun[84] ?? [] },
+  ...extra,
+});
+const expiredOnly = { "GET /repos/o/r/actions/artifacts": { artifacts: [art(9, REPORT_AT, 90, { expired: true })] } };
+
+test("keepsLastVerdict: only a run with no own upload that is not an accept-label change", () => {
+  assert.equal(keepsLastVerdict({ VISUAL_EVENT_ACTION: "labeled", VISUAL_EVENT_LABEL: "docs" }), true);
+  assert.equal(keepsLastVerdict({ VISUAL_EVENT_ACTION: "unlabeled", VISUAL_EVENT_LABEL: "docs" }), true);
+  assert.equal(keepsLastVerdict({ VISUAL_EVENT_ACTION: "labeled", VISUAL_EVENT_LABEL: "visual-accepted" }), false);
+  assert.equal(keepsLastVerdict({ VISUAL_EVENT_ACTION: "unlabeled", VISUAL_EVENT_LABEL: "visual-accepted" }), false);
+  assert.equal(keepsLastVerdict({ VISUAL_EVENT_ACTION: "synchronize", VISUAL_ARTIFACT_ID: "9" }), false);
+  // dry_run gates always finish as success: their conclusion is no verdict.
+  assert.equal(keepsLastVerdict({ VISUAL_EVENT_ACTION: "labeled", VISUAL_EVENT_LABEL: "docs", VISUAL_DRY_RUN: "true" }), false);
+});
+
+test("the kept verdict: dry_run never passes, and a running capture decides", async () => {
+  const done = { 90: [job(1, "visual / visual-review", "success", "2026-12-23T01:02:00Z")] };
+  assert.equal((await lastVerdict(baseEnv({ VISUAL_JOB_ID: "555", VISUAL_DRY_RUN: "true" }), fakeApi(keepRoutes(done)))).pass, false);
+  const capturing = fakeApi(keepRoutes({ ...done, 91: [job(3, "visual / capture", null, null, "in_progress")] }));
+  const v = await lastVerdict(baseEnv({ VISUAL_JOB_ID: "555" }), capturing);
+  assert.equal(v.pass, false);
+  assert.match(v.reason, /capture is running/);
+  // Another caller job's capture does not count.
+  const other = fakeApi(keepRoutes({ ...done, 91: [job(3, "other / capture", null, null, "in_progress")] }));
+  assert.equal((await lastVerdict(baseEnv({ VISUAL_JOB_ID: "555" }), other)).pass, true);
+});
+
+test("the kept verdict finds this job by runner when job.check_run_id is empty", async () => {
+  const done = { 90: [job(1, "visual / visual-review", "success", "2026-12-23T01:02:00Z")] };
+  const attempt = (jobs) => fakeApi(keepRoutes(done, { "GET /repos/o/r/actions/runs/100/attempts/1/jobs": { jobs } }));
+  const env = baseEnv({ RUNNER_NAME: "r-1", GITHUB_RUN_ATTEMPT: "1" });
+  const mine = { ...job(9, "visual / visual-review", null, null, "in_progress"), runner_name: "r-1" };
+  assert.equal((await lastVerdict(env, attempt([mine, { ...mine, id: 10, name: "visual / capture", status: "completed" }]))).pass, true);
+  // Not found, or no runner name: fail, never exit.
+  assert.equal((await lastVerdict(env, attempt([{ ...mine, runner_name: "r-2" }]))).pass, false);
+  assert.equal((await lastVerdict(baseEnv({}), attempt([mine]))).pass, false);
+});
+
+test("an expired report on another label's event keeps a passing verdict", async () => {
+  const api = fakeApi(keepRoutes({ 90: [job(1, "visual / visual-review", "success", "2026-12-23T01:02:00Z"), job(2, "visual / capture", "success", "2026-12-23T01:01:00Z")] }, expiredOnly));
+  const env = { ...baseEnv({ VISUAL_EVENT_ACTION: "labeled", VISUAL_EVENT_LABEL: "docs", VISUAL_WAIT_SECONDS: "0", VISUAL_JOB_ID: "555" }), GITHUB_OUTPUT: join(mkdtempSync(join(tmpdir(), "pv-out-")), "out") };
+  writeFileSync(env.GITHUB_OUTPUT, "");
+  assert.equal(await quiet(() => main(["find-report"], env, api, noWait)), 0);
+  assert.match(readFileSync(env.GITHUB_OUTPUT, "utf8"), /keep_last=true/);
+  assert.equal(await quiet(() => main(["gate"], { ...env, VISUAL_KEEP_LAST: "true" }, api, noWait)), 0);
+  assert.match(readFileSync(env.GITHUB_OUTPUT, "utf8"), /verdict=pass/);
+});
+
+test("an expired report keeps a failing verdict, and the newest verdict wins", async () => {
+  const env = baseEnv({ VISUAL_JOB_ID: "555" });
+  const failed = fakeApi(keepRoutes({ 90: [job(1, "visual / visual-review", "failure", "2026-12-23T01:02:00Z")] }));
+  assert.equal((await lastVerdict(env, failed)).pass, false);
+  // Passed, then the acceptance was removed (a later failing run): fail.
+  const removed = fakeApi(keepRoutes({ 90: [job(1, "visual / visual-review", "success", "2026-12-23T01:02:00Z")], 91: [job(3, "visual / visual-review", "failure", "2026-12-23T05:00:00Z")] }));
+  assert.equal((await lastVerdict(env, removed)).pass, false);
+  // Failed, then accepted (a later passing run): pass.
+  const accepted = fakeApi(keepRoutes({ 90: [job(1, "visual / visual-review", "failure", "2026-12-23T01:02:00Z")], 91: [job(3, "visual / visual-review", "success", "2026-12-23T05:00:00Z")] }));
+  assert.equal((await lastVerdict(env, accepted)).pass, true);
+});
+
+test("the kept verdict ignores other jobs, unfinished jobs, forks and this run", async () => {
+  const env = baseEnv({ VISUAL_JOB_ID: "555" });
+  const api = fakeApi(
+    keepRoutes({
+      90: [job(1, "visual / visual-review", "failure", "2026-12-23T01:02:00Z"), job(2, "other / visual-review", "success", "2026-12-23T06:00:00Z")],
+      91: [job(3, "visual / visual-review", null, null, "in_progress")],
+      77: [job(4, "visual / visual-review", "success", "2026-12-23T07:00:00Z")],
+      81: [job(5, "visual / visual-review", "success", "2026-12-23T07:00:00Z")],
+      82: [job(6, "visual / visual-review", "success", "2026-12-23T07:00:00Z")],
+      83: [job(7, "visual / visual-review", "success", "2026-12-23T07:00:00Z")],
+      84: [job(8, "visual / visual-review", "success", "2026-12-23T07:00:00Z")],
+    }),
+  );
+  assert.equal((await lastVerdict(env, api)).pass, false);
+  assert.ok(!api.calls.some((c) => c.key === "GET /repos/o/r/actions/runs/100/jobs"));
+  // No earlier verdict at all: fail.
+  const none = fakeApi(keepRoutes({}));
+  const v = await lastVerdict(env, none);
+  assert.equal(v.pass, false);
+  assert.match(v.reason, /no earlier visual-review verdict/);
+});
+
+test("a report no longer listed keeps the verdict too; with none for this head and pull request it fails", async () => {
+  const api = fakeApi(keepRoutes({ 90: [job(1, "visual / visual-review", "success", "2026-12-23T01:02:00Z")] }, { "GET /repos/o/r/actions/artifacts": { artifacts: [] } }));
+  const env = { ...baseEnv({ VISUAL_EVENT_ACTION: "labeled", VISUAL_EVENT_LABEL: "docs", VISUAL_WAIT_SECONDS: "0", VISUAL_JOB_ID: "555" }), GITHUB_OUTPUT: join(mkdtempSync(join(tmpdir(), "pv-out-")), "out") };
+  writeFileSync(env.GITHUB_OUTPUT, "");
+  assert.equal(await quiet(() => main(["find-report"], env, api, noWait)), 0);
+  assert.equal(await quiet(() => main(["gate"], { ...env, VISUAL_KEEP_LAST: "true" }, api, noWait)), 0);
+  // A new head whose capture has not finished: no earlier verdict, so it fails.
+  const fresh = fakeApi(keepRoutes({}, { "GET /repos/o/r/actions/artifacts": { artifacts: [] } }));
+  assert.equal(await quiet(() => main(["gate"], { ...env, VISUAL_KEEP_LAST: "true" }, fresh, noWait)), 1);
+  // Without a pull request number nothing can be matched.
+  const v = await lastVerdict(baseEnv({ VISUAL_JOB_ID: "555", VISUAL_PR_NUMBER: "0" }), api);
+  assert.equal(v.pass, false);
+});
+
+test("an expired report never keeps a verdict when the accept label changes (#95)", async () => {
+  for (const action of ["labeled", "unlabeled"]) {
+    const api = fakeApi(keepRoutes({ 90: [job(1, "visual / visual-review", "success", "2026-12-23T01:02:00Z")] }, expiredOnly));
+    const env = baseEnv({ VISUAL_EVENT_ACTION: action, VISUAL_EVENT_LABEL: "visual-accepted", VISUAL_WAIT_SECONDS: "0", VISUAL_JOB_ID: "555" });
+    assert.equal(await quiet(() => main(["find-report"], env, api, noWait)), 1);
+  }
 });
 
 test("findReport refuses this run's artifact if it is for another commit", async () => {
