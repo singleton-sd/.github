@@ -192,8 +192,15 @@ jobs:
       - name: Test npm-publish guard
         run: bash scripts/npm-publish-guard.test.sh
 
+      - name: Test npm-publish inputs and publish call (stubbed npm)
+        run: bash scripts/npm-publish.test.sh
+
       - name: Test App Configuration list
         run: bash scripts/app-config-list.test.sh
+      - name: Test App Configuration label read is unchanged
+        run: bash scripts/app-config-golden.test.sh
+      - name: Test App Configuration app prefix and snapshot read
+        run: bash scripts/app-config-app-prefix.test.sh
 
       - name: token-write-probe tests
         run: bash scripts/token-write-probe.test.sh
@@ -213,6 +220,9 @@ jobs:
       - name: Test app-verify merge ref checkout
         run: bash scripts/app-verify-merge-ref.test.sh
 
+      - name: Test autofix push keeps the token off argv
+        run: bash scripts/autofix-push.test.sh
+
       - name: Test app-verify .template-version check
         run: bash scripts/template-version-check.test.sh
 
@@ -230,8 +240,12 @@ jobs:
 
       - name: Test pages-build browser tests and site outputs
         run: bash scripts/pages-build-site-meta.test.sh
+      - name: Test pages-build-app-config key prefix allowlist
+        run: bash scripts/pages-build-app-config-prefixes.test.sh
       - name: Test pages-visual inputs and fixture
         run: bash scripts/pages-visual-inputs.test.sh
+      - name: Test pages-deploy inputs (repository, preview folder)
+        run: bash scripts/pages-deploy-inputs.test.sh
 
       - name: Test app-image input guard
         run: bash scripts/app-image-guard.test.sh

@@ -54,7 +54,9 @@ See the README for inputs, secrets, and caller shape.
   `playwright:install` must install the browsers it needs. The OIDC token
   request variables are unset for it (defence in depth only). In
   `pages-build-app-config.yml` the App Configuration read runs in its own
-  `config` job, the only job with `id-token: write` (.github#140). It checks
+  `config` job, the only job with `id-token: write` (.github#140). Its first
+  step refuses any `app_config_key_prefixes` entry other than `PUBLIC_`,
+  `<NAME>_PUBLIC_` and `GHA_`, before the Azure sign-in (.github#161). It checks
   out only this repository's helpers, runs no caller code, signs the Azure
   CLI out right after the read (a job-only `AZURE_CONFIG_DIR`, `az logout`,
   `az account clear`, a check that `az account show` fails) and hands the
@@ -208,7 +210,18 @@ path outside the workspace).
   anything but success, fails; fork pull requests, whose runs list no pull
   request, keep the old behaviour and fail). It fails while a capture for
   that head is still running (that run's `visual-review` decides), and with
-  `dry_run`, whose gates always finish as success. A cancelled gate counts
+  `dry_run`, whose gates always finish as success. When the pull request is
+  merged (its `closed` event, or a later event for a label other than
+  `visual-accepted`, which keeps the #95 rule below), `visual-review` passes
+  instead and says so: the commit is already in the base, and its earlier
+  verdict could not be found anyway, because GitHub empties `pull_requests`
+  on a merged pull request's runs. The state and head are read from the pull
+  request, not the event. A closed, unmerged pull request, or a re-run for
+  an older head, goes through the lookup above as before, and fails if it
+  finds no verdict, so a pass never stands in for a review. Not while
+  another open pull request has the same head commit either, because the
+  check is on that commit too; then the last verdict decides as above
+  (.github#156). A cancelled gate counts
   as not passed (a cancelled run that removed `visual-accepted` must not
   bring back an older pass). Adding or removing
   `visual-accepted` after expiry always fails until capture runs again (push
@@ -426,7 +439,7 @@ When it deploys ([`scripts/pages-deploy-app-plan.mjs`](../scripts/pages-deploy-a
 | Trigger | Result |
 | --- | --- |
 | `push` or `workflow_dispatch` on `production_branch` | Production deploy |
-| `pull_request` from the same repository | Preview on branch `pr-<number>` |
+| `pull_request` from the same repository | Preview on branch `pr-<number>`. **Do not call it there:** no pull request run may get the deploy token, so only build on pull requests. #129 will deploy previews from `main` |
 | `pull_request` from a fork | Skipped (no token reaches fork code paths) |
 | Anything else | Fails, unless `dry_run` (preview plan on branch `dry-run`) |
 
@@ -530,10 +543,9 @@ other dry run on `main` fails the check), and
 `pages-deploy-app-live-check` then smokes each production URL for this run's
 commit. A failed live deploy or smoke fails `self-test` on `main`, so
 `self-release` does not move the tag. A broken live deploy therefore shows
-only after the merge, before the tag moves. Until the deploy app's federated
-credential stops trusting pull request runs (singleton-sd/engineering#461),
-this `dry_run` condition is the only thing that
-keeps a pull request from logging in, and a pull request that edits it would
-log in. It is computed once, as the `dry_run` output of
-`pages-deploy-app-live-site`, and both the deploy and the smoke use that
-value. Review changes to it as security changes.
+only after the merge, before the tag moves. The deploy app has trusted only
+`main` since 23 Dec 2026 (singleton-sd/engineering#461), so Azure refuses the
+login even if a pull request edits this `dry_run` condition. The condition
+still decides when `main` deploys live. It is computed once, as the `dry_run`
+output of `pages-deploy-app-live-site`, and both the deploy and the smoke use
+that value. Review changes to it as security changes.

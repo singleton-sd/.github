@@ -1,0 +1,11 @@
+exit=1
+--- az.log
+endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=PUBLIC_* label=\0,pipeline,leasemate-marketing resolve=false
+endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=NEXT_PUBLIC_* label=\0,pipeline,leasemate-marketing resolve=false
+endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=GHA_* label=\0,pipeline,leasemate-marketing resolve=false
+--- stdout
+--- env
+--- output
+--- summary
+--- stderr (Error lines)
+Error: Refusing App Configuration key "PUBLIC_BAD-NAME" because it is not a valid environment variable name with an allowed prefix.

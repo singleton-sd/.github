@@ -144,7 +144,9 @@ Turnstile key). Empty inputs leave the store values.
 | `public_turnstile_site_key` | `""` | Non-empty values win over App Configuration |
 | `public_lead_intake_enabled` | `""` | Non-empty values win over App Configuration |
 | `public_leads_api_url` | `""` | Non-empty values win over App Configuration |
-| `app_config_key_prefixes` | `PUBLIC_,NEXT_PUBLIC_,GHA_` | Comma-separated prefixes to export |
+| `app_config_key_prefixes` | `PUBLIC_,NEXT_PUBLIC_,GHA_` | Comma-separated prefixes to export. Only `PUBLIC_`, `<NAME>_PUBLIC_` and `GHA_`; any other entry fails before the Azure sign-in (#161) |
+| `app_prefix` | `""` | Opt-in ADR-031 app prefix read (#82): `<product>` or `<product>,<repo-or-service>`. Reads unlabeled `<prefix>:*` keys instead of the repo label, strips the prefix, the later prefix wins. See [`docs/config.md`](docs/config.md#app-prefix-read-opt-in) |
+| `app_config_snapshot` | `""` | Opt-in (#82): read this App Configuration snapshot instead of live keys. Needs `app_prefix` |
 
 Outputs: `site_url` and `site_title`, as for `pages-build.yml`.
 
@@ -164,8 +166,8 @@ jobs:
 | `mode` | required | `production` or `preview` |
 | `working_directory` | `.` | Site package directory relative to the repository root |
 | `dist_path` | `dist` | Relative to `working_directory` |
-| `preview_umbrella` | `pr-preview` | Also used as JamesIves `clean-exclude` so production does not wipe previews |
-| `repository` | caller repo name | App token allow-list (name without owner) |
+| `preview_umbrella` | `pr-preview` | Also used as JamesIves `clean-exclude` so production does not wipe previews. A folder path such as `pr-preview` or `docs/pr-preview`: each segment starts with a letter, digit or `_` and holds only letters, digits, `.`, `_`, `-`. Anything else, empty included, fails before any push (#94). Pass the same value to the production and preview calls, or the production clean deletes the previews |
+| `repository` | caller repo name | App token allow-list (name without owner). Only the caller's own name is accepted; a list, `owner/name` or another repository fails before the token is minted (#92) |
 | `artifact_name` | `pages-dist` | Skip download when `preview_action` is `remove` |
 | `pages_base_url` | `""` | Required when `mode` is `preview`. Callers may resolve `GHA_PAGES_BASE_URL` in their own job and pass it here |
 | `preview_action` | `deploy` | `deploy` or `remove` |

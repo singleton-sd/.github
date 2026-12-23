@@ -23,6 +23,118 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   does not see or can get wrong. No shared workflow is flagged or warned
   today. Test tooling only; no workflow input or output changes.
 
+- **`pages-visual.yml`: a merged pull request stays green after its report
+  expires** (.github#156). With no live report on a merged pull request (its
+  `closed` event, or a later event for a label other than `visual-accepted`,
+  whose #95 rule is unchanged), `visual-review` now passes and says the pull
+  request is merged: its commit is already in the base. Before, a merged
+  pull request older than its 14-day report turned red, because GitHub
+  empties `pull_requests` on a merged pull request's runs, so no earlier
+  verdict matched. The state and head are read from the pull request, not
+  the event. A closed, unmerged pull request, a re-run for an older head,
+  and a merged pull request while another open pull request has the same
+  head commit go through the last-verdict lookup as before. Open pull
+  requests and the #95 acceptance rules are unchanged. Test in
+  `scripts/pages-visual.test.mjs`. **Caller impact:** none.
+
+- **`autofix.yml`: the push token stays off the git command line**
+  (.github#145). The push job's `Push` step now runs
+  `scripts/autofix-push.sh`. It writes the auth header to a 0600 git config
+  file under `RUNNER_TEMP`, includes that file through
+  `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n=include.path`, and removes it on exit,
+  the same approach as `app-verify-merge-ref.sh` (#144). Before, the header
+  was a `git -c` argument, which other processes on the shared
+  `singleton-home-1` runners could read from `/proc/<pid>/cmdline`. The
+  script takes any token in `TOKEN`, so the App-token push in #154 reuses
+  it. New `scripts/autofix-push.test.sh` (real git with a logging wrapper)
+  in `self-ci`. **Caller impact: none.** Inputs, outputs and push behaviour
+  are unchanged.
+
+- **`actions/npm-publish`: the SemVer-tag check matches semver's grammar**
+  (.github#179, post-merge review of #169). The check refused a full
+  version with more than one leading `v` (`vv1.2.3`), which no semver 7
+  treats as a range, so `npm publish` accepts it. It now refuses everything
+  that semver 7.0 to 7.8 `validRange` treats as a range in any of those
+  versions, plus the documented cases below, because npm's bundled semver
+  varies by runner: `x.1` and `1.x.0` are ranges before 7.8.4, so they stay
+  refused. Checked on about 465k structured and random candidate tags. New
+  tests pin the x-part and prerelease cases. The comment names the
+  remaining over-refusals: some numbers at or near `MAX_SAFE_INTEGER`, and
+  versions over 256 characters. **Caller impact: none.** It only accepts
+  more tags, and no caller passes `tag` today.
+
+- **`app-config-read` and `pages-build-app-config.yml`: opt-in app prefix
+  and snapshot read** (.github#82, ADR-031 plan P2, dual-mode). New
+  optional inputs `app_prefix` (`<product>` or
+  `<product>,<repo-or-service>`) and `snapshot` (`app_config_snapshot` in
+  the workflow). With `app_prefix`, the read lists unlabeled
+  `<prefix>:*` keys (or one snapshot), strips the prefix, lets the second
+  prefix win, exports only names that start with `key_prefixes`, and skips
+  every other key without printing it. A Key Vault reference in a selected
+  key still fails, and so do app prefixes with no key at all (a typo or the
+  wrong snapshot); one empty prefix warns. The listed keys go to a
+  private temporary folder that is removed afterwards. Tests: `scripts/app-config-app-prefix.test.sh`, the new
+  cases in `scripts/app-config-apply.test.mjs`, and
+  `scripts/app-config-golden.test.sh`, which compares the label read's
+  output on today's fixtures with golden files written before this change.
+  **Caller impact:** none. Callers that do not set the new inputs get the
+  same output as before, and the default endpoint is still the build store
+  (ADR-031 Amendment 2).
+
+- **`pages-build-app-config.yml`: allowlist `app_config_key_prefixes`**
+  (.github#161). The `config` job's first step now refuses any prefix other
+  than `PUBLIC_`, `<NAME>_PUBLIC_` and `GHA_`, before the checkout and the
+  Azure sign-in. Before, a prefix such as `A` read every matching non-secret
+  build-store key into the logs, the summary and the job output.
+  Every line is checked, because `app-config-list.sh` reads every line of
+  a multi-line list. The `pages-build-app.yml` guard
+  (`pages-build-app-guard.sh`) had the same gap, checking only the first
+  line, and now checks every line too.
+  Tests in `scripts/pages-build-app-config-prefixes.test.sh` (`self-ci`)
+  and `scripts/pages-build-app-guard.test.sh`.
+  **Caller impact:** none for callers that keep the default
+  (`PUBLIC_,NEXT_PUBLIC_,GHA_`), which includes leasemate-marketing; a
+  caller that lists another prefix now fails.
+
+- **`actions/npm-publish`: encoded error lines and stricter inputs**
+  (.github#151). `scripts/npm-publish.sh` now encodes `%`, CR and LF in its
+  `::error::` messages, as `npm-publish-guard.sh` does (#150), and refuses a
+  control or non-ASCII character in `access`, `tag`, `dry_run` or
+  `registry_check` before the value is used or printed, so a newline can no
+  longer start a forged workflow command. `tag` must be an npm dist-tag
+  (ASCII letters, digits, `.`, `_`, `-`, starting with a letter or digit)
+  and must not be a SemVer version or range (`1.2.3`, `v1`, `x`,
+  `1.2.3-rc.1`), which `npm publish` refuses; such a tag now fails before
+  `npm pack`. Prerelease identifiers are matched as semver does, so a tag
+  npm accepts such as `1.2.3-01` still passes. New
+  `scripts/npm-publish.test.sh` (stubbed npm) in `self-ci`.
+  **Caller impact:** a caller passing a `tag` with whitespace, `/`, `+` or
+  another character outside that set now fails; no caller in the org
+  passes `tag` today.
+
+- **`pages-deploy.yml`: refuse a token for other repositories and an empty
+  preview folder** (.github#92, .github#94). Before the App token is minted,
+  the input check now requires `repository` to be empty or the caller's own
+  repository name (one name: no list, no `owner/name`, no other repository),
+  and the token is minted for the name taken from `GITHUB_REPOSITORY`.
+  Before, a list could mint a `contents: write` token for several
+  repositories, and an empty name (schedule runs) one for every repository
+  the App can reach. An empty `preview_umbrella`, used as the production
+  `clean-exclude`, would delete every PR preview, so it is refused. Tests in
+  `scripts/pages-deploy-inputs.test.sh` (`self-ci`). **Caller impact:**
+  none for the org starters, which pass `github.event.repository.name` (the
+  caller's own name, or empty) and `pr-preview`. Refused now, at the first
+  step: a `repository` that is not empty or the caller's own name (a list,
+  `owner/name`, another repository), and a `preview_umbrella` that is not a
+  folder path whose segments start with a letter, digit or `_` and hold
+  only letters, digits, `.`, `_` and `-`. That refuses empty or blank
+  values, a second line, a leading `/` or `-`, `.` and `..` segments
+  (`.git` too), a trailing `/`, whitespace, quotes and glob characters.
+  Nested umbrellas such as `docs/pr-preview` still work. The production
+  and preview calls must pass the same value (as before), because
+  production uses it as the clean deploy's `clean-exclude`.
+  `pages-deploy-production.yml` still takes one top-level name only.
+
 - **`actions/release-app-token`: mints only for the caller's own repository**
   (.github#164). A new first step, `scripts/release-app-token-repo.sh`,
   reads the repository name from `GITHUB_REPOSITORY` (set on every event)
