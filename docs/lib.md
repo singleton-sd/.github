@@ -94,13 +94,13 @@ only those `package.json` files).
 | `tag_prefix` | `v` | Keep `v`. Only `self-test` changes it, because this repo has its own `v1.x.y` tags |
 | `dry_run` | `false` | Plan, build, test, pack and list the tarballs; nothing pushed. Allowed on any ref |
 | `docs_only_skip` | `false` | Opt-in (#142), dry runs only. On a `dry_run` `pull_request` run, a `changes` job (`contents: read`, no caller code) lists what the pull request changes against the base branch ([`scripts/docs-only-changes.sh`](../scripts/docs-only-changes.sh)). If every path is docs (any `*.md` except under `.changeset/` or `__snapshots__/`, or a `.md`, `.txt`, image or `.pdf` file under `docs/` at the repository root, so `docs/package.json` or code there is not docs; renames count as the old and the new path, deletions count), `plan` is skipped, and with it `storybook-build`. A skipped job reports success, so a required `plan` check stays green. `version`, `tag` and `packed` are then empty: guard any step that reads them with `needs.<job>.outputs.docs_only != 'true'`. Any other file, any other event, a release run or any failure of `changes` runs the full plan. Leave it off if the build or tests read Markdown. Output `docs_only`, as in [app.md](app.md) |
-| `storybook_pages_project` | `""` | Cloudflare Pages project for the hosted Storybook (see [Storybook on Cloudflare Pages](#storybook-on-cloudflare-pages-github125)). Empty: off, nothing changes |
+| `storybook_pages_project` | `""` | Cloudflare Pages project for the hosted Storybook (see [Storybook on Cloudflare Pages](#storybook-on-cloudflare-pages-github125)). Empty: off, nothing changes. Leave it empty until #173 ships |
 | `storybook_script` | `build-storybook` | Root script that builds the static Storybook |
 | `storybook_output` | `storybook-static` | Build output folder, relative to `working_directory` |
 | `storybook_cloudflare_account_id` | `""` | Cloudflare account id (32 hex characters, not a secret). Required with `storybook_pages_project` |
 | `storybook_key_vault_name` | `ssd-global-kv-prod-ae` | Key Vault holding the Cloudflare Pages token |
 | `storybook_token_secret_name` | `cloudflare-pages-api-token` | Key Vault secret name of the token |
-| `storybook_azure_client_id` | `""` | OIDC client id that reads the token. Empty: the caller's `vars.AZURE_RELEASE_CLIENT_ID` (tenant `vars.AZURE_TENANT_ID`) |
+| `storybook_azure_client_id` | `""` | OIDC client id that reads the token. Empty: the caller's `vars.AZURE_RELEASE_CLIENT_ID`, which cannot read the token (tenant `vars.AZURE_TENANT_ID`) |
 
 | Secret | Required | Notes |
 | --- | --- | --- |
@@ -165,7 +165,12 @@ Optional, for kits with a hosted Storybook (kit-ui decision D-KIT-3: Cloudflare
 Pages behind Cloudflare Access, deployed by this workflow so the kit keeps
 one deploy path). Set `storybook_pages_project` and
 `storybook_cloudflare_account_id`; two more jobs then run after the four
-above:
+above.
+
+**Do not turn this on yet** (Pato, 23 Dec 2026, engineering#462). The
+`storybook-deploy` job runs wrangler with the Cloudflare token, which the
+handbook allows only in `pages-deploy-app.yml`. Leave `storybook_pages_project`
+unset until #173 ships and moves the deploy there.
 
 | Job | Token | Runs |
 | --- | --- | --- |
@@ -191,13 +196,17 @@ above:
 - **Identity.** The token is read over OIDC with the release identity
   (`vars.AZURE_RELEASE_CLIENT_ID`, main-only federated credentials,
   [release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)),
-  never from a repository secret (ADR-012). That identity needs *get* on
-  `cloudflare-pages-api-token` in `ssd-global-kv-prod-ae`; until it has it,
-  leave `storybook_pages_project` unset. `storybook_azure_client_id` takes
-  another main-only identity instead.
+  never from a repository secret (ADR-012). That identity cannot
+  read `cloudflare-pages-api-token` in `ssd-global-kv-prod-ae`
+  (engineering#462). `storybook_azure_client_id` takes another main-only
+  identity instead. #173 decides how kit-ui passes
+  `ssd-gha-pages-deploy-prod`, which can read it.
 - The Pages project's production branch must be the repository's default
   branch, and the project must exist (`--force`: a missing project fails,
   it is never created as a Workers deploy).
+
+The inputs as they are today. Do not use them until #173 ships, which may
+change them:
 
 ```yaml
     with:

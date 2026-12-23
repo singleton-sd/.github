@@ -166,9 +166,9 @@ token, the key reaches nothing but its `private-key` input, and in the
 release workflows only the token job holds `id-token: write`. The one other
 job allowed it is `lib-publish.yml`'s optional `storybook-deploy`
 (.github#125, [lib.md](lib.md#storybook-on-cloudflare-pages-github125)): it
-reads the Cloudflare Pages token from `ssd-global-kv-prod-ae` over the same
-main-only release identity, refuses pull request events and refs other than
-the default branch. The policy checks that it never mints the App token or
+is written to read the Cloudflare Pages token from `ssd-global-kv-prod-ae`
+over a main-only identity, and refuses pull request events and refs other
+than the default branch. It stays off until #173 ships. The policy checks that it never mints the App token or
 checks out caller code, and that it uses only an exact allow-list of
 actions and `run:` steps (a reviewed step id, or exactly one
 `.github-workflows-src/scripts/` helper). The whole job is pinned by the
