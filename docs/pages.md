@@ -428,7 +428,7 @@ When it deploys ([`scripts/pages-deploy-app-plan.mjs`](../scripts/pages-deploy-a
 | Trigger | Result |
 | --- | --- |
 | `push` or `workflow_dispatch` on `production_branch` | Production deploy |
-| `pull_request` from the same repository | Preview on branch `pr-<number>` |
+| `pull_request` from the same repository | Preview on branch `pr-<number>`. **Do not call it there:** no pull request run may get the deploy token, so only build on pull requests. #129 will deploy previews from `main` |
 | `pull_request` from a fork | Skipped (no token reaches fork code paths) |
 | Anything else | Fails, unless `dry_run` (preview plan on branch `dry-run`) |
 
@@ -532,10 +532,9 @@ other dry run on `main` fails the check), and
 `pages-deploy-app-live-check` then smokes each production URL for this run's
 commit. A failed live deploy or smoke fails `self-test` on `main`, so
 `self-release` does not move the tag. A broken live deploy therefore shows
-only after the merge, before the tag moves. Until the deploy app's federated
-credential stops trusting pull request runs (singleton-sd/engineering#461),
-this `dry_run` condition is the only thing that
-keeps a pull request from logging in, and a pull request that edits it would
-log in. It is computed once, as the `dry_run` output of
-`pages-deploy-app-live-site`, and both the deploy and the smoke use that
-value. Review changes to it as security changes.
+only after the merge, before the tag moves. The deploy app has trusted only
+`main` since 23 Dec 2026 (singleton-sd/engineering#461), so Azure refuses the
+login even if a pull request edits this `dry_run` condition. The condition
+still decides when `main` deploys live. It is computed once, as the `dry_run`
+output of `pages-deploy-app-live-site`, and both the deploy and the smoke use
+that value. Review changes to it as security changes.
