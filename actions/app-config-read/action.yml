@@ -110,6 +110,10 @@ runs:
           fi
           export APP_CONFIG_APP_PREFIX="${APP_CONFIG_APP_PREFIX_INPUT}"
           export APP_CONFIG_SNAPSHOT="${APP_CONFIG_SNAPSHOT_INPUT:-}"
+          # The audit names the store actually read: the endpoint's host label.
+          store_host="${APP_CONFIG_ENDPOINT#https://}"
+          store_host="${store_host%%/*}"
+          export APP_CONFIG_STORE="${store_host%%.*}"
           bash "${REPO_ROOT}/scripts/app-config-list.sh" \
             | node "${REPO_ROOT}/scripts/app-config-apply.mjs"
           exit 0

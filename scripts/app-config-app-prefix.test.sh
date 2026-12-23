@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # expected summaries hold literal backticks
 # .github#82: the opt-in app prefix read and snapshot read of
 # actions/app-config-read (BEGIN/END app-config-read-mode), through
 # app-config-list.sh | app-config-apply.mjs with the offline az stub.
@@ -26,7 +27,7 @@ run() {
   : >"$T/env"; : >"$T/output"; : >"$T/summary"; : >"$T/az.log"
   mkdir -p "$T/tmp"
   PATH="$T/bin:$PATH" RUNNER_TEMP="$T/tmp" REPO_ROOT="$ROOT" \
-    APP_CONFIG_ENDPOINT="https://ssd-global-appcs-build-prod-ae.azconfig.io" \
+    APP_CONFIG_ENDPOINT="${APP_CONFIG_ENDPOINT_OVERRIDE:-https://ssd-global-appcs-build-prod-ae.azconfig.io}" \
     APP_CONFIG_STORE="ssd-global-appcs-build-prod-ae" \
     APP_CONFIG_KEY_PREFIXES="PUBLIC_,NEXT_PUBLIC_,GHA_" \
     APP_CONFIG_FIXTURE="$FIX/$1" APP_CONFIG_AZ_LOG="$T/az.log" \
@@ -63,10 +64,15 @@ if "count=4\n" not in text:
 PY
 grep -qx 'PUBLIC_SITE_NAME<<APPCONFIG_[0-9a-f]*' "$T/env" || fail "GITHUB_ENV must carry the stripped name"
 grep -q 'leasemate:' "$T/env" && fail "GITHUB_ENV must not carry a prefix"
-# shellcheck disable=SC2016 # literal backticks
 grep -qF '`leasemate-marketing:PUBLIC_SITE_NAME`' "$T/summary" || fail "the summary names the full key"
 grep -qF 'live keys' "$T/summary" || fail "the summary names the source"
+grep -qF 'Store: `ssd-global-appcs-build-prod-ae`, live keys' "$T/summary" || fail "the summary names the store"
 no_leak "live read"
+
+# The summary names the store of the endpoint actually read.
+APP_CONFIG_ENDPOINT_OVERRIDE="https://ssd-global-appcs-runtime-prod-ae.azconfig.io/" run app-prefix.json "leasemate" "leasemate-20261223-abc1234" || fail "runtime endpoint: $(cat "$T/out")"
+grep -qF 'Store: `ssd-global-appcs-runtime-prod-ae`, snapshot `leasemate-20261223-abc1234`' "$T/summary" || fail "the summary must name the runtime store: $(cat "$T/summary")"
+grep -qF 'endpoint=https://ssd-global-appcs-runtime-prod-ae.azconfig.io/ snapshot=' "$T/az.log" || fail "runtime endpoint not used"
 
 # One prefix only.
 run app-prefix.json "leasemate" || fail "one prefix failed: $(cat "$T/out")"
@@ -81,7 +87,6 @@ run app-prefix.json "leasemate,leasemate-marketing" "leasemate-marketing-2026122
   || fail "snapshot call: $(cat "$T/az.log")"
 grep -q '"PUBLIC_SITE_NAME":"LeaseMate Marketing"' "$T/output" || fail "snapshot: the app value wins"
 grep -q 'count=4' "$T/output" || fail "snapshot: count must be 4"
-# shellcheck disable=SC2016 # literal backticks
 grep -qF 'snapshot `leasemate-marketing-20261223-abc1234`' "$T/summary" || fail "snapshot: the summary names it"
 no_leak "snapshot read"
 
