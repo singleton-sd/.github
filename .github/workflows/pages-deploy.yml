@@ -33,13 +33,17 @@ on:
         type: string
         default: dist
       preview_umbrella:
-        description: Preview umbrella directory (also production clean-exclude)
+        description: >-
+          Preview umbrella directory (also production clean-exclude). One
+          folder name; empty or invalid fails before any push (.github#94).
         type: string
         default: pr-preview
       repository:
         description: >-
           Repository name (no owner) for the singleton-release App token
-          allow-list. Defaults to the caller repository.
+          allow-list. Empty (the default) and the only accepted value is the
+          caller repository's own name: a list or another repository fails
+          (.github#92).
         type: string
         default: ""
       artifact_name:
@@ -76,12 +80,49 @@ jobs:
       actions: read
     steps:
       - name: Validate mode
+        id: inputs
         env:
           MODE: ${{ inputs.mode }}
           PREVIEW_ACTION: ${{ inputs.preview_action }}
           PAGES_BASE_URL: ${{ inputs.pages_base_url }}
+          REPOSITORY: ${{ inputs.repository }}
+          PREVIEW_UMBRELLA: ${{ inputs.preview_umbrella }}
         run: |
           set -euo pipefail
+          # BEGIN pages-deploy-inputs
+          # The App token is for the caller's own repository only, by one
+          # name: a list ("a,b") or another repository would mint a
+          # contents: write token for more than the caller (.github#92). The
+          # name comes from GITHUB_REPOSITORY, which every event sets (the
+          # event payload's repository is empty on schedule runs, and an
+          # empty name would mint a token for every repository the App sees).
+          own="${GITHUB_REPOSITORY#*/}"
+          if [ -z "${own}" ] || [ "${own}" = "${GITHUB_REPOSITORY}" ]; then
+            echo "::error::Cannot read the repository name from GITHUB_REPOSITORY."
+            exit 1
+          fi
+          if [ -n "${REPOSITORY}" ]; then
+            if [[ ! "${REPOSITORY}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::repository must be one repository name (letters, digits, '.', '_' and '-'), not a list or owner/name."
+              exit 1
+            fi
+            if [ "${REPOSITORY}" != "${own}" ]; then
+              echo "::error::repository must be this repository (${own}); the token is never minted for another one (.github#92). Leave it empty."
+              exit 1
+            fi
+          fi
+          echo "repo_name=${own}" >> "$GITHUB_OUTPUT"
+          # An empty clean-exclude would make the production deploy delete
+          # every PR preview (.github#94), as pages-publish-production.sh refuses.
+          if [ -z "${PREVIEW_UMBRELLA//[[:space:]]/}" ]; then
+            echo "::error::preview_umbrella is empty. Refusing to deploy: production would delete every PR preview (.github#94). Pass the preview folder, for example pr-preview."
+            exit 1
+          fi
+          if [[ ! "${PREVIEW_UMBRELLA}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::preview_umbrella must be one folder name of letters, digits, '.', '_' and '-' that does not start with '.' or '-'."
+            exit 1
+          fi
+          # END pages-deploy-inputs
           case "${MODE}" in
             production|preview) ;;
             *)
@@ -235,7 +276,8 @@ jobs:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ inputs.repository || github.event.repository.name }}
+          # Validated above: exactly the caller's own repository (.github#92).
+          repositories: ${{ steps.inputs.outputs.repo_name }}
           permission-contents: write
 
       - name: Deploy production site

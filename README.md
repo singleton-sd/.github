@@ -164,8 +164,8 @@ jobs:
 | `mode` | required | `production` or `preview` |
 | `working_directory` | `.` | Site package directory relative to the repository root |
 | `dist_path` | `dist` | Relative to `working_directory` |
-| `preview_umbrella` | `pr-preview` | Also used as JamesIves `clean-exclude` so production does not wipe previews |
-| `repository` | caller repo name | App token allow-list (name without owner) |
+| `preview_umbrella` | `pr-preview` | Also used as JamesIves `clean-exclude` so production does not wipe previews. One folder name (letters, digits, `.`, `_`, `-`; not starting with `.` or `-`); empty or invalid fails before any push (#94) |
+| `repository` | caller repo name | App token allow-list (name without owner). Only the caller's own name is accepted; a list, `owner/name` or another repository fails before the token is minted (#92) |
 | `artifact_name` | `pages-dist` | Skip download when `preview_action` is `remove` |
 | `pages_base_url` | `""` | Required when `mode` is `preview`. Callers may resolve `GHA_PAGES_BASE_URL` in their own job and pass it here |
 | `preview_action` | `deploy` | `deploy` or `remove` |

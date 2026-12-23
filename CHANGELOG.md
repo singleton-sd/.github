@@ -4,6 +4,21 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`pages-deploy.yml`: refuse a token for other repositories and an empty
+  preview folder** (.github#92, .github#94). Before the App token is minted,
+  the input check now requires `repository` to be empty or the caller's own
+  repository name (one name: no list, no `owner/name`, no other repository),
+  and the token is minted for the name taken from `GITHUB_REPOSITORY`.
+  Before, a list could mint a `contents: write` token for several
+  repositories, and an empty name (schedule runs) one for every repository
+  the App can reach. `preview_umbrella` must be one folder name, as in
+  `pages-publish-production.sh`: an empty one, used as the production
+  `clean-exclude`, would delete every PR preview. Tests in
+  `scripts/pages-deploy-inputs.test.sh` (`self-ci`). **Caller impact:**
+  none for the org starters, which pass `github.event.repository.name` (the
+  caller's own name, or empty) and `pr-preview`. A caller that passed
+  another repository or an empty `preview_umbrella` now fails.
+
 - **`pages-deploy-production.yml`: new output `skipped`** (.github#159).
   `true` when nothing was pushed because `main` has moved past the run's
   commit, empty after a deploy and on a dry run, so a caller can skip its
