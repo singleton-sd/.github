@@ -14,10 +14,34 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   and must not be a SemVer version or range (`1.2.3`, `v1`, `x`,
   `1.2.3-rc.1`), which `npm publish` refuses; such a tag now fails before
   `npm pack`. Prerelease identifiers are matched as semver does, so a tag
-  npm accepts such as `1.2.3-01` still passes. New `scripts/npm-publish.test.sh` (stubbed npm) in `self-ci`.
+  npm accepts such as `1.2.3-01` still passes. New
+  `scripts/npm-publish.test.sh` (stubbed npm) in `self-ci`.
   **Caller impact:** a caller passing a `tag` with whitespace, `/`, `+` or
   another character outside that set now fails; no caller in the org
   passes `tag` today.
+
+- **`pages-deploy.yml`: refuse a token for other repositories and an empty
+  preview folder** (.github#92, .github#94). Before the App token is minted,
+  the input check now requires `repository` to be empty or the caller's own
+  repository name (one name: no list, no `owner/name`, no other repository),
+  and the token is minted for the name taken from `GITHUB_REPOSITORY`.
+  Before, a list could mint a `contents: write` token for several
+  repositories, and an empty name (schedule runs) one for every repository
+  the App can reach. An empty `preview_umbrella`, used as the production
+  `clean-exclude`, would delete every PR preview, so it is refused. Tests in
+  `scripts/pages-deploy-inputs.test.sh` (`self-ci`). **Caller impact:**
+  none for the org starters, which pass `github.event.repository.name` (the
+  caller's own name, or empty) and `pr-preview`. Refused now, at the first
+  step: a `repository` that is not empty or the caller's own name (a list,
+  `owner/name`, another repository), and a `preview_umbrella` that is not a
+  folder path whose segments start with a letter, digit or `_` and hold
+  only letters, digits, `.`, `_` and `-`. That refuses empty or blank
+  values, a second line, a leading `/` or `-`, `.` and `..` segments
+  (`.git` too), a trailing `/`, whitespace, quotes and glob characters.
+  Nested umbrellas such as `docs/pr-preview` still work. The production
+  and preview calls must pass the same value (as before), because
+  production uses it as the clean deploy's `clean-exclude`.
+  `pages-deploy-production.yml` still takes one top-level name only.
 
 - **`actions/release-app-token`: mints only for the caller's own repository**
   (.github#164). A new first step, `scripts/release-app-token-repo.sh`,

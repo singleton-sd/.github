@@ -235,6 +235,8 @@ jobs:
         run: bash scripts/pages-build-site-meta.test.sh
       - name: Test pages-visual inputs and fixture
         run: bash scripts/pages-visual-inputs.test.sh
+      - name: Test pages-deploy inputs (repository, preview folder)
+        run: bash scripts/pages-deploy-inputs.test.sh
 
       - name: Test app-image input guard
         run: bash scripts/app-image-guard.test.sh
