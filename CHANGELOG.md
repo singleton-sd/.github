@@ -13,7 +13,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   (ASCII letters, digits, `.`, `_`, `-`, starting with a letter or digit)
   and must not be a SemVer version or range (`1.2.3`, `v1`, `x`,
   `1.2.3-rc.1`), which `npm publish` refuses; such a tag now fails before
-  `npm pack`. New `scripts/npm-publish.test.sh` (stubbed npm) in `self-ci`.
+  `npm pack`. Prerelease identifiers are matched as semver does, so a tag
+  npm accepts such as `1.2.3-01` still passes. New `scripts/npm-publish.test.sh` (stubbed npm) in `self-ci`.
   **Caller impact:** a caller passing a `tag` with whitespace, `/`, `+` or
   another character outside that set now fails; no caller in the org
   passes `tag` today.

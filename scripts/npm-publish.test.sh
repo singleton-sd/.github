@@ -124,18 +124,35 @@ expect_fail "dry_run percent" "Got: yes%25" DRY_RUN=yes%
 expect_fail "registry_check percent" "Got: no%25" REGISTRY_CHECK=no%
 echo "OK % in an echoed value is encoded"
 
+# fail() itself: %, CR and LF are encoded so the message stays one line
+# (check_printable stops CR/LF before any fail call that echoes a value).
+FAIL_FN="$WORKDIR/fail.sh"
+sed -n '/^fail()/,/^}/p' "$SCRIPT" >"$FAIL_FN"
+[ -s "$FAIL_FN" ] || { echo "FAIL fail(): function not found in ${SCRIPT}"; exit 1; }
+set +e
+fail_out="$(bash -c 'source "$1"; fail "$2"' _ "$FAIL_FN" $'a\nb\r%' 2>&1)"
+fail_got=$?
+set -e
+if [ "$fail_got" -eq 0 ] || [ "$fail_out" != '::error::a%0Ab%0D%25' ]; then
+  echo "FAIL fail(): exit ${fail_got}, output:"
+  printf '%s\n' "$fail_out"
+  exit 1
+fi
+echo "OK fail() encodes %, CR and LF on one line"
+
 # Tags npm refuses (SemVer versions and ranges) and malformed tags.
-for tag in 1.2.3 1 v1 vv2 1.x x X x.x 1.2.x v1.2.3-beta.1 0 1.2.3-rc.1; do
+for tag in 1.2.3 1 v1 vv2 1.x x X x.x 1.2.x v1.2.3-beta.1 0 1.2.3-rc.1 1.2.3-0 1.2.3-rc-1.x 1.2.3-0a; do
   expect_fail "semver tag ${tag}" "must not be a SemVer version or range" "TAG=${tag}"
 done
 echo "OK SemVer-shaped tags fail before npm"
-for tag in '*' ' latest' 'latest ' 'a b' '>=1' '^1' '~1' 'next/1' '-next' '.next' 'a+b' 'beta%'; do
+for tag in '*' ' latest' 'latest ' 'a b' '>=1' '^1' '~1' 'next/1' '-next' '.next' 'a+b'; do
   expect_fail "malformed tag '${tag}'" "tag must be an npm dist-tag" "TAG=${tag}"
 done
+expect_fail "malformed tag 'beta%'" "Got: beta%25" "TAG=beta%"
 echo "OK malformed tags fail before npm"
 
 # Valid inputs: unchanged publish path.
-for tag in latest next beta canary pr-12 rc.1 x-beta vnext V1 latest_2 v2-legacy 2024-q4 1beta x.beta 01 1.2-beta; do
+for tag in latest next beta canary pr-12 rc.1 x-beta vnext V1 latest_2 v2-legacy 2024-q4 1beta x.beta 01 1.2-beta 1.2.3-01 1.2.3-rc..1 1.2.3-rc. 1.2.3-.; do
   run_publish "TAG=${tag}" DRY_RUN=true
   if [ "$got" -ne 0 ]; then
     echo "FAIL valid tag ${tag}: exit ${got}"
@@ -176,6 +193,7 @@ fi
 echo "OK defaults publish with access public, tag latest and provenance"
 
 run_publish ACCESS=restricted REGISTRY_CHECK=false TAG=next
+[ "$got" -eq 0 ] || { echo "FAIL restricted: exit ${got}"; cat "$OUT"; exit 1; }
 grep -E -q '^publish\|.*\|--access\|restricted\|--tag\|next\|--ignore-scripts\|--provenance$' "$LOG" || {
   echo "FAIL restricted: unexpected npm publish call"
   cat "$LOG"

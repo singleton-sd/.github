@@ -52,8 +52,13 @@ fi
 # SemVer range (semver.validRange: "1.2.3", "v1", "x", "1.2.3-rc.1");
 # refuse those shapes here, before npm pack. Part = a number without a
 # leading zero, or x/X/*; up to three parts, a prerelease only after three.
+# Prerelease identifiers follow semver: a number without a leading zero, or
+# one that contains a letter or '-'; none empty ("1.2.3-01" is a valid tag).
+# One gap: semver also rejects numbers above Number.MAX_SAFE_INTEGER, so
+# this check refuses a few huge-number tags that npm would accept.
 semver_part='(0|[1-9][0-9]*|[xX*])'
-semver_tag="^v*${semver_part}([.]${semver_part}([.]${semver_part}(-[0-9A-Za-z.-]+)?)?)?$"
+semver_id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+semver_tag="^v*${semver_part}([.]${semver_part}([.]${semver_part}(-${semver_id}([.]${semver_id})*)?)?)?$"
 check_tag() {
   local LC_ALL=C
   [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
