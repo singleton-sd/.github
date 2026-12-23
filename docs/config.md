@@ -17,7 +17,7 @@ bootstrap keys). This file is the operational copy for workflow callers.
 | Store | Endpoint | Plane |
 | --- | --- | --- |
 | `ssd-global-appcs-build-prod-ae` | `https://ssd-global-appcs-build-prod-ae.azconfig.io` | CI / Pages builds (this action) |
-| `ssd-global-appcs-runtime-prod-ae` | `https://ssd-global-appcs-runtime-prod-ae.azconfig.io` | Coolify / runtime (not this action) |
+| `ssd-global-appcs-runtime-prod-ae` (the prod store) | `https://ssd-global-appcs-runtime-prod-ae.azconfig.io` | Coolify / runtime; Pages builds of a site that has switched (below) |
 
 Use `--endpoint` (data plane) + `--auth-mode login`. Do not pass `--name`.
 Exactly two Free stores. No third store without a new ADR.
@@ -47,14 +47,17 @@ ADR-031 (Amendment 1) moves keys to app prefixes, `<app>:<ENV_VAR_NAME>`.
 now, **only when asked** (.github#82, ADR-031 plan P2 and P6, dual-mode).
 The default endpoint stays the build store, and callers that do not set
 the new inputs keep the label read above, byte for byte
-(`scripts/app-config-golden.test.sh`). Moving the default endpoint to the
-prod store and dropping the label read wait for engineering#456,
-engineering#460 and grant 10 (ADR-031 Amendment 2).
+(`scripts/app-config-golden.test.sh`). The default endpoint and the label
+read stay until every caller has switched; engineering#522 plans how both
+end. Until then a Pages site switches on its own, with the inputs below and
+the procedure in the ADR-031 migration plan, section 10. The CI identity
+cannot read the prod store yet (ADR-031 Amendment 2, engineering#456).
 
 | Input (`app-config-read` / `pages-build-app-config.yml`) | Meaning |
 | --- | --- |
 | `app_prefix` / `app_prefix` | `<product>` or `<product>,<repo-or-service>`, lowercase, no colon, for example `leasemate,leasemate-marketing` |
 | `snapshot` / `app_config_snapshot` | Snapshot name, for example `leasemate-marketing-20261223-abc1234`. Needs `app_prefix` |
+| `endpoint` / `app_config_endpoint` | The store's https address. `pages-build-app-config.yml` takes only the two stores above, and fails before the Azure sign-in when the prod store (`ssd-global-appcs-runtime-prod-ae`) is set without `app_prefix`: a label read finds no build keys there and does not fail. A prod store read that gives no setting fails too. Empty reads the build store |
 
 With `app_prefix`:
 
@@ -104,8 +107,8 @@ Every key-value should carry these six tags. Tags are **not** overrides.
 
 | Prefix | Store | Notes |
 | --- | --- | --- |
-| `PUBLIC_`, `NEXT_PUBLIC_` | build | Public site settings. Default `app-config-read` prefixes today. |
-| `GHA_` | build | Non-secret pipeline bootstrap (ADR-021). Included in `app-config-read` / `config-read.yml` / `pages-build-app-config.yml` defaults. Callers that need `GHA_PAGES_BASE_URL` for preview should read it in their own job (with `id-token: write`) and pass `pages_base_url` into `pages-deploy.yml` — do not put OIDC on the reusable deploy job (keeps the `@v1` permission contract). |
+| `PUBLIC_`, `NEXT_PUBLIC_` | build; prod store for a switched site | Public site settings. Default `app-config-read` prefixes today. |
+| `GHA_` | build; prod store for a switched site | Non-secret pipeline bootstrap (ADR-021). Included in `app-config-read` / `config-read.yml` / `pages-build-app-config.yml` defaults. Callers that need `GHA_PAGES_BASE_URL` for preview should read it in their own job (with `id-token: write`) and pass `pages_base_url` into `pages-deploy.yml` — do not put OIDC on the reusable deploy job (keeps the `@v1` permission contract). |
 | Runtime keys | runtime | e.g. `CORS_ALLOWED_ORIGINS`, service env names — read by deploy/runtime, not `app-config-read` |
 
 ### `GHA_*` catalog
@@ -138,6 +141,11 @@ resolved. CI secrets use `actions/azure-oidc-login` with an explicit name map
 instead.
 
 ## Changing a value
+
+This is for callers that read the build store. A site that has switched to
+the prod store changes its values there and reads them from a new snapshot
+(ADR-031 migration plan, section 10). While a site switches, its values are
+frozen: look for an open switch issue in its repo first.
 
 A bot or human updates a key in the build store (box `az` with the shared
 identity per ADR-010 / ADR-012 Amendment 1). Pick **unlabeled** or

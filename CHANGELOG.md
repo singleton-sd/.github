@@ -4,6 +4,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`pages-build-app-config.yml`: input `app_config_endpoint`**
+  (.github#186). A Pages site can read the prod App Configuration store on
+  its own, without a change of the default for every caller (ADR-031
+  migration plan, section 10). Only the build store and the prod store are
+  accepted, and the prod store needs `app_prefix`: both are checked before
+  the Azure sign-in. A prod store read that gives no setting fails before
+  the build. Tests in `scripts/pages-build-app-config-store.test.sh`.
+  **Caller impact:** none. Empty reads the build store, as before.
+
 - **`pages-visual.yml`: GitHub API calls retry network errors, 5xx and
   rate limits** (.github#185). `githubClient` in `scripts/pages-visual.mjs`
   now retries a network error, a 5xx or a rate limit (429, or 403 with the
