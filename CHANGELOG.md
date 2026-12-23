@@ -6,22 +6,22 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 - **`scripts/check-node-setup.mjs`: follow repo scripts and remote action
   refs** (.github#137). A run step that starts a command with exactly
-  `bash`, `sh`, `source` or `.` and one of this repo's script paths
-  (through `.github-workflows-src` in a workflow, or in a composite
-  through `GITHUB_ACTION_PATH/../..` or a `REPO_ROOT` the same step sets
-  from it, such as `bash .github-workflows-src/scripts/npm-publish.sh`), or runs
-  `./.github-workflows-src/scripts/NAME.sh`, now counts as running Node
-  when that script, or a sibling script it calls the same way, starts a
-  command with `node`, `npm`, `npx`, `pnpm` or `corepack`. Only the start
-  of a command is read (line start, or after `;`, `&&`, `||`, `|`, `then`,
-  `do` or `else`, outside quotes and `$( )`), so the check never fails on
-  prose, arguments or lookups; the header lists what it does not see
-  (absolute-path interpreters, wrappers such as `timeout`, `../` paths,
-  variables, function bodies, `case` arms, `$( )`, heredoc bodies). A step with
-  `uses: singleton-sd/.github/actions/NAME@REF` is read as the local
-  `actions/NAME`, so `app-config-read@v1` or `npm-publish@v1` before any
-  setup now fails the check. No shared workflow is flagged today. Test
-  tooling only; no workflow input or output changes.
+  `bash`, `sh`, `source` or `.` and one of this repo's script paths, or
+  runs `./.github-workflows-src/scripts/NAME.sh`, is followed into that
+  script (and sibling scripts it runs the same way). The paths are
+  `.github-workflows-src` in a workflow, and in a composite
+  `GITHUB_ACTION_PATH/../..` or a `REPO_ROOT` that the same step sets from
+  it. Only the start of a command is read (line start, or after `;`,
+  `&&`, `||`, `|`, `then`, `do` or `else`, outside quotes and `$( )`).
+  A step with `uses: singleton-sd/.github/actions/NAME@REF` (owner and
+  repo in any case) is read as the local `actions/NAME`. **Severity:** a
+  hit found only by following a script or a remote ref is a `::warning::`
+  that names the followed path, and the check still exits 0. A wrong
+  failure would break callers' CI, and reading shell is never certain. A
+  Node command in a run step itself, or in a run step of a local
+  composite, still fails as before. The header lists what the follower
+  does not see or can get wrong. No shared workflow is flagged or warned
+  today. Test tooling only; no workflow input or output changes.
 
 - **`actions/release-app-token`: mints only for the caller's own repository**
   (.github#164). A new first step, `scripts/release-app-token-repo.sh`,

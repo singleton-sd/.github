@@ -46,8 +46,15 @@
  * ref the caller pins.
  *
  * Remote refs to this repo's actions (singleton-sd/.github/actions/X@REF,
- * any ref, any letter case) are read as the local actions/X, also at this
- * checkout (.github#137).
+ * any ref, owner and repo in any letter case) are read as the local
+ * actions/X, also at this checkout (.github#137).
+ *
+ * Severity: a Node command found directly (in a workflow run step, or in a
+ * run step of a local composite it uses) fails the check. A finding that
+ * comes only from following one of this repo's scripts or a remote action
+ * ref is a ::warning:: with the followed path, never a failure: reading
+ * shell is never certain, and a wrong failure would break callers' CI
+ * (.github#137). Making those fail is a new ticket.
  *
  * What it cannot see: third-party actions that need Node on PATH; a
  * script run through an absolute-path interpreter (/bin/bash x.sh), with
@@ -73,8 +80,14 @@
  * composite whose conditional setups do not cover every case; and Node
  * that a runner image or job container already puts on PATH.
  *
+ * What it can get wrong, so only as a warning: a followed path that is not
+ * the file that runs (a relative path after a cd or under a
+ * working-directory, $0 in a sourced script, BASH_SOURCE or source under
+ * sh, a step whose shell is not bash), and shell its reader misparses.
+ *
  * Usage: node scripts/check-node-setup.mjs [--root DIR] [FILE...]
- * Exit 0 pass, 1 a step runs Node before setup, 2 usage or parse problem.
+ * Exit 0 pass (warnings included), 1 a step runs Node before setup
+ * (found directly), 2 usage or parse problem.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
@@ -684,14 +697,20 @@ export function isNodeSetup(step, root = null) {
   if (NEVER_RUNS.test(String(step.if ?? ""))) return false;
   if (SETUP_USES.test(step.uses.trim())) return true;
   // A composite counts only when nothing in it runs Node before its setup.
+  // A followed hit (a warning) does not stop it counting, so it can never
+  // turn a later step into a failure.
   if (!root || !compositeSetsUpNode(step.uses, root, new Set())) return false;
-  return compositeNodeCommand(step.uses, root) === null;
+  const found = compositeFinding(step.uses, root, new Set());
+  return found === null || found.followed;
 }
 
 function loadComposite(uses, root) {
-  const m = LOCAL_ACTION.exec(String(uses ?? "").trim());
+  const text = String(uses ?? "").trim();
+  // GitHub matches the owner and repo in any case, not the path.
+  const remote = REMOTE_PREFIX.exec(text);
+  const m = remote ? REMOTE_ACTION.exec(text.slice(remote[0].length)) : LOCAL_ACTION.exec(text);
   if (!m) return null;
-  const name = m[1] ?? m[2];
+  const name = m[1];
   const path = join(root, "actions", name, "action.yml");
   if (!existsSync(path)) return null;
   const action = loadYaml(readFileSync(path, "utf8"));
@@ -711,9 +730,11 @@ function compositeSetsUpNode(uses, root, seen) {
   );
 }
 
-// ./actions/X, ./.github-workflows-src/actions/X or singleton-sd/.github/actions/X@REF.
-const LOCAL_ACTION =
-  /^(?:\.\/(?:\.github-workflows-src\/)?actions\/([A-Za-z0-9_-]+)\/?|singleton-sd\/\.github\/actions\/([A-Za-z0-9_-]+)\/?@\S+)$/i;
+// ./actions/X or ./.github-workflows-src/actions/X; after
+// singleton-sd/.github/ (any case), actions/X@REF.
+const LOCAL_ACTION = /^\.\/(?:\.github-workflows-src\/)?actions\/([A-Za-z0-9_-]+)\/?$/;
+const REMOTE_PREFIX = /^singleton-sd\/\.github\//i;
+const REMOTE_ACTION = /^actions\/([A-Za-z0-9_-]+)\/?@\S+$/;
 
 /** The if: of a step as text ("" when none, or always true). */
 function condition(step) {
@@ -728,15 +749,33 @@ function condition(step) {
  * repository's checkout.
  */
 export function compositeNodeCommand(uses, root, seen = new Set()) {
+  return compositeFinding(uses, root, seen)?.command ?? null;
+}
+
+/**
+ * { command, followed } for compositeNodeCommand, or null. followed is
+ * true when the finding comes through one of this repo's scripts or a
+ * remote ref (singleton-sd/.github/actions/X@REF), not only from a run
+ * step of a local composite.
+ */
+function compositeFinding(uses, root, seen) {
   const composite = loadComposite(uses, root);
   if (!composite || seen.has(composite.name)) return null;
   seen.add(composite.name);
   const found = stepsBeforeSetup(composite.steps, root, seen, true);
-  return found.length > 0 ? `${found[0].command} (in actions/${composite.name})` : null;
+  if (found.length === 0) return null;
+  // A direct hit wins over a followed one, so it is never hidden.
+  const hit = found.find((f) => !f.warning) ?? found[0];
+  return {
+    command: `${hit.command} (in actions/${composite.name})`,
+    followed: Boolean(hit.warning) || REMOTE_PREFIX.test(String(uses).trim()),
+  };
 }
 
 /**
- * [{ step, command }] for steps that run Node before a setup covers them.
+ * [{ step, command }] for steps that run Node before a setup covers them,
+ * with warning: true when the finding comes only from following a script
+ * or a remote action ref.
  * In a composite any setup counts, whatever its if: (setup-pnpm-node picks
  * one of several setup-node steps by input).
  */
@@ -748,22 +787,33 @@ function stepsBeforeSetup(steps, root, seen, composite = false) {
     if (ready) return;
     const cond = condition(step);
     if (isNodeSetup(step, root)) {
+      // A composite that sets Node up may still warn about a followed hit.
+      const found = root && typeof step.uses === "string" ? compositeFinding(step.uses, root, new Set(seen)) : null;
+      if (found) out.push({ step: step.name || `#${index + 1}`, command: found.command, warning: true });
       if (cond === "" || composite) ready = true;
       else covered.add(cond);
       return;
     }
     if (cond !== "" && covered.has(cond)) return;
     let command = null;
-    if (typeof step?.run === "string") command = runNodeCommand(step.run, root, composite);
-    else if (root && typeof step?.uses === "string") command = compositeNodeCommand(step.uses, root, new Set(seen));
-    if (command) out.push({ step: step.name || `#${index + 1}`, command });
+    let followed = false;
+    if (typeof step?.run === "string") {
+      command = runNodeCommand(step.run, root, composite);
+      followed = command !== null && nodeCommand(step.run) === null;
+    } else if (root && typeof step?.uses === "string") {
+      const found = compositeFinding(step.uses, root, new Set(seen));
+      if (found) ({ command, followed } = found);
+    }
+    if (command) out.push({ step: step.name || `#${index + 1}`, command, ...(followed ? { warning: true } : {}) });
   });
   return out;
 }
 
 /**
  * [{ job, step, command }] for each step that runs Node before a setup in
- * its job. root, when given, resolves this repo's composite actions.
+ * its job, with warning: true when it was found only by following a script
+ * or a remote action ref. root, when given, resolves this repo's
+ * composite actions.
  */
 export function nodeBeforeSetup(workflow, root = null) {
   const out = [];
@@ -798,6 +848,7 @@ export function main(argv) {
     }
   }
   let bad = 0;
+  let warned = 0;
   let checked = 0;
   for (const file of files) {
     const rel = relative(root, file) || file;
@@ -811,14 +862,21 @@ export function main(argv) {
     if (!isShared(rel, workflow)) continue;
     checked += 1;
     for (const v of nodeBeforeSetup(workflow, root)) {
-      bad += 1;
-      console.log(
-        `FAIL ${rel} job ${v.job}: step "${v.step}" runs ${v.command} before actions/setup-node in its job (.github#133)`,
-      );
+      const message = `${rel} job ${v.job}: step "${v.step}" runs ${v.command} before actions/setup-node in its job`;
+      if (v.warning) {
+        // Found by following a script or action ref: a warning, never a
+        // failure, since the follower can be wrong (.github#137).
+        warned += 1;
+        console.log(`::warning file=${rel}::${message} (followed; .github#137)`);
+      } else {
+        bad += 1;
+        console.log(`FAIL ${message} (.github#133)`);
+      }
     }
   }
   if (bad > 0) return 1;
-  console.log(`check-node-setup: ${checked} shared workflows set up Node before running it`);
+  const note = warned > 0 ? ` (${warned} warning(s) from followed scripts or action refs)` : "";
+  console.log(`check-node-setup: ${checked} shared workflows set up Node before running it${note}`);
   return 0;
 }
 

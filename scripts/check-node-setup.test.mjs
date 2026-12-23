@@ -402,7 +402,7 @@ test("a step that runs a repo script that runs node counts as running node", () 
     { uses: SETUP },
     { name: "Again", run: "bash .github-workflows-src/scripts/pub.sh" },
   ]);
-  assert.deepEqual(nodeBeforeSetup(w, root), [{ job: "j", step: "Publish", command: "npm (in scripts/pub.sh)" }]);
+  assert.deepEqual(nodeBeforeSetup(w, root), [{ job: "j", step: "Publish", command: "npm (in scripts/pub.sh)", warning: true }]);
   // A composite step that calls the script through REPO_ROOT.
   mkdirSync(join(root, "actions", "pub"), { recursive: true });
   writeFileSync(
@@ -410,7 +410,7 @@ test("a step that runs a repo script that runs node counts as running node", () 
     'runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: |\n        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"\n        bash "${REPO_ROOT}/scripts/pub.sh"\n',
   );
   assert.deepEqual(nodeBeforeSetup(wf([{ name: "P", uses: "./actions/pub" }]), root), [
-    { job: "j", step: "P", command: "npm (in scripts/pub.sh) (in actions/pub)" },
+    { job: "j", step: "P", command: "npm (in scripts/pub.sh) (in actions/pub)", warning: true },
   ]);
   // Round 3: a workflow step's REPO_ROOT may be the caller's tree.
   assert.deepEqual(nodeBeforeSetup(wf([{ run: 'bash "${REPO_ROOT}/scripts/pub.sh"' }]), root), []);
@@ -418,15 +418,21 @@ test("a step that runs a repo script that runs node counts as running node", () 
 
 test("remote refs to this repo's actions are read as the local action", () => {
   const w = wf([{ name: "Config", uses: "singleton-sd/.github/actions/app-config-read@v1" }]);
-  assert.deepEqual(nodeBeforeSetup(w, ROOT), [{ job: "j", step: "Config", command: "node (in actions/app-config-read)" }]);
+  assert.deepEqual(nodeBeforeSetup(w, ROOT), [{ job: "j", step: "Config", command: "node (in actions/app-config-read)", warning: true }]);
   assert.deepEqual(nodeBeforeSetup(wf([{ uses: SETUP }, { uses: "singleton-sd/.github/actions/app-config-read@v1" }]), ROOT), []);
   // npm-publish runs npm through scripts/npm-publish.sh.
   assert.deepEqual(nodeBeforeSetup(wf([{ name: "Pub", uses: "singleton-sd/.github/actions/npm-publish@v1.2.3" }]), ROOT), [
-    { job: "j", step: "Pub", command: "npm (in scripts/npm-publish.sh) (in actions/npm-publish)" },
+    { job: "j", step: "Pub", command: "npm (in scripts/npm-publish.sh) (in actions/npm-publish)", warning: true },
   ]);
   // A ref with a / and the owner in another case are read the same way.
   assert.equal(nodeBeforeSetup(wf([{ uses: "singleton-sd/.github/actions/app-config-read@release/v1" }]), ROOT).length, 1);
   assert.equal(nodeBeforeSetup(wf([{ uses: "Singleton-SD/.github/actions/app-config-read@v1" }]), ROOT).length, 1);
+  // Only the owner and repo match in any case, not the path.
+  assert.deepEqual(nodeBeforeSetup(wf([{ uses: "./ACTIONS/app-config-read" }]), ROOT), []);
+  // A local ref to the same composite is found directly: a failure, not a warning.
+  assert.deepEqual(nodeBeforeSetup(wf([{ name: "L", uses: "./.github-workflows-src/actions/app-config-read" }]), ROOT), [
+    { job: "j", step: "L", command: "node (in actions/app-config-read)" },
+  ]);
   // Another owner's or repo's action is not this repo's.
   assert.deepEqual(nodeBeforeSetup(wf([{ uses: "other/.github/actions/app-config-read@v1" }]), ROOT), []);
   assert.deepEqual(nodeBeforeSetup(wf([{ uses: "singleton-sd/.github/actions/app-config-read" }]), ROOT), []);
@@ -437,16 +443,49 @@ test("remote refs to this repo's actions are read as the local action", () => {
   assert.deepEqual(nodeBeforeSetup(wf([{ uses: "singleton-sd/.github/actions/selfsetup@v1" }, { run: "node a" }]), root), []);
 });
 
-test("CLI fails on a shared step that runs npm-publish.sh or app-config-read@v1 before setup", () => {
+test("a direct hit in a composite is not hidden by a followed one, and a followed one never fails a later step", () => {
+  const root = scriptRoot({ "x.sh": "npm ci\n" });
+  const step = (run) => `    - shell: bash\n      run: ${run}\n`;
+  const action = (name, body) => {
+    mkdirSync(join(root, "actions", name), { recursive: true });
+    writeFileSync(join(root, "actions", name, "action.yml"), `runs:\n  using: composite\n  steps:\n${body}`);
+  };
+  action("mixed", step('bash "${GITHUB_ACTION_PATH}/../../scripts/x.sh"') + step("npm ci") + `    - uses: ${SETUP}\n`);
+  action("wrap", "    - uses: ./actions/mixed\n");
+  assert.deepEqual(nodeBeforeSetup(wf([{ name: "M", uses: "./actions/mixed" }]), root), [
+    { job: "j", step: "M", command: "npm (in actions/mixed)" },
+  ]);
+  assert.deepEqual(nodeBeforeSetup(wf([{ name: "W", uses: "./actions/wrap" }]), root), [
+    { job: "j", step: "W", command: "npm (in actions/mixed) (in actions/wrap)" },
+  ]);
+  // A composite whose only hit is followed still counts as a setup.
+  action("follows", step('bash "${GITHUB_ACTION_PATH}/../../scripts/x.sh"') + `    - uses: ${SETUP}\n`);
+  assert.deepEqual(nodeBeforeSetup(wf([{ name: "F", uses: "./actions/follows" }, { run: "npm ci" }]), root), [
+    { job: "j", step: "F", command: "npm (in scripts/x.sh) (in actions/follows)", warning: true },
+  ]);
+});
+
+test("CLI warns, and passes, on a followed script or remote ref; fails on a direct one", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "node-setup-137-"));
   const file = join(dir, "w.yml");
   const job = (step) => `on:\n  workflow_call: {}\njobs:\n  j:\n    runs-on: x\n    steps:\n${step}`;
+  const logged = [];
+  t.mock.method(console, "log", (line) => logged.push(String(line)));
   writeFileSync(file, job("      - run: bash .github-workflows-src/scripts/npm-publish.sh\n"));
-  assert.equal(main(["--root", ROOT, file]), 1);
+  assert.equal(main(["--root", ROOT, file]), 0);
+  assert.match(logged.join("\n"), /::warning file=.*npm \(in scripts\/npm-publish\.sh\).*followed/);
+  logged.length = 0;
   writeFileSync(file, job("      - uses: singleton-sd/.github/actions/app-config-read@v1\n"));
-  assert.equal(main(["--root", ROOT, file]), 1);
+  assert.equal(main(["--root", ROOT, file]), 0);
+  assert.match(logged.join("\n"), /::warning file=.*node \(in actions\/app-config-read\)/);
+  logged.length = 0;
   writeFileSync(file, job(`      - uses: ${SETUP}\n      - run: bash .github-workflows-src/scripts/npm-publish.sh\n`));
   assert.equal(main(["--root", ROOT, file]), 0);
+  assert.doesNotMatch(logged.join("\n"), /::warning/);
+  // A Node command in the run step itself still fails, also next to a followed one.
+  writeFileSync(file, job("      - run: |\n          bash .github-workflows-src/scripts/npm-publish.sh\n          npm ci\n"));
+  assert.equal(main(["--root", ROOT, file]), 1);
+  assert.match(logged.join("\n"), /FAIL .*runs npm before/);
 });
 
 test("isShared: workflow_call workflows except self-*", () => {
