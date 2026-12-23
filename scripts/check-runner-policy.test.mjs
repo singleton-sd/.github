@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -13,6 +13,7 @@ import {
   loadAllowlist,
   main,
   publicOnly,
+  releaseJobs,
   runnerLabels,
 } from "./check-runner-policy.mjs";
 
@@ -261,4 +262,221 @@ test("a new hosted job that runs only in public repos is not flagged", () => {
   const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", baseSha: base, allowlist: ALLOW });
   assert.equal(result.errors.length, 1);
   assert.match(result.errors[0], /job neg runs on GitHub-hosted/);
+});
+
+// .github#183: the singleton-release runner is only for the credential jobs
+// of this repo's shared workflows.
+test("#183: a caller job on singleton-release fails, new or existing, PR or push, allow-listed or not", () => {
+  const root = repo();
+  write(root, ".github/workflows/ci.yml", wf(job("publish", "[self-hosted, linux, arm64, singleton-release]")));
+  const base = commit(root);
+  // Existing at the base, and allow-listed: still an error.
+  const listed = [{ repo: "o/r", workflow: "ci.yml", job: "publish", reason: "no" }];
+  const pr = checkRunnerPolicy(root, { repo: "o/r", private: "true", baseSha: base, allowlist: listed });
+  assert.equal(pr.errors.length, 1);
+  assert.match(pr.errors[0], /^\.github\/workflows\/ci\.yml: job publish asks for the singleton-release runner \(runs-on\)\. That runner is only for the credential jobs of singleton-sd\/\.github's shared workflows \(\.github#183/);
+  assert.equal(pr.warnings.length, 0);
+  // A push (no base) fails too.
+  assert.equal(checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW }).errors.length, 1);
+  // main exits 1.
+  const allow = join(mkdtempSync(join(tmpdir(), "runner-allow-")), "allow.json");
+  writeFileSync(allow, JSON.stringify({ jobs: [] }));
+  const { log } = console;
+  const lines = [];
+  console.log = (l) => lines.push(l);
+  try {
+    assert.equal(main(["--root", root, "--repo", "o/r", "--private", "true", "--allowlist", allow]), 1);
+  } finally {
+    console.log = log;
+  }
+  assert.match(lines.join("\n"), /::error::.*singleton-release/);
+});
+
+test("#183: the label is caught in every form a caller can write", () => {
+  const forms = {
+    string: job("a", "singleton-release"),
+    upper: job("a", "[self-hosted, SINGLETON-RELEASE]"),
+    group: "  a:\n    runs-on:\n      group: g\n      labels: [self-hosted, singleton-release]\n    steps:\n      - run: echo\n",
+    expression: job("a", "${{ fromJSON('[\"self-hosted\",\"singleton-release\"]') }}"),
+    matrix:
+      "  a:\n    strategy:\n      matrix:\n        runner: [singleton-home-1, singleton-release]\n" +
+      "    runs-on: [self-hosted, '${{ matrix.runner }}']\n    steps:\n      - run: echo\n",
+    runs_on:
+      "  a:\n    uses: singleton-sd/.github/.github/workflows/app-verify.yml@v1\n" +
+      "    with:\n      runs_on: '[\"self-hosted\",\"linux\",\"arm64\",\"singleton-release\"]'\n",
+    docker_runs_on:
+      "  a:\n    uses: singleton-sd/.github/.github/workflows/app-verify.yml@v1\n" +
+      "    with:\n      docker_runs_on: '[\"self-hosted\",\"singleton-release\"]'\n",
+    public_only:
+      "  a:\n    if: github.event.repository.visibility == 'public'\n    runs-on: [self-hosted, singleton-release]\n    steps:\n      - run: echo\n",
+  };
+  const where = { matrix: "strategy", runs_on: "with.runs_on", docker_runs_on: "with.docker_runs_on" };
+  for (const [name, text] of Object.entries(forms)) {
+    const root = repo();
+    write(root, ".github/workflows/ci.yml", wf(text));
+    commit(root);
+    const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW });
+    assert.equal(result.errors.length, 1, `${name}: ${JSON.stringify(result)}`);
+    assert.match(result.errors[0], new RegExp(`job a asks for the singleton-release runner \\(${where[name] ?? "runs-on"}\\)`), name);
+  }
+});
+
+test("#183: shared-workflow callers and other self-hosted jobs still pass", () => {
+  const root = repo();
+  const base = commit(root);
+  write(root, "workflow-templates/lib.yml", wf(
+    "  publish:\n    uses: singleton-sd/.github/.github/workflows/lib-publish.yml@v1\n    secrets:\n      NPM_TOKEN: x\n" +
+      "  verify:\n    uses: singleton-sd/.github/.github/workflows/app-verify.yml@v1\n" +
+      "    with:\n      runs_on: '[\"self-hosted\",\"linux\",\"amd64\",\"singleton-home-1\"]'\n" +
+      job("build", "[self-hosted, linux, arm64, singleton-ci]") +
+      // The word in a step is not a runner request.
+      "  note:\n    runs-on: [self-hosted, linux, amd64, singleton-home-1]\n    steps:\n      - run: echo singleton-release\n" +
+      // A matrix that names it, with a fixed runner, cannot route there.
+      "  m:\n    strategy:\n      matrix:\n        x: [singleton-release]\n    runs-on: [self-hosted, singleton-ci]\n    steps:\n      - run: echo\n"));
+  commit(root);
+  const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", baseSha: base, allowlist: ALLOW });
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(releaseJobs({ jobs: null }), []);
+  // Public or unknown visibility: skipped as before (the release runner's
+  // group admits only private repositories).
+  write(root, ".github/workflows/ci.yml", wf(job("p", "[self-hosted, singleton-release]")));
+  commit(root);
+  assert.equal(checkRunnerPolicy(root, { repo: "o/r", private: "false", allowlist: ALLOW }).errors.length, 0);
+  assert.equal(checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW }).errors.length, 1);
+});
+
+test("#183: a runner request with no pool label fails; the JSON counts it", () => {
+  const forms = {
+    bare: job("a", "self-hosted"),
+    generic: job("a", "[self-hosted, linux, arm64]"),
+    group: "  a:\n    runs-on:\n      group: some-group\n    steps:\n      - run: echo\n",
+    groupGeneric: "  a:\n    runs-on:\n      group: some-group\n      labels: [linux]\n    steps:\n      - run: echo\n",
+    runs_on:
+      "  a:\n    uses: singleton-sd/.github/.github/workflows/app-verify.yml@v1\n" +
+      "    with:\n      runs_on: '[\"self-hosted\",\"linux\",\"amd64\"]'\n",
+    noSelfHosted: job("a", "[linux, ARM64]"),
+    jsonGroup:
+      "  a:\n    uses: singleton-sd/.github/.github/workflows/db-migrate.yml@v1\n" +
+      "    with:\n      docker_runs_on: '{\"group\":\"g\"}'\n",
+    matrix:
+      "  a:\n    strategy:\n      matrix:\n        runner: [[self-hosted, linux, amd64, singleton-home-1], [self-hosted]]\n" +
+      "    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: echo\n",
+    runnerInput:
+      "  a:\n    uses: ./.github/workflows/x.yml\n    with:\n      runner: '[\"self-hosted\",\"linux\",\"arm64\"]'\n",
+    fromJsonLower:
+      "  a:\n    strategy:\n      matrix:\n        runner: ['[\"self-hosted\"]']\n" +
+      "    runs-on: ${{ fromJson(matrix.runner) }}\n    steps:\n      - run: echo\n",
+    matrixUpper:
+      "  a:\n    strategy:\n      matrix:\n        os: [self-hosted]\n" +
+      "    runs-on: ${{ matrix.OS }}\n    steps:\n      - run: echo\n",
+    matrixInclude:
+      "  a:\n    strategy:\n      matrix:\n        include:\n          - runner: linux\n" +
+      "    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: echo\n",
+  };
+  for (const [name, text] of Object.entries(forms)) {
+    const root = repo();
+    write(root, ".github/workflows/ci.yml", wf(text));
+    commit(root);
+    const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW });
+    assert.equal(result.errors.length, 1, `${name}: ${JSON.stringify(result)}`);
+    assert.match(result.errors[0], /job a asks for a runner with no pool label \((runs-on|with\.runs_on|with\.docker_runs_on|with\.runner|strategy)\), so it could land on the singleton-release runner/, name);
+    assert.equal(result.release, 1);
+  }
+  // A pool label, a hosted label or an expression is not this error; nor is
+  // a matrix key the runner does not read, an exclude row, or a matrix value
+  // joined with a pool label.
+  const root = repo();
+  write(root, ".github/workflows/ci.yml", wf(
+    "  m1:\n    strategy:\n      matrix:\n        arch: [arm64, amd64]\n" +
+      "    runs-on: [self-hosted, singleton-ci, '${{ matrix.arch }}']\n    steps:\n      - run: echo\n" +
+      "  m2:\n    strategy:\n      matrix:\n        os: [linux, windows]\n        runner: [singleton-ci]\n" +
+      "        exclude:\n          - runner: linux\n" +
+      "    runs-on: [self-hosted, '${{ matrix.runner }}']\n    steps:\n      - run: echo\n" +
+      "  w:\n    uses: ./.github/workflows/x.yml\n    with:\n      arch: arm64\n      runner: '[\"self-hosted\",\"singleton-ci\"]'\n" +
+    // Hosted matrix forms that only use part of the expression.
+    "  h1:\n    strategy:\n      matrix:\n        os: [ubuntu, windows, macos]\n" +
+      "    runs-on: ${{ matrix.os }}-latest\n    steps:\n      - run: echo\n" +
+      "  h2:\n    strategy:\n      matrix:\n        arch: [x64, arm64]\n" +
+      "    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}\n    steps:\n      - run: echo\n" +
+      // A pool label next to a matrix arch, as a JSON runs_on or labels object.
+      "  j:\n    strategy:\n      matrix:\n        arch: [amd64, arm64]\n" +
+      "    uses: singleton-sd/.github/.github/workflows/app-verify.yml@v1\n" +
+      "    with:\n      runs_on: '[\"self-hosted\",\"${{ matrix.arch }}\",\"singleton-home-1\"]'\n" +
+      "  o:\n    strategy:\n      matrix:\n        arch: [amd64, arm64]\n" +
+      "    runs-on:\n      labels: [self-hosted, singleton-home-1, '${{ matrix.arch }}']\n    steps:\n      - run: echo\n" +
+      // The release App's bot name, or its slug in a non-runner input or a
+      // matrix key the runner does not read, is not the runner label.
+      "  bot:\n    uses: ./.github/workflows/x.yml\n    with:\n      skip_author: singleton-release[bot]\n      app_slug: singleton-release\n" +
+      "  mb:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        bot: [singleton-release]\n" +
+      "    runs-on: ${{ matrix.os }}\n    steps:\n      - run: echo\n" +
+    job("p", "[self-hosted, linux, x64, tts-api-gpu]") +
+      job("g", "{ group: g, labels: [singleton-ci] }") +
+      job("e", "${{ fromJSON(inputs.runs_on) }}")));
+  commit(root);
+  const ok = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW });
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ok.release, 0);
+  // --json-out carries releaseCount for security-scan.yml.
+  write(root, ".github/workflows/r.yml", wf(job("r", "[self-hosted, singleton-release]")));
+  commit(root);
+  const dir = mkdtempSync(join(tmpdir(), "runner-json-"));
+  writeFileSync(join(dir, "allow.json"), JSON.stringify({ jobs: [] }));
+  const { log } = console;
+  console.log = () => {};
+  try {
+    assert.equal(main(["--root", root, "--repo", "o/r", "--private", "true", "--allowlist", join(dir, "allow.json"), "--json-out", join(dir, "o.json")]), 1);
+  } finally {
+    console.log = log;
+  }
+  const out = JSON.parse(readFileSync(join(dir, "o.json"), "utf8"));
+  assert.equal(out.releaseCount, 1);
+  assert.equal(out.errorCount, 1);
+});
+
+test("#183: the label in any input of a reusable-workflow call fails, and --release-root covers the repo root", () => {
+  const root = repo();
+  write(root, ".github/workflows/ci.yml", wf(
+    "  a:\n    uses: ./.github/workflows/x.yml\n    with:\n      labels: '[\"self-hosted\",\"singleton-release\"]'\n"));
+  commit(root);
+  const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW });
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /job a asks for the singleton-release runner \(with\.labels\)/);
+  // A step input (not a reusable-workflow call) is not a runner request.
+  const steps = repo();
+  write(steps, ".github/workflows/ci.yml", wf(
+    "  s:\n    runs-on: [self-hosted, singleton-ci]\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: singleton-release\n"));
+  commit(steps);
+  assert.deepEqual(checkRunnerPolicy(steps, { repo: "o/r", private: "true", allowlist: ALLOW }).errors, []);
+  // working_directory pointing below the repo root: the repo's own
+  // workflows are still checked for the release runner (once each).
+  const top = repo();
+  write(top, ".github/workflows/pub.yml", wf(job("p", "[self-hosted, singleton-release]")));
+  write(top, "src/README.md", "x\n");
+  commit(top);
+  const sub = join(top, "src");
+  assert.equal(checkRunnerPolicy(sub, { repo: "o/r", private: "true", allowlist: ALLOW }).errors.length, 0);
+  const both = checkRunnerPolicy(sub, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: top });
+  assert.equal(both.errors.length, 1);
+  assert.match(both.errors[0], /^\.github\/workflows\/pub\.yml: job p asks for the singleton-release runner/);
+  assert.equal(checkRunnerPolicy(top, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: top }).errors.length, 1);
+});
+
+test("#183: a workflow the check cannot parse fails it, under either root", () => {
+  const top = repo();
+  write(top, ".github/workflows/bad.yml", "jobs: [unclosed\n");
+  write(top, "src/README.md", "x\n");
+  commit(top);
+  const result = checkRunnerPolicy(join(top, "src"), { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: top });
+  assert.equal(result.release, 1);
+  assert.match(result.errors[0], /bad\.yml: cannot be read, so the singleton-release runner check \(\.github#183\) cannot clear it/);
+});
+
+test("#183: a YAML date in a workflow is read, not failed closed", () => {
+  const root = repo();
+  write(root, ".github/workflows/ci.yml", "name: ci\non:\n  push:\nenv:\n  SINCE: 2026-01-01\npermissions: {}\njobs:\n" +
+    job("a", "[self-hosted, linux, amd64, singleton-home-1]"));
+  commit(root);
+  const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: root });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.release, 0);
 });

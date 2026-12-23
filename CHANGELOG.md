@@ -4,6 +4,33 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`security-scan.yml` runner policy: a caller job may not ask for
+  `singleton-release`** (.github#183). In private repos,
+  `scripts/check-runner-policy.mjs` now fails any job in the caller's own
+  workflows (and `workflow-templates/`) that names the `singleton-release`
+  label in `runs-on`, or passes it in `runs_on` or `docker_runs_on` to a
+  shared workflow (also when written literally inside an expression, in a
+  reusable-workflow input named like `runner` or `labels`, or in the
+  matrix key a runner reads as `${{ matrix.<key> }}`), or that asks for a runner with no
+  pool label (`[self-hosted]`, `[linux, arm64]`, `{ group: g }`), which
+  GitHub may give the release runner. It fails on pull requests and
+  pushes, for new and existing jobs, whatever the allow-list or the job's
+  `if:` says. `security-scan.yml` checks the repository root's workflows
+  for it whatever `working_directory` says (`--release-root`), a workflow
+  it cannot parse fails it, and the scan fails on it even with
+  `fail_on_findings: false`.
+  Labels not written literally (vars, inputs, `needs` outputs,
+  `format()`) are not seen. The check reports a request; it cannot stop the
+  job from running in that same event, so the runner-group gap
+  (engineering#506) stays open. Tests in
+  `scripts/check-runner-policy.test.mjs`; docs/security.md. The shared
+  `loadYaml` (`scripts/check-caller-contract.mjs`) now reads a YAML date
+  (`SINCE: 2026-01-01`) as its string instead of failing with a parse
+  error, which also fixes caller-contract on such files. **Caller
+  impact:** none found: no job in the 41 org repos this session could
+  clone names the label or asks for a self-hosted runner without a pool
+  label. A caller that does now fails its security scan.
+
 - **`actions/app-config-read` and `config-read.yml`: allowlist key
   prefixes before the read** (.github#167). The composite's first step,
   "Check key prefixes", runs before the OIDC guard and the Azure sign-in

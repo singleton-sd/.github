@@ -20,16 +20,35 @@
  *   (github.event.repository.visibility == 'public', or
  *   format('{0}', github.event.repository.private) == 'false', in an &&
  *   chain) is skipped.
+ * - The singleton-release label (.github#183, singleton-sd/engineering#506)
+ *   is only for the credential jobs of singleton-sd/.github's own shared
+ *   workflows, which route them there themselves. Any job in the caller's
+ *   own workflows that names it in runs-on, or passes it in runs_on or
+ *   docker_runs_on to a shared workflow, fails: on pull requests and pushes,
+ *   new or existing, allow-list or not, and whatever its if: says. The label
+ *   is also caught when written literally inside an expression, in a
+ *   reusable-workflow input whose name has "run" or "label" in it, or in
+ *   the matrix key a runner reads as ${{ matrix.<key> }}. A workflow file
+ *   this check cannot parse fails it too. A request with no pool label
+ *   ([self-hosted], [linux, arm64], { group: g }, also as a matrix value or a
+ *   JSON runs_on) fails the same way, because GitHub may give it any runner
+ *   the repository is admitted to. --release-root (the repository root)
+ *   adds its workflows to this check whatever --root is. Any label not
+ *   written literally in the workflow (vars, inputs, needs outputs,
+ *   format()) cannot be seen; such runners stay expression warnings. This
+ *   reports a request; it cannot stop the job from running in the same
+ *   event. security-scan.yml fails on these errors even with
+ *   fail_on_findings: false (releaseCount in --json-out).
  *
  * Usage:
  *   node scripts/check-runner-policy.mjs --root DIR --repo OWNER/NAME
  *     --private true|false|"" [--base-sha SHA] [--allowlist PATH]
- *     [--json-out PATH]
+ *     [--json-out PATH] [--release-root REPO_ROOT]
  * Exit 0 pass or warnings, 1 errors, 2 usage or parse problem.
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { listCallerWorkflowFiles, loadYaml } from "./check-caller-contract.mjs";
@@ -37,6 +56,13 @@ import { listCallerWorkflowFiles, loadYaml } from "./check-caller-contract.mjs";
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ALLOWLIST = join(THIS_DIR, "runner-allowlist.json");
 const HOSTED = /^(ubuntu|macos|windows)-/i;
+/** True when a value names the singleton-release label as a whole token (not singleton-release[bot]). */
+function namesRelease(text) {
+  return text.split(/[^A-Za-z0-9_.\-[\]]+/).some((token) => token.toLowerCase() === "singleton-release");
+}
+// Labels every self-hosted runner can carry: a request made only of these
+// names no runner pool.
+const GENERIC = new Set(["self-hosted", "linux", "windows", "macos", "x64", "amd64", "arm64", "arm"]);
 
 export function loadAllowlist(path = DEFAULT_ALLOWLIST) {
   const loaded = JSON.parse(readFileSync(path, "utf8"));
@@ -162,6 +188,154 @@ function scanJobs(loaded) {
   return { hosted, unreadable };
 }
 
+/** A runner request read as { labels, group }, or null for an expression. */
+function request(value) {
+  let parsed = value;
+  if (typeof value === "string") {
+    if (value.includes("${{")) {
+      return null;
+    }
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      parsed = value;
+    }
+  }
+  const labels = runnerLabels(parsed);
+  if (labels === null) {
+    return null;
+  }
+  const group = Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed) && "group" in parsed);
+  return { labels, group };
+}
+
+/** True when a request names no runner pool: a group alone, or only generic labels. */
+function noPool(req) {
+  if (!req) {
+    return false;
+  }
+  const clean = req.labels.map((label) => label.trim().toLowerCase()).filter(Boolean);
+  if (clean.length === 0) {
+    return req.group;
+  }
+  return clean.every((label) => GENERIC.has(label));
+}
+
+/**
+ * Runner requests a matrix can produce for one runner value. Only a value,
+ * or one label of it, that is exactly ${{ matrix.<key> }} (or
+ * ${{ fromJSON(matrix.<key>) }}) is read: each row and include value of that
+ * key (not exclude), joined with the literal labels around it. Any other
+ * use of the matrix stays an expression this check cannot read.
+ */
+function matrixRequests(value, strategy) {
+  const matrix = strategy && typeof strategy === "object" ? strategy.matrix : null;
+  if (!matrix || typeof matrix !== "object") {
+    return [];
+  }
+  const whole = /^\$\{\{\s*(?:fromjson\(\s*)?matrix\.([A-Za-z0-9_-]+)\s*\)?\s*\}\}$/i;
+  let parsed = value;
+  if (typeof value === "string" && !whole.test(value.trim())) {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
+  let labels;
+  let group = false;
+  if (typeof parsed === "string") {
+    labels = [parsed];
+  } else if (Array.isArray(parsed)) {
+    labels = parsed;
+  } else if (parsed && typeof parsed === "object") {
+    group = "group" in parsed;
+    labels = typeof parsed.labels === "string" ? [parsed.labels] : Array.isArray(parsed.labels) ? parsed.labels : [];
+  } else {
+    return [];
+  }
+  labels = labels.map((label) => String(label).trim());
+  const keys = labels.map((label) => whole.exec(label)?.[1]).filter(Boolean);
+  const rest = labels.filter((label) => !label.includes("${{"));
+  // Another expression among the labels: not readable.
+  if (keys.length !== 1 || labels.length !== rest.length + 1) {
+    return [];
+  }
+  // Context properties are case-insensitive: matrix.OS reads the os key.
+  const want = keys[0].toLowerCase();
+  const pick = (object) => Object.keys(object).filter((name) => name.toLowerCase() === want).map((name) => object[name]);
+  const values = pick(matrix).flatMap((list) => (Array.isArray(list) ? list : []));
+  for (const entry of Array.isArray(matrix.include) ? matrix.include : []) {
+    if (entry && typeof entry === "object") {
+      values.push(...pick(entry));
+    }
+  }
+  const out = [];
+  for (const candidate of values) {
+    const req = request(candidate);
+    if (req) {
+      out.push({ labels: [...rest, ...req.labels], group: group || req.group });
+    }
+  }
+  return out;
+}
+
+/**
+ * Jobs that could reach the singleton-release runner (.github#183), each with
+ * where and why: they name its label (in runs-on, runs_on, docker_runs_on, a
+ * reusable-workflow input named like a runner input, or the matrix key a
+ * runner reads), or they ask for a runner with no pool label at all
+ * ([self-hosted, linux, arm64], [linux], { group: g }, also from the matrix
+ * keys a runner reads, a JSON runs_on/docker_runs_on, or a reusable-workflow
+ * input whose name has "run" or "label" in it), which GitHub may give any
+ * runner the repository is admitted to.
+ */
+export function releaseJobs(loaded) {
+  const jobs = loaded && typeof loaded === "object" ? loaded.jobs : null;
+  const found = [];
+  if (!jobs || typeof jobs !== "object") {
+    return found;
+  }
+  const text = (value) => (typeof value === "string" ? value : (JSON.stringify(value) ?? ""));
+  for (const [id, job] of Object.entries(jobs)) {
+    if (!job || typeof job !== "object") {
+      continue;
+    }
+    const withs = job.with && typeof job.with === "object" ? job.with : {};
+    const fields = [
+      ["runs-on", job["runs-on"]],
+      ["with.runs_on", withs.runs_on],
+      ["with.docker_runs_on", withs.docker_runs_on],
+    ].filter(([, value]) => value !== undefined && value !== null && value !== "");
+    // Inputs of a reusable-workflow call that look like a runner request
+    // (any other input, such as an App slug, is not read).
+    if (typeof job.uses === "string") {
+      for (const [key, value] of Object.entries(withs)) {
+        if (key !== "runs_on" && key !== "docker_runs_on" && /run|label/i.test(key)) {
+          fields.push([`with.${key}`, value]);
+        }
+      }
+    }
+    const named = fields.filter(([, value]) => namesRelease(text(value))).map(([name]) => name);
+    const fromMatrix = fields.flatMap(([, value]) => matrixRequests(value, job.strategy));
+    if (fromMatrix.some((req) => namesRelease(text(req.labels)))) {
+      named.push("strategy");
+    }
+    if (named.length) {
+      found.push({ id, where: named.join(", "), why: "label" });
+      continue;
+    }
+    const open = fields.filter(([, value]) => noPool(request(value))).map(([name]) => name);
+    if (fromMatrix.some(noPool)) {
+      open.push("strategy");
+    }
+    if (open.length) {
+      found.push({ id, where: open.join(", "), why: "no-pool" });
+    }
+  }
+  return found;
+}
+
 function allowed(allowlist, repo, workflow, job) {
   const want = repo.toLowerCase();
   return allowlist.find(
@@ -198,10 +372,46 @@ export function checkRunnerPolicy(root, options = {}) {
   const isPrivate = String(options.private || "") === "true";
   const baseSha = String(options.baseSha || "");
   const allowlist = options.allowlist || loadAllowlist();
-  const result = { skipped: "", errors: [], warnings: [], allowed: [] };
+  const result = { skipped: "", errors: [], warnings: [], allowed: [], release: 0 };
   if (!isPrivate) {
     result.skipped = "not a private repository (or visibility unknown)";
     return result;
+  }
+  // .github#183: every caller workflow, under the scan root and under the
+  // repository root (where GitHub runs them), whatever working_directory says.
+  const releaseRoot = String(options.releaseRoot || "") || root;
+  const seen = new Set();
+  for (const [base, file] of [
+    ...listCallerWorkflowFiles(root).map((file) => [root, file]),
+    ...listCallerWorkflowFiles(releaseRoot).map((file) => [releaseRoot, file]),
+  ]) {
+    const key = resolve(file);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    const rel = relative(base, file);
+    let loaded;
+    try {
+      loaded = loadYaml(readFileSync(file, "utf8"));
+    } catch {
+      // Fail closed: a file this check cannot read cannot be cleared.
+      result.errors.push(`${rel}: cannot be read, so the singleton-release runner check (.github#183) cannot clear it`);
+      result.release += 1;
+      continue;
+    }
+    for (const { id, where, why } of releaseJobs(loaded)) {
+      const what =
+        why === "label"
+          ? `asks for the singleton-release runner (${where})`
+          : `asks for a runner with no pool label (${where}), so it could land on the singleton-release runner`;
+      result.errors.push(
+        `${rel}: job ${id} ${what}. That runner is only for the credential jobs of singleton-sd/.github's ` +
+          `shared workflows (.github#183, singleton-sd/engineering#506); use ` +
+          `[self-hosted, linux, amd64, singleton-home-1], or call the shared workflow without that runner`,
+      );
+      result.release += 1;
+    }
   }
   for (const file of listCallerWorkflowFiles(root)) {
     const rel = relative(root, file);
@@ -256,13 +466,14 @@ export function checkRunnerPolicy(root, options = {}) {
 }
 
 function parseArgs(argv) {
-  const args = { root: ".", repo: "", private: "", baseSha: "", allowlist: "", jsonOut: "" };
+  const args = { root: ".", repo: "", private: "", baseSha: "", allowlist: "", jsonOut: "", releaseRoot: "" };
   const keys = {
     "--root": "root",
     "--repo": "repo",
     "--private": "private",
     "--base-sha": "baseSha",
     "--allowlist": "allowlist",
+    "--release-root": "releaseRoot",
     "--json-out": "jsonOut",
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -306,6 +517,7 @@ export function main(argv = process.argv.slice(2)) {
         skipped: result.skipped,
         errorCount: result.errors.length,
         warningCount: result.warnings.length,
+        releaseCount: result.release,
       }),
     );
   }

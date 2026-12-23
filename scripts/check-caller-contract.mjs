@@ -32,7 +32,9 @@ export function loadYaml(text) {
     [
       "-I",
       "-c",
-      "import json,sys,yaml; json.dump(yaml.safe_load(sys.stdin), sys.stdout)",
+      // default=str: a YAML date (SINCE: 2026-01-01) is valid in a workflow
+      // and becomes its ISO string instead of a parse error (.github#183).
+      "import json,sys,yaml; json.dump(yaml.safe_load(sys.stdin), sys.stdout, default=str)",
     ],
     { input: text, encoding: "utf8", cwd: tmpdir() },
   );
