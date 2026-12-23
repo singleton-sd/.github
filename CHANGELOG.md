@@ -7,7 +7,7 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 - **`self-test`: the live Cloudflare deploy runs only on `main`** (.github#136).
   `pages-deploy-app-live` now runs with `dry_run: true` on every pull
   request (Dependabot's included), so no pull request run logs in to Azure or
-  gets the deploy token (Pato, engineering#147). On every push to `main` it deploys both
+  gets the deploy token (Pato, engineering#147). The condition is computed once and shared by the deploy and the smoke. On a push to `main` (not by Dependabot, which stays dry with a warning) it deploys both
   throwaway projects and smokes them. A failure there fails `self-test`, so
   `self-release` does not move the tag. The pull request preview checks
   (`pr-<n>` URL, production left alone) are gone with the pull request

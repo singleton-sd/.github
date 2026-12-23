@@ -504,7 +504,10 @@ dedicated Entra app `ssd-gha-pages-deploy-prod` (repo variables
 **only on a push to `main`** (production of both projects). No pull request
 run gets the deploy token (Pato, engineering#147; #136): every pull request,
 fork, same-repo or Dependabot, runs it with `dry_run: true`, so there is no
-OIDC login. Every push to `main` runs live, whoever pushed, and
+OIDC login. A push to `main` runs live (a Dependabot push stays dry, with a
+warning, because it gets no OIDC token or variables; such a commit can move
+the tag with no live proof, and the next push to `main` proves it again; any
+other dry run on `main` fails the check), and
 `pages-deploy-app-live-check` then smokes each production URL for this run's
 commit. A failed live deploy or smoke fails `self-test` on `main`, so
 `self-release` does not move the tag. A broken live deploy therefore shows
@@ -512,4 +515,6 @@ only after the merge, before the tag moves. Until the deploy app's federated
 credential stops trusting pull request runs (singleton-sd/engineering#461),
 this `dry_run` condition is the only thing that
 keeps a pull request from logging in, and a pull request that edits it would
-log in. Review changes to it as security changes.
+log in. It is computed once, as the `dry_run` output of
+`pages-deploy-app-live-site`, and both the deploy and the smoke use that
+value. Review changes to it as security changes.

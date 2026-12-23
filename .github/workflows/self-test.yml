@@ -2047,16 +2047,26 @@ jobs:
   # two throwaway projects (engineering#147). Live only on a push to main:
   # no pull request run gets the deploy token (Pato, engineering#147;
   # .github#136), so every pull request (Dependabot's too) runs dry, with no
-  # OIDC login. Every push to main runs live, whoever pushed: a failed live
-  # deploy or smoke there fails self-test, so self-release does not move the
-  # tag. The login uses the dedicated Entra
+  # OIDC login. A push to main runs live (Dependabot pushes stay dry: no
+  # OIDC token or variables), and a failed live deploy or smoke there fails
+  # self-test, so self-release does not move the tag. The condition is
+  # computed once (pages-deploy-app-live-site's dry_run output) and used by
+  # both the deploy and the smoke, so the two cannot drift apart. The login uses the dedicated Entra
   # app from the repo's AZURE_* variables.
   pages-deploy-app-live-site:
     name: pages-deploy-app-live-site
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
+    outputs:
+      dry_run: ${{ steps.mode.outputs.dry_run }}
     steps:
+      # The one place the live/dry decision is made (.github#136).
+      - name: Decide live or dry run
+        id: mode
+        env:
+          DRY_RUN: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || github.actor == 'dependabot[bot]' }}
+        run: echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
       - name: Write one site per test project
         run: |
           set -euo pipefail
@@ -2094,11 +2104,11 @@ jobs:
       client_id: ${{ vars.AZURE_CLIENT_ID }}
       tenant_id: ${{ vars.AZURE_TENANT_ID }}
       subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      dry_run: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
+      dry_run: ${{ needs.pages-deploy-app-live-site.outputs.dry_run != 'false' }}
 
   pages-deploy-app-live-check:
     name: pages-deploy-app-live-check
-    needs: pages-deploy-app-live
+    needs: [pages-deploy-app-live-site, pages-deploy-app-live]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -2110,11 +2120,20 @@ jobs:
           persist-credentials: false
       - name: Smoke the deployed sites
         env:
-          DRY_RUN: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
+          DRY_RUN: ${{ needs.pages-deploy-app-live-site.outputs.dry_run != 'false' }}
         run: |
           set -euo pipefail
-          # Same condition as the deploy's dry_run above.
+          # The same value the deploy got as dry_run.
           if [ "${DRY_RUN}" = true ]; then
+            if [ "${GITHUB_EVENT_NAME}" = push ] && [ "${GITHUB_REF}" = refs/heads/main ]; then
+              # Only a Dependabot push to main may run dry; anything else
+              # (a lost or renamed output) must not pass without live proof.
+              if [ "${GITHUB_ACTOR}" != "dependabot[bot]" ]; then
+                echo "::error::A push to main ran the live deploy dry; self-test needs the live proof (.github#136)."
+                exit 1
+              fi
+              echo "::warning::Dependabot push to main: the live deploy ran dry, so this run has no live proof (.github#136)."
+            fi
             echo "OK ${GITHUB_EVENT_NAME} on ${GITHUB_REF}: dry run, nothing deployed, no OIDC login (.github#136)"
             echo "- dry run on ${GITHUB_EVENT_NAME}: nothing deployed (live only on main, .github#136)" >> "${GITHUB_STEP_SUMMARY}"
             exit 0
