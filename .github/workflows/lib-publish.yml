@@ -51,7 +51,11 @@ on:
           picks the singleton-home-1 amd64 runners ([self-hosted, linux, amd64, singleton-home-1]) when
           the event says the repo is private, and ubuntu-latest otherwise
           (public repos, and schedule runs, whose event has no repository)
-          (.github#70, .github#120). Jobs that need Docker follow docker_runs_on.
+          (.github#70, .github#120). Exception: in private repos the tag and
+          publish jobs default to coolify-1's [self-hosted, linux, arm64,
+          singleton-ci] until singleton-sd/infra#51 and
+          singleton-sd/engineering#423 are closed (.github#170). Jobs that
+          need Docker follow docker_runs_on.
         type: string
         default: ""
       working_directory:
@@ -638,14 +642,17 @@ jobs:
       ${{ !cancelled() && needs.plan.result == 'success' && !inputs.dry_run &&
       needs.plan.outputs.kind == 'release' &&
       (needs.plan.outputs.needs_tag == 'true' || needs.plan.outputs.needs_bump_commit == 'true') }}
-    # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
-    # run it on the self-hosted runners too (since .github#120 the
-    # singleton-home-1 amd64 ones; the runner wipes HOME, tokens and _work
-    # after every job). The only lib-publish job with
-    # id-token: write (.github#110): it reads the App key from Key Vault over
-    # main-only OIDC and runs no npm install and no caller code (git and
+    # Holds a write token. The only lib-publish job with id-token: write
+    # (.github#110): it reads the App key from Key Vault over main-only OIDC
+    # and runs no npm install and no caller code (git and
     # scripts/lib-release.mjs, Node's standard library only).
-    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
+    # Private repos run it on coolify-1's Docker-less singleton-ci runners
+    # (arm64), not the shared, Docker-enabled singleton-home-1 pool, whose
+    # Docker guard has known escapes (Pato, 23 Dec 2026, decision card
+    # "Publish host", .github#170). Move it back to singleton-home-1 only
+    # when singleton-sd/infra#51 and singleton-sd/engineering#423 are both
+    # closed. An explicit runs_on still wins.
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -803,11 +810,14 @@ jobs:
       needs.plan.outputs.kind == 'release' && needs.plan.outputs.publish_count != '0' &&
       (needs.tag.result == 'success' || needs.tag.result == 'skipped') &&
       (needs.record.result == 'success' || needs.record.result == 'skipped') }}
-    # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
-    # run it on the self-hosted runners too (since .github#120 the
-    # singleton-home-1 amd64 ones; the runner wipes HOME, tokens and _work
-    # after every job).
-    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
+    # Holds a write token (packages: write) and runs no caller code. Private
+    # repos run it on coolify-1's Docker-less singleton-ci runners (arm64),
+    # not the shared, Docker-enabled singleton-home-1 pool, whose Docker guard
+    # has known escapes (Pato, 23 Dec 2026, decision card "Publish host",
+    # .github#170). Move it back to singleton-home-1 only when
+    # singleton-sd/infra#51 and singleton-sd/engineering#423 are both closed.
+    # An explicit runs_on still wins.
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 15
     permissions:
       actions: read

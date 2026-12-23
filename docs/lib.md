@@ -24,6 +24,26 @@ No write-capable token exists while `pnpm install` or package code runs
 set, which is the same tree the release commit records (the commit changes
 only those `package.json` files).
 
+### Runners
+
+| Jobs | Private repo, `runs_on` empty | Public repo or schedule run |
+| --- | --- | --- |
+| `tag`, `publish` | coolify-1 `[self-hosted, linux, arm64, singleton-ci]` (no Docker engine) | `ubuntu-latest` |
+| `changes`, `plan`, `record`, `storybook-build`, `storybook-deploy` | `[self-hosted, linux, amd64, singleton-home-1]` | `ubuntu-latest` |
+| `plan` with `redis` or `docker` | `docker_runs_on`, default `[self-hosted, linux, amd64, singleton-home-1]` | `ubuntu-latest` |
+
+An explicit `runs_on` sends every job without Docker there, `tag` and
+`publish` included. `tag` (Key Vault release key over OIDC) and `publish`
+(`packages: write`) stay off the shared, Docker-enabled `singleton-home-1`
+runners until singleton-sd/infra#51 and singleton-sd/engineering#423 are
+both closed (Pato, 23 Dec 2026, decision card "Publish host", .github#170);
+then they move back. Both run only git, `actions/setup-node`, Node's
+standard library, `npm publish` and (in `tag`) the Key Vault read through
+`azure/login` (the Azure CLI and `python3`, both on the coolify-1 host);
+neither uses pnpm, nothing in them is amd64-only (`setup-node` picks the
+arm64 Node build), and both ran on `singleton-ci` before .github#120,
+Key Vault read included (kit-ui's release of 20 Dec 2026).
+
 ### Versioning
 
 - All listed packages share **one version and one tag** `vX.Y.Z` (D-ST-2).
@@ -87,7 +107,7 @@ only those `package.json` files).
 | `test_script` | `test` | Root script run before packing; empty skips |
 | `test_node_auth_token` | `false` | Opt-in (engineering#150): give the `test_script` step `NODE_AUTH_TOKEN` (`node_auth_token`, default `GITHUB_TOKEN`), for a test that builds an image with a private dependency. Off: the test step has no token. Never on a fork's pull request |
 | `redis` | `false` | Starts Redis (the image `app-verify.yml` uses, pinned by digest) on `127.0.0.1:6379` and sets `REDIS_URL=redis://127.0.0.1:6379` for the `test_script` step only. Runs only when a release is planned and `test_script` is not empty |
-| `docker` | `false` | The `plan` job (which runs `test_script`) needs a Docker engine (Testcontainers). In private repos `plan` then follows `docker_runs_on` (default: the `singleton-home-1` amd64 runners), as with `redis`. `tag`, `record` and `publish` stay on `runs_on` (.github#70, .github#120) |
+| `docker` | `false` | The `plan` job (which runs `test_script`) needs a Docker engine (Testcontainers). In private repos `plan` then follows `docker_runs_on` (default: the `singleton-home-1` amd64 runners), as with `redis`. `tag`, `record` and `publish` never follow `docker_runs_on` (.github#70, .github#120; see [Runners](#runners)) |
 | `force_release` | `false` | Patch release even without a fix/feat/perf commit |
 | `major` | `false` | Only accepted on `workflow_dispatch` |
 | `resume_tag` | `""` | `workflow_dispatch` only: finish the release that tag's `lib-publish.json` records (see Versioning). Not with `major` or `force_release` |

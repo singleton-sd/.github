@@ -42,7 +42,10 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   and every `app-verify.yml` job when `image_smoke` is true) stay on
   `singleton-ci-docker` on `coolify-1`: an amd64 runner would need a
   privileged QEMU container, which both hosts refuse. `db-migrate.yml` keeps
-  its required `runs_on`. Public repos stay on `ubuntu-latest`. This repo is public: its own
+  its required `runs_on`. `lib-publish.yml` `tag` and `publish` default to
+  coolify-1's Docker-less `["self-hosted","linux","arm64","singleton-ci"]`
+  until singleton-sd/infra#51 and singleton-sd/engineering#423 are closed
+  (.github#170; Pato, 23 Dec 2026). Public repos stay on `ubuntu-latest`. This repo is public: its own
   `self-ci`, `self-test` and `self-release` stay on GitHub-hosted runners.
 - Do not add community health files or `profile/` without the owner's
   approval; they become org-wide defaults.

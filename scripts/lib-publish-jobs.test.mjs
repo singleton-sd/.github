@@ -3,6 +3,8 @@
 // #125: the optional Storybook jobs run only after publish, and the deploy
 // job (Cloudflare token) never on a dry run, a pull request or a ref other
 // than the default branch.
+// #170: in private repos tag and publish (release credentials) default to
+// coolify-1's singleton-ci runners; every other job keeps singleton-home-1.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -183,4 +185,59 @@ test('a dry run builds its own commit (resume_tag: the tag); a release the relea
 
 test('a release off the default branch fails storybook-build instead of skipping the deploy', () => {
   assert.match(all['storybook-build'], /"\$\{GITHUB_REF\}" != "refs\/heads\/\$\{DEFAULT_BRANCH\}"/);
+});
+
+/**
+ * Evaluate a job's runs-on expression for one caller context. Only the
+ * operators these lines use are translated (fromJSON, format('{0}', x),
+ * ==, !=, &&, ||, string literals, inputs.* and github.event.repository).
+ */
+function runsOn(body, { inputs = {}, repository } = {}) {
+  const line = /\n {4}runs-on: \$\{\{ (.*) \}\}\n/.exec(`\n${body}`)?.[1];
+  assert.ok(line, 'runs-on expression');
+  const js = line
+    .replaceAll('fromJSON(', 'JSON.parse(')
+    .replaceAll("format('{0}', github.event.repository.private)", 'String(repo?.private)')
+    .replace(/(?<![=!])==(?!=)/g, '===')
+    .replace(/!=(?!=)/g, '!==');
+  assert.doesNotMatch(js, /github\.|format\(/, `untranslated expression: ${js}`);
+  const all = { runs_on: '', docker_runs_on: '', redis: false, docker: false, ...inputs };
+  return new Function('inputs', 'repo', `return ${js};`)(all, repository);
+}
+
+const HOME = ['self-hosted', 'linux', 'amd64', 'singleton-home-1'];
+const CI = ['self-hosted', 'linux', 'arm64', 'singleton-ci'];
+const HOSTED = ['ubuntu-latest'];
+
+test('#170: tag and publish default to singleton-ci in private repos', () => {
+  for (const name of ['tag', 'publish']) {
+    assert.deepEqual(runsOn(all[name], { repository: { private: true } }), CI, name);
+    assert.deepEqual(runsOn(all[name], { repository: { private: false } }), HOSTED, name);
+    // A schedule event has no repository: hosted, as before.
+    assert.deepEqual(runsOn(all[name], {}), HOSTED, name);
+    // An explicit runs_on still wins, in private and public repos.
+    for (const priv of [true, false]) {
+      assert.deepEqual(runsOn(all[name], { inputs: { runs_on: JSON.stringify(HOME) }, repository: { private: priv } }), HOME, name);
+    }
+    // docker_runs_on is for Docker jobs only.
+    assert.deepEqual(runsOn(all[name], { inputs: { docker_runs_on: JSON.stringify(HOME), docker: true }, repository: { private: true } }), CI, name);
+  }
+});
+
+test('#170: the other lib-publish jobs still default to singleton-home-1 in private repos', () => {
+  for (const name of ['changes', 'plan', 'record', 'storybook-build', 'storybook-deploy']) {
+    assert.deepEqual(runsOn(all[name], { repository: { private: true } }), HOME, name);
+    assert.deepEqual(runsOn(all[name], { repository: { private: false } }), HOSTED, name);
+  }
+  // plan with redis or docker follows docker_runs_on (default: home-1 too).
+  assert.deepEqual(runsOn(all.plan, { inputs: { redis: true }, repository: { private: true } }), HOME);
+  assert.deepEqual(runsOn(all.plan, { inputs: { docker: true, docker_runs_on: JSON.stringify(CI) }, repository: { private: true } }), CI);
+});
+
+test('#170: tag and publish name the condition for moving back to singleton-home-1', () => {
+  for (const name of ['tag', 'publish']) {
+    // Comments wrap, so join the comment lines first.
+    const comments = all[name].split('\n').filter((l) => /^\s*#/.test(l)).map((l) => l.replace(/^\s*#\s?/, '')).join(' ');
+    assert.match(comments, /singleton-sd\/infra#51 and singleton-sd\/engineering#423 are both closed/, name);
+  }
 });

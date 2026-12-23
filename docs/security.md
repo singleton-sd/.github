@@ -4,8 +4,9 @@
 Azure with GitHub OIDC (`azure/login`) and optionally reads Key Vault secrets.
 OIDC only: no client secret, log secret names never values. Ordinary CI runs
 on the self-hosted org runners in private repos (the `singleton-home-1` amd64
-runners, and `singleton-ci-docker` on coolify-1 for `linux/arm64` image
-builds) and on `ubuntu-latest` in public ones, never on the
+runners, `singleton-ci-docker` on coolify-1 for `linux/arm64` image
+builds, and `singleton-ci` on coolify-1 for `lib-publish.yml` `tag` and
+`publish`, .github#170) and on `ubuntu-latest` in public ones, never on the
 `singleton-oracle` deploy runners (.github#70, .github#120).
 
 Callers that read Key Vault must use this action. A live Azure login is not
@@ -83,12 +84,20 @@ The job summary always includes `workflow_ref`, the caller `sha`, and
 
 The runner policy wants CI in private repos on the self-hosted org runners:
 the shared workflows default to `[self-hosted, linux, amd64, singleton-home-1]`
-(with or without Docker, .github#120), and `linux/arm64` image builds use
-`[self-hosted, linux, arm64, singleton-ci-docker]`; repo-local workflows may
-still use `[self-hosted, linux, arm64, singleton-ci]`. None has sudo, and
+(with or without Docker, .github#120), `linux/arm64` image builds use
+`[self-hosted, linux, arm64, singleton-ci-docker]`, and `lib-publish.yml`
+`tag` and `publish` use `[self-hosted, linux, arm64, singleton-ci]` until
+singleton-sd/infra#51 and singleton-sd/engineering#423 are closed
+(.github#170); repo-local workflows may
+still use `[self-hosted, linux, arm64, singleton-ci]`, so `tag` and
+`publish` share that pool with private repos' own CI, PR code included.
+`singleton-ci` takes away the Docker engine (each runner is an
+unprivileged user with the Docker and containerd sockets hidden,
+singleton-sd/infra#69), not the sharing; runner 1 can still read runner 2's
+folders (singleton-sd/infra#72). None has sudo, and
 the Docker engines refuse privileged containers. Unlike `singleton-ci`, the
-`singleton-home-1` runners have a Docker engine, so write-token and
-`id-token: write` jobs now share a runner pool with Docker jobs that run
+`singleton-home-1` runners have a Docker engine, so the other write-token and
+`id-token: write` jobs share a runner pool with Docker jobs that run
 caller test code; each runner's job-completed clean-slate hook and idle prune
 timer reset it between jobs (singleton-sd/infra#42). A separate Docker-less
 label for those jobs is a follow-up if that is not enough. A job that still needs a

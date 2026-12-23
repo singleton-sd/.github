@@ -4,6 +4,22 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`lib-publish.yml`: `tag` and `publish` run on coolify-1's
+  `singleton-ci` runners in private repos** (.github#170; Pato, 23 Dec
+  2026, decision card "Publish host"). `tag` reads the release App key from
+  Key Vault (`id-token: write`) and `publish` holds `packages: write`; since
+  .github#120 both shared the Docker-enabled `singleton-home-1` pool with
+  every private repo's Docker PR jobs, whose Docker guard has known escapes
+  (singleton-sd/infra#51). With `runs_on` empty, a private caller's `tag`
+  and `publish` now default to `["self-hosted","linux","arm64","singleton-ci"]`
+  (no Docker engine). `changes`, `plan`, `record` and the Storybook jobs
+  stay on `singleton-home-1`; public callers stay on `ubuntu-latest`; an
+  explicit `runs_on` still wins. **Moving back:** once singleton-sd/infra#51
+  and singleton-sd/engineering#423 are both closed, the two jobs return to
+  `singleton-home-1`. Releases may be slower while coolify-1's disk is slow
+  (singleton-sd/engineering#466). **Caller impact: none**; callers that
+  pass `runs_on` are unchanged.
+
 - **`actions/release-app-token`: mints only for the caller's own repository**
   (.github#164). A new first step, `scripts/release-app-token-repo.sh`,
   reads the repository name from `GITHUB_REPOSITORY` (set on every event)

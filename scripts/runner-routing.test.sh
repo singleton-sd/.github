@@ -67,7 +67,8 @@ echo "runner-routing: setup-buildx steps use the docker driver on self-hosted ru
 
 # .github#120: private callers default to the singleton-home-1 amd64 runners,
 # except linux/arm64 image builds (app-image.yml, app-verify with image_smoke),
-# which stay on singleton-ci-docker; db-migrate keeps its required runs_on.
+# which stay on singleton-ci-docker; db-migrate keeps its required runs_on;
+# lib-publish tag and publish default to singleton-ci (.github#170).
 HOME_LABELS="'[\"self-hosted\",\"linux\",\"amd64\",\"singleton-home-1\"]'"
 CI_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci\"]'"
 DOCKER_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci-docker\"]'"
@@ -77,7 +78,20 @@ for f in .github/workflows/*.yml; do
   if [[ "$f" =~ $SKIP_RE ]]; then continue; fi
   grep -q '^  workflow_call:' "$f" || continue
   base="$(basename "$f")"
-  while IFS= read -r line; do
+  while IFS=$'\t' read -r job line; do
+    case "$base:$job" in
+      lib-publish.yml:tag|lib-publish.yml:publish)
+        # .github#170: lib-publish's credential jobs (tag: id-token: write
+        # for the release key; publish: packages: write) stay off the shared,
+        # Docker-enabled singleton-home-1 pool until singleton-sd/infra#51 and
+        # singleton-sd/engineering#423 are closed.
+        case "$line" in
+          *singleton-home-1*|*'"amd64"'*) echo "FAIL $f $job holds release credentials and must not default to singleton-home-1: $line"; bad=1 ;;
+          *"inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && ${CI_LABELS} || '[\"ubuntu-latest\"]')"*) ;;
+          *) echo "FAIL $f $job must default private callers to singleton-ci and public ones to ubuntu-latest, with runs_on first: $line"; bad=1 ;;
+        esac
+        continue ;;
+    esac
     case "$base" in
       db-migrate.yml)
         # shellcheck disable=SC2016 # literal GitHub expression text, not a shell expansion
@@ -101,11 +115,17 @@ for f in .github/workflows/*.yml; do
           *) echo "FAIL $f must default private callers to singleton-home-1: $line"; bad=1 ;;
         esac ;;
     esac
-  done < <(grep -E '^    runs-on:' "$f")
+  done < <(awk '/^  [A-Za-z0-9_-]+:[[:space:]]*$/{job=$1; sub(/:$/, "", job)} /^    runs-on:/{print job "\t" $0}' "$f")
+done
+for job in tag publish; do
+  if ! awk -v j="$job" '/^  [A-Za-z0-9_-]+:[[:space:]]*$/{cur=$1; sub(/:$/, "", cur)} cur==j && /^    runs-on:/{found=1} END{exit !found}' .github/workflows/lib-publish.yml; then
+    echo "FAIL lib-publish $job job has no runs-on line"
+    bad=1
+  fi
 done
 if [ "$(grep -c -F "$SMOKE_DOCKER" .github/workflows/app-verify.yml)" -ne 4 ]; then
   echo "FAIL app-verify: all 4 jobs must keep image_smoke runs on singleton-ci-docker"
   bad=1
 fi
 if [ "$bad" -ne 0 ]; then exit 1; fi
-echo "runner-routing: private defaults are singleton-home-1, arm64 image builds stay on singleton-ci-docker"
+echo "runner-routing: private defaults are singleton-home-1, arm64 image builds stay on singleton-ci-docker, lib-publish tag and publish on singleton-ci"

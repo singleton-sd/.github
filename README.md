@@ -83,8 +83,9 @@ Any workflow or action that reads Key Vault must use
 via `azure/login`). OIDC only: no client secret, log secret names never
 values. Ordinary CI runs
 on the self-hosted org runners in private repos (the `singleton-home-1` amd64
-runners, and `singleton-ci-docker` on coolify-1 for `linux/arm64` image
-builds) and on `ubuntu-latest` in public ones, never on the
+runners, `singleton-ci-docker` on coolify-1 for `linux/arm64` image
+builds, and `singleton-ci` on coolify-1 for `lib-publish.yml` `tag` and
+`publish`, .github#170) and on `ubuntu-latest` in public ones, never on the
 `singleton-oracle` deploy runners (.github#70, .github#120).
 
 ## Inputs and secrets
