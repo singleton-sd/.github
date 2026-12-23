@@ -19,6 +19,22 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   (`PUBLIC_,NEXT_PUBLIC_,GHA_`), which includes leasemate-marketing; a
   caller that lists another prefix now fails.
 
+- **`actions/npm-publish`: encoded error lines and stricter inputs**
+  (.github#151). `scripts/npm-publish.sh` now encodes `%`, CR and LF in its
+  `::error::` messages, as `npm-publish-guard.sh` does (#150), and refuses a
+  control or non-ASCII character in `access`, `tag`, `dry_run` or
+  `registry_check` before the value is used or printed, so a newline can no
+  longer start a forged workflow command. `tag` must be an npm dist-tag
+  (ASCII letters, digits, `.`, `_`, `-`, starting with a letter or digit)
+  and must not be a SemVer version or range (`1.2.3`, `v1`, `x`,
+  `1.2.3-rc.1`), which `npm publish` refuses; such a tag now fails before
+  `npm pack`. Prerelease identifiers are matched as semver does, so a tag
+  npm accepts such as `1.2.3-01` still passes. New
+  `scripts/npm-publish.test.sh` (stubbed npm) in `self-ci`.
+  **Caller impact:** a caller passing a `tag` with whitespace, `/`, `+` or
+  another character outside that set now fails; no caller in the org
+  passes `tag` today.
+
 - **`pages-deploy.yml`: refuse a token for other repositories and an empty
   preview folder** (.github#92, .github#94). Before the App token is minted,
   the input check now requires `repository` to be empty or the caller's own
