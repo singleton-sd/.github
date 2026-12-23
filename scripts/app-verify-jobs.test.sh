@@ -27,8 +27,29 @@ want = {
     "verify-postgres-redis": {"postgres", "redis"},
 }
 errors = []
-if set(jobs) != set(want):
-    sys.exit(f"jobs are {sorted(jobs)}, expected {sorted(want)}")
+if set(jobs) != set(want) | {"changes"}:
+    sys.exit(f"jobs are {sorted(jobs)}, expected {sorted(want) + ['changes']}")
+
+# .github#142: the opt-in changes job, and every verify job waits for it,
+# runs when it is skipped or fails (!cancelled()), and skips only on
+# docs_only == 'true'.
+changes = jobs["changes"]
+if changes.get("if") != "${{ inputs.docs_only_skip && github.event_name == 'pull_request' }}":
+    errors.append(f"changes: if is {changes.get('if')!r}")
+if changes.get("continue-on-error") is not True:
+    errors.append("changes: needs continue-on-error: true, so a failure there never fails the run")
+if changes.get("permissions") != {"contents": "read"}:
+    errors.append(f"changes: permissions are {changes.get('permissions')!r}")
+DOCS = " && needs.changes.outputs.docs_only != 'true' }}"
+for name in want:
+    job = jobs[name]
+    if job.get("needs") != "changes":
+        errors.append(f"{name}: needs is {job.get('needs')!r}, expected changes")
+    cond = str(job.get("if", ""))
+    if not (cond.startswith("${{ !cancelled() && ") and cond.endswith(DOCS)):
+        errors.append(f"{name}: if must be ${{{{ !cancelled() && <services>{DOCS}: {cond}")
+    else:
+        job["if"] = "${{ " + cond[len("${{ !cancelled() && "):-len(DOCS)] + " }}"
 
 def evaluate(expr, redis, postgres):
     m = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", str(expr))
@@ -50,7 +71,7 @@ for redis in (False, True):
 
 def normal(job):
     job = copy.deepcopy(job)
-    for key in ("name", "if", "concurrency", "services", "runs-on"):
+    for key in ("name", "if", "needs", "concurrency", "services", "runs-on"):
         job.pop(key, None)
     # The generated nested-pin steps live only in verify (lint-contract).
     job["steps"] = [s for s in job["steps"] if not str(s.get("name", "")).startswith("Lock nested pin ")]
@@ -124,11 +145,26 @@ fi
 python3 -I - "$WORKFLOW" "$TMP/extra.yml" <<'PY'
 import sys
 s = open(sys.argv[1], encoding="utf-8").read()
-s = s.replace("if: ${{ inputs.postgres && !inputs.redis }}", "if: ${{ inputs.postgres }}", 1)
+old = "if: ${{ !cancelled() && inputs.postgres && !inputs.redis && needs.changes.outputs.docs_only != 'true' }}"
+assert old in s, "fixture marker"
+s = s.replace(old, "if: ${{ !cancelled() && inputs.postgres && needs.changes.outputs.docs_only != 'true' }}", 1)
 open(sys.argv[2], "w", encoding="utf-8").write(s)
 PY
 if python3 -I "$TMP/check.py" "$TMP/extra.yml" >/dev/null 2>&1; then
   fail "overlapping job conditions were not detected"
+fi
+
+# And a verify job that would skip without the docs-only result (.github#142).
+python3 -I - "$WORKFLOW" "$TMP/nodocs.yml" <<'PY'
+import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+old = "if: ${{ !cancelled() && inputs.redis && !inputs.postgres && needs.changes.outputs.docs_only != 'true' }}"
+assert old in s, "fixture marker"
+s = s.replace(old, "if: ${{ inputs.redis && !inputs.postgres && needs.changes.outputs.docs_only != 'true' }}", 1)
+open(sys.argv[2], "w", encoding="utf-8").write(s)
+PY
+if python3 -I "$TMP/check.py" "$TMP/nodocs.yml" >/dev/null 2>&1; then
+  fail "a verify job without !cancelled() was not detected"
 fi
 
 echo "OK app-verify-jobs"

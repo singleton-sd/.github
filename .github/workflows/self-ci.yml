@@ -28,16 +28,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # Same pinned version and linux_amd64 checksum as security-scan.yml
+      # (#93); scripts/release-download-checksum.test.sh keeps them in step.
       - name: Install actionlint
         env:
           ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
         run: |
           set -euo pipefail
           archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -sSLf -o "/tmp/${archive}" \
+          curl -sSLf -o "${RUNNER_TEMP}/${archive}" \
             "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
-          tar -xzf "/tmp/${archive}" -C /tmp actionlint
-          echo /tmp >> "$GITHUB_PATH"
+          echo "${ACTIONLINT_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" actionlint
+          echo "${RUNNER_TEMP}" >> "$GITHUB_PATH"
 
       - name: Run actionlint
         run: actionlint -color .github/workflows/*.yml workflow-templates/*.yml
@@ -205,6 +209,12 @@ jobs:
 
       - name: Test app-verify .template-version check
         run: bash scripts/template-version-check.test.sh
+
+      - name: Test release downloads are checksum-verified
+        run: bash scripts/release-download-checksum.test.sh
+
+      - name: Test the docs-only matcher
+        run: bash scripts/docs-only-changes.test.sh
 
       - name: Test pages-build-app input guard
         run: bash scripts/pages-build-app-guard.test.sh

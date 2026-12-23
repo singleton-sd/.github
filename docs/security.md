@@ -53,7 +53,7 @@ verified (actionlint 1.7.12, zizmor 1.33.1, gitleaks 8.30.1). It does not use
 | **zizmor** | Same paths, offline, regular persona | High-severity audits, including `unpinned-uses` (third-party `uses:` must be a 40-hex SHA; `singleton-sd/*` may be `@v1` / `@v1.x.y`) | Medium, low, and informational findings |
 | **gitleaks** | PR diff (`base..head`) or push range of the **caller** repo | Any finding | — |
 | **dependency review** | Public `pull_request` only (`actions/dependency-review-action`) | High or worse, when the step runs | Skip line `skipped: private repo` on private callers |
-| **caller contract** | Caller workflow files via `scripts/check-caller-contract.mjs` | Tag/branch-pinned third-party actions, `secrets: inherit`, banned steps with `enforce: true` | Banned steps with `enforce: false` |
+| **caller contract** | Caller workflow files via `scripts/check-caller-contract.mjs` | Tag/branch-pinned third-party actions, `secrets: inherit`, a job that calls a reusable workflow or runs steps without a `permissions:` block of its own (`job-permissions`, .github#124; a top-level block does not count, `permissions: {}` does), or `read-all`/`write-all` anywhere, banned steps with `enforce: true` | Banned steps with `enforce: false` |
 | **runner policy** | Private callers only, via `scripts/check-runner-policy.mjs` (.github#70) | A `pull_request` that adds a job on `ubuntu-*`, `macos-*` or `windows-*`, or switches one to it, unless [`scripts/runner-allowlist.json`](../scripts/runner-allowlist.json) lists it | Hosted jobs that were already there (an image bump included); every hosted job on a push; a runner set by an expression |
 
 Gitleaks runs with `--redact`. The job never uploads a findings report and
