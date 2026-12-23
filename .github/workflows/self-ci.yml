@@ -197,6 +197,10 @@ jobs:
 
       - name: Test App Configuration list
         run: bash scripts/app-config-list.test.sh
+      - name: Test App Configuration label read is unchanged
+        run: bash scripts/app-config-golden.test.sh
+      - name: Test App Configuration app prefix and snapshot read
+        run: bash scripts/app-config-app-prefix.test.sh
 
       - name: token-write-probe tests
         run: bash scripts/token-write-probe.test.sh
@@ -215,6 +219,9 @@ jobs:
 
       - name: Test app-verify merge ref checkout
         run: bash scripts/app-verify-merge-ref.test.sh
+
+      - name: Test autofix push keeps the token off argv
+        run: bash scripts/autofix-push.test.sh
 
       - name: Test app-verify .template-version check
         run: bash scripts/template-version-check.test.sh

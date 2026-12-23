@@ -50,15 +50,27 @@ fi
 # An npm dist-tag: ASCII letters, digits, '.', '_' and '-', starting with a
 # letter or digit (no whitespace). npm publish refuses a tag that is a valid
 # SemVer range (semver.validRange: "1.2.3", "v1", "x", "1.2.3-rc.1");
-# refuse those shapes here, before npm pack. Part = a number without a
-# leading zero, or x/X/*; up to three parts, a prerelease only after three.
-# Prerelease identifiers follow semver: a number without a leading zero, or
-# one that contains a letter or '-'; none empty ("1.2.3-01" is a valid tag).
-# One gap: semver also rejects numbers above Number.MAX_SAFE_INTEGER, so
-# this check refuses a few huge-number tags that npm would accept.
-semver_part='(0|[1-9][0-9]*|[xX*])'
+# refuse those shapes here, before npm pack. semver 7.8.4 tightened the
+# x-range grammar, and npm's bundled semver varies by runner, so this refuses
+# what any semver 7 treats as a range:
+# - A part is a number without a leading zero, or x/X/*; up to three parts.
+#   A number after an x part ("x.1", "1.x.0") is a range before 7.8.4.
+# - A prerelease only after three parts ("1.2.3-rc", "1.x.0-rc";
+#   "1.2-rc" and "1.x-rc" are valid tags).
+# - Leading v: any number of them, except that a full version with no x
+#   takes at most one ("vv1.2" is a range, "vv1.2.3" is a valid tag).
+# - Prerelease identifiers: a number without a leading zero, or one that
+#   contains a letter or '-'; none empty ("1.2.3-01" is a valid tag).
+# Gaps (this check is stricter): semver rejects some numbers at or near
+# Number.MAX_SAFE_INTEGER (bare "9007199254740991" is not a range) and any
+# version over 256 characters, so a few such tags that npm would accept are
+# refused here.
+semver_num='(0|[1-9][0-9]*)'
+semver_x='[xX*]'
 semver_id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
-semver_tag="^v*${semver_part}([.]${semver_part}([.]${semver_part}(-${semver_id}([.]${semver_id})*)?)?)?$"
+semver_pre="(-${semver_id}([.]${semver_id})*)?"
+sn="$semver_num" sx="$semver_x" sp="$semver_pre" sa="(${semver_num}|${semver_x})"
+semver_tag="^(v?${sn}[.]${sn}[.]${sn}${sp}|v*(${sa}([.]${sa})?|${sx}[.]${sa}[.]${sa}${sp}|${sa}[.]${sx}[.]${sa}${sp}|${sa}[.]${sa}[.]${sx}${sp}))$"
 check_tag() {
   local LC_ALL=C
   [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||

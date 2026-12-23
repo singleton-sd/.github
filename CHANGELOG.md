@@ -31,6 +31,50 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   with `workflow_dispatch` and `resume_tag` (see docs/lib.md, Versioning).
   Callers that pass `runs_on` are unchanged.
 
+- **`autofix.yml`: the push token stays off the git command line**
+  (.github#145). The push job's `Push` step now runs
+  `scripts/autofix-push.sh`. It writes the auth header to a 0600 git config
+  file under `RUNNER_TEMP`, includes that file through
+  `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n=include.path`, and removes it on exit,
+  the same approach as `app-verify-merge-ref.sh` (#144). Before, the header
+  was a `git -c` argument, which other processes on the shared
+  `singleton-home-1` runners could read from `/proc/<pid>/cmdline`. The
+  script takes any token in `TOKEN`, so the App-token push in #154 reuses
+  it. New `scripts/autofix-push.test.sh` (real git with a logging wrapper)
+  in `self-ci`. **Caller impact: none.** Inputs, outputs and push behaviour
+  are unchanged.
+
+- **`actions/npm-publish`: the SemVer-tag check matches semver's grammar**
+  (.github#179, post-merge review of #169). The check refused a full
+  version with more than one leading `v` (`vv1.2.3`), which no semver 7
+  treats as a range, so `npm publish` accepts it. It now refuses everything
+  that semver 7.0 to 7.8 `validRange` treats as a range in any of those
+  versions, plus the documented cases below, because npm's bundled semver
+  varies by runner: `x.1` and `1.x.0` are ranges before 7.8.4, so they stay
+  refused. Checked on about 465k structured and random candidate tags. New
+  tests pin the x-part and prerelease cases. The comment names the
+  remaining over-refusals: some numbers at or near `MAX_SAFE_INTEGER`, and
+  versions over 256 characters. **Caller impact: none.** It only accepts
+  more tags, and no caller passes `tag` today.
+
+- **`app-config-read` and `pages-build-app-config.yml`: opt-in app prefix
+  and snapshot read** (.github#82, ADR-031 plan P2, dual-mode). New
+  optional inputs `app_prefix` (`<product>` or
+  `<product>,<repo-or-service>`) and `snapshot` (`app_config_snapshot` in
+  the workflow). With `app_prefix`, the read lists unlabeled
+  `<prefix>:*` keys (or one snapshot), strips the prefix, lets the second
+  prefix win, exports only names that start with `key_prefixes`, and skips
+  every other key without printing it. A Key Vault reference in a selected
+  key still fails, and so do app prefixes with no key at all (a typo or the
+  wrong snapshot); one empty prefix warns. The listed keys go to a
+  private temporary folder that is removed afterwards. Tests: `scripts/app-config-app-prefix.test.sh`, the new
+  cases in `scripts/app-config-apply.test.mjs`, and
+  `scripts/app-config-golden.test.sh`, which compares the label read's
+  output on today's fixtures with golden files written before this change.
+  **Caller impact:** none. Callers that do not set the new inputs get the
+  same output as before, and the default endpoint is still the build store
+  (ADR-031 Amendment 2).
+
 - **`pages-build-app-config.yml`: allowlist `app_config_key_prefixes`**
   (.github#161). The `config` job's first step now refuses any prefix other
   than `PUBLIC_`, `<NAME>_PUBLIC_` and `GHA_`, before the checkout and the

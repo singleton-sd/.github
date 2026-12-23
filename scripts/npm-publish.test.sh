@@ -140,8 +140,9 @@ if [ "$fail_got" -eq 0 ] || [ "$fail_out" != '::error::a%0Ab%0D%25' ]; then
 fi
 echo "OK fail() encodes %, CR and LF on one line"
 
-# Tags npm refuses (SemVer versions and ranges) and malformed tags.
-for tag in 1.2.3 1 v1 vv2 1.x x X x.x 1.2.x v1.2.3-beta.1 0 1.2.3-rc.1 1.2.3-0 1.2.3-rc-1.x 1.2.3-0a; do
+# Tags npm refuses (SemVer versions and ranges, in any semver 7: x.1 and
+# 1.x.0 are ranges before 7.8.4) and malformed tags.
+for tag in 1.2.3 1 v1 vv2 1.x x X x.x 1.2.x v1.2.3-beta.1 0 1.2.3-rc.1 1.2.3-0 1.2.3-rc-1.x 1.2.3-0a 1.2.x-rc x.x.x-beta 1.x.x-rc vv1.2 vv1.x.x-rc x.1 1.x.0 x.x.1 vx.2 1.x.0-rc; do
   expect_fail "semver tag ${tag}" "must not be a SemVer version or range" "TAG=${tag}"
 done
 echo "OK SemVer-shaped tags fail before npm"
@@ -149,10 +150,11 @@ for tag in '*' ' latest' 'latest ' 'a b' '>=1' '^1' '~1' 'next/1' '-next' '.next
   expect_fail "malformed tag '${tag}'" "tag must be an npm dist-tag" "TAG=${tag}"
 done
 expect_fail "malformed tag 'beta%'" "Got: beta%25" "TAG=beta%"
+grep -F -q "tag must be an npm dist-tag" "$OUT" || { echo "FAIL malformed tag 'beta%': wrong check fired"; cat "$OUT"; exit 1; }
 echo "OK malformed tags fail before npm"
 
 # Valid inputs: unchanged publish path.
-for tag in latest next beta canary pr-12 rc.1 x-beta vnext V1 latest_2 v2-legacy 2024-q4 1beta x.beta 01 1.2-beta 1.2.3-01 1.2.3-rc..1 1.2.3-rc. 1.2.3-.; do
+for tag in latest next beta canary pr-12 rc.1 x-beta vnext V1 latest_2 v2-legacy 2024-q4 1beta x.beta 01 1.2-beta 1.2.3-01 1.2.3-rc..1 1.2.3-rc. 1.2.3-. 1.x-rc x-rc vv1.2.3; do
   run_publish "TAG=${tag}" DRY_RUN=true
   if [ "$got" -ne 0 ]; then
     echo "FAIL valid tag ${tag}: exit ${got}"
