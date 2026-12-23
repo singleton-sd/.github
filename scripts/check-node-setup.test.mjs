@@ -57,6 +57,20 @@ test("nodeCommand finds node, npm, npx, pnpm and corepack as commands only", () 
   assert.equal(nodeCommand('echo "a; pnpm b" | tee x'), null);
   assert.equal(nodeCommand('v="$(node -v)"'), "node");
   assert.equal(nodeCommand('echo "x: $(pnpm --version)"'), "pnpm");
+  // >| is a redirection: its target is a file name, not a command (#160 round 4).
+  assert.equal(nodeCommand("echo x >| npm"), null);
+  assert.equal(nodeCommand("echo x >|npm"), null);
+  assert.equal(nodeCommand("echo x >| out | npm ci"), "npm");
+  assert.equal(nodeCommand("echo x \\>| npm ci"), "npm");
+  assert.equal(nodeCommand("echo a\\\\>| npm"), null);
+  assert.equal(nodeCommand("echo x &> npm; echo y &>> node; echo z 2>&1 npm; echo w <&3 npm"), null);
+  assert.equal(nodeCommand("echo x >> npm; echo y < npm"), null);
+  assert.equal(nodeCommand("echo x |& npm ci"), "npm");
+  assert.equal(nodeCommand("make & npm ci"), "npm");
+  // A direct run step: a redirection target is not a command, a pipe is.
+  assert.deepEqual(nodeBeforeSetup(wf([{ run: "echo x >| npm\necho y &> node" }])), []);
+  assert.deepEqual(nodeBeforeSetup(wf([{ name: "P", run: "echo x >| out | npm ci" }])), [{ job: "j", step: "P", command: "npm" }]);
+  assert.deepEqual(nodeBeforeSetup(wf([{ run: "echo x >| npm" }])), []);
 });
 
 test("setup-node and setup-pnpm-node count as setup; lock-pin steps do not", () => {

@@ -120,19 +120,28 @@ export function stripComment(line) {
 /**
  * A line without its echo and printf commands, so prose such as
  * echo "pnpm comes from package.json" is not read as a command. Splits on
- * ;, & and | outside quotes; an echo with $( or a backtick is kept.
+ * ;, & and | outside quotes, but not the & or | of a redirection (>|, &>,
+ * >&, <&), whose target is a file name or descriptor, not a command; an
+ * echo with $( or a backtick is kept.
  */
 export function dropEcho(line) {
   const parts = [];
   let quote = null;
   let start = 0;
+  // The index of the last character escaped with a backslash.
+  let escaped = -1;
   for (let i = 0; i < line.length; i += 1) {
     const c = line[i];
+    const redirect = i > 0 && escaped !== i - 1 && (line[i - 1] === ">" || line[i - 1] === "<");
     if (quote) {
       if (c === "\\" && quote === '"') i += 1;
       else if (c === quote) quote = null;
-    } else if (c === "\\") i += 1;
-    else if (c === "'" || c === '"') quote = c;
+    } else if (c === "\\") {
+      i += 1;
+      escaped = i;
+    } else if (c === "'" || c === '"') quote = c;
+    else if ((c === "|" || c === "&") && redirect) continue;
+    else if (c === "&" && line[i + 1] === ">") continue;
     else if (c === ";" || c === "&" || c === "|") {
       parts.push(line.slice(start, i));
       start = i + 1;
