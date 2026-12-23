@@ -24,20 +24,35 @@
  * workflows run on GitHub-hosted runners in this public repo and are
  * skipped.
  *
- * What it cannot see (.github#137): node or npm run inside a script that a
- * step calls (bash scripts/x.sh), remote action refs
- * (singleton-sd/.github/actions/X@v1) and third-party actions, if:
- * conditions that differ in text but mean the same, a same-text if: whose
- * value changes between the setup and the later step (env or step outputs
- * written in between), a composite whose conditional setups do not cover
- * every case, and Node that a runner image or job container already puts
- * on PATH.
+ * A run step that calls one of this repo's scripts with bash, sh, source
+ * or . (through the .github-workflows-src checkout, or a composite's
+ * REPO_ROOT or GITHUB_ACTION_PATH/../.., such as
+ * bash .github-workflows-src/scripts/npm-publish.sh or
+ * bash "${REPO_ROOT}/scripts/npm-publish.sh") counts as running Node when
+ * that script, or a sibling script it calls, runs it (.github#137). In a
+ * script, comments, heredoc bodies, echo and printf text, quoted text
+ * outside $( ) (except a bash -c or sh -c argument) and lookups
+ * (command -v npm, type, which, hash) are ignored. The script is read from
+ * this checkout, whatever ref the caller pins.
+ *
+ * Remote refs to this repo's actions (singleton-sd/.github/actions/X@REF)
+ * are read as the local actions/X, also at this checkout (.github#137).
+ *
+ * What it cannot see: third-party actions that need Node on PATH; a script
+ * run directly (./scripts/x.sh, without bash), from a copy in another
+ * directory or through a variable that holds its path; a bare
+ * scripts/x.sh (read as the caller's); Node run from a heredoc fed to a
+ * shell; if: conditions that differ in text but mean the same; a same-text
+ * if: whose value changes between the setup and the later step (env or
+ * step outputs written in between); a composite whose conditional setups
+ * do not cover every case; and Node that a runner image or job container
+ * already puts on PATH.
  *
  * Usage: node scripts/check-node-setup.mjs [--root DIR] [FILE...]
  * Exit 0 pass, 1 a step runs Node before setup, 2 usage or parse problem.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { loadYaml } from "./check-caller-contract.mjs";
@@ -106,6 +121,249 @@ export function nodeCommand(script) {
   return null;
 }
 
+// bash, sh, source or . in command position (after env assignments), so
+// shellcheck -s bash x.sh or git add . x.sh is not a script run.
+const SCRIPT_RUNNER =
+  /(?:^|[;&|({`"']|(?:^|\s)(?:then|do|else|if|while|until|exec|time|!|env|sudo|nohup|command))\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:bash|sh|source|\.)\s+/g;
+const SHELL_OPTIONS =
+  /^(?:(?:--(?:rcfile|init-file)\s+\S+|--[a-z-]*|[-+][A-Za-z]*[oO]\s+\w+|[-+][A-Za-z]+)\s+)*/;
+// A step's path into this repo: the .github-workflows-src checkout (or its
+// ${RUNNER_TEMP}/github-workflows-src copy), or a
+// composite's REPO_ROOT or GITHUB_ACTION_PATH/../.. (never the caller's).
+const STEP_SCRIPT_DIR =
+  /(?:\.?github-workflows-src\/|\$\{?REPO_ROOT\}?\/|(?:GITHUB_ACTION_PATH\}?|github\.action_path\s*\}\})\/\.\.\/\.\.\/|GITHUB_ACTION_PATH.*pwd\)\/)scripts\/$/;
+// A script's path to a sibling: none, scripts/, $(dirname ...)/,
+// ${BASH_SOURCE%/*}/ or a script, dir, here or root variable (any case, not
+// a temp dir), optionally followed by scripts/.
+const SIBLING_DIR =
+  /^(?:\$\(dirname [^)]*\)\/|\$\{BASH_SOURCE(?:\[0\])?%\/\*\}\/|\$\{?(?![A-Za-z_]*(?:tmp|temp))[A-Za-z_]*(?:script|dir|here|root)[A-Za-z_]*\}?\/(?:scripts\/)?|(?:\.\/)?scripts\/)?$/i;
+// Text ending in bash -c or sh -c (options allowed) before its argument.
+const SHELL_C = /(?:^|[\s;&|(`"'])(?:bash|sh)\s+(?:-[A-Za-z-]+\s+)*-[A-Za-z]*c\s+$/;
+const LOOKUP = /(?:^|[\s;&|(`])(?:command\s+-[vV]|type(?:\s+-[a-zA-Z]+)?|which|hash)\s+\S+/g;
+const SCRIPT_FILE = /([A-Za-z0-9_.-]+\.sh)(?![A-Za-z0-9_.-])/;
+
+/**
+ * A script without comments and heredoc bodies. Quotes and $( ) are
+ * followed across lines and nested, so a # or << inside a string is left
+ * alone. Line continuations outside quotes are joined, CRLF is read as LF
+ * and << in (( )) is a shift. With
+ * blankQuotes true, the text of a quoted string is dropped and only the
+ * $( ) and backtick parts of a double-quoted one are kept, so
+ * fail "npm rejects it" or a python3 -c '...' body is not read as a command;
+ * with blankQuotes "prose", only quoted text with a space is dropped, so a
+ * quoted path stays. The argument of bash -c or sh -c is always kept.
+ */
+export function stripScript(text, { blankQuotes = false } = {}) {
+  const src = String(text).replace(/\r\n/g, "\n");
+  const heredocs = [];
+  let i = 0;
+
+  // Skip each pending heredoc body after a newline, up to its tag line.
+  // An unquoted tag's body still runs its $( ) and backtick parts: keep
+  // those, one line each.
+  function skipHeredocs() {
+    let kept = "";
+    while (heredocs.length > 0 && i < src.length) {
+      const end = src.indexOf("\n", i);
+      const stop = end < 0 ? src.length : end;
+      const line = src.slice(i, stop);
+      const { tag, tabs, quoted } = heredocs[0];
+      if ((tabs ? line.replace(/^\t+/, "") : line) === tag) heredocs.shift();
+      else if (!quoted) for (const sub of line.match(/\$\([^()]*\)|`[^`]*`/g) ?? []) kept += `${sub}\n`;
+      i = stop + 1;
+    }
+    return kept;
+  }
+
+  // Shell text until close (")" for $(, "`" for a backtick, "" for the end).
+  function shell(close) {
+    let out = "";
+    let depth = 0;
+    let cases = 0;
+    while (i < src.length) {
+      const c = src[i];
+      // A case pattern's ) does not close $( ).
+      const word = /^(case|esac)(?=[\s;)]|$)/.exec(src.slice(i, i + 5));
+      if (word && (i === 0 || /[\s;&|(]/.test(src[i - 1]))) {
+        cases = Math.max(0, cases + (word[1] === "case" ? 1 : -1));
+        out += word[1];
+        i += 4;
+        continue;
+      }
+      if (close && c === close && depth === 0 && (close !== ")" || cases === 0)) return out;
+      if (c === "$" && src[i + 1] === "'") {
+        // ANSI-C $'...': a backslash escapes the next character.
+        let j = i + 2;
+        while (j < src.length && src[j] !== "'") j += src[j] === "\\" ? 2 : 1;
+        out += blankQuotes ? "''" : src.slice(i, j + 1);
+        i = j + 1;
+      } else if (c === "'" && src.indexOf("'", i + 1) >= 0) {
+        const stop = src.indexOf("'", i + 1) + 1;
+        const quoted = src.slice(i, stop);
+        out += keep(quoted.slice(1, -1), out) ? quoted : "''";
+        i = stop;
+      } else if (c === '"') {
+        i += 1;
+        out += `"${doubleQuoted(SHELL_C.test(out))}"`;
+        i += 1;
+      } else if (src.startsWith("((", i) || src.startsWith("$((", i)) {
+        out += arithmetic();
+      } else if (c === "$" && src[i + 1] === "(") {
+        i += 2;
+        out += `$(${shell(")")})`;
+        i += 1;
+      } else if (c === "`" && close !== "`") {
+        i += 1;
+        out += `\`${shell("`")}\``;
+        i += 1;
+      } else if (c === "\\") {
+        // A line continuation joins the next line.
+        out += src[i + 1] === "\n" ? " " : src.slice(i, i + 2);
+        i += 2;
+      } else if (c === "#" && (i === 0 || /[\s;&|(]/.test(src[i - 1]))) {
+        const end = src.indexOf("\n", i);
+        i = end < 0 ? src.length : end;
+      } else if (c === "<" && src.startsWith("<<", i) && src[i + 2] !== "<") {
+        const m = /^<<(-?)\s*(\\?)(['"]?)([A-Za-z_][^\s;&|<>()'"]*)\3/.exec(src.slice(i));
+        const opener = m ? m[0] : "<<";
+        if (m) heredocs.push({ tag: m[4], tabs: m[1] === "-", quoted: Boolean(m[2] || m[3]) });
+        out += opener;
+        i += opener.length;
+      } else {
+        if (c === "(") depth += 1;
+        else if (c === ")" && depth > 0) depth -= 1;
+        out += c;
+        i += 1;
+        if (c === "\n") out += skipHeredocs();
+      }
+    }
+    return out;
+  }
+
+  // (( )) or $(( )) as it is: a << in it is a shift, not a heredoc.
+  function arithmetic() {
+    const start = i;
+    let j = src.indexOf("((", i) + 2;
+    for (let level = 2; j < src.length && level > 0; j += 1) {
+      if (src[j] === "(") level += 1;
+      else if (src[j] === ")") level -= 1;
+    }
+    i = j;
+    return src.slice(start, j);
+  }
+
+  // Whether quoted literal text stays: always without blankQuotes and for
+  // a bash -c or sh -c argument; in "prose" mode when it has no space
+  // outside a ${{ }} expression.
+  // before is the text so far, or true for a -c argument.
+  function keep(literal, before) {
+    if (!blankQuotes || before === true || SHELL_C.test(before)) return true;
+    return blankQuotes === "prose" && !/\s/.test(literal.replace(/\$\{\{[^}]*\}\}/g, ""));
+  }
+
+  // The inside of a double-quoted string, up to its closing quote.
+  function doubleQuoted(command) {
+    let out = "";
+    let literal = "";
+    let subs = "";
+    while (i < src.length && src[i] !== '"') {
+      const c = src[i];
+      if (src.startsWith("$((", i)) {
+        const sub = arithmetic();
+        out += sub;
+        subs += sub;
+      } else if (c === "$" && src[i + 1] === "(") {
+        i += 2;
+        const sub = `$(${shell(")")})`;
+        out += sub;
+        subs += sub;
+        i += 1;
+      } else if (c === "`") {
+        i += 1;
+        const sub = `\`${shell("`")}\``;
+        out += sub;
+        subs += sub;
+        i += 1;
+      } else {
+        const piece = c === "\\" ? src.slice(i, i + 2) : c;
+        out += piece;
+        literal += piece;
+        i += piece.length;
+      }
+    }
+    return keep(literal, command) ? out : subs;
+  }
+
+  return shell("");
+}
+
+/**
+ * The scripts/NAME.sh files a shell text runs with bash, sh, source or .
+ * In a step (inScript false) the path must point into this repo
+ * (.github-workflows-src/scripts/, or a composite's REPO_ROOT or
+ * GITHUB_ACTION_PATH); in a script (inScript true) it must be a sibling.
+ */
+export function scriptCalls(text, inScript = false) {
+  const names = [];
+  for (const raw of stripScript(text, { blankQuotes: "prose" }).split("\n")) {
+    const line = dropEcho(raw);
+    for (const m of line.matchAll(SCRIPT_RUNNER)) {
+      const rest = line.slice(m.index + m[0].length);
+      const file = SCRIPT_FILE.exec(rest);
+      if (!file) continue;
+      // Shell options first (bash -e, bash -euo pipefail), then the path.
+      // bash -n only checks the syntax.
+      const head = rest.slice(0, file.index);
+      const options = SHELL_OPTIONS.exec(head)[0];
+      if (/(?:^|\s)-[A-Za-z]*n/.test(options)) continue;
+      const before = head.slice(options.length);
+      const bare = before.replace(/\$\([^()]*\)|\$\{[^}]*\}/g, "").replace(/"[^"]*"|'[^']*'/g, "");
+      if (/[\s;&|]/.test(bare)) continue;
+      // Quotes around a part of the path ("${REPO_ROOT}"/scripts/) do not matter.
+      if (!(inScript ? SIBLING_DIR : STEP_SCRIPT_DIR).test(before.replace(/["']/g, ""))) continue;
+      if (!names.includes(file[1])) names.push(file[1]);
+    }
+  }
+  return names;
+}
+
+/**
+ * The Node command scripts/NAME.sh runs, directly or through a script it
+ * calls, or null.
+ */
+export function scriptNodeCommand(name, root, seen = new Set()) {
+  if (seen.has(name)) return null;
+  seen.add(name);
+  const path = join(root, "scripts", basename(name));
+  if (!existsSync(path)) return null;
+  const source = readFileSync(path, "utf8");
+  for (const raw of stripScript(source, { blankQuotes: true }).split("\n")) {
+    // command -v npm, type node, which pnpm and hash npm only look Node up.
+    const m = NODE_COMMAND.exec(dropEcho(raw).replace(LOOKUP, " "));
+    if (m) return `${m[1]} (in scripts/${name})`;
+  }
+  for (const next of scriptCalls(source, true)) {
+    const found = scriptNodeCommand(next, root, seen);
+    if (found) return `${found} (in scripts/${name})`;
+  }
+  return null;
+}
+
+/**
+ * The Node command a run step calls, itself or (with root) through one of
+ * this repo's scripts, or null.
+ */
+export function runNodeCommand(script, root = null) {
+  const direct = nodeCommand(script);
+  if (direct || !root) return direct;
+  const seen = new Set();
+  for (const name of scriptCalls(script)) {
+    const found = scriptNodeCommand(name, root, seen);
+    if (found) return found;
+  }
+  return null;
+}
+
 /**
  * True when the step sets Node up: setup-node or setup-pnpm-node, or (with
  * root) one of this repo's local composites that does so itself.
@@ -123,10 +381,11 @@ export function isNodeSetup(step, root = null) {
 function loadComposite(uses, root) {
   const m = LOCAL_ACTION.exec(String(uses ?? "").trim());
   if (!m) return null;
-  const path = join(root, "actions", m[1], "action.yml");
+  const name = m[1] ?? m[2];
+  const path = join(root, "actions", name, "action.yml");
   if (!existsSync(path)) return null;
   const action = loadYaml(readFileSync(path, "utf8"));
-  return { name: m[1], steps: Array.isArray(action?.runs?.steps) ? action.runs.steps : [] };
+  return { name, steps: Array.isArray(action?.runs?.steps) ? action.runs.steps : [] };
 }
 
 function compositeSetsUpNode(uses, root, seen) {
@@ -142,7 +401,9 @@ function compositeSetsUpNode(uses, root, seen) {
   );
 }
 
-const LOCAL_ACTION = /^\.\/(?:\.github-workflows-src\/)?actions\/([A-Za-z0-9_-]+)\/?$/;
+// ./actions/X, ./.github-workflows-src/actions/X or singleton-sd/.github/actions/X@REF.
+const LOCAL_ACTION =
+  /^(?:\.\/(?:\.github-workflows-src\/)?actions\/([A-Za-z0-9_-]+)\/?|singleton-sd\/\.github\/actions\/([A-Za-z0-9_-]+)\/?@[^\s/]+)$/;
 
 /** The if: of a step as text ("" when none, or always true). */
 function condition(step) {
@@ -183,7 +444,7 @@ function stepsBeforeSetup(steps, root, seen, composite = false) {
     }
     if (cond !== "" && covered.has(cond)) return;
     let command = null;
-    if (typeof step?.run === "string") command = nodeCommand(step.run);
+    if (typeof step?.run === "string") command = runNodeCommand(step.run, root);
     else if (root && typeof step?.uses === "string") command = compositeNodeCommand(step.uses, root, new Set(seen));
     if (command) out.push({ step: step.name || `#${index + 1}`, command });
   });

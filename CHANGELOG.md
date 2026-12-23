@@ -4,6 +4,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`scripts/check-node-setup.mjs`: follow repo scripts and remote action
+  refs** (.github#137). A run step that calls one of this repo's scripts
+  with `bash`, `sh`, `source` or `.` (a path ending in `scripts/NAME.sh`,
+  such as `bash .github-workflows-src/scripts/npm-publish.sh` or
+  `bash "${REPO_ROOT}/scripts/npm-publish.sh"` in a composite) now counts
+  as running Node when that script, or a script it calls, runs `node`,
+  `npm`, `npx`, `pnpm` or `corepack`. Comments, heredoc bodies, echo text,
+  quoted strings and `command -v`-style lookups in the script are ignored. A step with
+  `uses: singleton-sd/.github/actions/NAME@REF` is read as the local
+  `actions/NAME`, so `app-config-read@v1` or `npm-publish@v1` before any
+  setup now fails the check. No shared workflow is flagged today. Test
+  tooling only; no workflow input or output changes.
+
 - **`pages-build-app.yml`, `pages-deploy-app.yml`, `pages-smoke.yml`: set up
   Node before running it** (.github#134). The `config`, `plan` and `smoke`
   jobs ran `node` before any `actions/setup-node` step, so on the
