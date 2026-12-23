@@ -22,6 +22,25 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   gate. Errors carry `status`, `rateLimited` and `network`. Tests in
   `scripts/pages-visual.test.mjs`. **Caller impact:** none.
 
+- **`scripts/check-node-setup.mjs`: follow repo scripts and remote action
+  refs** (.github#137). A run step that starts a command with exactly
+  `bash`, `sh`, `source` or `.` and one of this repo's script paths, or
+  runs `./.github-workflows-src/scripts/NAME.sh`, is followed into that
+  script (and sibling scripts it runs the same way). The paths are
+  `.github-workflows-src` in a workflow, and in a composite
+  `GITHUB_ACTION_PATH/../..` or a `REPO_ROOT` that the same step sets from
+  it. Only the start of a command is read (line start, or after `;`,
+  `&&`, `||`, `|`, `then`, `do` or `else`, outside quotes and `$( )`).
+  A step with `uses: singleton-sd/.github/actions/NAME@REF` (owner and
+  repo in any case) is read as the local `actions/NAME`. **Severity:** a
+  hit found only by following a script or a remote ref is a `::warning::`
+  that names the followed path, and the check still exits 0. A wrong
+  failure would break callers' CI, and reading shell is never certain. A
+  Node command in a run step itself, or in a run step of a local
+  composite, still fails as before. The header lists what the follower
+  does not see or can get wrong. No shared workflow is flagged or warned
+  today. Test tooling only; no workflow input or output changes.
+
 - **`pages-visual.yml`: a merged pull request stays green after its report
   expires** (.github#156). With no live report on a merged pull request (its
   `closed` event, or a later event for a label other than `visual-accepted`,

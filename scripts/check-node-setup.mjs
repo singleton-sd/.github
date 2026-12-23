@@ -24,20 +24,73 @@
  * workflows run on GitHub-hosted runners in this public repo and are
  * skipped.
  *
- * What it cannot see (.github#137): node or npm run inside a script that a
- * step calls (bash scripts/x.sh), remote action refs
- * (singleton-sd/.github/actions/X@v1) and third-party actions, if:
- * conditions that differ in text but mean the same, a same-text if: whose
- * value changes between the setup and the later step (env or step outputs
- * written in between), a composite whose conditional setups do not cover
- * every case, and Node that a runner image or job container already puts
- * on PATH.
+ * A run step that runs one of this repo's scripts counts as running Node
+ * when that script, or a sibling script it runs, runs it (.github#137).
+ * Only the start of a command is read: the start of a line, or after ;,
+ * &&, ||, |, then, do or else, outside quotes, $( ), backticks and ( )
+ * (other than a subshell, whose own lines are read).
+ * There a script is followed only for exactly bash PATH, sh PATH,
+ * source PATH, . PATH or ./PATH. In a workflow step PATH is a literal path
+ * into the .github-workflows-src checkout's scripts/ (also under
+ * ${GITHUB_WORKSPACE} or ${RUNNER_TEMP}), such as
+ * bash .github-workflows-src/scripts/npm-publish.sh. In a composite step
+ * it goes through GITHUB_ACTION_PATH/../.., or a REPO_ROOT that the same
+ * step sets to $(cd "${GITHUB_ACTION_PATH}/../.." && pwd), such as
+ * bash "${REPO_ROOT}/scripts/npm-publish.sh". In a script it is a sibling
+ * through $(dirname "$0"), ${BASH_SOURCE%/*} or a variable the script sets
+ * from them. In a followed script, node, npm, npx, pnpm or corepack counts
+ * only as the first word of a command. Comments, heredoc bodies, case
+ * patterns, lines with [[ or ]] and function bodies are skipped, and a
+ * line whose quotes or $( ) cannot be read with confidence is skipped,
+ * not flagged. The script is read from this checkout, whatever
+ * ref the caller pins.
+ *
+ * Remote refs to this repo's actions (singleton-sd/.github/actions/X@REF,
+ * any ref, owner and repo in any letter case) are read as the local
+ * actions/X, also at this checkout (.github#137).
+ *
+ * Severity: a Node command found directly (in a workflow run step, or in a
+ * run step of a local composite it uses) fails the check. A finding that
+ * comes only from following one of this repo's scripts or a remote action
+ * ref is a ::warning:: with the followed path, never a failure: reading
+ * shell is never certain, and a wrong failure would break callers' CI
+ * (.github#137). Making those fail is a new ticket.
+ *
+ * What it cannot see: third-party actions that need Node on PATH; a
+ * script run through an absolute-path interpreter (/bin/bash x.sh), with
+ * shell options (bash -e x.sh), after a wrapper command (timeout, sudo,
+ * env, exec, if, !) or a VAR=value prefix, through a ../ path relative to
+ * working-directory, a bare scripts/x.sh (read as the caller's), a copy in
+ * another directory, or a path or command built from variables (a
+ * REPO_ROOT in a workflow step, or not set from GITHUB_ACTION_PATH in the
+ * same composite step; a variable with a caller default such as
+ * ${1:-$(dirname "$0")}, set in a function, a branch, a loop, a block or
+ * not first on its line, written more than once, or used before it is
+ * set or after a source, . or eval anywhere in the text); Node inside a
+ * function body, even when the function is called; anything on a line
+ * with [[ or ]]; anything
+ * inside case arms (only a command alone on its line in an arm is read),
+ * $( ), backticks, ( ) arrays, bash -c or sh -c arguments, or heredoc
+ * bodies (also a heredoc fed to a shell); a command inside ( ) on the
+ * line of its closing ), or first in a ( ) or { } group on its opening
+ * line; Node
+ * after a wrapper or VAR=value prefix in a script; if: conditions that differ in
+ * text but mean the same; a same-text if: whose value changes between the
+ * setup and the later step (env or step outputs written in between); a
+ * composite whose conditional setups do not cover every case; and Node
+ * that a runner image or job container already puts on PATH.
+ *
+ * What it can get wrong, so only as a warning: a followed path that is not
+ * the file that runs (a relative path after a cd or under a
+ * working-directory, $0 in a sourced script, BASH_SOURCE or source under
+ * sh, a step whose shell is not bash), and shell its reader misparses.
  *
  * Usage: node scripts/check-node-setup.mjs [--root DIR] [FILE...]
- * Exit 0 pass, 1 a step runs Node before setup, 2 usage or parse problem.
+ * Exit 0 pass (warnings included), 1 a step runs Node before setup
+ * (found directly), 2 usage or parse problem.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { loadYaml } from "./check-caller-contract.mjs";
@@ -67,19 +120,28 @@ export function stripComment(line) {
 /**
  * A line without its echo and printf commands, so prose such as
  * echo "pnpm comes from package.json" is not read as a command. Splits on
- * ;, & and | outside quotes; an echo with $( or a backtick is kept.
+ * ;, & and | outside quotes, but not the & or | of a redirection (>|, &>,
+ * >&, <&), whose target is a file name or descriptor, not a command; an
+ * echo with $( or a backtick is kept.
  */
 export function dropEcho(line) {
   const parts = [];
   let quote = null;
   let start = 0;
+  // The index of the last character escaped with a backslash.
+  let escaped = -1;
   for (let i = 0; i < line.length; i += 1) {
     const c = line[i];
+    const redirect = i > 0 && escaped !== i - 1 && (line[i - 1] === ">" || line[i - 1] === "<");
     if (quote) {
       if (c === "\\" && quote === '"') i += 1;
       else if (c === quote) quote = null;
-    } else if (c === "\\") i += 1;
-    else if (c === "'" || c === '"') quote = c;
+    } else if (c === "\\") {
+      i += 1;
+      escaped = i;
+    } else if (c === "'" || c === '"') quote = c;
+    else if ((c === "|" || c === "&") && redirect) continue;
+    else if (c === "&" && line[i + 1] === ">") continue;
     else if (c === ";" || c === "&" || c === "|") {
       parts.push(line.slice(start, i));
       start = i + 1;
@@ -106,6 +168,534 @@ export function nodeCommand(script) {
   return null;
 }
 
+// .github#137: which of this repo's scripts a step runs, and whether such a
+// script runs Node. Only the start of a command is read, so prose,
+// arguments, lookups and comparisons never count: a wrong failure breaks
+// callers' CI, a miss is listed in the header instead.
+
+// A heredoc opener: <<TAG, <<-TAG, <<\TAG, <<'TAG' or <<"TAG".
+const HEREDOC = /^<<(-?)[ \t]*(?:\\?([A-Za-z_][^\s;&|<>()'"\\$`]*)|'([^'\n]+)'|"([^"\n$`\\]+)")/;
+// Text that ends in a function's name () or function name (its body next).
+const FUNCTION_HEAD = /(?:^|[\s;&|])(?:function[ \t]+[^\s(){}]+[ \t]*\([ \t]*\)|[^\s()<>;&|'"$`{}=\\]+[ \t]*\([ \t]*\))[ \t]*$/;
+// A function definition: name () or function name.
+const FUNCTION_DEF = /^(?:function[ \t]+[^\s(){}]+|[^\s()<>;&|'"$`{}=\\]+[ \t]*\([ \t]*\))/;
+// Words that open or close a block at the start of a command (a { word
+// opens one anywhere).
+const BLOCK_OPEN = /^(?:(?:if|while|until|for|case|select)(?=[\s;(]|$)|\((?!\())/;
+const BLOCK_CLOSE = /^(?:(?:fi|done|esac)(?=[\s;&<>]|$)|\}(?=[\s;|&<>]|$))/;
+// Keywords after which a new command starts.
+// Whether stack holds only subshells, whose lines are read as top level.
+const plain = (stack) => stack.every((entry) => entry === "s(");
+const KEYWORD = /^(?:then|do|else)(?=[ \t\n]|$)/;
+
+/**
+ * The commands this check reads in a shell text: for each command that
+ * starts outside quotes, $( ), backticks and ( ) other than a subshell
+ * (at the start of a line, or after ;, &&, ||, |, then, do or else; a
+ * subshell's or { } group's own lines are read), its text from the first
+ * word to the end of its line. Comments and heredoc bodies are skipped, a
+ * backslash-newline joins two lines and CRLF is read as LF.
+ *
+ * Lines it cannot read with confidence give nothing: a line that starts
+ * inside a string or $( ) from an earlier line, or leaves one open; a line
+ * with [[ or ]] (a test or a regex); on a line with an unmatched ) (a case
+ * pattern), what comes before it; and a function definition with its body
+ * (name () { ... } up to the } that closes it, where every { word counts
+ * as an opening and only a } that starts a command as a closing; or
+ * name () ( ... ) up to its closing )), since the function may never be
+ * called. After a
+ * heredoc whose end tag cannot be read, nothing more is read.
+ */
+export function commandStarts(text) {
+  return readCommands(text).map((command) => command.text);
+}
+
+/**
+ * The commands commandStarts reads, as { text, pos, first, depth }: pos is
+ * the index in text, first is true when the command is the first on its
+ * line (not after a case pattern, and the line before does not end with
+ * &&, || or |), and depth is how many if, while, until, for, case, select,
+ * { } and ( ) blocks are open around it (-1 once that is not known: from
+ * a case statement on, or after a closing word with no block open).
+ */
+function readCommands(text) {
+  const src = String(text).replace(/\r\n/g, "\n");
+  const out = [];
+  const stack = [];
+  const heredocs = [];
+  let i = 0;
+  // A function being skipped: "pending" (its { or ( is still to come),
+  // "body" (fnDepth open { }) or "subshell" (until its ( closes).
+  let fn = null;
+  let fnDepth = 0;
+  // Open blocks, and whether the last line ended with &&, || or |.
+  let depth = 0;
+  let joined = false;
+  // Inside a [[ ]] test that spans lines.
+  let inTest = false;
+  // For each open subshell: its line and how many starts came before it.
+  const subshells = [];
+  let lineNo = 0;
+  while (i < src.length) {
+    // One logical line.
+    lineNo += 1;
+    const clean = plain(stack);
+    const depthBefore = depth;
+    let cur = "";
+    const starts = [];
+    const allStarts = [];
+    let opens = 0;
+    let closes = 0;
+    let cleared = false;
+    let notFirst = false;
+    let unknown = false;
+    // The ( body of a name () function is read as a ( ) group.
+    const fnParen = fn === "pending";
+    let atStart = true;
+    let broken = false;
+    let stop = false;
+    while (i < src.length && src[i] !== "\n") {
+      const c = src[i];
+      const top = stack[stack.length - 1];
+      const level = plain(stack);
+      if (c === "\\" && src[i + 1] === "\n" && top !== "'") {
+        // A line continuation.
+        cur += " ";
+        i += 2;
+        continue;
+      }
+      if (top === "'") {
+        if (c === "'") stack.pop();
+        cur += c;
+        i += 1;
+        continue;
+      }
+      if (top === "$'") {
+        if (c === "\\") {
+          cur += src.slice(i, i + 2);
+          i += 2;
+          continue;
+        }
+        if (c === "'") stack.pop();
+        cur += c;
+        i += 1;
+        continue;
+      }
+      if (top === '"') {
+        if (c === "\\") {
+          cur += src.slice(i, i + 2);
+          i += 2;
+        } else if (c === '"') {
+          stack.pop();
+          cur += c;
+          i += 1;
+        } else if (c === "$" && src[i + 1] === "(" && src[i + 2] !== "(") {
+          stack.push("$(");
+          cur += "$(";
+          i += 2;
+        } else if (c === "`") {
+          stack.push("`");
+          cur += c;
+          i += 1;
+        } else {
+          cur += c;
+          i += 1;
+        }
+        continue;
+      }
+      // Outside quotes: at the top level, or inside $( ), ( ) or backticks.
+      if (level && atStart) {
+        if (c === " " || c === "\t") {
+          cur += c;
+          i += 1;
+          continue;
+        }
+        const kw = KEYWORD.exec(src.slice(i, i + 5));
+        if (kw) {
+          cur += kw[0];
+          i += kw[0].length;
+          continue;
+        }
+        // A block keyword after ! or time still opens a block.
+        const head = src.slice(i, i + 20).replace(/^(?:(?:!|time(?:[ \t]+-p)?)[ \t]+)+/, "");
+        if (depth >= 0 && BLOCK_CLOSE.test(head)) depth -= 1;
+        starts.push({ at: cur.length, pos: i, depth });
+        allStarts.push(cur.length);
+        atStart = false;
+        if (depth >= 0 && BLOCK_OPEN.test(head)) depth += 1;
+        // A case pattern's ) can look like a closing ): blocks are not known
+        // from here on.
+        if (/^case(?=[\s;]|$)/.test(head)) unknown = true;
+        if (c === "}" && /^(?:[\s;|&<>]|$)/.test(src[i + 1] ?? "")) closes += 1;
+        if (c === "(" && src[i + 1] !== "(" && !fnParen) {
+          // A subshell: its own lines are read, as in a { } group.
+          stack.push("s(");
+          subshells.push({ line: lineNo, starts: starts.length });
+          cur += c;
+          i += 1;
+          continue;
+        }
+      }
+      if (c === "#" && (cur === "" || /[\s;&|(]/.test(cur[cur.length - 1]))) {
+        // A comment, to the end of the line.
+        while (i < src.length && src[i] !== "\n") i += 1;
+        break;
+      }
+      if (src.startsWith("$((", i) || src.startsWith("((", i)) {
+        // Arithmetic, as it is: a << in it is a shift.
+        const from = i;
+        let j = src.indexOf("((", i) + 2;
+        for (let level = 2; j < src.length && level > 0 && src[j] !== "\n"; j += 1) {
+          if (src[j] === "(") level += 1;
+          else if (src[j] === ")") level -= 1;
+        }
+        if (!/\)\)$/.test(src.slice(from, j))) broken = true;
+        cur += src.slice(from, j);
+        i = j;
+        continue;
+      }
+      if (src.startsWith("<<<", i)) {
+        cur += "<<<";
+        i += 3;
+        continue;
+      }
+      if (src.startsWith("<<", i)) {
+        const m = HEREDOC.exec(src.slice(i));
+        if (!m) {
+          stop = true;
+          break;
+        }
+        heredocs.push({ tag: m[2] ?? m[3] ?? m[4], tabs: m[1] === "-" });
+        cur += m[0];
+        i += m[0].length;
+        continue;
+      }
+      if (c === "$" && (src[i + 1] === "'" || src[i + 1] === "(" || src[i + 1] === "{")) {
+        stack.push(src.slice(i, i + 2));
+        cur += src.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (c === "}" && top === "${") stack.pop();
+      else if (c === "(" && (fnParen || (level && FUNCTION_HEAD.test(cur)))) {
+        // A function's ( body: only a ) that starts a command closes it, not
+        // a case pattern's.
+        stack.push("f(");
+      } else if (c === "'" || c === '"' || c === "(") stack.push(c);
+      else if (c === ")" && top === "f(") {
+        if (/(?:^|[;&|])\s*$/.test(cur)) stack.pop();
+      } else if (c === ")" && top === "s(") {
+        // The ) of a subshell, or of a case pattern inside one: no command
+        // that started inside the ( on this line is read.
+        stack.pop();
+        const sub = subshells.pop();
+        const keep = sub && sub.line === lineNo ? sub.starts : 0;
+        if (starts.length > keep) {
+          starts.length = keep;
+          notFirst = true;
+        }
+        if (depth >= 0) depth -= 1;
+      } else if (c === ")" && (top === "(" || top === "$(")) stack.pop();
+      else if (c === ")" && stack.length === 0) {
+        // An unmatched ) ends a case pattern: what came before is no command.
+        starts.length = 0;
+        cleared = true;
+      } else if (c === "`") {
+        if (top === "`") stack.pop();
+        else stack.push("`");
+      } else if (c === "\\") {
+        cur += src.slice(i, i + 2);
+        i += 2;
+        continue;
+      } else if (level) {
+        const prev = cur[cur.length - 1] ?? " ";
+        if (c === "{" && /[\s;&|()]/.test(prev) && /^(?:\s|$)/.test(src[i + 1] ?? "")) {
+          // A { word opens a block wherever it is (after !, coproc, ...).
+          opens += 1;
+          if (depth >= 0) depth += 1;
+        }
+        // A block after a lone & (cmd & if ...) is not tracked: not known.
+        if (c === "&" && prev !== "&" && prev !== ">" && /^&[ \t]*(?:if|while|until|for|case|select|\{|\()(?=[\s;(]|$)/.test(src.slice(i, i + 12))) {
+          unknown = true;
+        }
+        if (c === ";" || (c === "|" && src[i + 1] !== "|")) atStart = true;
+        else if ((c === "&" || c === "|") && src[i + 1] === c) {
+          cur += c + c;
+          i += 2;
+          atStart = true;
+          continue;
+        }
+      }
+      cur += c;
+      i += 1;
+    }
+    if (stop) break;
+    const readable = clean && !broken && plain(stack);
+    const line = cur.trim();
+    let skip = false;
+    // Whether a skipped function line also opens or closes a block of its
+    // own (f() { :; }; if ...; then, or } && if ...): then blocks are not known.
+    const outerBlock = () =>
+      allStarts.some((at) => {
+        const word = cur.slice(at);
+        return BLOCK_OPEN.test(word) || (BLOCK_CLOSE.test(word) && !word.startsWith("}"));
+      });
+    if (fn === "pending") {
+      // name () alone: its { or ( comes on a later line.
+      if (line === "") skip = true;
+      else if (line.startsWith("{")) {
+        fn = "body";
+        fnDepth = opens - closes;
+        if (fnDepth <= 0) fn = null;
+        skip = true;
+      } else if (line.startsWith("(")) {
+        fn = stack.includes("f(") ? "subshell" : null;
+        skip = true;
+      } else fn = null;
+    } else if (fn === "body") {
+      skip = true;
+      fnDepth += opens - closes;
+      if (fnDepth <= 0) fn = null;
+      if (fn === null && outerBlock()) unknown = true;
+    } else if (fn === "subshell") {
+      skip = true;
+      if (!broken && !stack.includes("f(")) fn = null;
+      if (fn === null && outerBlock()) unknown = true;
+    }
+    const defAt = !skip && clean ? allStarts.findIndex((s) => FUNCTION_DEF.test(cur.slice(s))) : -1;
+    if (defAt >= 0) {
+      // A function definition: skip it and its body. Blocks opened before
+      // it on its line are not known.
+      skip = true;
+      if (defAt > 0 || outerBlock()) unknown = true;
+      if (opens > 0) {
+        fnDepth = opens - closes;
+        if (fnDepth > 0) fn = "body";
+      } else if (stack.includes("f(")) fn = "subshell";
+      else if (/\)$/.test(line) || /^function[ \t]+\S+$/.test(line)) fn = "pending";
+    }
+    // A function's lines do not open or close blocks around later commands.
+    // After a case pattern, blocks are not known (a pattern may look like
+    // a closing word).
+    if (unknown || cleared) depth = -1;
+    else if (skip && depthBefore >= 0) depth = depthBefore;
+    // A line with [[ or ]], or inside a test that spans lines, is not read.
+    const testOpen = cur.lastIndexOf("[[");
+    const testClose = cur.lastIndexOf("]]");
+    const inTestLine = inTest || testOpen >= 0 || testClose >= 0;
+    if (inTest) inTest = !(testClose >= 0 && testOpen < testClose);
+    else inTest = testOpen > testClose;
+    if (!skip && readable && !inTestLine) {
+      starts.forEach((s, n) =>
+        out.push({ text: cur.slice(s.at), pos: s.pos, first: n === 0 && !cleared && !notFirst && !joined, depth: s.depth }),
+      );
+    }
+    if (line !== "") joined = /(?:&&|\|\||\|)$/.test(line);
+    // Skip the newline, then any heredoc bodies that start after it.
+    i += 1;
+    while (heredocs.length > 0 && i < src.length) {
+      const end = src.indexOf("\n", i);
+      const lineEnd = end < 0 ? src.length : end;
+      const body = src.slice(i, lineEnd);
+      const { tag, tabs } = heredocs[0];
+      if ((tabs ? body.replace(/^\t+/, "") : body) === tag) heredocs.shift();
+      i = lineEnd + 1;
+    }
+  }
+  return out;
+}
+
+// A command that is a Node tool, followed by a space, ; or the end (not a
+// function definition such as npm () {).
+const NODE_START = /^(node|npm|npx|pnpm|corepack)(?=[ \t;]|$)(?![ \t]*\()/;
+// bash, sh, source or . and a space, then the script path.
+const RUNNER_START = /^(?:bash|sh|source|\.)[ \t]+/;
+
+/**
+ * The shell word at the start of text (quotes, $( ) and ${ } in it kept),
+ * or null when it is not followed by a space, ;, &, |, ) or the end.
+ */
+function firstWord(text) {
+  let i = 0;
+  const stack = [];
+  while (i < text.length) {
+    const c = text[i];
+    const top = stack[stack.length - 1];
+    if (top === "'") {
+      if (c === "'") stack.pop();
+    } else if (top === '"') {
+      if (c === "\\") i += 1;
+      else if (c === '"') stack.pop();
+      else if (c === "$" && text[i + 1] === "(") {
+        stack.push("$(");
+        i += 1;
+      } else if (c === "$" && text[i + 1] === "{") {
+        stack.push("${");
+        i += 1;
+      }
+    } else if (c === "'" || c === '"') stack.push(c);
+    else if (c === "$" && (text[i + 1] === "(" || text[i + 1] === "{")) {
+      stack.push(`$${text[i + 1]}`);
+      i += 1;
+    } else if (top === "$(" && c === ")") stack.pop();
+    else if (top === "${" && c === "}") stack.pop();
+    else if (!top && /[\s;&|<>()`\\]/.test(c)) break;
+    i += 1;
+  }
+  if (stack.length > 0) return null;
+  const word = text.slice(0, i);
+  return word && /^(?:[\s;&|)]|$)/.test(text.slice(i)) ? word : null;
+}
+
+// Paths below are read with their quotes removed.
+// A workflow step's path into this repo's scripts/: the .github-workflows-src
+// checkout in the workspace or ${RUNNER_TEMP}.
+const WORKFLOW_SCRIPT =
+  /^(?:(?:\.\/|\$\{?GITHUB_WORKSPACE\}?\/|\$\{\{\s*github\.workspace\s*\}\}\/)?\.github-workflows-src\/|\$\{?RUNNER_TEMP\}?\/github-workflows-src\/)scripts\/([A-Za-z0-9_.-]+\.sh)$/;
+// A workflow step that runs a script by its path.
+const WORKFLOW_DIRECT = /^\.\/\.github-workflows-src\/scripts\/([A-Za-z0-9_.-]+\.sh)$/;
+// In a composite, this repo's root: GITHUB_ACTION_PATH/../.. (above actions/NAME).
+const ACTION_ROOT = String.raw`(?:\$\{?GITHUB_ACTION_PATH\}?|\$\{\{\s*github\.action_path\s*\}\})\/\.\.\/\.\.`;
+const COMPOSITE_SCRIPT = new RegExp(
+  String.raw`^(?:${ACTION_ROOT}|\$\(cd ${ACTION_ROOT} && pwd\))\/scripts\/([A-Za-z0-9_.-]+\.sh)$`,
+);
+// The end of an assigned value.
+const VALUE_END = String.raw`(?=\s*(?:;|&&|\|\||$))`;
+// NAME=$(cd GITHUB_ACTION_PATH/../.. && pwd), as the composites set REPO_ROOT.
+const ACTION_ROOT_VALUE = new RegExp(String.raw`^\$\(cd ${ACTION_ROOT} && pwd\)${VALUE_END}`);
+// A script's own directory: $(dirname "$0") or $(dirname "${BASH_SOURCE[0]}").
+const DIRNAME = String.raw`\$\(dirname \$\{?(?:0|BASH_SOURCE(?:\[0\])?)\}?\)`;
+const SELF_DIR = new RegExp(String.raw`^(?:${DIRNAME}|\$\{BASH_SOURCE(?:\[0\])?%\/\*\})\/$`);
+// NAME=$(dirname "$0") or NAME=$(cd "$(dirname "$0")" && pwd) (a dir), or
+// NAME=$(cd "$(dirname "$0")/.." && pwd) (the repo root).
+const SELF_DIR_VALUE = new RegExp(String.raw`^(?:${DIRNAME}|\$\(cd ${DIRNAME}(\/\.\.)? && pwd\))${VALUE_END}`);
+// source, . or eval as a word anywhere (in a function, string or comment too).
+const SOURCES = /(^|[\s;&|({])(?:source|eval|\.)(?=\s)/;
+// A command that sets a variable: NAME=VALUE (after export or readonly).
+const SET_COMMAND = /^(?:(?:export|readonly)[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
+
+/**
+ * Whether NAME is written exactly once in text (quotes removed, comments
+ * and heredoc bodies included): NAME=, NAME+=, NAME[i]= and ${NAME:=}
+ * all count, and read, mapfile, readarray, printf -v, getopts, for and
+ * unset make it never.
+ */
+function writtenOnce(text, name) {
+  const plain = String(text).replace(/["']/g, "");
+  if (new RegExp(String.raw`(?:^|[\s;&|(])(?:for|read|getopts|mapfile|readarray|unset|printf\s+-v)\s[^;&|\n]*\b${name}\b`, "m").test(plain)) return false;
+  const writes = plain.match(new RegExp(String.raw`(?:^|[^\w$])${name}(?:\[[^\]\n]*\])?\+?=|\$\{${name}:?=`, "gm")) ?? [];
+  return writes.length === 1;
+}
+/** The scripts/NAME.sh a script path (quotes removed) names, or null. */
+function scriptName(path, mode, vars) {
+  if (mode === "workflow") return WORKFLOW_SCRIPT.exec(path)?.[1] ?? null;
+  if (mode === "composite") {
+    const direct = COMPOSITE_SCRIPT.exec(path)?.[1];
+    if (direct) return direct;
+  }
+  const m = /^(.*\/)([A-Za-z0-9_.-]+\.sh)$/.exec(path);
+  if (!m) return null;
+  if (mode === "script" && SELF_DIR.test(m[1])) return m[2];
+  const v = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\/(scripts\/)?$/.exec(m[1]);
+  if (!v) return null;
+  // A composite's root variable is followed only to scripts/.
+  if (mode === "composite") return v[2] && vars.dirs.has(v[1]) ? m[2] : null;
+  return (v[2] ? vars.roots : vars.dirs).has(v[1]) ? m[2] : null;
+}
+
+/**
+ * The scripts/NAME.sh files a shell text runs: a command that is exactly
+ * bash, sh, source or . and the script's path (no options, wrapper or
+ * leading path), or ./ and the path. mode says where the text is:
+ * - "workflow": a workflow step; the path must be a literal one into the
+ *   .github-workflows-src checkout of this repo (./PATH too);
+ * - "composite": a composite step; the path must go through
+ *   GITHUB_ACTION_PATH/../.., or a variable set to
+ *   $(cd "${GITHUB_ACTION_PATH}/../.." && pwd) (REPO_ROOT), then scripts/;
+ * - "script": a script; the path must be a sibling, through
+ *   $(dirname "$0"), ${BASH_SOURCE%/*} or a variable set from them
+ *   (SCRIPTS=..., or repo_root=.../.. then ${repo_root}/scripts/).
+ * Such a variable counts only after a command sets it unconditionally
+ * (first on its line and not indented, outside any if, loop, case, { } or ( ) block and
+ * any function), when the text writes it nowhere else, and only up to the
+ * first source, . or eval anywhere in the text (which may set it again).
+ * A variable with a caller default (${1:-...}) is not followed.
+ */
+export function scriptCalls(text, mode = "workflow") {
+  const names = [];
+  // Variables set to the repo root or a script directory so far.
+  const vars = { dirs: new Set(), roots: new Set() };
+  const value = mode === "script" ? SELF_DIR_VALUE : ACTION_ROOT_VALUE;
+  // Where text first sources or evals a file (which may set any variable),
+  // in a function or not.
+  const src = String(text).replace(/\r\n/g, "\n");
+  const sourced = SOURCES.exec(src);
+  const sourcedAt = sourced ? sourced.index + sourced[1].length : Infinity;
+  for (const { text: command, pos, first, depth } of readCommands(text)) {
+    if (pos > sourcedAt) {
+      vars.dirs.clear();
+      vars.roots.clear();
+    }
+    const set = SET_COMMAND.exec(command.replace(/["']/g, ""));
+    if (set && mode !== "workflow") {
+      // Only an unconditional set: first on its line, not indented, in no block.
+      const v = value.exec(set[2]);
+      const unindented = pos === 0 || src[pos - 1] === "\n";
+      if (v && first && unindented && depth === 0 && writtenOnce(text, set[1])) {
+        (v[1] ? vars.roots : vars.dirs).add(set[1]);
+      }
+      continue;
+    }
+    const runner = RUNNER_START.exec(command);
+    let name = null;
+    if (runner) {
+      const word = firstWord(command.slice(runner[0].length));
+      if (word) name = scriptName(word.replace(/["']/g, ""), mode, vars);
+    } else if (mode === "workflow") {
+      const word = firstWord(command);
+      if (word) name = WORKFLOW_DIRECT.exec(word)?.[1] ?? null;
+    }
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+/**
+ * The Node command scripts/NAME.sh runs at the start of a command,
+ * directly or through a script it calls, or null.
+ */
+export function scriptNodeCommand(name, root, seen = new Set()) {
+  if (seen.has(name)) return null;
+  seen.add(name);
+  const path = join(root, "scripts", basename(name));
+  if (!existsSync(path)) return null;
+  const source = readFileSync(path, "utf8");
+  for (const command of commandStarts(source)) {
+    const m = NODE_START.exec(command);
+    if (m) return `${m[1]} (in scripts/${name})`;
+  }
+  for (const next of scriptCalls(source, "script")) {
+    const found = scriptNodeCommand(next, root, seen);
+    if (found) return `${found} (in scripts/${name})`;
+  }
+  return null;
+}
+
+/**
+ * The Node command a run step calls, itself or (with root) through one of
+ * this repo's scripts, or null. composite is true for a composite's step.
+ */
+export function runNodeCommand(script, root = null, composite = false) {
+  const direct = nodeCommand(script);
+  if (direct || !root) return direct;
+  const seen = new Set();
+  for (const name of scriptCalls(script, composite ? "composite" : "workflow")) {
+    const found = scriptNodeCommand(name, root, seen);
+    if (found) return found;
+  }
+  return null;
+}
+
 /**
  * True when the step sets Node up: setup-node or setup-pnpm-node, or (with
  * root) one of this repo's local composites that does so itself.
@@ -116,17 +706,24 @@ export function isNodeSetup(step, root = null) {
   if (NEVER_RUNS.test(String(step.if ?? ""))) return false;
   if (SETUP_USES.test(step.uses.trim())) return true;
   // A composite counts only when nothing in it runs Node before its setup.
+  // A followed hit (a warning) does not stop it counting, so it can never
+  // turn a later step into a failure.
   if (!root || !compositeSetsUpNode(step.uses, root, new Set())) return false;
-  return compositeNodeCommand(step.uses, root) === null;
+  const found = compositeFinding(step.uses, root, new Set());
+  return found === null || found.followed;
 }
 
 function loadComposite(uses, root) {
-  const m = LOCAL_ACTION.exec(String(uses ?? "").trim());
+  const text = String(uses ?? "").trim();
+  // GitHub matches the owner and repo in any case, not the path.
+  const remote = REMOTE_PREFIX.exec(text);
+  const m = remote ? REMOTE_ACTION.exec(text.slice(remote[0].length)) : LOCAL_ACTION.exec(text);
   if (!m) return null;
-  const path = join(root, "actions", m[1], "action.yml");
+  const name = m[1];
+  const path = join(root, "actions", name, "action.yml");
   if (!existsSync(path)) return null;
   const action = loadYaml(readFileSync(path, "utf8"));
-  return { name: m[1], steps: Array.isArray(action?.runs?.steps) ? action.runs.steps : [] };
+  return { name, steps: Array.isArray(action?.runs?.steps) ? action.runs.steps : [] };
 }
 
 function compositeSetsUpNode(uses, root, seen) {
@@ -142,7 +739,11 @@ function compositeSetsUpNode(uses, root, seen) {
   );
 }
 
+// ./actions/X or ./.github-workflows-src/actions/X; after
+// singleton-sd/.github/ (any case), actions/X@REF.
 const LOCAL_ACTION = /^\.\/(?:\.github-workflows-src\/)?actions\/([A-Za-z0-9_-]+)\/?$/;
+const REMOTE_PREFIX = /^singleton-sd\/\.github\//i;
+const REMOTE_ACTION = /^actions\/([A-Za-z0-9_-]+)\/?@\S+$/;
 
 /** The if: of a step as text ("" when none, or always true). */
 function condition(step) {
@@ -157,15 +758,33 @@ function condition(step) {
  * repository's checkout.
  */
 export function compositeNodeCommand(uses, root, seen = new Set()) {
+  return compositeFinding(uses, root, seen)?.command ?? null;
+}
+
+/**
+ * { command, followed } for compositeNodeCommand, or null. followed is
+ * true when the finding comes through one of this repo's scripts or a
+ * remote ref (singleton-sd/.github/actions/X@REF), not only from a run
+ * step of a local composite.
+ */
+function compositeFinding(uses, root, seen) {
   const composite = loadComposite(uses, root);
   if (!composite || seen.has(composite.name)) return null;
   seen.add(composite.name);
   const found = stepsBeforeSetup(composite.steps, root, seen, true);
-  return found.length > 0 ? `${found[0].command} (in actions/${composite.name})` : null;
+  if (found.length === 0) return null;
+  // A direct hit wins over a followed one, so it is never hidden.
+  const hit = found.find((f) => !f.warning) ?? found[0];
+  return {
+    command: `${hit.command} (in actions/${composite.name})`,
+    followed: Boolean(hit.warning) || REMOTE_PREFIX.test(String(uses).trim()),
+  };
 }
 
 /**
- * [{ step, command }] for steps that run Node before a setup covers them.
+ * [{ step, command }] for steps that run Node before a setup covers them,
+ * with warning: true when the finding comes only from following a script
+ * or a remote action ref.
  * In a composite any setup counts, whatever its if: (setup-pnpm-node picks
  * one of several setup-node steps by input).
  */
@@ -177,22 +796,33 @@ function stepsBeforeSetup(steps, root, seen, composite = false) {
     if (ready) return;
     const cond = condition(step);
     if (isNodeSetup(step, root)) {
+      // A composite that sets Node up may still warn about a followed hit.
+      const found = root && typeof step.uses === "string" ? compositeFinding(step.uses, root, new Set(seen)) : null;
+      if (found) out.push({ step: step.name || `#${index + 1}`, command: found.command, warning: true });
       if (cond === "" || composite) ready = true;
       else covered.add(cond);
       return;
     }
     if (cond !== "" && covered.has(cond)) return;
     let command = null;
-    if (typeof step?.run === "string") command = nodeCommand(step.run);
-    else if (root && typeof step?.uses === "string") command = compositeNodeCommand(step.uses, root, new Set(seen));
-    if (command) out.push({ step: step.name || `#${index + 1}`, command });
+    let followed = false;
+    if (typeof step?.run === "string") {
+      command = runNodeCommand(step.run, root, composite);
+      followed = command !== null && nodeCommand(step.run) === null;
+    } else if (root && typeof step?.uses === "string") {
+      const found = compositeFinding(step.uses, root, new Set(seen));
+      if (found) ({ command, followed } = found);
+    }
+    if (command) out.push({ step: step.name || `#${index + 1}`, command, ...(followed ? { warning: true } : {}) });
   });
   return out;
 }
 
 /**
  * [{ job, step, command }] for each step that runs Node before a setup in
- * its job. root, when given, resolves this repo's composite actions.
+ * its job, with warning: true when it was found only by following a script
+ * or a remote action ref. root, when given, resolves this repo's
+ * composite actions.
  */
 export function nodeBeforeSetup(workflow, root = null) {
   const out = [];
@@ -227,6 +857,7 @@ export function main(argv) {
     }
   }
   let bad = 0;
+  let warned = 0;
   let checked = 0;
   for (const file of files) {
     const rel = relative(root, file) || file;
@@ -240,14 +871,21 @@ export function main(argv) {
     if (!isShared(rel, workflow)) continue;
     checked += 1;
     for (const v of nodeBeforeSetup(workflow, root)) {
-      bad += 1;
-      console.log(
-        `FAIL ${rel} job ${v.job}: step "${v.step}" runs ${v.command} before actions/setup-node in its job (.github#133)`,
-      );
+      const message = `${rel} job ${v.job}: step "${v.step}" runs ${v.command} before actions/setup-node in its job`;
+      if (v.warning) {
+        // Found by following a script or action ref: a warning, never a
+        // failure, since the follower can be wrong (.github#137).
+        warned += 1;
+        console.log(`::warning file=${rel}::${message} (followed; .github#137)`);
+      } else {
+        bad += 1;
+        console.log(`FAIL ${message} (.github#133)`);
+      }
     }
   }
   if (bad > 0) return 1;
-  console.log(`check-node-setup: ${checked} shared workflows set up Node before running it`);
+  const note = warned > 0 ? ` (${warned} warning(s) from followed scripts or action refs)` : "";
+  console.log(`check-node-setup: ${checked} shared workflows set up Node before running it${note}`);
   return 0;
 }
 
