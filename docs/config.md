@@ -40,6 +40,40 @@ they do not union lists.
 | runtime | `(none)` / `\0` | Shared runtime default |
 | runtime | `<service-name>` | Coolify app / service override (`api-gateway`, `job-kit`, …) |
 
+## App prefix read (opt-in)
+
+ADR-031 (Amendment 1) moves keys to app prefixes, `<app>:<ENV_VAR_NAME>`.
+`app-config-read` and `pages-build-app-config.yml` can read that layout
+now, **only when asked** (.github#82, ADR-031 plan P2 and P6, dual-mode).
+The default endpoint stays the build store, and callers that do not set
+the new inputs keep the label read above, byte for byte
+(`scripts/app-config-golden.test.sh`). Moving the default endpoint to the
+prod store and dropping the label read wait for engineering#456,
+engineering#460 and grant 10 (ADR-031 Amendment 2).
+
+| Input (`app-config-read` / `pages-build-app-config.yml`) | Meaning |
+| --- | --- |
+| `app_prefix` / `app_prefix` | `<product>` or `<product>,<repo-or-service>`, lowercase, no colon, for example `leasemate,leasemate-marketing` |
+| `snapshot` / `app_config_snapshot` | Snapshot name, for example `leasemate-marketing-20261223-abc1234`. Needs `app_prefix` |
+
+With `app_prefix`:
+
+- One `az appconfig kv list --key "<prefix>:*" --label "\0"` per prefix
+  (unlabeled keys only; variant labels are not read yet). With a snapshot,
+  one `az appconfig kv list --snapshot <name>` instead: az takes no key or
+  label filter on a snapshot, so the action keeps the unlabeled keys of the
+  app prefixes and skips the rest.
+- The prefix is stripped. The second prefix replaces the first for the same
+  name (product, then repo or service).
+- Only names that start with `key_prefixes` (`PUBLIC_`, `NEXT_PUBLIC_`,
+  `GHA_` by default) are exported. Other keys under the prefix (internal
+  settings, Key Vault references for secrets) are skipped and never printed;
+  the log gives only their count.
+- A selected key that is a Key Vault reference still fails the step.
+- The job summary and log name the full key (`leasemate:PUBLIC_SITE_NAME`),
+  the store and the snapshot (or "live keys").
+- `label` (composite) must be empty; `label` and `app_prefix` together fail.
+
 ## Tags (metadata axis, ADR-021)
 
 Every key-value should carry these six tags. Tags are **not** overrides.

@@ -81,6 +81,20 @@ on:
         description: Comma-separated App Configuration key prefixes to export
         type: string
         default: "PUBLIC_,NEXT_PUBLIC_,GHA_"
+      app_prefix:
+        description: >-
+          Opt-in ADR-031 app prefix read (.github#82): "<product>" or
+          "<product>,<repo-or-service>", without the colon. Reads unlabeled
+          "<prefix>:*" keys instead of the repo label, prefix stripped, the
+          later prefix wins. Empty (the default) keeps the label read.
+        type: string
+        default: ""
+      app_config_snapshot:
+        description: >-
+          Opt-in (.github#82): App Configuration snapshot to read instead of
+          live keys. Needs app_prefix.
+        type: string
+        default: ""
     outputs:
       site_url:
         description: >-
@@ -147,6 +161,8 @@ jobs:
         uses: ./.github-workflows-src/actions/app-config-read # zizmor: ignore[self-repository]
         with:
           key_prefixes: ${{ inputs.app_config_key_prefixes }}
+          app_prefix: ${{ inputs.app_prefix }}
+          snapshot: ${{ inputs.app_config_snapshot }}
 
       # Right after the read: no Azure session outlives it, even in this
       # job (defence in depth; the build job never had one).

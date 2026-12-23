@@ -197,6 +197,10 @@ jobs:
 
       - name: Test App Configuration list
         run: bash scripts/app-config-list.test.sh
+      - name: Test App Configuration label read is unchanged
+        run: bash scripts/app-config-golden.test.sh
+      - name: Test App Configuration app prefix and snapshot read
+        run: bash scripts/app-config-app-prefix.test.sh
 
       - name: token-write-probe tests
         run: bash scripts/token-write-probe.test.sh

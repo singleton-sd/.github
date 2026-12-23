@@ -8,6 +8,14 @@
  *
  * Fails if any selected item is a Key Vault reference, does not start
  * with an allowed prefix, or is not a valid environment variable name.
+ *
+ * App prefix read (.github#82, ADR-031 Amendment 1), only when
+ * APP_CONFIG_APP_PREFIX is set ("<product>" or "<product>,<repo-or-service>"):
+ * unlabeled "<prefix>:<NAME>" keys, the prefix stripped, the later prefix
+ * winning. Names outside the key prefixes are skipped, never printed: an
+ * app prefix also holds non-public settings and Key Vault references
+ * (ADR-031 §5). A selected name that is a Key Vault reference still fails.
+ * Without APP_CONFIG_APP_PREFIX the label read above runs unchanged.
  */
 import { randomBytes } from "node:crypto";
 import { appendFileSync } from "node:fs";
@@ -140,6 +148,111 @@ export function applyAppConfigKv(items, options = {}) {
   return { applied, audit };
 }
 
+const APP_PREFIX = /^[a-z][a-z0-9-]*$/;
+
+/** "<product>" or "<product>,<repo-or-service>" (commas or newlines). */
+export function parseAppPrefixes(raw) {
+  const prefixes = [];
+  for (const part of String(raw ?? "").split(/[,\n]/)) {
+    const prefix = part.trim();
+    if (prefix === "") {
+      continue;
+    }
+    if (!APP_PREFIX.test(prefix)) {
+      throw new Error(
+        `Invalid app prefix ${JSON.stringify(prefix)}: lowercase letters, digits and '-', starting with a letter, without the ':'.`,
+      );
+    }
+    if (prefixes.includes(prefix)) {
+      throw new Error(`App prefix ${JSON.stringify(prefix)} is listed twice.`);
+    }
+    prefixes.push(prefix);
+  }
+  if (prefixes.length > 2) {
+    throw new Error(
+      "APP_CONFIG_APP_PREFIX takes at most two prefixes: <product>,<repo-or-service>.",
+    );
+  }
+  return prefixes;
+}
+
+export function applyAppPrefixedKv(items, options = {}) {
+  const prefixes = parsePrefixes(options.prefixes);
+  const appPrefixes = parseAppPrefixes(options.appPrefix);
+  if (appPrefixes.length === 0) {
+    throw new Error("APP_CONFIG_APP_PREFIX is empty.");
+  }
+  if (!Array.isArray(items)) {
+    throw new Error("App Configuration list must be a JSON array.");
+  }
+  const audit = [];
+  const levels = appPrefixes.map(() => []);
+  let skipped = 0;
+  for (const item of items) {
+    const key = itemKey(item);
+    // Unlabeled only: labels are variants (ADR-031 §4), not read yet. A
+    // snapshot may hold other labels or prefixes; they are skipped.
+    const level = appPrefixes.findIndex((prefix) => key.startsWith(`${prefix}:`));
+    if (level === -1 || itemLabel(item) !== "") {
+      skipped += 1;
+      continue;
+    }
+    const name = key.slice(appPrefixes[level].length + 1);
+    if (!keyStartsWithAllowedPrefix(name, prefixes)) {
+      skipped += 1;
+      continue;
+    }
+    if (isKeyVaultReference(item)) {
+      throw new Error(
+        `Refusing Key Vault reference for ${key} (content type ${KEY_VAULT_CONTENT_TYPE}).`,
+      );
+    }
+    assertAllowedEnvKey(name, prefixes);
+    levels[level].push({ name, value: itemValue(item) });
+    audit.push({
+      key,
+      label: "(none)",
+      value: itemValue(item),
+      etag: String(item?.etag ?? item?.eTag ?? ""),
+      lastModified: String(item?.lastModified ?? item?.last_modified ?? ""),
+    });
+  }
+  // ADR-031 Amendment 1: <product> first, then <repo-or-service> wins.
+  const byKey = new Map();
+  for (const level of levels) {
+    for (const { name, value } of level) {
+      byKey.set(name, value);
+    }
+  }
+  const applied = [...byKey].map(([key, value]) => ({ key, value }));
+  return { applied, audit, skipped, appPrefixes };
+}
+
+export function appPrefixSummaryMarkdown(audit, options = {}) {
+  const store = options.store || "ssd-global-appcs-build-prod-ae";
+  const appPrefixes = options.appPrefixes ?? [];
+  const source = options.snapshot
+    ? `snapshot \`${options.snapshot}\``
+    : "live keys";
+  const order = appPrefixes.map((prefix) => `\`${prefix}:\``).join(", then ");
+  const rows = audit
+    .map(
+      (row) =>
+        `| \`${row.key}\` | \`${row.label}\` | \`${displayTableValue(row.value)}\` | \`${row.etag}\` | \`${row.lastModified}\` |`,
+    )
+    .join("\n");
+  return [
+    "## Azure App Configuration audit",
+    "",
+    `Store: \`${store}\`, ${source}. Unlabeled keys under ${order}; a later prefix wins and prefixes are stripped (ADR-031).`,
+    "",
+    "| Key | Label | Value | ETag | Last modified |",
+    "| --- | --- | --- | --- | --- |",
+    rows || "| — | — | — | — | — |",
+    "",
+  ].join("\n");
+}
+
 export function githubEnvBlock(
   key,
   value,
@@ -232,7 +345,24 @@ if (isCli) {
   }
   const prefixes = parsePrefixes(process.env.APP_CONFIG_KEY_PREFIXES);
   const label = String(process.env.APP_CONFIG_LABEL ?? "");
-  const { applied, audit } = applyAppConfigKv(items, { prefixes: process.env.APP_CONFIG_KEY_PREFIXES, label });
+  const store = String(process.env.APP_CONFIG_STORE ?? "ssd-global-appcs-build-prod-ae");
+  const appPrefixMode = String(process.env.APP_CONFIG_APP_PREFIX ?? "").replace(/[\s,]/g, "") !== "";
+  let applied;
+  let audit;
+  let summary;
+  let skipped = 0;
+  if (appPrefixMode) {
+    const snapshot = String(process.env.APP_CONFIG_SNAPSHOT ?? "");
+    const result = applyAppPrefixedKv(items, {
+      prefixes: process.env.APP_CONFIG_KEY_PREFIXES,
+      appPrefix: process.env.APP_CONFIG_APP_PREFIX,
+    });
+    ({ applied, audit, skipped } = result);
+    summary = appPrefixSummaryMarkdown(audit, { store, snapshot, appPrefixes: result.appPrefixes });
+  } else {
+    ({ applied, audit } = applyAppConfigKv(items, { prefixes: process.env.APP_CONFIG_KEY_PREFIXES, label }));
+    summary = auditSummaryMarkdown(audit, { store, label: label || "(repo)" });
+  }
   const envPath = process.env.GITHUB_ENV;
   const summaryPath = process.env.GITHUB_STEP_SUMMARY;
   const outputPath = process.env.GITHUB_OUTPUT;
@@ -241,8 +371,6 @@ if (isCli) {
       appendFileSync(envPath, githubEnvBlock(key, value, prefixes));
     }
   }
-  const store = String(process.env.APP_CONFIG_STORE ?? "ssd-global-appcs-build-prod-ae");
-  const summary = auditSummaryMarkdown(audit, { store, label: label || "(repo)" });
   if (summaryPath) {
     appendFileSync(summaryPath, `${summary}\n`);
   }
@@ -255,6 +383,9 @@ if (isCli) {
     console.log(
       `appconfig key=${row.key} label=${row.label} value=${row.value} etag=${row.etag} lastModified=${row.lastModified}`,
     );
+  }
+  if (appPrefixMode) {
+    console.log(`appconfig skipped ${skipped} key(s): labelled, under another prefix, or not a key_prefixes name`);
   }
   console.log(`appconfig applied ${applied.length} key(s)`);
 }

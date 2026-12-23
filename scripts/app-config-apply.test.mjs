@@ -8,7 +8,10 @@ import { fileURLToPath } from "node:url";
 
 import {
   applyAppConfigKv,
+  applyAppPrefixedKv,
+  appPrefixSummaryMarkdown,
   auditSummaryMarkdown,
+  parseAppPrefixes,
   githubEnvBlock,
   isKeyVaultReference,
 } from "./app-config-apply.mjs";
@@ -234,3 +237,71 @@ test("empty stdin fails", () => {
 function parsePrefixesForTest() {
   return PREFIXES.split(",");
 }
+
+test("#82: app prefixes, product first, the repo prefix wins, prefixes stripped", () => {
+  const { applied, audit, skipped } = applyAppPrefixedKv(loadFixture("app-prefix.json"), {
+    prefixes: PREFIXES,
+    appPrefix: "leasemate,leasemate-marketing",
+  });
+  assert.deepEqual(Object.fromEntries(applied.map((r) => [r.key, r.value])), {
+    PUBLIC_SITE_NAME: "LeaseMate Marketing",
+    PUBLIC_LEAD_INTAKE_ENABLED: "false",
+    GHA_PAGES_BASE_URL: "https://leasemate.example.test",
+    NEXT_PUBLIC_APP_URL: "https://app.leasemate.example.test",
+  });
+  // Non-public names, the reference outside key_prefixes, a variant label,
+  // another repo, another product and an unprefixed key are skipped.
+  assert.equal(skipped, 6);
+  assert.equal(audit.length, 5);
+  assert.ok(audit.every((row) => row.label === "(none)" && /^leasemate(-marketing)?:/.test(row.key)));
+  assert.doesNotMatch(JSON.stringify({ applied, audit }), /should-not-appear/);
+});
+
+test("#82: the order of app prefixes decides who wins", () => {
+  const { applied } = applyAppPrefixedKv(loadFixture("app-prefix.json"), {
+    prefixes: PREFIXES,
+    appPrefix: "leasemate-marketing,leasemate",
+  });
+  assert.equal(applied.find((r) => r.key === "PUBLIC_SITE_NAME").value, "LeaseMate");
+});
+
+test("#82: a Key Vault reference in a selected public key still fails", () => {
+  assert.throws(
+    () => applyAppPrefixedKv(loadFixture("app-prefix-keyvault-ref.json"), { prefixes: PREFIXES, appPrefix: "leasemate,leasemate-marketing" }),
+    (err) => /Refusing Key Vault reference for leasemate-marketing:PUBLIC_SECRET_THING/.test(err.message) && !err.message.includes(KV_LEAK),
+  );
+});
+
+test("#82: a bad name under an allowed prefix fails", () => {
+  const items = [{ key: "leasemate:PUBLIC_BAD-NAME", label: null, value: "x" }];
+  assert.throws(() => applyAppPrefixedKv(items, { prefixes: PREFIXES, appPrefix: "leasemate" }), /PUBLIC_BAD-NAME/);
+});
+
+test("#82: parseAppPrefixes accepts one or two lowercase prefixes", () => {
+  assert.deepEqual(parseAppPrefixes("leasemate"), ["leasemate"]);
+  assert.deepEqual(parseAppPrefixes(" leasemate ,\nleasemate-marketing "), ["leasemate", "leasemate-marketing"]);
+  assert.deepEqual(parseAppPrefixes(""), []);
+  for (const bad of ["LeaseMate", "leasemate:", "-x", "1x", "a b", "lease*", "a,b,c", "a,a"]) {
+    assert.throws(() => parseAppPrefixes(bad), Error, bad);
+  }
+  assert.throws(() => applyAppPrefixedKv([], { prefixes: PREFIXES, appPrefix: " , " }), /APP_CONFIG_APP_PREFIX is empty/);
+});
+
+test("#82: summary names the store, the source and the order", () => {
+  const md = appPrefixSummaryMarkdown([], { store: "s", snapshot: "snap-1", appPrefixes: ["a", "b"] });
+  assert.match(md, /Store: `s`, snapshot `snap-1`\. Unlabeled keys under `a:`, then `b:`/);
+  assert.match(appPrefixSummaryMarkdown([], { appPrefixes: ["a"] }), /live keys/);
+});
+
+test("#82: CLI in app prefix mode exports stripped names and never prints skipped keys", () => {
+  const run = runCli("app-prefix.json", { APP_CONFIG_APP_PREFIX: "leasemate,leasemate-marketing", APP_CONFIG_SNAPSHOT: "snap-1" });
+  assert.equal(run.result.status, 0, run.stderr);
+  const env = readFileSync(run.envPath, "utf8");
+  assert.match(env, /^PUBLIC_SITE_NAME<<APPCONFIG_[0-9a-f]+\nLeaseMate Marketing\n/m);
+  assert.doesNotMatch(env, /leasemate:/);
+  assert.match(readFileSync(run.outputPath, "utf8"), /^count=4$/m);
+  assert.match(readFileSync(run.summaryPath, "utf8"), /snapshot `snap-1`/);
+  assert.match(run.stdout, /appconfig skipped 6 key\(s\)/);
+  const all = run.stdout + run.stderr + env + readFileSync(run.summaryPath, "utf8");
+  assert.doesNotMatch(all, /should-not-appear|POSTGRES_HOST|SMTP_PASSWORD/);
+});

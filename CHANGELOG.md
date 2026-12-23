@@ -4,6 +4,22 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`app-config-read` and `pages-build-app-config.yml`: opt-in app prefix
+  and snapshot read** (.github#82, ADR-031 plan P2, dual-mode). New
+  optional inputs `app_prefix` (`<product>` or
+  `<product>,<repo-or-service>`) and `snapshot` (`app_config_snapshot` in
+  the workflow). With `app_prefix`, the read lists unlabeled
+  `<prefix>:*` keys (or one snapshot), strips the prefix, lets the second
+  prefix win, exports only names that start with `key_prefixes`, and skips
+  every other key without printing it. A Key Vault reference in a selected
+  key still fails. Tests: `scripts/app-config-app-prefix.test.sh`, the new
+  cases in `scripts/app-config-apply.test.mjs`, and
+  `scripts/app-config-golden.test.sh`, which compares the label read's
+  output on today's fixtures with golden files written before this change.
+  **Caller impact:** none. Callers that do not set the new inputs get the
+  same output as before, and the default endpoint is still the build store
+  (ADR-031 Amendment 2).
+
 - **`actions/npm-publish`: encoded error lines and stricter inputs**
   (.github#151). `scripts/npm-publish.sh` now encodes `%`, CR and LF in its
   `::error::` messages, as `npm-publish-guard.sh` does (#150), and refuses a
