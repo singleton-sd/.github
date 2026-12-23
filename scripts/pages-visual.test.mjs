@@ -155,7 +155,7 @@ function fakeApi(routes) {
   const calls = [];
   const handle = (method, path, body) => {
     const key = `${method} ${path.split("?")[0]}`;
-    calls.push({ key, body });
+    calls.push({ key, path, body });
     if (!(key in routes)) throw new Error(`unexpected ${key}`);
     const value = routes[key];
     return typeof value === "function" ? value(body) : value;
@@ -465,6 +465,43 @@ test("an expired report never keeps a verdict when the accept label changes (#95
     const env = baseEnv({ VISUAL_EVENT_ACTION: action, VISUAL_EVENT_LABEL: "visual-accepted", VISUAL_WAIT_SECONDS: "0", VISUAL_JOB_ID: "555" });
     assert.equal(await quiet(() => main(["find-report"], env, api, noWait)), 1);
   }
+});
+
+test("#156: a merged pull request keeps its own last verdict although its runs list no pull request", async () => {
+  // "GET /repos/o/r/pulls" is the open pull requests (state=open).
+  const api = (pull, conclusion = "success", { open = [{ number: 3, state: "open", head: { sha: "f".repeat(40) } }], prs = [], extraJobs = [] } = {}) =>
+    fakeApi(
+      keepRoutes({ 90: [job(1, "visual / visual-review", conclusion, "2026-12-23T01:02:00Z"), ...extraJobs] }, {
+        ...expiredOnly,
+        "GET /repos/o/r/actions/workflows/1/runs": { workflow_runs: [{ id: 90, ...prRun(), pull_requests: prs }] },
+        "GET /repos/o/r/pulls/7": { number: 7, ...pull },
+        "GET /repos/o/r/pulls": open,
+      }),
+    );
+  const merged = { state: "closed", merged: true };
+  const env = { ...baseEnv({ VISUAL_EVENT_ACTION: "closed", VISUAL_WAIT_SECONDS: "0", VISUAL_JOB_ID: "555" }), GITHUB_OUTPUT: join(mkdtempSync(join(tmpdir(), "pv-out-")), "out") };
+  writeFileSync(env.GITHUB_OUTPUT, "");
+  assert.equal(await quiet(() => main(["find-report"], env, api(merged), noWait)), 0);
+  assert.match(readFileSync(env.GITHUB_OUTPUT, "utf8"), /keep_last=true/);
+  const v = await lastVerdict(env, api(merged));
+  assert.equal(v.pass, true);
+  assert.match(v.reason, /passed in run 90/);
+  assert.equal(await quiet(() => main(["gate"], { ...env, VISUAL_KEEP_LAST: "true" }, api(merged), noWait)), 0);
+  // A failing last verdict stays failing (an admin merge leaves its trace).
+  assert.equal((await lastVerdict(env, api(merged, "failure"))).pass, false);
+  // A capture still running for the head decides, as before.
+  const capturing = api(merged, "success", { extraJobs: [job(3, "visual / capture", null, null, "in_progress")] });
+  assert.match((await lastVerdict(env, capturing)).reason, /capture is running/);
+  // Another open pull request with the same head: runs listing none do not count.
+  const shared = api(merged, "success", { open: [{ number: 8, state: "open", head: { sha: HEAD } }] });
+  assert.equal((await lastVerdict(env, shared)).pass, false);
+  assert.ok(shared.calls.some((c) => c.key === "GET /repos/o/r/pulls" && c.path.includes("state=open")));
+  // Not merged, reopened, or another event: runs listing none do not count.
+  assert.equal((await lastVerdict(env, api({ state: "closed", merged: false }))).pass, false);
+  assert.equal((await lastVerdict(env, api({ state: "open", merged: false }))).pass, false);
+  assert.equal((await lastVerdict(baseEnv({ VISUAL_EVENT_ACTION: "labeled", VISUAL_EVENT_LABEL: "docs", VISUAL_JOB_ID: "555" }), api(merged))).pass, false);
+  // A closed, unmerged pull request's runs still list it: kept as before.
+  assert.equal((await lastVerdict(env, api({ state: "closed", merged: false }, "success", { prs: [{ number: 7 }] }))).pass, true);
 });
 
 test("findReport refuses this run's artifact if it is for another commit", async () => {

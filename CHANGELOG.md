@@ -4,6 +4,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`pages-visual.yml`: a merged pull request keeps its verdict after its
+  report expires** (.github#156). GitHub empties `pull_requests` on a
+  merged pull request's runs, so on its `closed` event the kept-verdict
+  lookup found no earlier `visual-review` and failed, leaving a red check
+  on a merged pull request once the 14-day report had expired. On the
+  `closed` event of a merged pull request, runs that list no pull request
+  now count too, so it keeps its own last verdict and says which run gave
+  it. A failing last verdict (an admin merge) stays failing. Not when
+  another open pull request has the same head commit, whose runs could
+  then be taken for this one's. Open and closed unmerged pull requests,
+  and the #95 acceptance rules, are unchanged. Test in
+  `scripts/pages-visual.test.mjs`. **Caller impact:** none.
+
 - **`app-config-read` and `pages-build-app-config.yml`: opt-in app prefix
   and snapshot read** (.github#82, ADR-031 plan P2, dual-mode). New
   optional inputs `app_prefix` (`<product>` or
