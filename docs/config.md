@@ -70,6 +70,13 @@ With `app_prefix`:
   settings, Key Vault references for secrets) are skipped and never printed;
   the log gives only their count.
 - A selected key that is a Key Vault reference still fails the step.
+- At least one app prefix must hold an unlabeled key, in the store or the
+  snapshot, or the step fails: that catches a typo or the wrong snapshot.
+  A prefix with no key gives a warning (check it for a typo), because one
+  of the two may be empty: existing keys stay under the product prefix
+  (ADR-031 Amendment 1), and a new service may use only its own.
+- The listed keys go to a private temporary folder that is removed when
+  the list ends, so keys that are not public do not stay on the runner.
 - The job summary and log name the full key (`leasemate:PUBLIC_SITE_NAME`),
   the store and the snapshot (or "live keys").
 - `label` (composite) must be empty; `label` and `app_prefix` together fail.

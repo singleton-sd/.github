@@ -277,16 +277,29 @@ test("#82: a bad name under an allowed prefix fails", () => {
   assert.throws(() => applyAppPrefixedKv(items, { prefixes: PREFIXES, appPrefix: "leasemate" }), /PUBLIC_BAD-NAME/);
 });
 
-test("#82: a snapshot with no key under the app prefixes fails; live keys may be empty", () => {
+test("#82: no key under any app prefix fails, live or snapshot; one empty prefix warns", () => {
   const other = [{ key: "inkads:PUBLIC_SITE_NAME", label: null, value: "x" }];
   assert.throws(
     () => applyAppPrefixedKv(other, { prefixes: PREFIXES, appPrefix: "leasemate", snapshot: "inkads-20261223-abc" }),
-    /Snapshot "inkads-20261223-abc" has no unlabeled key under leasemate: \(1 other key\(s\)\)/,
+    /No unlabeled key under leasemate: in snapshot "inkads-20261223-abc" \(1 other key\(s\)\)\. Check app_prefix and the snapshot name\./,
   );
-  assert.equal(applyAppPrefixedKv(other, { prefixes: PREFIXES, appPrefix: "leasemate" }).applied.length, 0);
-  // Keys under the prefix but outside key_prefixes still make it the right snapshot.
+  assert.throws(
+    () => applyAppPrefixedKv(other, { prefixes: PREFIXES, appPrefix: "leasemat,leasemate-marketin" }),
+    /No unlabeled key under leasemat: or leasemate-marketin: in the store/,
+  );
+  // Keys under the prefix but outside key_prefixes still count.
   const internal = [{ key: "leasemate:POSTGRES_HOST", label: null, value: "x" }];
-  assert.equal(applyAppPrefixedKv(internal, { prefixes: PREFIXES, appPrefix: "leasemate", snapshot: "s" }).applied.length, 0);
+  const r = applyAppPrefixedKv(internal, { prefixes: PREFIXES, appPrefix: "leasemate", snapshot: "s" });
+  assert.equal(r.applied.length, 0);
+  assert.deepEqual(r.warnings, []);
+  // An empty repo prefix warns; the product values apply.
+  const w = applyAppPrefixedKv(loadFixture("app-prefix.json"), { prefixes: PREFIXES, appPrefix: "leasemate,leasemate-web" });
+  assert.equal(w.applied.find((row) => row.key === "PUBLIC_SITE_NAME").value, "LeaseMate");
+  assert.deepEqual(w.warnings, ["No unlabeled key under leasemate-web: in the store; check app_prefix for a typo. Only leasemate: values apply."]);
+  // A typo in the product prefix warns; the repo values apply.
+  const t = applyAppPrefixedKv(loadFixture("app-prefix.json"), { prefixes: PREFIXES, appPrefix: "leasemat,leasemate-marketing" });
+  assert.deepEqual(t.applied.map((row) => row.key).sort(), ["GHA_PAGES_BASE_URL", "PUBLIC_SITE_NAME"]);
+  assert.match(t.warnings.join(), /No unlabeled key under leasemat: in the store/);
 });
 
 test("#82: key_prefixes with no prefix left still fails in app prefix mode", () => {
@@ -319,6 +332,7 @@ test("#82: CLI in app prefix mode exports stripped names and never prints skippe
   assert.match(readFileSync(run.outputPath, "utf8"), /^count=4$/m);
   assert.match(readFileSync(run.summaryPath, "utf8"), /snapshot `snap-1`/);
   assert.match(run.stdout, /appconfig skipped 6 key\(s\)/);
+  assert.doesNotMatch(run.stdout, /::warning::/);
   const all = run.stdout + run.stderr + env + readFileSync(run.summaryPath, "utf8");
   assert.doesNotMatch(all, /should-not-appear|POSTGRES_HOST|SMTP_PASSWORD/);
 });

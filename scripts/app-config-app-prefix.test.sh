@@ -87,7 +87,14 @@ no_leak "snapshot read"
 
 # The wrong snapshot (no key under the app prefixes) fails.
 if run unlabeled.json "leasemate" "inkads-20261223-abc1234"; then fail "a snapshot without the app's keys must fail"; fi
-grep -q 'has no unlabeled key under leasemate:' "$T/out" || fail "no wrong-snapshot error: $(cat "$T/out")"
+grep -q 'No unlabeled key under leasemate: in snapshot' "$T/out" || fail "no wrong-snapshot error: $(cat "$T/out")"
+# No key under any app prefix fails; one empty prefix only warns.
+if run app-prefix.json "leasemat,leasemate-marketin"; then fail "app prefixes with no key must fail"; fi
+grep -q 'No unlabeled key under leasemat: or leasemate-marketin: in the store' "$T/out" || fail "no typo error: $(cat "$T/out")"
+run app-prefix.json "leasemate,leasemate-web" || fail "an empty repo prefix must pass: $(cat "$T/out")"
+grep -q '::warning::No unlabeled key under leasemate-web:' "$T/out" || fail "no warning for an empty repo prefix"
+# The listed keys (internal ones included) do not stay on disk.
+[ -z "$(find "$T/tmp" -mindepth 1 -print -quit)" ] || fail "app-config-list.sh left files in RUNNER_TEMP: $(find "$T/tmp")"
 
 # A Key Vault reference in a public key still fails, without its value.
 if run app-prefix-keyvault-ref.json "leasemate,leasemate-marketing"; then fail "a public Key Vault reference must fail"; fi

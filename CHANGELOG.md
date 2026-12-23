@@ -12,7 +12,9 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `<prefix>:*` keys (or one snapshot), strips the prefix, lets the second
   prefix win, exports only names that start with `key_prefixes`, and skips
   every other key without printing it. A Key Vault reference in a selected
-  key still fails. Tests: `scripts/app-config-app-prefix.test.sh`, the new
+  key still fails, and so do app prefixes with no key at all (a typo or the
+  wrong snapshot); one empty prefix warns. The listed keys go to a
+  private temporary folder that is removed afterwards. Tests: `scripts/app-config-app-prefix.test.sh`, the new
   cases in `scripts/app-config-apply.test.mjs`, and
   `scripts/app-config-golden.test.sh`, which compares the label read's
   output on today's fixtures with golden files written before this change.

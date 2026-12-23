@@ -41,10 +41,11 @@ esac
 
 az config set extension.use_dynamic_install=yes_without_prompt >/dev/null
 
-workdir="${RUNNER_TEMP:-}"
-if [ -z "$workdir" ]; then
-  workdir="$(mktemp -d)"
-fi
+# A private folder, removed on exit: the app prefix and snapshot reads
+# list keys that are not public (internal settings, Key Vault reference
+# URIs), and nothing may leave them on the runner's disk (.github#82).
+workdir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/appconfig.XXXXXX")"
+trap 'rm -rf "${workdir}"' EXIT
 files=()
 i=0
 
