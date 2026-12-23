@@ -4,6 +4,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`autofix.yml`: the push token stays off the git command line**
+  (.github#145). The push job's `Push` step now runs
+  `scripts/autofix-push.sh`. It writes the auth header to a 0600 git config
+  file under `RUNNER_TEMP`, includes that file through
+  `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n=include.path`, and removes it on exit,
+  the same approach as `app-verify-merge-ref.sh` (#144). Before, the header
+  was a `git -c` argument, which other processes on the shared
+  `singleton-home-1` runners could read from `/proc/<pid>/cmdline`. The
+  script takes any token in `TOKEN`, so the App-token push in #154 reuses
+  it. New `scripts/autofix-push.test.sh` (real git with a logging wrapper)
+  in `self-ci`. **Caller impact: none.** Inputs, outputs and push behaviour
+  are unchanged.
+
 - **`pages-deploy.yml`: refuse a token for other repositories and an empty
   preview folder** (.github#92, .github#94). Before the App token is minted,
   the input check now requires `repository` to be empty or the caller's own

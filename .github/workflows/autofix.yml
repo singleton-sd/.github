@@ -414,28 +414,13 @@ jobs:
       - name: Push
         id: push
         if: ${{ steps.dispatch-check.outputs.run == 'true' }}
+        # The token stays in env and a 0600 include file; never on a git
+        # command line (.github#145, #131).
         env:
           HEAD_REF: ${{ needs.fix.outputs.head_ref }}
           TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          cd caller
-          auth="$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
-          echo "::add-mask::${auth}"
-          if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-              push origin "HEAD:refs/heads/${HEAD_REF}" 2> "${RUNNER_TEMP}/push.err"; then
-            { echo "pushed=true"; echo "sha=$(git rev-parse HEAD)"; } >> "$GITHUB_OUTPUT"
-            echo "Pushed $(git rev-parse HEAD) to ${HEAD_REF}"
-          elif grep -qE '\[rejected\].*(non-fast-forward|fetch first)' "${RUNNER_TEMP}/push.err" \
-              && ! grep -q 'remote rejected' "${RUNNER_TEMP}/push.err"; then
-            cat "${RUNNER_TEMP}/push.err"
-            echo "::notice::${HEAD_REF} moved while autofix ran; nothing pushed. The new head gets its own run."
-            echo "pushed=false" >> "$GITHUB_OUTPUT"
-          else
-            cat "${RUNNER_TEMP}/push.err"
-            echo "::error::push to ${HEAD_REF} failed."
-            exit 1
-          fi
+        working-directory: caller
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/autofix-push.sh"
 
       - name: Start CI on the new head
         if: ${{ steps.push.outputs.pushed == 'true' && inputs.ci_workflow != '' }}
