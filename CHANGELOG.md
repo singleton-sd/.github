@@ -4,6 +4,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **release-version `source_sha` gate: two edge cases** (.github#215). When
+  `main` moved after the build, re-closing a milestone whose version is
+  already tagged is a no-op (`released=false`), as it is when the tip has not
+  moved, instead of failing the run; the title is parsed as `analyze.mjs`
+  parses it, so a malformed `v<digit>` title still fails. A release commit
+  under a working directory with non-ASCII characters (for example
+  `packages/marqué`) is read with `core.quotePath=false` in both the plan's
+  gate and the push job's `verify`, so it counts as a release commit and is
+  pushed instead of being held back or refused.
+
 - **docs/pages.md: App Configuration only on main in the caller examples**
   (.github#211). Both `pages-build-app.yml` caller examples (the
   `pages-build-app.yml` section and the `functions: true` section) now turn
@@ -93,7 +103,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `release-version.yml` has a new `source_sha` input: when set, it releases
   only if the default branch tip is that commit; otherwise a push run
   releases nothing (`released=false`, with a warning) and a milestone or
-  `release_type` run fails so it can be started again. `assets-publish.yml` has a new `source_sha` output (the
+  `release_type` run fails so it can be started again (re-closing a milestone
+  that is already released stays a no-op, .github#215). `assets-publish.yml` has a new `source_sha` output (the
   commit its build job built), and a dry run's artifact name ends in
   `-dry-run` so a dry run and a publish can share a workflow run. The asset caller in docs/assets.md runs an
   `assets-publish.yml` dry run first and passes its `source_sha` to

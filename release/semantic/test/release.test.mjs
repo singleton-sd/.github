@@ -192,6 +192,8 @@ test('source_sha: a moved tip fails a milestone or forced release instead of dro
   git(f.work, 'tag', 'v1.5.0', built);
   git(f.work, 'push', '--quiet', '--tags', 'origin');
   assert.equal((await release(f, { expectedSourceSha: built, milestoneTitle: 'v1.5.0 - done' })).released, false, 're-closed released milestone stays a no-op');
+  // A malformed title is not a release of v1.5.0: it still fails, as analyze.mjs would.
+  await assert.rejects(release(f, { expectedSourceSha: built, milestoneTitle: 'v1.5.0rc' }), /branch tip/);
 });
 
 test('bare tags are ignored once a v tag exists', async () => {
