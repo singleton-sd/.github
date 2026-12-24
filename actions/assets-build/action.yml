@@ -143,13 +143,15 @@ runs:
         NAME: ${{ steps.plan.outputs.name }}
         VERSION: ${{ steps.plan.outputs.version }}
         WORKFLOW_REF: ${{ github.workflow_ref }}
-        WORKFLOW_SHA: ${{ github.sha }}
       run: |
         set -euo pipefail
+        # The checked-out commit, not github.sha: a publish build checks out
+        # the release tag (release-version's commit after the pushed one).
+        built="$(git -C "${GITHUB_WORKSPACE}" rev-parse HEAD 2>/dev/null || echo unknown)"
         {
           echo "## assets-build"
           echo
           echo "- Workflow ref: \`${WORKFLOW_REF}\`"
-          echo "- Commit: \`${WORKFLOW_SHA}\`"
+          echo "- Built commit: \`${built}\`"
           echo "- Package: \`${NAME:-unknown}@${VERSION:-unknown}\`"
         } >> "${GITHUB_STEP_SUMMARY}"

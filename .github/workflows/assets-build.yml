@@ -23,8 +23,9 @@ on:
           ([self-hosted, linux, amd64, singleton-home-1]) when the event says
           the repo is private, and ubuntu-latest otherwise (public repos)
           (.github#70). A pull request from a fork always runs on
-          ubuntu-latest, whatever this says: the job runs the fork's install
-          and package scripts, which must never reach a self-hosted runner.
+          ubuntu-latest, whatever this says (defence in depth: the job runs the
+          fork's install and package scripts; the runner group and fork
+          approval settings are the real control).
         type: string
         default: ""
       working_directory:

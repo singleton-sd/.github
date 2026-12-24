@@ -148,12 +148,16 @@ workflow.
 
 `assets-build.yml` takes `working_directory`, `dist_path` and `runs_on` with
 the same defaults, and outputs `version` and `source_sha` (the commit it
-built). A pull request from a fork always builds on `ubuntu-latest`, never a
-self-hosted runner, whatever `runs_on` says. A Dependabot pull request is
+built). As defence in depth, a pull request from a fork always builds on
+`ubuntu-latest`, whatever `runs_on` says. It does not stop a hostile fork
+that edits the caller workflow itself; the real controls are the runner group
+not serving public repos and fork pull requests needing approval. A Dependabot pull request is
 not a fork: in a private repo it follows the default, the self-hosted runners,
 as it does in `app-verify.yml`, and runs the bumped dependency's install
 scripts there. To keep it off them, pass
-`runs_on: ${{ github.actor == 'dependabot[bot]' && '["ubuntu-latest"]' || '' }}`. A workflow run that calls it more
+`runs_on: ${{ (github.event.pull_request.user.login == 'dependabot[bot]' || github.actor == 'dependabot[bot]') && '["ubuntu-latest"]' || '' }}`
+(the pull request's author, which stays Dependabot when a maintainer pushes to
+its branch, or the actor on a push run with no pull request). A workflow run that calls it more
 than once (two asset packages) sets a different `artifact_suffix` on each
 call, because artifact names must be unique within a run.
 

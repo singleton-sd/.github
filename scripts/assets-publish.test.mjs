@@ -175,7 +175,7 @@ function callerJobs() {
   return jobs;
 }
 
-test('docs caller: release needs the dry-run build and releases only its commit', () => {
+test('docs caller: release needs the assets-build build and releases only its commit', () => {
   const jobs = callerJobs();
   assert.deepEqual(Object.keys(jobs), ['build', 'release', 'publish']);
   assert.ok(jobs.build.includes('uses: singleton-sd/.github/.github/workflows/assets-build.yml@v1'));
