@@ -8,7 +8,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `.github/PULL_REQUEST_TEMPLATE.md` is the PR template for every
   singleton-sd repo that has no template of its own. It holds the body
   `rules/agent-pr-workflow.md` asks for (`Closes #`, `Agent id:`, Summary,
-  Test plan, Automated checks, Self-review) and the
+  Test plan, Automated checks, Self-review), a "Left out, deferred and
+  risks" section (`templates/00-baseline.mdc`) and the
   `<!-- session-attribution:v1 -->` Session Attribution block, copied
   exactly from the `session-attribution-and-rework` skill (ADR-035). GitHub
   fills it in only when a PR is opened in the web UI; a PR opened through

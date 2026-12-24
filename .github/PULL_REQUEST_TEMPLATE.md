@@ -25,6 +25,10 @@ Agent id:
 
 <!-- Which reviewer ran before the push (fresh reviewer, or why not); each finding: fixed / not fixed + reason / issue link. Then pass/fail per item against .cursor/rules/review-lessons.mdc, or say it is not present. -->
 
+## Left out, deferred and risks
+
+<!-- What you left out, did not check or deferred; follow-up issues (do not fold them in); any risk; "Merge after #N" if order matters; why the PR is over 400 net lines, if it is. -->
+
 <!-- Fill every field: keep one value per field and replace each <…>. Keep the marker line. -->
 <!-- session-attribution:v1 -->
 ### Session Attribution
