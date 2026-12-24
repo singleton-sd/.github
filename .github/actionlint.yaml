@@ -62,6 +62,10 @@ paths:
     ignore:
       - 'property "workflow_repository" is not defined'
       - 'property "workflow_sha" is not defined'
+  .github/workflows/assets-build.yml:
+    ignore:
+      - 'property "workflow_repository" is not defined'
+      - 'property "workflow_sha" is not defined'
   # queue: max (GitHub, May 2026: up to 100 waiting runs per concurrency
   # group) is newer than actionlint 1.7.12 (.github#126).
   .github/workflows/pages-deploy-production.yml:

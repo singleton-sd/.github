@@ -4,6 +4,17 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **New `assets-build.yml`: the asset build check with `contents: read`
+  only** (.github#195). It runs the `assets-publish.yml` build job alone
+  (validate, test, build, pack, verify; nothing published) and outputs
+  `version` and `source_sha`, with no job that asks for `id-token`, so fork
+  and Dependabot pull requests no longer fail at startup. The build steps
+  moved into the `actions/assets-build` composite, which both workflows run.
+  docs/assets.md uses it for the pull request check and for the gated
+  release caller's `build` job (which then needs `contents: read` only); the
+  `assets-publish.yml` dry run still works. self-test calls it with
+  `contents: read`.
+
 - **Asset repos build the merged commit before it is tagged** (.github#196).
   `release-version.yml` has a new `source_sha` input: when set, it releases
   only if the default branch tip is that commit; otherwise a push run

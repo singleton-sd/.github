@@ -178,8 +178,8 @@ function callerJobs() {
 test('docs caller: release needs the dry-run build and releases only its commit', () => {
   const jobs = callerJobs();
   assert.deepEqual(Object.keys(jobs), ['build', 'release', 'publish']);
-  assert.ok(jobs.build.some((l) => l.startsWith('uses: singleton-sd/.github/.github/workflows/assets-publish.yml@v1')));
-  assert.ok(jobs.build.includes('dry_run: true'));
+  assert.ok(jobs.build.includes('uses: singleton-sd/.github/.github/workflows/assets-build.yml@v1'));
+  assert.ok(!jobs.build.some((l) => l.startsWith('id-token')), 'the build needs contents: read only');
   assert.ok(jobs.release.includes('needs: build'));
   assert.ok(jobs.release.includes('source_sha: ${{ needs.build.outputs.source_sha }}'));
   // An if: (always(), !cancelled(), ...) could let release run after a failed build.
@@ -198,7 +198,20 @@ test('docs caller: release needs the dry-run build and releases only its commit'
 test('a dry run and a publish in one workflow run upload different artifacts', () => {
   const wf = readFileSync(new URL('../.github/workflows/assets-publish.yml', import.meta.url), 'utf8');
   const name = "assets-publish-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.dry_run && '-dry-run' || '' }}";
-  assert.equal(wf.split(`artifact: ${name}\n`).length, 2, 'build output artifact');
-  assert.equal(wf.split(`name: ${name}\n`).length, 2, 'upload-artifact name');
+  // Once as the build job's output, once as the name actions/assets-build uploads.
+  assert.equal(wf.split(`artifact: ${name}\n`).length, 3, 'build output and upload name');
   assert.equal(wf.split('name: ${{ needs.build.outputs.artifact }}').length, 3, 'npm and pages download the output');
+  const build = readFileSync(new URL('../.github/workflows/assets-build.yml', import.meta.url), 'utf8');
+  assert.match(build, /artifact: assets-build-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}\$\{\{ inputs\.artifact_suffix \}\}\n/);
+});
+
+test('assets-build.yml never runs a fork pull request on a self-hosted runner', () => {
+  const build = readFileSync(new URL('../.github/workflows/assets-build.yml', import.meta.url), 'utf8');
+  const runsOn = build.split('\n').find((l) => l.trim().startsWith('runs-on:'));
+  assert.ok(
+    runsOn.includes(`runs-on: \${{ fromJSON((github.event.pull_request != null && github.event.pull_request.head.repo.full_name != github.repository) && '["ubuntu-latest"]' || (inputs.runs_on`),
+    'the fork check comes first, before the caller runs_on',
+  );
+  const action = readFileSync(new URL('../actions/assets-build/action.yml', import.meta.url), 'utf8');
+  assert.match(action, /name: \$\{\{ inputs\.artifact \}\}\n/);
 });

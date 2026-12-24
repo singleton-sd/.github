@@ -16,7 +16,7 @@ delivered as a GitHub Pages catalog and an npm package (.github#112; Pato,
 | `scripts/build.mjs` | writes the catalog to `dist/` |
 | `CHANGELOG.md` | written by `release-version.yml` (do not edit released sections) |
 | `.github/workflows/release.yml` | the caller below |
-| `.github/workflows/ci.yml` | pull requests: `commitlint.yml` and an `assets-publish.yml` dry run |
+| `.github/workflows/ci.yml` | pull requests: `commitlint.yml` and `assets-build.yml` |
 | `.husky/commit-msg` | `commitlint --edit "$1"` ([release.md](release.md#commit-types)) |
 
 No release tool of its own (release-it, changesets, a `release` key in
@@ -27,8 +27,8 @@ semantic-release config.
 
 One workflow run per merge to `main`:
 
-1. `assets-publish.yml` with `dry_run: true` builds and tests the merged
-   commit (validate, test, build, pack, verify). If that fails, nothing is
+1. `assets-build.yml` (the `assets-publish.yml` build job alone) builds and
+   tests the merged commit (validate, test, build, pack, verify). If that fails, nothing is
    tagged (.github#196).
 2. `release-version.yml` decides the version from the commit types (fix/perf:
    patch, feat: minor; majors only from a closed `vX.Y.Z` milestone or
@@ -95,10 +95,7 @@ jobs:
   build:
     permissions:
       contents: read
-      id-token: write # checked when the run starts, even on a dry run
-    uses: singleton-sd/.github/.github/workflows/assets-publish.yml@v1
-    with:
-      dry_run: true
+    uses: singleton-sd/.github/.github/workflows/assets-build.yml@v1
   release:
     needs: build
     permissions:
@@ -119,18 +116,23 @@ jobs:
       tag: ${{ needs.release.outputs.tag }}
 ```
 
-Pull requests run the same build with `dry_run: true` (no token, nothing
-published):
+Pull requests run the same build with `assets-build.yml` (the build job
+alone: no token, nothing published). No job in it asks for `id-token`, so
+`contents: read` is enough and fork and Dependabot pull requests start
+(.github#195). It can sit in the same workflow as commitlint:
 
 ```yaml
   assets:
     permissions:
       contents: read
-      id-token: write # checked when the run starts, even on a dry run
-    uses: singleton-sd/.github/.github/workflows/assets-publish.yml@v1
-    with:
-      dry_run: true
+    uses: singleton-sd/.github/.github/workflows/assets-build.yml@v1
 ```
+
+`assets-publish.yml` with `dry_run: true` still works, but GitHub checks the
+`npm` and `pages` jobs' `id-token: write` when the run starts, even though
+they are skipped: a caller without it, or a pull request that may not hold
+it, fails before any job runs, and so does every other job in that
+workflow.
 
 ### Inputs
 
@@ -144,9 +146,22 @@ published):
 | `dry_run` | `false` | build, pack and verify only, on any ref |
 | `runs_on` | `""` | runner labels; empty: `[self-hosted, linux, amd64, singleton-home-1]` for private repos, `ubuntu-latest` for public ones (.github#70, .github#120) |
 
+`assets-build.yml` takes `working_directory`, `dist_path` and `runs_on` with
+the same defaults, and outputs `version` and `source_sha` (the commit it
+built). A pull request from a fork always builds on `ubuntu-latest`, never a
+self-hosted runner, whatever `runs_on` says. A Dependabot pull request is
+not a fork: in a private repo it follows the default, the self-hosted runners,
+as it does in `app-verify.yml`, and runs the bumped dependency's install
+scripts there. To keep it off them, pass
+`runs_on: ${{ github.actor == 'dependabot[bot]' && '["ubuntu-latest"]' || '' }}`. A workflow run that calls it more
+than once (two asset packages) sets a different `artifact_suffix` on each
+call, because artifact names must be unique within a run.
+
 ### Safety
 
 - `build` (`contents: read`) is the only job that runs caller or npm code.
+  Its steps live in `actions/assets-build`, which `assets-build.yml` runs
+  too, so the PR check builds exactly what a release builds.
   It uploads one artifact: the npm tarball, `site/` (the catalog), the
   archive and its checksum.
 - `npm` and `pages` hold `id-token: write`, check out only this repository's
