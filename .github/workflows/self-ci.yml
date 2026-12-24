@@ -312,5 +312,7 @@ jobs:
             .github/workflows/lib-publish.yml
             .github/workflows/pages-build-app.yml
             .github/workflows/app-image.yml
+            .github/workflows/assets-build.yml
+            .github/workflows/assets-publish.yml
             workflow-templates
             actions

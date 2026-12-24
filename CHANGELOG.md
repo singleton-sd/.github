@@ -4,6 +4,17 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **New `assets-build.yml`: the asset build check with `contents: read`
+  only** (.github#195). It runs the `assets-publish.yml` build job alone
+  (validate, test, build, pack, verify; nothing published) and outputs
+  `version` and `source_sha`, with no job that asks for `id-token`, so fork
+  and Dependabot pull requests no longer fail at startup. The build steps
+  moved into the `actions/assets-build` composite, which both workflows run.
+  docs/assets.md uses it for the pull request check and for the gated
+  release caller's `build` job (which then needs `contents: read` only); the
+  `assets-publish.yml` dry run still works. self-test calls it with
+  `contents: read`.
+
 - **pages-build-app: no App Configuration login on pull request events**
   (.github#234). The `config` job, the only job with `id-token: write`, now
   runs only for a `push` or `workflow_dispatch` on the caller's default

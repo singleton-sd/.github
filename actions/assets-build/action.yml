@@ -1,0 +1,157 @@
+# Build steps shared by assets-publish.yml (build job) and assets-build.yml
+# (.github#195). Runs caller and npm code: use it only in a job with
+# contents: read and no other permission.
+#
+# Expects the caller checked out at the workspace root and this repository's
+# tooling at .github-workflows-src (job.workflow_sha).
+# actions/setup-node v7.2.0 (commit 8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce)
+# actions/upload-artifact v7.0.2 (commit cf430e030ddbb5b0abf93d22962f4752f3646cd9)
+name: Assets build
+description: >-
+  Plan, install, validate, test, build, pack and verify an asset package, then
+  upload the npm tarball, the catalog and its archive as one artifact.
+inputs:
+  dry_run:
+    description: string (optional). "true" skips the release tag checks.
+    required: false
+    default: "false"
+  tag:
+    description: string (optional). Release tag vX.Y.Z; ignored on a dry run.
+    required: false
+    default: ""
+  working_directory:
+    description: string (optional). Package directory relative to the repository root.
+    required: false
+    default: "."
+  dist_path:
+    description: string (optional). Built catalog directory, relative to working_directory.
+    required: false
+    default: dist
+  default_branch:
+    description: string (required). The repository's default branch.
+    required: true
+  artifact:
+    description: string (required). Name of the artifact to upload.
+    required: true
+outputs:
+  name:
+    description: Package name
+    value: ${{ steps.plan.outputs.name }}
+  version:
+    description: Package version
+    value: ${{ steps.plan.outputs.version }}
+  tarball:
+    description: npm tarball file name
+    value: ${{ steps.plan.outputs.tarball }}
+  archive:
+    description: Catalog archive file name
+    value: ${{ steps.plan.outputs.archive }}
+runs:
+  using: composite
+  steps:
+    # Node for the plan script (.github#133): the singleton-home-1 runners
+    # have Node in the tool cache only. Set up pnpm and Node later installs
+    # the caller's own version.
+    - name: Set up Node for shared scripts
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+        package-manager-cache: false
+
+    - name: Plan
+      id: plan
+      shell: bash
+      env:
+        DRY_RUN: ${{ inputs.dry_run }}
+        TAG: ${{ inputs.tag }}
+        WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        DEFAULT_BRANCH: ${{ inputs.default_branch }}
+      run: node .github-workflows-src/scripts/assets-publish.mjs plan
+
+    - name: Set up pnpm and Node
+      uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
+      with:
+        working_directory: ${{ inputs.working_directory }}
+
+    - name: Install
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      run: pnpm install --frozen-lockfile
+
+    - name: Validate, test and build
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        CI: "true"
+      run: |
+        set -euo pipefail
+        pnpm run --if-present validate
+        pnpm run --if-present test
+        pnpm run build
+
+    - name: Pack
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        DIST_PATH: ${{ inputs.dist_path }}
+        TARBALL: ${{ steps.plan.outputs.tarball }}
+        ARCHIVE: ${{ steps.plan.outputs.archive }}
+      run: |
+        set -euo pipefail
+        out="${RUNNER_TEMP}/assets-publish"
+        rm -rf "${out}"
+        mkdir -p "${out}/site"
+        case "${DIST_PATH}" in
+          /* | *..*) echo "::error::dist_path must stay inside working_directory (got '${DIST_PATH}')."; exit 1 ;;
+        esac
+        [ -d "${DIST_PATH}" ] || { echo "::error::${DIST_PATH} does not exist after pnpm run build."; exit 1; }
+        # --ignore-scripts: the build above already ran; pack runs no lifecycle script.
+        packed="$(npm pack --ignore-scripts --pack-destination "${out}" | tail -n1)"
+        [ "${packed}" = "${TARBALL}" ] || { echo "::error::npm pack wrote ${packed}, not ${TARBALL}."; exit 1; }
+        if [ -n "$(find "${DIST_PATH}" -type l -print -quit)" ]; then
+          echo "::error::${DIST_PATH} contains a symlink; the catalog must be regular files."
+          exit 1
+        fi
+        cp -R "${DIST_PATH}/." "${out}/site/"
+        tar -czf "${out}/${ARCHIVE}" -C "${out}/site" .
+        (cd "${out}" && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
+        ls -la "${out}"
+
+    - name: Verify the artifact
+      shell: bash
+      env:
+        ARTIFACT_DIR: ${{ runner.temp }}/assets-publish
+        NAME: ${{ steps.plan.outputs.name }}
+        VERSION: ${{ steps.plan.outputs.version }}
+        TARBALL: ${{ steps.plan.outputs.tarball }}
+        ARCHIVE: ${{ steps.plan.outputs.archive }}
+      run: node .github-workflows-src/scripts/assets-publish.mjs verify
+
+    - name: Upload the artifact
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/assets-publish/
+        if-no-files-found: error
+        retention-days: 7
+        include-hidden-files: true
+
+    - name: Job summary
+      if: ${{ always() }}
+      shell: bash
+      env:
+        NAME: ${{ steps.plan.outputs.name }}
+        VERSION: ${{ steps.plan.outputs.version }}
+        WORKFLOW_REF: ${{ github.workflow_ref }}
+      run: |
+        set -euo pipefail
+        # The checked-out commit, not github.sha: a publish build checks out
+        # the release tag (release-version's commit after the pushed one).
+        built="$(git -C "${GITHUB_WORKSPACE}" rev-parse HEAD 2>/dev/null || echo unknown)"
+        {
+          echo "## assets-build"
+          echo
+          echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+          echo "- Built commit: \`${built}\`"
+          echo "- Package: \`${NAME:-unknown}@${VERSION:-unknown}\`"
+        } >> "${GITHUB_STEP_SUMMARY}"
