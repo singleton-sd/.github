@@ -140,6 +140,7 @@ const build = jobBlock('build');
 const configIf = unwrap(oneExpr(config, /^    if: (.+)$/gm, 'config job if:'));
 const buildIf = unwrap(oneExpr(build, /^    if: (.+)$/gm, 'build job if:'));
 const enabledExpr = unwrap(oneExpr(build, /^ +APP_CONFIG_ENABLED: (.+)$/gm, 'APP_CONFIG_ENABLED'));
+const readExpr = unwrap(oneExpr(build, /^ +APP_CONFIG_READ: (.+)$/gm, 'APP_CONFIG_READ'));
 
 const EVENTS = [
   'push',
@@ -220,4 +221,29 @@ test('the default branch is read from the event, not assumed to be main', () => 
 test('config is still the only job with id-token: write', () => {
   assert.match(config, /^      id-token: write$/m);
   assert.doesNotMatch(build, /id-token/);
+});
+
+// .github#238: the job summary's APP_CONFIG_READ reports the config job's
+// result, not a fourth copy of the condition that could drift.
+test('the job summary reports whether the config job read the store', () => {
+  assert.equal(readExpr, "needs.config.result == 'success'");
+  for (const event of EVENTS) {
+    for (const appConfig of [true, false]) {
+      for (const result of ['success', 'skipped']) {
+        const c = ctx({ appConfig, event, configResult: result });
+        // Rendered into the env, so it must be the boolean itself.
+        assert.equal(String(evaluate(readExpr, c)), String(result === 'success'), `${event}, config ${result}`);
+      }
+    }
+  }
+});
+
+test('the read condition is written in exactly three places, all equal', () => {
+  // The config job's if:, inside the build job's if:, and APP_CONFIG_ENABLED
+  // (the workflow header says three; keep them equal).
+  const code = text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.equal(code.split(configIf).length - 1, 3, 'copies of the config condition');
+  assert.equal(enabledExpr, configIf, 'APP_CONFIG_ENABLED');
+  assert.ok(buildIf.includes(`!(${configIf})`), 'build job if: negates the same condition');
+  assert.match(text, /keep the three\n# copies equal/, 'workflow header count');
 });
