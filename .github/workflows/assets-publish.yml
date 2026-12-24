@@ -1,5 +1,7 @@
 # Shared publish for brand asset repos (.github#112; Pato, 20 Dec 2026 AEDT).
 # Called after release-version.yml cut a release. Callers pin @v1, never @main.
+# Callers also run it with dry_run: true before release-version.yml and pass
+# its source_sha output on, so only a commit that builds is tagged (.github#196).
 # Naming: ADR-011 (Singleton SD reusable workflow naming). Docs: docs/assets.md.
 #
 #   build  (contents: read, no token, no id-token) checks out the release tag,
@@ -68,6 +70,12 @@ on:
       version:
         description: Package version that was built
         value: ${{ jobs.build.outputs.version }}
+      source_sha:
+        description: >-
+          Commit that was built and tested. A dry run on the default branch
+          passes it to release-version.yml's source_sha so only a commit that
+          builds is tagged (.github#196).
+        value: ${{ jobs.build.outputs.source_sha }}
       published:
         description: "'true' when the npm job published a new version"
         value: ${{ jobs.npm.outputs.published }}
@@ -84,9 +92,12 @@ jobs:
     outputs:
       name: ${{ steps.plan.outputs.name }}
       version: ${{ steps.plan.outputs.version }}
+      source_sha: ${{ steps.source.outputs.sha }}
       tarball: ${{ steps.plan.outputs.tarball }}
       archive: ${{ steps.plan.outputs.archive }}
-      artifact: assets-publish-${{ github.run_id }}-${{ github.run_attempt }}
+      # A dry run gets its own name: the documented caller runs a dry run and
+      # the publish in one workflow run (.github#196).
+      artifact: assets-publish-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.dry_run && '-dry-run' || '' }}
     steps:
       - name: Check the event
         env:
@@ -114,6 +125,10 @@ jobs:
           ref: ${{ !inputs.dry_run && format('refs/tags/{0}', inputs.tag) || '' }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Record the source commit
+        id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
 
       - name: Check out shared tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -228,7 +243,7 @@ jobs:
       - name: Upload the artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: assets-publish-${{ github.run_id }}-${{ github.run_attempt }}
+          name: assets-publish-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.dry_run && '-dry-run' || '' }}
           path: ${{ runner.temp }}/assets-publish/
           if-no-files-found: error
           retention-days: 7

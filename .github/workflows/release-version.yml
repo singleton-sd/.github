@@ -77,6 +77,20 @@ on:
           because this repository has its own v1.x.y tags.
         type: string
         default: v
+      source_sha:
+        description: >-
+          Commit the caller built and tested before this run, for example
+          assets-publish.yml's source_sha output from a dry run that this job
+          needs (.github#196). When set, the run releases only if the checked-out
+          branch tip is that commit, or that commit followed only by tagged
+          chore(release) commits. Otherwise a push run releases nothing
+          (released=false, with a warning) and the next run releases it, and a
+          milestone or release_type run fails so it is started again (re-close
+          the milestone or a new manual run; a re-run keeps the old commit),
+          not dropped.
+          Empty (the default): no check.
+        type: string
+        default: ""
       dry_run:
         description: >-
           Release into a throwaway local copy of the checkout and report the
@@ -194,6 +208,7 @@ jobs:
           TAG_PREFIX: ${{ inputs.tag_prefix }}
           RELEASE_TYPE: ${{ inputs.release_type }}
           MILESTONE_TITLE: ${{ inputs.milestone_title != '' && inputs.milestone_title || github.event.milestone.title || '' }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
           # The bot identity the push job used to get from the App; the slug is fixed.
