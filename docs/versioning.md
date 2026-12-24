@@ -2,6 +2,8 @@
 
 `v1` is the current major. Callers pin `@v1` for the floating line, or an
 immutable `@v1.x.y` to freeze a revision. Do not pin `@main` or any branch.
+The caller check of `security-scan.yml` also accepts `@v2` and `@v2.x.y`, for
+the App Configuration workflows of .github#203. No `v2` tag exists yet.
 
 ## How a release is cut
 

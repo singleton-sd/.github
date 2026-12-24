@@ -246,7 +246,7 @@ jobs:
       - name: Test pages-build-app-config key prefix allowlist
         run: bash scripts/pages-build-app-config-prefixes.test.sh
       - name: Test Pages App Configuration store check
-        run: bash scripts/pages-build-app-config-store.test.sh
+        run: bash scripts/app-config-read-store.test.sh
       - name: Test app-config-read key prefix allowlist
         run: bash scripts/app-config-read-prefixes.test.sh
       - name: Test pages-visual inputs and fixture

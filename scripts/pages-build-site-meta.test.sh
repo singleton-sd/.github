@@ -293,7 +293,9 @@ logout() {
 logout 1 || fail "azure-logout failed: $(cat "$T/out")"
 [ ! -e "$T/azcfg" ] || fail "azure-logout left the Azure CLI config dir"
 [ "$(tr '\n' ',' <"$T/az.log")" = "logout,account clear,account show," ] || fail "az calls: $(cat "$T/az.log")"
+mkdir -p "$T/azcfg"
 if logout 0; then fail "azure-logout should fail while az is still signed in"; fi
+[ ! -e "$T/azcfg" ] || fail "a failed azure-logout left the Azure CLI config dir"
 grep -q 'still signed in' "$T/out" || fail "no error when az stays signed in"
 # No az on PATH (nothing to sign out of): passes.
 mkdir -p "$T/noaz"

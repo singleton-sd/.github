@@ -16,7 +16,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_BANNED = join(THIS_DIR, "banned-steps.json");
 const SHA_REF = /^[0-9a-fA-F]{40}$/;
-const V1_REF = /^(?:v1|v1\.\d+\.\d+)$/;
+// v2 is the App Configuration major to come (.github#203); v1 stays valid.
+const MAJOR_REF = /^v[12](?:\.\d+\.\d+)?$/;
 
 function isMain() {
   try {
@@ -127,13 +128,13 @@ export function classifyUses(uses) {
   if (SHA_REF.test(ref)) {
     return { ok: true, kind: "sha" };
   }
-  if (repo.startsWith("singleton-sd/") && V1_REF.test(ref)) {
-    return { ok: true, kind: "v1" };
+  if (repo.startsWith("singleton-sd/") && MAJOR_REF.test(ref)) {
+    return { ok: true, kind: ref.slice(0, 2) };
   }
   if (repo.startsWith("singleton-sd/")) {
     return {
       ok: false,
-      reason: `singleton-sd ref must be a 40-hex SHA, @v1, or @v1.x.y; got ${uses}`,
+      reason: `singleton-sd ref must be a 40-hex SHA, @v1, @v1.x.y, @v2, or @v2.x.y; got ${uses}`,
     };
   }
   return {
