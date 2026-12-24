@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`actions/app-config-read` signs out of Azure itself** (.github#220). With
+  `login: true` its session is in the job's temp folder, not the runner user's
+  `~/.azure`, and ends right after the read, also when the read fails. The
+  logout steps of `config-read.yml` and both `pages-build-app*.yml` move into
+  the action. **Breaking for a direct caller that runs `az` after the action
+  with the action's sign-in** (none is known): sign in yourself, or sign in
+  first and pass `login: false`.
+
 - **Asset repos build the merged commit before it is tagged** (.github#196).
   `release-version.yml` has a new `source_sha` input: when set, it releases
   only if the default branch tip is that commit; otherwise a push run
