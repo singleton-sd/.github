@@ -7,7 +7,7 @@ Reusable marketing GitHub Pages pipeline. Callers pin `@v1`.
 | [`pages-build.yml`](../.github/workflows/pages-build.yml) | Install, format, lint, test, Turnstile check, build, SEO/a11y, write `dist/.nojekyll`, upload artifact. `contents: read` only. |
 | [`pages-build-app-config.yml`](../.github/workflows/pages-build-app-config.yml) | Same as `pages-build.yml`, then read public prefixes from Azure App Configuration (`id-token: write`) |
 | [`pages-build-app.yml`](../.github/workflows/pages-build-app.yml) | React app frontends (ADR-026 D3): install with GitHub Packages read, App Configuration `PUBLIC_*`, build, the app's own e2e, upload artifact for the Cloudflare Pages deploy (#32). No marketing checks, no `.nojekyll`. |
-| [`pages-deploy-app.yml`](../.github/workflows/pages-deploy-app.yml) | Deploy one or more `pages-build-app.yml` outputs to Cloudflare Pages with pinned wrangler (ADR-026 D4, #32): production on the production branch, `pr-<n>` previews for same-repo PRs, fork PRs skipped |
+| [`pages-deploy-app.yml`](../.github/workflows/pages-deploy-app.yml) | Deploy one or more `pages-build-app.yml` outputs to Cloudflare Pages with pinned wrangler (ADR-026 D4, #32): production on the production branch. Callers only build on pull requests and skip this deploy there until #129 ([below](#app-deploys-pages-deploy-appyml)) |
 | [`pages-deploy.yml`](../.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production or preview. `dry_run: true` skips the token and push. |
 | [`pages-deploy-production.yml`](../.github/workflows/pages-deploy-production.yml) | Production deploy with the App key from Key Vault over main-only OIDC (no repo secret). Keeps the preview folder; an empty one fails before any push. Deploys queue per repository. See [below](#production-deploys-pages-deploy-productionyml). |
 | [`pages-smoke.yml`](../.github/workflows/pages-smoke.yml) | Check out this reusable workflow's own repo and SHA and run [`scripts/smoke-live.mjs`](../scripts/smoke-live.mjs) against the live URL |
@@ -413,16 +413,27 @@ jobs:
     uses: singleton-sd/.github/.github/workflows/pages-build-app.yml@v1
     with:
       working_directory: "."
+      # No App Configuration login on a pull request (rules/ci.md).
+      app_config: ${{ github.event_name != 'pull_request' }}
   deploy:
     needs: build
+    # main only, never on a pull request: no pull request run may get the
+    # token (#129), and the deploy app trusts refs/heads/main only.
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     permissions:
       contents: read
       id-token: write
     uses: singleton-sd/.github/.github/workflows/pages-deploy-app.yml@v1
     with:
+      client_id: 12e5d608-a6c7-4a4a-8aaf-c068e14daa48 # ssd-gha-pages-deploy-prod
       projects: |
         backoffice-fe=${{ needs.build.outputs.artifact_name }}
 ```
+
+Read the [credential rules](#app-deploys-pages-deploy-appyml) before you
+copy it: today no caller repo outside this one can use it. Do not copy it
+to `kit-ui`: its credential is only for the Storybook deploy of #173, under
+the condition in `rules/ci.md`.
 
 `self-test.yml` builds [`tests/fixtures/pages-app/`](../tests/fixtures/pages-app/)
 with `app_config: false`. Its build and e2e scripts fail if
@@ -440,7 +451,7 @@ When it deploys ([`scripts/pages-deploy-app-plan.mjs`](../scripts/pages-deploy-a
 | Trigger | Result |
 | --- | --- |
 | `push` or `workflow_dispatch` on `production_branch` | Production deploy |
-| `pull_request` from the same repository | Preview on branch `pr-<number>`. **Do not call it there:** no pull request run may get the deploy token, so only build on pull requests. #129 will deploy previews from `main` |
+| `pull_request` from the same repository | Preview on branch `pr-<number>`. **Do not call it there:** no pull request run may get the deploy token, so callers only build on pull requests and run the deploy job only for a push or dispatch on `main` (the `if:` in the examples) until #129 deploys previews from `main`. The login would fail anyway: the deploy app trusts `main` only |
 | `pull_request` from a fork | Skipped (no token reaches fork code paths) |
 | Anything else | Fails, unless `dry_run` (preview plan on branch `dry-run`) |
 
@@ -468,17 +479,40 @@ Pinned wrangler running with the token is the one stated exception in
 | Input | Default | Notes |
 | --- | --- | --- |
 | `projects` | (required) | `<pages-project>=<artifact-name>` per line |
-| `production_branch` | `main` | Production branch of every listed Pages project |
+| `production_branch` | `main` | Production branch of every listed Pages project. Keep `main`: the deploy app trusts `refs/heads/main` only, so a deploy from any other branch fails at the Azure login |
 | `account_id` | Singleton account | `platform:GHA_CLOUDFLARE_ACCOUNT_ID` (engineering#20); not a secret |
 | `key_vault_name` | `ssd-global-kv-prod-ae` | Holds the token |
 | `token_secret_name` | `cloudflare-pages-api-token` | Pages Edit on one account |
-| `client_id`, `tenant_id`, `subscription_id` | shared CI identity | As `app-config-read`; not secrets |
+| `client_id` | `ssd-appconfig-gha-oidc-prod` | Not a secret. That default app **cannot read the token and must never be given access to it**; pass `ssd-gha-pages-deploy-prod` (`12e5d608-a6c7-4a4a-8aaf-c068e14daa48`) for a real deploy (below) |
+| `tenant_id`, `subscription_id` | Singleton tenant and subscription | As `app-config-read`; not secrets |
 | `dry_run` | `false` | Plan, download, check, install wrangler, print the commands; no Azure login, no token, nothing deployed |
 | `functions` | `false` | Accept the ADR-033 `/api/bff` proxy Function in every listed output (see below) |
 
-Callers grant `contents: read` and `id-token: write`. The CI identity needs
-a federated credential for the caller repo and *get* on the token secret
-only (engineering#147).
+Callers grant `contents: read` and `id-token: write`.
+
+**Credential.** A real deploy logs in as the Entra app
+`ssd-gha-pages-deploy-prod` (`client_id: 12e5d608-a6c7-4a4a-8aaf-c068e14daa48`,
+not a secret), which has Key Vault Secrets User on
+`cloudflare-pages-api-token` only (`rules/secrets.md`). Its federated
+credentials are for `refs/heads/main` only, never `pull_request`, for any
+repository (Pato, engineering#147; the pull request logins were removed in
+singleton-sd/engineering#461). `main` alone is not enough: a plain `main`
+subject matches every job of a `main` run in the caller repo that may ask
+for an OIDC token, not only this deploy job. Any such job that runs the
+caller's code or third-party code (a marketing production build, for
+example) could read the token too (`rules/ci.md`). (In `pages-build-app.yml`
+only the `config` job holds `id-token: write`, and it runs no caller code.)
+That is why no new credential is created for another
+caller repo until #129 settles the subject, so a new app repo cannot
+deploy with this workflow yet. Today the app trusts `main` of this
+repository (self-test) and of `kit-ui` only. The `kit-ui` credential
+(engineering#462) is for its Storybook deploy through this workflow
+(#173) and is not in use until #173 and singleton-sd/kit-ui#130 ship; it
+stays only under the condition in `rules/ci.md` (the exception for
+`singleton-sd/kit-ui`), and until #173 ships the `storybook-deploy` job of
+`lib-publish.yml` stays off. Do
+not give the default `client_id` (`ssd-appconfig-gha-oidc-prod`) access to
+the token instead.
 
 ### The `/api/bff` Function (`functions: true`, #66)
 
@@ -509,13 +543,23 @@ them (owner TODO in ADR-026).
 
 ```yaml
   build:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
     uses: singleton-sd/.github/.github/workflows/pages-build-app.yml@v1
     with:
+      app_config: ${{ github.event_name != 'pull_request' }}
       functions: true
   deploy:
     needs: build
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      contents: read
+      id-token: write
     uses: singleton-sd/.github/.github/workflows/pages-deploy-app.yml@v1
     with:
+      client_id: 12e5d608-a6c7-4a4a-8aaf-c068e14daa48 # ssd-gha-pages-deploy-prod
       functions: true
       projects: |
         leasemate-fe=${{ needs.build.outputs.artifact_name }}
