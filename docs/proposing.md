@@ -50,6 +50,7 @@ Approved so far:
   `Closes #`, a verification section and the exact Session Attribution
   block from the `session-attribution-and-rework` skill (ADR-035). Approved
   by Pato on 24 Dec 2026 (.github#193). A repo with its own template keeps
-  it. GitHub fills it in only in the web UI and `gh pr create` without a
-  body; a PR opened through the API must copy it. Keep the block identical
+  it (9 repos have their own template without the block: .github#229).
+  GitHub fills it in only in the web UI; a PR opened through the API or
+  `gh` must copy it. Keep the block identical
   to the skill's; change it there first.

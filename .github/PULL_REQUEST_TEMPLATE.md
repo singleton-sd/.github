@@ -1,6 +1,6 @@
 Closes #
 
-<!-- One "Closes #N" line for each issue in this repository that this PR completes. Link a blocking issue in another repo by URL; never "Closes" it. -->
+<!-- One "Closes #N" line for each issue in this repository that this PR completes. A release PR uses a line starting "Part of #N" for its tracking issue instead. Link a blocking issue in another repo by URL; never "Closes" it. -->
 
 Agent id:
 
@@ -23,8 +23,9 @@ Agent id:
 
 ## Self-review
 
-<!-- Which reviewer ran before the push, each finding (fixed / not fixed + reason / issue link). -->
+<!-- Which reviewer ran before the push (fresh reviewer, or why not); each finding: fixed / not fixed + reason / issue link. Then pass/fail per item against .cursor/rules/review-lessons.mdc, or say it is not present. -->
 
+<!-- Fill every field: keep one value per field and replace each <…>. Keep the marker line. -->
 <!-- session-attribution:v1 -->
 ### Session Attribution
 - **session_id:** `<CLAUDE_CODE_SESSION_ID | cursor-bc-id | manual>`

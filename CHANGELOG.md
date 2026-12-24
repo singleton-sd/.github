@@ -11,9 +11,9 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   Test plan, Automated checks, Self-review) and the
   `<!-- session-attribution:v1 -->` Session Attribution block, copied
   exactly from the `session-attribution-and-rework` skill (ADR-035). GitHub
-  fills it in only when a PR is opened in the web UI, or with
-  `gh pr create` and no body; a PR opened through the API with a body
-  (as agents do) gets nothing, so copy the file into the body. Approved by
+  fills it in only when a PR is opened in the web UI; a PR opened through
+  the API or `gh` with a body (as agents do) gets nothing, so copy the
+  file into the body. Approved by
   Pato as an org-wide file; `docs/proposing.md` lists it.
 
 - **`self-test`: no code fetched at run time in jobs that hold
