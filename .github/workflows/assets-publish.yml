@@ -344,7 +344,17 @@ jobs:
             echo "published=false" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          npm publish "${TARBALL}" --provenance --access public --ignore-scripts
+          # A version older than npm's latest (a re-run after a newer release,
+          # .github#188) goes out under the backport dist-tag, so latest never
+          # moves back (npm 11 also refuses to move it implicitly).
+          tag_args=()
+          latest="$(npm view "${NAME}" dist-tags.latest 2>/dev/null || true)"
+          if [ -n "${latest}" ] && [ "${latest}" != "${VERSION}" ] \
+            && [ "$(printf '%s\n%s\n' "${VERSION}" "${latest}" | sort -V | tail -n1)" = "${latest}" ]; then
+            echo "::notice::npm latest is ${latest}; publishing ${VERSION} under the backport dist-tag."
+            tag_args=(--tag backport)
+          fi
+          npm publish "${TARBALL}" --provenance --access public --ignore-scripts "${tag_args[@]}"
           echo "published=true" >> "${GITHUB_OUTPUT}"
 
   pages:
@@ -355,9 +365,14 @@ jobs:
     # (.github#110). No caller checkout, no install.
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 15
+    # One gh-pages push per repository at a time, in order. queue: max keeps
+    # every waiting run (up to GitHub's 100) instead of only the newest, so a
+    # burst of releases never drops one's snapshot (.github#188). A run that
+    # starts after a newer release published keeps that root (sync-pages).
     concurrency:
       group: assets-pages-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       id-token: write
