@@ -10,8 +10,10 @@
 #
 # A real deploy logs in as ssd-gha-pages-deploy-prod (pass its client_id),
 # whose credentials are for refs/heads/main only, never pull_request
-# (engineering#147, engineering#461), so production_branch stays main; no
-# new caller credential until #129.
+# (engineering#147, engineering#461), so production_branch stays main.
+# main alone is not enough: a plain main subject also matches the caller's
+# build job (id-token: write, caller code), so no new caller credential
+# until #129 settles the subject.
 # The default client_id (ssd-appconfig-gha-oidc-prod) cannot read the token
 # and must never get access to it.
 #

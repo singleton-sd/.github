@@ -412,6 +412,8 @@ jobs:
     uses: singleton-sd/.github/.github/workflows/pages-build-app.yml@v1
     with:
       working_directory: "."
+      # No App Configuration login on a pull request (rules/ci.md).
+      app_config: ${{ github.event_name != 'pull_request' }}
   deploy:
     needs: build
     # main only, never on a pull request: no pull request run may get the
@@ -428,7 +430,9 @@ jobs:
 ```
 
 Read the [credential rules](#app-deploys-pages-deploy-appyml) before you
-copy it: today no caller repo outside this one and `kit-ui` can log in.
+copy it: today no caller repo outside this one can use it. Do not copy it
+to `kit-ui`: its credential is only for the Storybook deploy of #173, under
+the condition in `rules/ci.md`.
 
 `self-test.yml` builds [`tests/fixtures/pages-app/`](../tests/fixtures/pages-app/)
 with `app_config: false`. Its build and e2e scripts fail if
@@ -491,10 +495,18 @@ not a secret), which has Key Vault Secrets User on
 `cloudflare-pages-api-token` only (`rules/secrets.md`). Its federated
 credentials are for `refs/heads/main` only, never `pull_request`, for any
 repository (Pato, engineering#147; the pull request logins were removed in
-singleton-sd/engineering#461). Today it trusts `main` of this repository
-(self-test) and of `kit-ui` (Storybook, engineering#462) only. No new
-credential is created for another caller repo until #129 settles how app
-repos deploy, so a new app repo cannot deploy with this workflow yet. Do
+singleton-sd/engineering#461). `main` alone is not enough: a plain `main`
+subject also matches the build job of the same run, which has
+`id-token: write` and runs the caller's code, so it could read the token
+too (`rules/ci.md`). That is why no new credential is created for another
+caller repo until #129 settles the subject, so a new app repo cannot
+deploy with this workflow yet. Today the app trusts `main` of this
+repository (self-test) and of `kit-ui` only. The `kit-ui` credential
+(engineering#462) is for its Storybook deploy through this workflow
+(#173) and is not in use until #173 and singleton-sd/kit-ui#130 ship; it
+stays only under the condition in `rules/ci.md` (the exception for
+`singleton-sd/kit-ui`), and until #173 ships the `storybook-deploy` job of
+`lib-publish.yml` stays off. Do
 not give the default `client_id` (`ssd-appconfig-gha-oidc-prod`) access to
 the token instead.
 
@@ -527,12 +539,20 @@ them (owner TODO in ADR-026).
 
 ```yaml
   build:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
     uses: singleton-sd/.github/.github/workflows/pages-build-app.yml@v1
     with:
+      app_config: ${{ github.event_name != 'pull_request' }}
       functions: true
   deploy:
     needs: build
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      contents: read
+      id-token: write
     uses: singleton-sd/.github/.github/workflows/pages-deploy-app.yml@v1
     with:
       client_id: 12e5d608-a6c7-4a4a-8aaf-c068e14daa48 # ssd-gha-pages-deploy-prod
