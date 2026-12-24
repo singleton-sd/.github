@@ -369,7 +369,9 @@ Two jobs:
 1. `config` (`contents: read`, `id-token: write`): reads
    `app_config_key_prefixes` (default `PUBLIC_`) from the build store, or
    from the prod store of a switched app (inputs below), through `actions/app-config-read`. It checks out only this repository's
-   helpers, never the caller's code. Skipped when `app_config: false`.
+   helpers, never the caller's code. Runs only for a `push` or
+   `workflow_dispatch` on the caller's default branch, and skipped there
+   when `app_config: false` (#234).
 2. `build` (`contents: read`, `packages: read`): checks out the caller,
    applies the values from job 1 (each key checked against the prefixes
    again, and the key count must match what job 1 read, so a dropped job
@@ -393,7 +395,7 @@ because the values end up in a browser bundle.
 | `build_script` | `build` | package.json script |
 | `e2e_script` | `test:e2e` | package.json script run after the build; empty skips |
 | `playwright_browsers` | `chromium` | Space-separated `chromium`/`firefox`/`webkit`; empty skips the install |
-| `app_config` | `true` | Read App Configuration; `false` builds with no store values |
+| `app_config` | `true` | Read App Configuration; `false` builds with no store values. Takes effect only for a `push` or `workflow_dispatch` on the default branch: every other run (pull requests, tags, `schedule`, `workflow_run`, other branches) skips the `config` login and builds with no store values, with a warning when `app_config` is `true` (#234) |
 | `app_config_key_prefixes` | `PUBLIC_` | Comma-separated; each must end in `PUBLIC_` |
 | `app_prefix`, `app_config_snapshot`, `app_config_endpoint` | `""` | Opt-in (#202): the app prefixes, the snapshot and the store to read, as in `pages-build-app-config.yml`. Ignored with `app_config: false`. See [`docs/config.md`](config.md#app-prefix-read-opt-in) |
 | `artifact_name` | `pages-app-dist` | Also the `artifact_name` output |
@@ -436,14 +438,17 @@ In this example and the `functions: true` one below, every other event
 (`pull_request`, `pull_request_target`, `merge_group`, `schedule` and the
 other events on `main`, and pushes or dispatches on any other branch) builds
 with `app_config: false`, so with no
-store values. Do not widen the condition. A pull request run must never log
-in (rules/ci.md), `pull_request_target` included. If the caller repo's App
-Configuration credential trusts `main`, a `pull_request_target` run (whose
-subject GitHub does not document) and the other events GitHub runs on the
-default branch (`schedule`, `workflow_run`, `issue_comment` and more) may
-match it, and only this condition keeps them from logging in (#212). On
-`merge_group` runs and other branches no credential matches, so the login
-would fail the build (#211).
+store values. A pull request run must never log in (rules/ci.md),
+`pull_request_target` included. The workflow itself now applies the same
+condition (#234): its `config` job runs only for a `push` or
+`workflow_dispatch` on the default branch, even with `app_config: true`, so
+no `pull_request`, `pull_request_target`, `pull_request_review`,
+`issue_comment`, `workflow_run`, `schedule` or `merge_group` run logs in,
+and runs on other branches no longer fail the login (#211). If the caller
+repo's App Configuration credential trusts `main`, those default-branch
+events may match it (#212); the workflow's condition keeps them from
+logging in, whatever the caller passes. Keep the caller condition anyway:
+it says in the caller what the build gets.
 
 Read the [credential rules](#app-deploys-pages-deploy-appyml) before you
 copy it: today no caller repo outside this one can use it. Do not copy it
@@ -451,7 +456,9 @@ to `kit-ui`: its credential is only for the Storybook deploy of #173, under
 the condition in `rules/ci.md`.
 
 `self-test.yml` builds [`tests/fixtures/pages-app/`](../tests/fixtures/pages-app/)
-with `app_config: false`. Its build and e2e scripts fail if
+with no store values: `app_config: true` on its pull requests, where the
+`config` job is skipped (#234), and `app_config: false` on `main`. Its build
+and e2e scripts fail if
 `NODE_AUTH_TOKEN` or an OIDC request token reaches them.
 
 ## App deploys: `pages-deploy-app.yml`
