@@ -33,7 +33,7 @@ printf "import { execFileSync } from 'node:child_process';\nexecFileSync('npm', 
 job() {
   {
     printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: %s\n' "$2"
-    printf '    steps:\n      - name: step\n        env:\n          IMAGE: %s\n        run: |\n' "$PIN"
+    printf '    steps:\n      - name: step\n        env:\n          IMAGE: %s\n          CFG_DIR: ${{ runner.temp }}/conf\n        run: |\n' "$PIN"
     printf '%s\n' "$3" | sed 's/^/          /'
   } >"$1"
 }
@@ -143,11 +143,57 @@ for cmd in \
   'node scripts/shellout.mjs'; do
   refuse "$ID" "$cmd"
 done
+
+# Round 2 cases.
+printf "import { execFileSync } from 'node:child_process';\nexecFileSync('true');\n" >"$T/scripts/ok.js"
+for cmd in \
+  "docker run --rm -v /proc:/hostproc:ro ${PIN}" \
+  "docker run --rm -v /:/host:ro ${PIN}" \
+  'bash -e scripts/fetch.sh' \
+  'sh -eu scripts/fetch.sh' \
+  'node -r ./scripts/ok.js scripts/spawn.mjs' \
+  'python3 -m some_module' \
+  'echo "step # 1"; npx --yes tool' \
+  'NODE_OPTIONS= npx --yes tool' \
+  'env FOO= npx tool' \
+  "bash -lc 'npx --yes tool'" \
+  'eval "npx --yes tool"' \
+  "docker run --rm ${PIN} true; docker run -e ACTIONS_ID_TOKEN_REQUEST_TOKEN alpine" \
+  'docker compose -f c.yml up' \
+  'docker build -t x .' \
+  'docker exec reg sh' \
+  "podman run --rm ${PIN}" \
+  'node -p "require(\"child_process\").execSync(\"npx tool\")"' \
+  'python scripts/fetch.py' \
+  'node --no-warnings -e "require(\"child_process\").execSync(\"npx tool\")"' \
+  '/usr/bin/docker run -e ACTIONS_ID_TOKEN_REQUEST_TOKEN alpine' \
+  'id=`docker run -d -e FOO alpine`' \
+  "echo '#' && npx --yes tool" \
+  $'SRC=/\ndocker run --rm -v "$SRC:/host:ro" "${IMAGE}"' \
+  "docker run --rm -v ~/.docker:/d:ro ${PIN}"; do
+  refuse "$ID" "$cmd"
+done
+printf 'import subprocess\nsubprocess.run(["npx", "tool"])\n' >"$T/scripts/fetch.py"
+for cmd in \
+  'if [ "$x" != npm ]; then echo other; fi' \
+  'docker logs reg; docker rm -f reg' \
+  'docker pull "${IMAGE}"' \
+  'tr -d "#" <in >out' \
+  "docker run --rm -v \"\${RUNNER_TEMP}/x:/x:ro\" -v ./conf:/c:ro ${PIN}"; do
+  accept "$ID" "$cmd"
+done
+
 mkdir -p "$T/actions/dock" "$T/actions/nested" "$T/tools/scripts"
 printf 'name: dock\nruns:\n  using: docker\n  image: docker://evil/x:latest\n' >"$T/actions/dock/action.yml"
 printf 'name: nested\nruns:\n  using: composite\n  steps:\n    - uses: docker://evil/x:latest\n' >"$T/actions/nested/action.yml"
 printf '#!/usr/bin/env bash\nnpx --yes tool\n' >"$T/tools/scripts/build.sh"
 printf '#!/usr/bin/env bash\necho clean\n' >"$T/scripts/build.sh"
+for i in 0 1 2 3 4 5 6; do
+  mkdir -p "$T/actions/d$i"
+  printf 'name: d%s\nruns:\n  using: composite\n  steps:\n    - uses: ./actions/d%s\n' "$i" "$((i + 1))" >"$T/actions/d$i/action.yml"
+done
+mkdir -p "$T/actions/d7"
+printf 'name: d7\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo ok\n' >"$T/actions/d7/action.yml"
 uses_job() {
   printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    steps:\n%s\n' "$1" >"$T/u.yml"
 }
@@ -156,7 +202,12 @@ for steps in \
   '      - uses: ./actions/nested' \
   '      - uses: ./.github/actions/missing' \
   $'      - working-directory: tools\n        run: bash scripts/build.sh' \
-  $'      - uses: actions/github-script@v7\n        with:\n          script: require("child_process").execSync("npx tool")'; do
+  $'      - uses: actions/github-script@v7\n        with:\n          script: require("child_process").execSync("npx tool")' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: return require(\'./scripts/spawn.mjs\')' \
+  $'      - shell: python\n        run: import subprocess; subprocess.run([\'npx\', \'tool\'])' \
+  $'      - uses: ./actions/d0' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: return require(`${process.env.GITHUB_WORKSPACE}/scripts/spawn.mjs`)' \
+  $'      - env:\n          NODE_OPTIONS: --require ./scripts/spawn.mjs\n        run: node scripts/view.mjs'; do
   uses_job "$steps"
   if python3 "$CHECK" "$T" "$T/u.yml" >/dev/null 2>&1; then fail "accepted: ${steps}"; fi
   echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
@@ -184,6 +235,34 @@ jobs:
         shell: npx --yes some-shell {0}
     steps:
       - run: echo hi
+YAML
+cat >"$T/defaultswd.yml" <<'YAML'
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    permissions: {id-token: write}
+    defaults:
+      run:
+        working-directory: tools
+    steps:
+      - run: bash scripts/build.sh
+YAML
+mkdir -p "$T/actions/runner" "$T/tools/scripts"
+printf 'name: runner\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: bash scripts/x.sh\n' >"$T/actions/runner/action.yml"
+printf '#!/usr/bin/env bash\nnpx --yes tool\n' >"$T/scripts/x.sh"
+printf '#!/usr/bin/env bash\necho clean\n' >"$T/tools/scripts/x.sh"
+cat >"$T/compositewd.yml" <<'YAML'
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    permissions: {id-token: write}
+    defaults:
+      run:
+        working-directory: tools
+    steps:
+      - uses: ./actions/runner
 YAML
 cat >"$T/composite.yml" <<'YAML'
 on: push
@@ -231,7 +310,7 @@ jobs:
     steps:
       - run: npx tool
 YAML
-for f in shell defaults composite dockeraction container reusable top; do
+for f in shell defaults defaultswd compositewd composite dockeraction container reusable top; do
   if python3 "$CHECK" "$T" "$T/${f}.yml" >/dev/null 2>&1; then fail "accepted: ${f}"; fi
   echo "OK refused: ${f}"
 done

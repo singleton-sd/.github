@@ -18,18 +18,24 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `scripts/id-token-jobs.test.sh` in `self-ci`) checks every job here that
   holds `id-token: write` (its own grant, the workflow's, or a reusable
   workflow's inherited one), its local composite actions (nested ones too),
-  the in-repo scripts they run (`bash|sh|source|.`, `node|python3`, `./x.sh`),
-  inline code (`sh -c`, `python3 -c`, `node -e`, heredocs) and
-  `github-script`. It fails closed:
+  the in-repo scripts they run (`bash|sh|source|.`, `node|python`, `./x.sh`)
+  from the step's or the job's working directory, inline code (`sh -c`,
+  `eval`, `python -c`, `node -e|-p`, heredocs) and `github-script`. It fails closed:
   - a package-manager command outside a short allowlist (`npm ci
     --ignore-scripts`, `npm --version`, `npm config get`, `npm view`,
     `npm pack|publish … --ignore-scripts`);
   - a `docker run|create` without an `@sha256` image, or with
-    environment, host or writable mounts;
+    environment, host namespaces, or mounts that are writable or come
+    from outside the runner's temp dir or the workspace; any other `docker` subcommand that does more than
+    read or stop containers, and `podman` or `nerdctl`;
   - a container action (`docker://`, or a local action that is not
     composite);
   - other runtime fetches (`pip install`, `curl | sh` and the like);
-  - a script path it cannot resolve.
+  - a script path it cannot resolve, a `node`/`python` option that loads
+    other code (`-r`, `--import`, `-m`), local code loaded by
+    `github-script` or through `NODE_OPTIONS`/`PYTHONPATH`, a step shell
+    other than bash or sh, and composite
+    actions nested deeper than 5 levels.
   I checked the other 21 `id-token` jobs in
   `self-test.yml` and the jobs of the reusable workflows they call: none
   fetches code at run time.
