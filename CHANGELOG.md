@@ -4,6 +4,20 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **pages-build-app: review follow-ups to .github#234** (.github#238). The
+  job summary's `App Configuration read` line now reports whether the
+  `config` job succeeded (`needs.config.result`) instead of a fourth copy of
+  its condition, and `scripts/pages-build-app-pr-login.test.mjs` checks that
+  line and that the condition is written in exactly three places. In
+  `docs/pages.md`, the `app_config` row says production deploys
+  (`pages-deploy-app.yml`) run only on the same events, so a build with no
+  store values never reaches production; the note under the first caller
+  example lists only events that run on the default branch; and a new
+  "Default branch other than `main`" note says that the `config` job follows
+  the caller's default branch while production deploys stay on `main`, so
+  callers must keep `main` as their default branch. No behaviour change for
+  callers.
+
 - **New `assets-build.yml`: the asset build check with `contents: read`
   only** (.github#195). It runs the `assets-publish.yml` build job alone
   (validate, test, build, pack, verify; nothing published) and outputs
