@@ -293,14 +293,26 @@ jobs:
           # .github#188) goes out under the backport dist-tag, so latest never
           # moves back (npm 11 also refuses to move it implicitly). Only E404
           # (no package yet) means "no latest"; any other error fails.
+          # --prefer-online: a cached or stale latest must not hide a backport.
           view_err="${RUNNER_TEMP}/npm-view-latest.err"
-          if ! latest="$(npm view "${NAME}" dist-tags.latest 2>"${view_err}")"; then
+          if ! latest="$(npm view "${NAME}" dist-tags.latest --prefer-online 2>"${view_err}")"; then
             grep -q E404 "${view_err}" || { cat "${view_err}" >&2; fail "npm view ${NAME} dist-tags.latest failed."; }
             latest=""
           fi
           tag_args=()
           # Absolute: this step runs in RUNNER_TEMP, the tooling is in the workspace.
-          tag="$(bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/npm-backport-tag.sh" "${VERSION}" "${latest}")"
+          # Exit 2 with the latest-not-semver marker means latest is set but not
+          # X.Y.Z (.github#230): publish as before .github#188, with a warning.
+          # Any other failure (bash's own exit 2 included) fails.
+          tag_rc=0
+          tag="$(bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/npm-backport-tag.sh" "${VERSION}" "${latest}")" || tag_rc=$?
+          if [ "${tag_rc}" -eq 2 ] && [ "${tag}" = latest-not-semver ]; then
+            shown="${latest//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
+            echo "::warning::npm latest is '${shown}', not X.Y.Z; publishing ${VERSION} with no backport tag, so npm makes it latest. If a newer release should be latest, run: npm dist-tag add ${NAME}@<version> latest"
+            tag=""
+          elif [ "${tag_rc}" -ne 0 ]; then
+            fail "npm-backport-tag.sh failed (exit ${tag_rc}) for ${VERSION} against npm latest."
+          fi
           if [ "${tag}" = backport ]; then
             echo "::notice::npm latest is ${latest}; publishing ${VERSION} under the backport dist-tag."
             tag_args=(--tag backport)

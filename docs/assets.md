@@ -53,7 +53,17 @@ One workflow run per merge to `main`:
 3. When it released, `assets-publish.yml` builds that tag once and publishes it:
    - **npm**: the tarball, with Trusted Publishing (`--provenance`, no token),
      one publish per repository at a time (`queue: max`); a version older
-     than `latest` goes out under the `backport` dist-tag;
+     than `latest` goes out under the `backport` dist-tag. A `latest` that
+     is not a plain X.Y.Z (a pre-release such as `1.0.0-rc.1`, or a version
+     from before the shared pipeline) is not compared: the release publishes
+     as normal, becomes `latest`, and the job prints a warning naming the old
+     `latest` (.github#230). If a newer release should be `latest`, move it
+     back by hand: `npm dist-tag add <package>@<version> latest`. npm 11
+     still refuses that publish when a higher non-pre-release version is
+     already on npm (for example re-running `0.9.0` after `0.10.0`, while
+     `latest` is `1.0.0-rc.1`); that run fails with npm's own error, and
+     later releases are not affected. A failed registry lookup (anything
+     but "no such package yet") still fails;
    - **gh-pages**: the latest catalog at the site root and an immutable copy at
      `releases/<version>/`. Pages runs of one repo wait in a queue
      (`queue: max`), so back-to-back releases all publish their snapshot. A

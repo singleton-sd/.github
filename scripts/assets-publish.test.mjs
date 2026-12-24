@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -196,14 +196,137 @@ test('npm publishes queue, one per repository, apart from pages (#188)', () => {
 test('npm never moves latest back to an older version (#188)', () => {
   const wf = readFileSync(new URL('../.github/workflows/assets-publish.yml', import.meta.url), 'utf8');
   // The decision itself is tested in scripts/npm-backport-tag.test.sh.
-  assert.match(wf, /if ! latest="\$\(npm view "\$\{NAME\}" dist-tags\.latest 2>"\$\{view_err\}"\)"; then\n\s+grep -q E404 /);
+  assert.match(wf, /if ! latest="\$\(npm view "\$\{NAME\}" dist-tags\.latest --prefer-online 2>"\$\{view_err\}"\)"; then\n\s+grep -q E404 /);
   // The publish step runs in RUNNER_TEMP, so the tooling path must be absolute.
   const step = wf.slice(wf.indexOf('- name: Publish with Trusted Publishing'), wf.indexOf('\n  pages:\n'));
   assert.match(step, /working-directory: \$\{\{ runner\.temp \}\}/);
-  assert.match(step, /tag="\$\(bash "\$\{GITHUB_WORKSPACE\}\/\.github-workflows-src\/scripts\/npm-backport-tag\.sh" "\$\{VERSION\}" "\$\{latest\}"\)"/);
+  assert.match(step, /tag="\$\(bash "\$\{GITHUB_WORKSPACE\}\/\.github-workflows-src\/scripts\/npm-backport-tag\.sh" "\$\{VERSION\}" "\$\{latest\}"\)" \|\| tag_rc=\$\?\n/);
   assert.doesNotMatch(step, /bash \.github-workflows-src\//, 'no relative tooling path in the RUNNER_TEMP step');
   assert.match(wf, /tag_args=\(--tag backport\)/);
   assert.match(wf, /npm publish "\$\{TARBALL\}" --provenance --access public --ignore-scripts "\$\{tag_args\[@\]\}"\n/);
+});
+
+// .github#230: run the publish step's script with a stub npm. `latest` is
+// what the stub's `npm view <pkg> dist-tags.latest` prints; `viewErr` makes it
+// fail with that stderr instead.
+// `tagScript` replaces npm-backport-tag.sh with that bash text.
+function runPublishStep({ version = '0.9.0', latest = '', viewErr = '', tagScript = '' } = {}) {
+  const wf = readFileSync(new URL('../.github/workflows/assets-publish.yml', import.meta.url), 'utf8');
+  const step = wf.slice(wf.indexOf('- name: Publish with Trusted Publishing'), wf.indexOf('\n  pages:\n'));
+  const lines = step.split('\n');
+  const body = lines.slice(lines.findIndex((l) => l.trim() === 'run: |') + 1);
+  const script = body.map((l) => l.replace(/^ {10}/, '')).join('\n');
+  const dir = tmp();
+  const ws = join(dir, 'ws');
+  mkdirSync(join(ws, '.github-workflows-src'), { recursive: true });
+  if (tagScript) {
+    mkdirSync(join(ws, '.github-workflows-src', 'scripts'));
+    writeFileSync(join(ws, '.github-workflows-src', 'scripts', 'npm-backport-tag.sh'), tagScript);
+  } else {
+    symlinkSync(new URL('.', import.meta.url).pathname, join(ws, '.github-workflows-src', 'scripts'));
+  }
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(dir, 'latest'), latest);
+  writeFileSync(join(dir, 'view-err'), viewErr);
+  writeFileSync(join(bin, 'npm'), `#!/usr/bin/env bash
+case "$1 \${2-}" in
+  "--version ") echo 11.6.0 ;;
+  "config get") case "$3" in registry) echo https://registry.npmjs.org/ ;; *) echo "${dir}/none" ;; esac ;;
+  "view \${NAME}@\${VERSION}") echo "npm error code E404" >&2; exit 1 ;;
+  "view \${NAME}")
+    printf '%s\\n' "$*" >> "${dir}/view-args"
+    if [ -s "${dir}/view-err" ]; then cat "${dir}/view-err" >&2; exit 1; fi
+    cat "${dir}/latest" ;;
+  "publish "*) printf '%s\\n' "$*" > "${dir}/published" ;;
+  *) echo "unexpected npm $*" >&2; exit 99 ;;
+esac
+`, { mode: 0o755 });
+  const tarball = join(dir, 'pkg.tgz');
+  writeFileSync(tarball, 'tarball');
+  writeFileSync(join(dir, 'out'), '');
+  // spawnSync keeps stderr on success too: the log is both streams.
+  const { status, stdout, stderr } = spawnSync('bash', ['-c', script], {
+    cwd: dir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      PATH: `${bin}:${process.env.PATH}`,
+      HOME: dir,
+      NAME: '@singleton-sd/demo-assets',
+      VERSION: version,
+      TARBALL: tarball,
+      RUNNER_TEMP: dir,
+      GITHUB_WORKSPACE: ws,
+      GITHUB_OUTPUT: join(dir, 'out'),
+    },
+  });
+  const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8') : '');
+  return { status, log: stdout + stderr, published: read('published').trim(), output: read('out'), viewArgs: read('view-args') };
+}
+
+test('npm publish step: backport, newer and first publish (#188)', () => {
+  let r = runPublishStep({ version: '0.9.0', latest: '0.10.0' });
+  assert.equal(r.status, 0, r.log);
+  assert.match(r.published, / --tag backport$/);
+  assert.match(r.log, /::notice::npm latest is 0\.10\.0/);
+  r = runPublishStep({ version: '0.11.0', latest: '0.10.0' });
+  assert.equal(r.status, 0, r.log);
+  assert.doesNotMatch(r.published, /--tag/);
+  assert.match(r.output, /published=true/);
+  r = runPublishStep({ version: '0.1.0', viewErr: 'npm error code E404\nnpm error 404 Not Found' });
+  assert.equal(r.status, 0, r.log);
+  assert.doesNotMatch(r.published, /--tag/);
+  assert.doesNotMatch(r.log, /::warning::/);
+});
+
+test('npm publish step reads latest with --prefer-online (#230)', () => {
+  const r = runPublishStep({ version: '0.11.0', latest: '0.10.0' });
+  assert.equal(r.viewArgs.trim(), 'view @singleton-sd/demo-assets dist-tags.latest --prefer-online');
+});
+
+test('npm publish step: a latest that is not X.Y.Z warns and publishes with no backport tag (#230)', () => {
+  for (const latest of ['1.0.0-rc.1', 'junk']) {
+    const r = runPublishStep({ version: '0.9.0', latest });
+    assert.equal(r.status, 0, r.log);
+    assert.match(r.published, /^publish \S+pkg\.tgz --provenance --access public --ignore-scripts$/);
+    assert.match(r.output, /published=true/);
+    assert.ok(
+      r.log.includes(
+        `::warning::npm latest is '${latest}', not X.Y.Z; publishing 0.9.0 with no backport tag, so npm makes it latest. ` +
+          'If a newer release should be latest, run: npm dist-tag add @singleton-sd/demo-assets@<version> latest\n',
+      ),
+      r.log,
+    );
+    assert.doesNotMatch(r.log, /::error::/);
+  }
+  // %, CR and LF in latest cannot end the warning and start another command.
+  const r = runPublishStep({ version: '0.9.0', latest: 'a%b\rc\n::stop-commands::x' });
+  assert.equal(r.status, 0, r.log);
+  assert.match(r.log, /::warning::npm latest is 'a%25b%0Dc%0A::stop-commands::x', not X\.Y\.Z;/);
+  assert.doesNotMatch(r.log, /^::stop-commands::/m, 'no raw line from the step or the script');
+});
+
+test('npm publish step: registry errors and other script failures still fail (#230)', () => {
+  let r = runPublishStep({ version: '0.9.0', viewErr: 'npm error code ETIMEDOUT\nnpm error network timeout' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.log, /::error::npm view @singleton-sd\/demo-assets dist-tags\.latest failed\./);
+  assert.equal(r.published, '');
+  assert.doesNotMatch(r.log, /::warning::/);
+  // A VERSION that is not X.Y.Z (exit 1) fails, even against a non X.Y.Z latest.
+  for (const latest of ['0.10.0', '1.0.0-rc.1']) {
+    r = runPublishStep({ version: '1.0', latest });
+    assert.notEqual(r.status, 0);
+    assert.match(r.log, /::error::npm-backport-tag\.sh failed \(exit 1\)/);
+    assert.equal(r.published, '');
+    assert.doesNotMatch(r.log, /::warning::/);
+  }
+  // bash's own exit 2 (here a syntax error) without the marker fails too.
+  r = runPublishStep({ version: '0.9.0', latest: '0.10.0', tagScript: 'if then\n' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.log, /::error::npm-backport-tag\.sh failed \(exit 2\)/);
+  assert.equal(r.published, '');
+  assert.doesNotMatch(r.log, /::warning::/);
 });
 
 test('sync-pages refuses symlinks, reserved names and bad input', () => {
