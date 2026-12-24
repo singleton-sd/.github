@@ -15,6 +15,24 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `release-version.yml`, so a merge that does not build gets no tag, Release
   or package. Callers that do not pass `source_sha` are unchanged.
 
+- **`pages-deploy-app.yml` setup guide: main-only login and the right Azure
+  app** (.github#184; docs and the header comment only, no behaviour change).
+  Both caller examples in `docs/pages.md` now run the deploy job only for a
+  push or dispatch on `main`, so never on a pull request, build with
+  `app_config: false` on pull requests, and pass the
+  `client_id` of `ssd-gha-pages-deploy-prod`; `production_branch` must stay
+  `main`. The docs, `README.md` and the
+  workflow header say that callers only build on pull requests until #129,
+  that the deploy app's credentials are for `refs/heads/main` only (never
+  `pull_request`, singleton-sd/engineering#461) but that `main` alone is
+  not enough (a plain `main` subject matches every job of a `main` run in
+  the caller repo that may ask for an OIDC token), that no new caller
+  credential is created until #129, that
+  `kit-ui`'s credential is for its Storybook deploy only, and that the
+  default `client_id`
+  (`ssd-appconfig-gha-oidc-prod`) cannot read the token and must never get
+  access to it.
+
 - **`config-read.yml`: the Azure session stays in the job** (.github#208).
   With `login: true` it is kept in the job's temp folder and signed out after
   the read, also when the read fails, as both `pages-build-app*.yml`
