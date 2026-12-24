@@ -134,7 +134,8 @@ test('source_sha: a tip moved only by release commits still releases (.github#19
     git(f.work, 'push', '--quiet', '--tags', 'origin', 'HEAD:main');
   };
   releaseCommit('chore(release): v1.0.1 [skip ci]', 'v1.0.1');
-  releaseCommit('chore(release): web-v2.0.0 [skip ci]', 'web-v2.0.0');
+  mkdirSync(join(f.work, 'packages/marqué'), { recursive: true });
+  releaseCommit('chore(release): web-v2.0.0 [skip ci]', 'web-v2.0.0', 'packages/marqué/CHANGELOG.md');
   const out = await release(f, { expectedSourceSha: built, releaseType: 'patch' });
   assert.deepEqual([out.released, out.tag], [true, 'v1.0.2']);
   git(f.work, 'pull', '--quiet', '--tags', 'origin', 'main');
@@ -188,6 +189,9 @@ test('source_sha: a moved tip fails a milestone or forced release instead of dro
   await assert.rejects(release(f, { expectedSourceSha: built, releaseType: 'major' }), /release_type major.*re-close the milestone/);
   assert.equal((await release(f, { expectedSourceSha: built, releaseType: 'auto' })).released, false);
   assert.equal(git(f.origin, 'tag', '--list'), 'v1.0.0');
+  git(f.work, 'tag', 'v1.5.0', built);
+  git(f.work, 'push', '--quiet', '--tags', 'origin');
+  assert.equal((await release(f, { expectedSourceSha: built, milestoneTitle: 'v1.5.0 - done' })).released, false, 're-closed released milestone stays a no-op');
 });
 
 test('bare tags are ignored once a v tag exists', async () => {
