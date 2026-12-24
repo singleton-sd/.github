@@ -4,6 +4,23 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **docs/pages.md: what a plain `main` subject matches** (.github#212). The
+  Credential paragraph and the `pages-deploy-app.yml` header now say that a
+  plain `main` subject on `ssd-gha-pages-deploy-prod` matches every job of a
+  run on `main` in the caller repo, including jobs of reusable workflows it
+  calls from any repository, that does not reference an `environment:` and
+  may ask for an OIDC token: `push`, `workflow_dispatch` and every event
+  GitHub runs on the default branch (for example `schedule`, `workflow_run`,
+  `issue_comment`, `issues` or `repository_dispatch`), with
+  `pull_request_target` (whose subject GitHub does not document) treated as
+  matching too. `pull_request`, `merge_group` (the `gh-readonly-queue` ref),
+  tag (`ref:refs/tags/...`) and `environment:NAME` subjects do not match
+  (GitHub's default subject format; a custom template changes what matches).
+  "Never `pull_request`" is about the credential subject, not about which
+  code can reach the token: a `pull_request_target` job that checks out the
+  pull request head and grants `id-token: write` would let pull request code
+  reach it. Docs and a workflow comment only.
+
 - **release-version `source_sha` gate: two edge cases** (.github#215). When
   `main` moved after the build, re-closing a milestone whose version is
   already tagged is a no-op (`released=false`), as it is when the tip has not

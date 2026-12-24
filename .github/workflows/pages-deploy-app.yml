@@ -11,10 +11,19 @@
 # A real deploy logs in as ssd-gha-pages-deploy-prod (pass its client_id),
 # whose credentials are for refs/heads/main only, never pull_request
 # (engineering#147, engineering#461), so production_branch stays main.
-# main alone is not enough: a plain main subject matches every job of a
-# main run in the caller repo that may ask for an OIDC token, including any
-# that runs caller or third-party code, so no new caller credential until
-# #129 settles the subject.
+# main alone is not enough: a plain main subject matches every job of a run
+# on main in the caller repo, including jobs of reusable workflows it calls
+# from any repository, that does not reference an environment: and may ask
+# for an OIDC token (push, workflow_dispatch and every event GitHub runs on
+# the default branch, such as schedule, workflow_run, issue_comment, issues
+# or repository_dispatch; treat pull_request_target, whose subject GitHub
+# does not document, as matching too). pull_request, merge_group
+# (gh-readonly-queue ref), tag (ref:refs/tags/...) and environment:NAME
+# subjects do not match (default subject format; a custom subject template
+# on the caller repo or org changes this). Any job it matches may run
+# caller, pull request or third-party code, so no new caller credential
+# until #129 settles the subject. "Never pull_request" is about the subject,
+# not about which code can reach the token (docs/pages.md, .github#212).
 # The default client_id (ssd-appconfig-gha-oidc-prod) cannot read the token
 # and must never get access to it.
 #

@@ -433,11 +433,17 @@ jobs:
 ```
 
 In this example and the `functions: true` one below, every other event
-(`pull_request`, `pull_request_target`, `merge_group`, and pushes or
-dispatches on any other branch) builds with `app_config: false`, so with no
-store values. Do not widen the condition: a pull request run must never log
-in (rules/ci.md), and no App Configuration credential matches the other runs,
-so the login would fail the build (#211).
+(`pull_request`, `pull_request_target`, `merge_group`, `schedule` and the
+other events on `main`, and pushes or dispatches on any other branch) builds
+with `app_config: false`, so with no
+store values. Do not widen the condition. A pull request run must never log
+in (rules/ci.md), `pull_request_target` included. If the caller repo's App
+Configuration credential trusts `main`, a `pull_request_target` run (whose
+subject GitHub does not document) and the other events GitHub runs on the
+default branch (`schedule`, `workflow_run`, `issue_comment` and more) may
+match it, and only this condition keeps them from logging in (#212). On
+`merge_group` runs and other branches no credential matches, so the login
+would fail the build (#211).
 
 Read the [credential rules](#app-deploys-pages-deploy-appyml) before you
 copy it: today no caller repo outside this one can use it. Do not copy it
@@ -503,17 +509,31 @@ Callers grant `contents: read` and `id-token: write`.
 `ssd-gha-pages-deploy-prod` (`client_id: 12e5d608-a6c7-4a4a-8aaf-c068e14daa48`,
 not a secret), which has Key Vault Secrets User on
 `cloudflare-pages-api-token` only (`rules/secrets.md`). Its federated
-credentials are for `refs/heads/main` only, never `pull_request`, for any
-repository (Pato, engineering#147; the pull request logins were removed in
-singleton-sd/engineering#461). `main` alone is not enough: a plain `main`
-subject matches every job of a `main` run in the caller repo that may ask
-for an OIDC token, not only this deploy job. Any such job that runs the
-caller's code or third-party code (a marketing production build, for
-example) could read the token too (`rules/ci.md`). (In `pages-build-app.yml`
-only the `config` job holds `id-token: write`, and it runs no caller code.)
-That is why no new credential is created for another
-caller repo until #129 settles the subject, so a new app repo cannot
-deploy with this workflow yet. Today the app trusts `main` of this
+credentials are for `refs/heads/main` only, never `pull_request`,
+for any repository (Pato, engineering#147; the pull request logins were
+removed in singleton-sd/engineering#461). `main` alone is not enough: a
+plain `main` subject matches every job of a run on `main` in the caller
+repo, including jobs of reusable workflows it calls from any repository,
+that does not reference an `environment:` and may ask for an OIDC token, not
+only this deploy job. That covers `push` and `workflow_dispatch` runs and
+every event GitHub runs on the default branch (for example `schedule`,
+`workflow_run`, `issue_comment`, `issues` and `repository_dispatch`; the
+list is not complete). GitHub does not document the subject of a
+`pull_request_target` job, which also runs on the base branch, so treat it
+as matching too (.github#212). Other subjects do not match: `pull_request`,
+`merge_group` (its ref is `refs/heads/gh-readonly-queue/...`), tags
+(`ref:refs/tags/...`) and `environment:NAME`. Both lists assume GitHub's
+default subject format: a custom OIDC subject template on the caller repo or
+org changes what matches. "Never `pull_request`" is
+about the credential subject, not about which code can reach the token: a
+`pull_request_target` job that checks out the pull request head and grants
+`id-token: write` would let pull request code reach it. Any job the subject
+matches that runs the caller's code or third-party code (a marketing
+production build, for example) could read the token too (`rules/ci.md`). (In
+`pages-build-app.yml` only the `config` job holds `id-token: write`, and it
+runs no caller code.) That is why no new credential is created for another
+caller repo until #129 settles the subject, so a new app repo cannot deploy
+with this workflow yet. Today the app trusts `main` of this
 repository (self-test) and of `kit-ui` only. The `kit-ui` credential
 (engineering#462) is for its Storybook deploy through this workflow
 (#173) and is not in use until #173 and singleton-sd/kit-ui#130 ship; it
