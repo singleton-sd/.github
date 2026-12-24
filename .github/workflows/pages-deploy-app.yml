@@ -4,8 +4,16 @@
 #
 # One run deploys one or more Pages projects (a matrix; one failure fails
 # the run). Production only from a push or dispatch on production_branch; a
-# same-repo pull request gets previews on branch pr-<number>; a fork pull
-# request is skipped.
+# same-repo pull request would get previews on branch pr-<number>; a fork
+# pull request is skipped. Callers only build on pull requests and skip this
+# workflow there until #129: no pull request run may get the token.
+#
+# A real deploy logs in as ssd-gha-pages-deploy-prod (pass its client_id),
+# whose credentials are for refs/heads/main only, never pull_request
+# (engineering#147, engineering#461), so production_branch stays main; no
+# new caller credential until #129.
+# The default client_id (ssd-appconfig-gha-oidc-prod) cannot read the token
+# and must never get access to it.
 #
 # The deploy job runs no caller code. It installs pinned wrangler
 # (tools/wrangler lockfile, --ignore-scripts) before it reads the token from

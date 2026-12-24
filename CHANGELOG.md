@@ -4,6 +4,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`pages-deploy-app.yml` setup guide: main-only login and the right Azure
+  app** (.github#184; docs and the header comment only, no behaviour change).
+  Both caller examples in `docs/pages.md` now run the deploy job only for a
+  push or dispatch on `main`, so never on a pull request, and pass the
+  `client_id` of `ssd-gha-pages-deploy-prod`; `production_branch` must stay
+  `main`. The docs, `README.md` and the
+  workflow header say that callers only build on pull requests until #129,
+  that the deploy app's credentials are for `refs/heads/main` only (never
+  `pull_request`, singleton-sd/engineering#461), that no new caller
+  credential is created until #129, and that the default `client_id`
+  (`ssd-appconfig-gha-oidc-prod`) cannot read the token and must never get
+  access to it.
+
 - **`release-version.yml`: the first release after bare `X.Y.Z` tags links
   to the real previous tag** (.github#191). Its release notes and
   CHANGELOG heading linked to `compare/v0.2.1...v0.2.2`, from the local-only
