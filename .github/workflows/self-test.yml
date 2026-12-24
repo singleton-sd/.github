@@ -778,9 +778,11 @@ jobs:
       # This job holds id-token: write (npm Trusted Publishing needs it), so
       # no third-party code may run in its process tree (.github#209).
       # Verdaccio runs in a digest-pinned container instead: docker run
-      # passes it no environment, so it never sees ACTIONS_ID_TOKEN_REQUEST_*
-      # and cannot mint an OIDC token. scripts/id-token-jobs.test.sh fails
-      # if npx or a runtime install comes back into an id-token job.
+      # passes it no environment, so no OIDC request token or URL reaches
+      # it. npm publish may still send it an OIDC token for audience
+      # npm:127.0.0.1 (Trusted Publishing), which Azure does not accept.
+      # scripts/id-token-jobs.py fails if npx, a runtime install or an
+      # unpinned or env-passing container comes back into an id-token job.
       - name: Start Verdaccio
         env:
           VERDACCIO_IMAGE: verdaccio/verdaccio:7.1.2@sha256:4addf64c2fd5f86e963444e8a482d7cd20cd2243e01470d548bdb23d0cd609de

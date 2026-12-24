@@ -1,85 +1,356 @@
 #!/usr/bin/env python3
-"""Fail if a job that may mint an OIDC token runs code fetched at run time.
+"""Fail if a job that may mint an OIDC token can run code fetched at run time.
 
-.github#209: a job that holds id-token: write must not run npx, pnpm dlx,
-npm install, pip install or similar. Third-party code there could mint an
-OIDC token and log in to any Azure app that trusts the subject
-(rules/ci.md). Pinned tools run from a lockfile with --ignore-scripts
-(npm ci --ignore-scripts), or in a digest-pinned container that gets no
-environment.
+.github#209. A job holds id-token: write when its own permissions grant it,
+when it sets none and the workflow's do, or when it sets none in a reusable
+workflow that sets none (it inherits the caller's). For each such job this
+reads every step's run: and shell:, defaults.run.shell, github-script's
+with.script, local composite actions (nested ones too), the in-repo scripts
+those run, and inline python3/node code (-c, -e, heredocs). It fails closed:
 
-A job holds id-token: write when its own permissions grant it, or it sets
-none and the workflow's do, or it sets none in a reusable workflow that sets
-none (it then inherits the caller's). Scanned per job: every step's run: and
-shell:, the job's and the workflow's defaults.run.shell, and the run: and
-shell: steps of local composite actions (./actions/<name>, also through the
-.github-workflows-src checkout), one level deep.
+1. Package managers. A command whose word is npm, pnpm, yarn, bun, npx,
+   bunx, pnpx or corepack (also as a path's last part, or quoted) fails
+   unless it is on this allowlist:
+     npm ci --ignore-scripts [--no-audit] [--no-fund] [--prefix DIR]
+     npm --version | npm config get KEY | npm view ARGS...
+     npm pack|publish ARGS... with an exact --ignore-scripts token
+   (--ignore-scripts=false does not count). In python3/node code, a
+   subprocess of a package manager, a shell or a path fails, except
+   npm view|config.
+2. Docker. docker [OPTIONS] run|create fails unless the image is pinned by
+   @sha256:<64 hex> (a variable the step's text reassigns does not count)
+   and the command has no -e/--env/--env-file, no ACTIONS_ID_TOKEN, no
+   docker.sock, no --privileged, --pid, --ipc, --userns, --cap-add,
+   --mount, --volumes-from or host network, and every -v/--volume ends in
+   :ro. A container action fails (docker://, or a local action that is not
+   composite: it gets the OIDC request variables), and so does a job
+   container: without a digest.
+3. Other fetches: pip install, pipx run, uvx, uv tool run, go install|run
+   x@v, gem|cargo install, curl|wget piped to a shell.
+4. A script or local action the check cannot resolve to a file in this
+   repository is an error, not a pass.
+
+It guards against mistakes, not against someone who can edit this check:
+it drops quoted messages and comments before rule 1 and 3, and reads only
+the command forms above. When it refuses something safe, use an
+allowlisted form or extend the allowlist in review.
 
 Usage: id-token-jobs.py <repo root> <workflow file>...  Exit 1 on a finding.
 """
 import os
 import re
+import shlex
 import sys
 
 import yaml
 
-FLAGS = r"(?:\s+--?[\w-]+(?:=\S+)?)*"
-FETCH = re.compile(
-    r"(?:^|[\s;&|(`\"'])(?:npx|bunx|pnpx|uvx)\s"
-    rf"|\bnpm{FLAGS}\s+(?:install|i|add|exec|x|init|create)\b"
-    rf"|\bpnpm{FLAGS}\s+(?:dlx|add|create)\b"
-    rf"|\byarn{FLAGS}\s+(?:dlx|add|create)\b"
-    rf"|\bbun{FLAGS}\s+(?:add|x|install|i|create)\b"
-    rf"|\b(?:uv\s+)?pip3?{FLAGS}\s+install\b"
-    r"|\bpython3?\s+-m\s+pip\s+install\b"
-    r"|\bpipx\s+run\b|\buv\s+tool\s+run\b"
-    r"|\bgo\s+(?:install|run)\s+\S+@"
-    r"|\b(?:gem|cargo)\s+install\b"
-    r"|\bcorepack\s+enable\b"
-    r"|\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b",
-    re.M,
+PMS = r"npm|pnpm|yarn|bun|npx|bunx|pnpx|corepack"
+PM_WORD = re.compile(rf"(?:(?<=^)|(?<=[\s;&|(`=]))(?:[\w./-]*/)?({PMS})(?![\w.-])")
+COMPARE = re.compile(r"(?:!=|==|=)\s*$")
+OTHER_FETCH = re.compile(
+    r"\b(?:uv\s+)?pip3?\s+install\b|\bpython3?\s+-m\s+pip\s+install\b|\bpipx\s+run\b"
+    r"|\buvx\s|\buv\s+tool\s+run\b|\bgo\s+(?:install|run)\s+\S+@|\b(?:gem|cargo)\s+install\b"
+    r"|\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b"
 )
-# Installs from a lockfile are allowed only without lifecycle scripts.
-LOCK_INSTALL = re.compile(
-    rf"\b(?:npm{FLAGS}\s+ci|pnpm{FLAGS}\s+(?:install|i)|yarn{FLAGS}\s+install)\b[^\n;&|]*"
+DOCKER = re.compile(r"\bdocker(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+(?:container\s+)?(?:run|create)\b")
+DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+# Words that may come before a command: if/while, !, env, time, sudo, exec,
+# timeout N, nohup and VAR=value assignments.
+PREFIX = r"(?:(?:if|while|until|!|env|time|sudo|exec|nohup|timeout\s+\S+|[A-Za-z_][A-Za-z0-9_]*=\S*)\s+)*"
+CMD_START = r"(?:^|[;&|(]|\bthen|\bdo|\belse)\s*" + PREFIX
+CALL = re.compile(CMD_START + r"(bash|sh|source|\.|node|python3)((?:\s+-\S+)*)\s+(\"(?:\$\([^)]*\)|[^\"])*\"|\S+)")
+DIRECT = re.compile(CMD_START + r"(\.{0,2}/?(?:[\w.-]+/)+[\w.-]+\.(?:sh|bash|mjs|js|py))(?=\s|$)")
+INLINE = re.compile(r"\b(python3|node)\b(?:\s+-[^\sce]\S*)*\s+-[ce]\s+('([^']*)'|\"((?:[^\"\\]|\\.)*)\")", re.S)
+SH_INLINE = re.compile(r"\b(?:bash|sh)\b(?:\s+-[^\sc]\S*)*\s+-c\s+('([^']*)'|\"((?:[^\"\\]|\\.)*)\")", re.S)
+HEREDOC = re.compile(r"\b(python3|node)\b[^\n]*<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n(.*?)\n\s*\2\s*$", re.S | re.M)
+JS_EXEC = re.compile(
+    r"\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|run|sh|system|Popen|check_output|check_call|call)"
+    r"\s*\(\s*\[?\s*['\"`]([^'\"`\s]+)['\"`\s]*(?:,\s*\[?\s*['\"`]([\w-]+))?"
 )
+SHELLS = {"sh", "bash", "zsh", "env", "dash"}
+SEGMENT_END = re.compile(r"[;&|)`]")
+NPM_CI_OK = {"--ignore-scripts", "--no-audit", "--no-fund"}
+QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
 
 
-def grants_id_token(perms):
-    if perms in ("write-all",):
+def grants(perms):
+    return perms == "write-all" or (isinstance(perms, dict) and perms.get("id-token") == "write")
+
+
+def code_problems(lang, code):
+    """python3/node code: a subprocess of a package manager, shell or path."""
+    out = []
+    for m in JS_EXEC.finditer(code):
+        cmd, sub = m.group(1), m.group(2)
+        base = cmd.rsplit("/", 1)[-1]
+        if re.fullmatch(PMS, base) or base in SHELLS or "/" in cmd:
+            if not (base == "npm" and sub in ("view", "config") and "/" not in cmd):
+                out.append(f"{lang} code runs {cmd} {sub or ''} outside the allowlist".rstrip())
+    if OTHER_FETCH.search(code) or (lang == "python3" and re.search(r"\bos\.(?:system|exec\w*|spawn\w*|popen)\b", code)):
+        out.append(f"{lang} code may fetch or run code; review and allowlist")
+    return out
+
+
+def lines(text):
+    """Comment lines dropped, continuations joined; quotes kept."""
+    text = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+    return re.sub(r"\\\n", " ", text).splitlines()
+
+
+def unquote(m):
+    s = m.group(0)
+    inner = s[1:-1]
+    if s[0] == '"' and ("$(" in inner or "`" in inner):
+        return s  # command substitution: keep it to be read
+    return inner if inner and not re.search(r"\s", inner) else '""'  # a bare word, or a dropped message
+
+
+def clean(text):
+    """lines(), trailing comments dropped, quotes resolved left to right."""
+    out = []
+    for line in lines(text):
+        line = re.sub(r"(^|\s)#\s.*$", "", line)
+        out.append(QUOTED.sub(unquote, line))
+    return out
+
+
+def npm_ok(tokens):
+    if not tokens or tokens[0] != "npm":
+        return False
+    rest = tokens[1:]
+    if rest in (["--version"], ["-v"]):
         return True
-    return isinstance(perms, dict) and perms.get("id-token") == "write"
+    if len(rest) == 3 and rest[:2] == ["config", "get"]:
+        return True
+    if rest[:1] == ["view"]:
+        return True
+    if rest[:1] in (["pack"], ["publish"]):
+        return "--ignore-scripts" in rest and not any(t.startswith("--ignore-scripts=") for t in rest)
+    if rest[:1] == ["ci"]:
+        args, i, seen = rest[1:], 0, False
+        while i < len(args):
+            if args[i] == "--prefix" and i + 1 < len(args):
+                i += 2
+                continue
+            if args[i] not in NPM_CI_OK:
+                return False
+            seen = seen or args[i] == "--ignore-scripts"
+            i += 1
+        return seen
+    return False
 
 
-def commands(steps):
-    """(label, text) for every run: and shell: in steps."""
+def shell_problems(text, env):
+    out = []
+    for line in clean(text):
+        for m in PM_WORD.finditer(line):
+            if COMPARE.search(line[: m.start()]):
+                continue  # [ "$x" != npm ]: a comparison, not a command
+            seg = SEGMENT_END.split(line[m.start(1):], 1)[0]
+            if not npm_ok(seg.replace('"', " ").replace("'", " ").split()):
+                out.append(f"runs a package manager outside the allowlist ({seg.strip()!r})")
+        m = OTHER_FETCH.search(line)
+        if m:
+            out.append(f"fetches code at run time ({m.group(0).strip()!r})")
+    for line in lines(text):
+        d = DOCKER.search(line)
+        if d:
+            out.extend(docker_problems(line[d.start():], env, text))
+    return out
+
+
+def expand(value, env):
+    return re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", lambda m: str(env.get(m.group(1), m.group(0))), value)
+
+
+TAKES_VALUE = {"-e", "--env", "--env-file", "--network", "--net", "-v", "--volume", "--name", "-p", "--publish",
+               "--pid", "--ipc", "--userns", "--cap-add", "--mount", "--volumes-from", "-w", "--workdir", "-u",
+               "--user", "--entrypoint", "-H", "--host", "--context", "-l", "--log-level", "--label", "--platform"}
+BLOCKED = {"-e", "--env", "--env-file", "--privileged", "--pid", "--ipc", "--userns", "--cap-add", "--mount",
+           "--volumes-from"}
+
+
+def docker_problems(seg, env, text):
+    seg = SEGMENT_END.split(seg, 1)[0]
+    try:
+        raw = shlex.split(seg)
+    except ValueError:
+        return [f"has a docker command the check cannot read ({seg.strip()!r})"]
+    bad = [w for w in ("ACTIONS_ID_TOKEN", "docker.sock") if w in expand(seg, env)]
+    tokens = []
+    for t in raw:  # -eFOO and -v/x:/y are -e FOO and -v /x:/y
+        if re.fullmatch(r"-[evwupH]\S+", t) and not t.startswith("--"):
+            tokens += [t[:2], t[2:]]
+        else:
+            tokens.append(t)
+    i = 1
+    while i < len(tokens) and tokens[i] not in ("run", "create"):
+        i += 1
+    i += 1
+    image = None
+    while i < len(tokens):
+        t = tokens[i]
+        name, eq, val = t.partition("=")
+        if t.startswith("-"):
+            nxt = val if eq else (tokens[i + 1] if i + 1 < len(tokens) else "")
+            if name in BLOCKED:
+                bad.append(name)
+            elif name in ("--network", "--net") and nxt == "host":
+                bad.append(f"{name} host")
+            elif name in ("-v", "--volume") and not expand(nxt, env).endswith(":ro"):
+                bad.append(f"{name} {nxt} (not :ro)")
+            i += 2 if (not eq and name in TAKES_VALUE) else 1
+            continue
+        image = t
+        break
+    if image is None:
+        bad.append("no image")
+    else:
+        var = re.fullmatch(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", image)
+        if var and re.search(rf"(?:^|[\s;&|(]|export\s+){var.group(1)}=", text, re.M):
+            bad.append(f"image {image} is reassigned in the step")
+        resolved = expand(image, env)
+        if "$" in resolved or not DIGEST.search(resolved):
+            bad.append(f"image {image!r} not pinned by @sha256 digest")
+    return [f"runs docker unsafely ({', '.join(bad)}): {seg.strip()!r}"] if bad else []
+
+
+SCRIPT_DIR_VAR = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_]*)=\"\$\(cd \"\$\(dirname \"(?:\$0|\$\{BASH_SOURCE\[0\]\})\"\)\" && pwd\)\"\s*$", re.M
+)
+
+
+def resolve(root, raw, cwd, script_dir, dir_vars=()):
+    path = raw.strip("\"'")
+    base = cwd
+    for var in dir_vars:
+        for prefix in (f"${{{var}}}/", f"${var}/"):
+            if path.startswith(prefix):
+                path, base = path[len(prefix):], script_dir
+    for prefix in ("${GITHUB_WORKSPACE}/", "$GITHUB_WORKSPACE/", "${{ github.workspace }}/"):
+        if path.startswith(prefix):
+            path, base = path[len(prefix):], root
+    for prefix in ("${REPO_ROOT}/", "$REPO_ROOT/"):
+        if path.startswith(prefix):
+            path, base = path[len(prefix):], root
+    for prefix in ('$(dirname "$0")/', '$(dirname "${BASH_SOURCE[0]}")/', '$(dirname "$BASH_SOURCE")/'):
+        if path.startswith(prefix):
+            path, base = path[len(prefix):], script_dir
+    if path.startswith("./"):
+        path = path[2:]
+    if path.startswith(".github-workflows-src/"):
+        path, base = path[len(".github-workflows-src/"):], root
+    if "$" in path or path.startswith("/") or base is None:
+        return None
+    full = os.path.realpath(os.path.join(base, path))
+    if not full.startswith(os.path.realpath(root) + os.sep) or not os.path.isfile(full):
+        return None
+    return full
+
+
+def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
+    for m in INLINE.finditer(text):
+        code = m.group(3) if m.group(3) is not None else m.group(4).replace('\\"', '"')
+        for problem in code_problems(m.group(1), code):
+            findings.append(f"{where}: {problem}")
+
+    for m in SH_INLINE.finditer(text):
+        code = m.group(2) if m.group(2) is not None else m.group(3).replace('\\"', '"')
+        scan_text(root, code, env, f"{where} (sh -c)", cwd, script_dir, seen, findings)
+
+    def cut(m):
+        for problem in code_problems(m.group(1), m.group(3)):
+            findings.append(f"{where}: {problem}")
+        return m.group(0).split("\n", 1)[0] + "\n" + m.group(2)
+
+    text = HEREDOC.sub(cut, text)
+    dir_vars = SCRIPT_DIR_VAR.findall(text) if script_dir else []
+    for problem in shell_problems(text, env):
+        findings.append(f"{where}: {problem}")
+    for line in lines(text):
+        targets = []
+        for m in CALL.finditer(line):
+            runner, opts, target = m.group(1), m.group(2), m.group(3)
+            if target in ("-", "-c", "-e") or re.search(r"(^|\s)-[ce]\b", opts) or target.startswith(("'", "-")):
+                continue  # inline code: read above
+            if runner == "." and target in ("==", "="):
+                continue
+            targets.append((runner, target))
+        targets += [("run", m.group(1)) for m in DIRECT.finditer(line)]
+        for runner, target in targets:
+            path = resolve(root, target, cwd, script_dir, dir_vars)
+            if path is None:
+                findings.append(f"{where}: runs {runner} {target}, which the check cannot resolve to a file in this repository")
+            else:
+                scan_file(root, path, env, cwd, seen, findings)
+
+
+def scan_file(root, path, env, cwd, seen, findings):
+    if path in seen:
+        return
+    seen.add(path)
+    rel = os.path.relpath(path, root)
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    if path.endswith((".mjs", ".js", ".cjs")):
+        findings.extend(f"{rel}: {p}" for p in code_problems("node", text))
+    elif path.endswith(".py"):
+        findings.extend(f"{rel}: {p}" for p in code_problems("python3", text))
+    else:
+        scan_text(root, text, env, rel, cwd, os.path.dirname(path), seen, findings)
+
+
+def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0):
     for index, step in enumerate(steps or []):
         label = step.get("name") or step.get("uses") or f"step {index + 1}"
+        senv = {**env, **(step.get("env") or {})}
+        swhere = f"{where} step '{label}'"
+        scwd = os.path.join(cwd, step["working-directory"]) if (step.get("working-directory") and cwd) else cwd
+        if scwd and "$" in scwd:
+            scwd = None  # outside the repo: a relative script path there cannot be resolved
+        uses = str(step.get("uses") or "")
+        if uses.startswith("docker://"):
+            findings.append(f"{swhere}: uses a container action ({uses}), which gets the OIDC request variables")
+        if re.match(r"^actions/github-script@", uses):
+            for problem in code_problems("node", str((step.get("with") or {}).get("script") or "")):
+                findings.append(f"{swhere}: {problem}")
         for key in ("run", "shell"):
             if step.get(key):
-                yield f"{label} ({key})", str(step[key])
+                scan_text(root, str(step[key]), senv, f"{swhere} ({key})", scwd, None, seen, findings)
+        if uses.startswith("./"):
+            m = re.match(r"^\./(?:\.github-workflows-src/)?(actions/[A-Za-z0-9_-]+)/?$", uses)
+            action = None
+            if m:
+                for name in ("action.yml", "action.yaml"):
+                    if os.path.isfile(os.path.join(root, m.group(1), name)):
+                        action = os.path.join(root, m.group(1), name)
+            if action is None:
+                findings.append(f"{swhere}: local action {uses} cannot be resolved")
+                continue
+            if action in seen or depth > 5:
+                continue
+            seen.add(action)
+            with open(action, encoding="utf-8") as handle:
+                runs = (yaml.safe_load(handle) or {}).get("runs") or {}
+            if runs.get("using") != "composite":
+                findings.append(f"{swhere}: local action {uses} is not composite ({runs.get('using')})")
+                continue
+            scan_steps(root, runs.get("steps"), senv, f"{os.path.relpath(action, root)} (from {where})", scwd, seen, findings, depth + 1)
 
 
-def local_action(root, uses):
-    for prefix in ("./.github-workflows-src/actions/", "./actions/"):
-        if uses.startswith(prefix):
-            name = uses[len(prefix):].split("@")[0].strip("/")
-            for file in ("action.yml", "action.yaml"):
-                path = os.path.join(root, "actions", name, file)
-                if os.path.isfile(path):
-                    return path
-    return None
-
-
-def problems(text):
-    out = []
-    match = FETCH.search(text)
-    if match:
-        out.append(f"fetches code at run time ({match.group(0).strip()!r})")
-    for lock in LOCK_INSTALL.finditer(text):
-        if "--ignore-scripts" not in lock.group(0):
-            out.append(f"installs without --ignore-scripts ({lock.group(0).strip()!r})")
-    return out
+def scan_job(root, path, doc, name, job, findings):
+    where = f"{os.path.relpath(path, root)}: job '{name}'"
+    seen = set()
+    container = job.get("container")
+    image = container.get("image") if isinstance(container, dict) else container
+    if image and not DIGEST.search(str(image)):
+        findings.append(f"{where}: container image {image!r} not pinned by @sha256 digest")
+    env = {**(doc.get("env") or {}), **(job.get("env") or {})}
+    for label, defaults in (("defaults.run.shell", job.get("defaults")), ("workflow defaults.run.shell", doc.get("defaults"))):
+        shell = ((defaults or {}).get("run") or {}).get("shell")
+        if shell:
+            scan_text(root, str(shell), env, f"{where} {label}", root, None, seen, findings)
+    scan_steps(root, job.get("steps"), env, where, root, seen, findings)
 
 
 def main(root, paths):
@@ -89,40 +360,22 @@ def main(root, paths):
             doc = yaml.safe_load(handle) or {}
         triggers = doc.get("on", doc.get(True)) or {}
         reusable = "workflow_call" in (triggers if isinstance(triggers, (dict, list)) else [triggers])
-        has_top = "permissions" in doc
-        top = doc.get("permissions")
-        top_shell = ((doc.get("defaults") or {}).get("run") or {}).get("shell")
         for name, job in (doc.get("jobs") or {}).items():
             if "permissions" in job:
-                held = grants_id_token(job["permissions"])
-            elif has_top:
-                held = grants_id_token(top)
+                held = grants(job["permissions"])
+            elif "permissions" in doc:
+                held = grants(doc["permissions"])
             else:
                 held = reusable
-            if not held:
-                continue
-            texts = list(commands(job.get("steps")))
-            job_shell = ((job.get("defaults") or {}).get("run") or {}).get("shell")
-            for label, shell in (("defaults.run.shell", job_shell), ("workflow defaults.run.shell", top_shell)):
-                if shell:
-                    texts.append((label, str(shell)))
-            for step in job.get("steps") or []:
-                action = local_action(root, str(step.get("uses") or ""))
-                if action:
-                    with open(action, encoding="utf-8") as handle:
-                        adoc = yaml.safe_load(handle) or {}
-                    for label, text in commands((adoc.get("runs") or {}).get("steps")):
-                        texts.append((f"{os.path.relpath(action, root)}: {label}", text))
-            for label, text in texts:
-                for problem in problems(text):
-                    findings.append(f"{os.path.relpath(path, root)}: job '{name}' holds id-token: write and '{label}' {problem}")
-    for line in findings:
+            if held:
+                scan_job(root, path, doc, name, job, findings)
+    for line in dict.fromkeys(findings):
         print(f"::error::{line}")
     if findings:
-        print("Run that tool in a job without id-token: write, from a lockfile with "
-              "--ignore-scripts, or in a digest-pinned container (.github#209).")
+        print("An id-token job may run only allowlisted package-manager commands, digest-pinned "
+              "containers with no environment, and scripts this check can follow (.github#209).")
         return 1
-    print(f"OK no id-token job fetches code at run time ({len(paths)} files)")
+    print(f"OK no id-token job runs code fetched at run time ({len(paths)} files)")
     return 0
 
 

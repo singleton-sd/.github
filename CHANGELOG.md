@@ -11,18 +11,28 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   its dependency tree, with no lockfile, into a job that could mint an OIDC
   token for this repo's `main` subject. Verdaccio now runs in the
   digest-pinned `verdaccio/verdaccio:7.1.2` container. `docker run` gives
-  it no environment, so it never sees `ACTIONS_ID_TOKEN_REQUEST_*`. The
-  fixture config now writes to the image's `/verdaccio/storage`. The new
-  `scripts/id-token-jobs.py` (run by `scripts/id-token-jobs.test.sh` in
-  `self-ci`) fails if any workflow job here that holds `id-token: write`
-  (its own grant, the workflow's, or a reusable workflow's inherited one)
-  runs `npx`, `pnpm dlx`, `npm install`, `pip install`, `curl | sh` or
-  similar, or `npm ci` / `pnpm install` without `--ignore-scripts`, in a
-  step's `run:` or `shell:`, in `defaults.run.shell`, or in a local
-  composite action it uses. I checked the other 21 `id-token` jobs in
+  it no environment, so no OIDC request token or URL reaches it. `npm
+  publish` may still send it a token for audience `npm:127.0.0.1`, which
+  Azure does not accept. The fixture config now writes to the image's
+  `/verdaccio/storage`. The new `scripts/id-token-jobs.py` (run by
+  `scripts/id-token-jobs.test.sh` in `self-ci`) checks every job here that
+  holds `id-token: write` (its own grant, the workflow's, or a reusable
+  workflow's inherited one), its local composite actions (nested ones too),
+  the in-repo scripts they run (`bash|sh|source|.`, `node|python3`, `./x.sh`),
+  inline code (`sh -c`, `python3 -c`, `node -e`, heredocs) and
+  `github-script`. It fails closed:
+  - a package-manager command outside a short allowlist (`npm ci
+    --ignore-scripts`, `npm --version`, `npm config get`, `npm view`,
+    `npm pack|publish … --ignore-scripts`);
+  - a `docker run|create` without an `@sha256` image, or with
+    environment, host or writable mounts;
+  - a container action (`docker://`, or a local action that is not
+    composite);
+  - other runtime fetches (`pip install`, `curl | sh` and the like);
+  - a script path it cannot resolve.
+  I checked the other 21 `id-token` jobs in
   `self-test.yml` and the jobs of the reusable workflows they call: none
-  fetches code at run time. The ones that install anything use `npm ci
-  --ignore-scripts` from a lockfile (pinned wrangler) or SHA-pinned actions.
+  fetches code at run time.
 
 - **Error messages encode the inputs they quote** (.github#197). A `%`, CR
   or LF in an input printed in an `::error::` line is now written as `%25`,
