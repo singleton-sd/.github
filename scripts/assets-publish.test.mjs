@@ -185,6 +185,14 @@ test('docs caller: release needs the dry-run build and releases only its commit'
   // An if: (always(), !cancelled(), ...) could let release run after a failed build.
   assert.ok(!jobs.release.some((l) => l.startsWith('if:')), 'release must not carry an if:');
   assert.ok(jobs.publish.includes('needs: release'));
+  // Workflow-level concurrency: the newest waiting run survives, so a later
+  // build can't cancel the tip's waiting release (a job-level group could).
+  const doc = readFileSync(new URL('../docs/assets.md', import.meta.url), 'utf8');
+  const block = doc.split('### Caller')[1].split('```yaml\n')[1].split('```')[0];
+  assert.match(block, /^concurrency:\n {2}group: release-version-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: false\n/m);
+  for (const [name, lines] of Object.entries(jobs)) {
+    assert.ok(!lines.some((l) => l.startsWith('concurrency')), `no job-level concurrency on ${name}`);
+  }
 });
 
 test('a dry run and a publish in one workflow run upload different artifacts', () => {

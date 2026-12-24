@@ -37,11 +37,18 @@ One workflow run per merge to `main`:
    gets the built commit as `source_sha` and releases only that commit (or
    that commit plus release commits this workflow pushed meanwhile). When
    `main` has moved on since the build, a push run releases nothing (with a
-   warning) and the run for the newer commit builds and releases it; a commit
+   warning) and the run for the newer commit builds and releases it (the
+   workflow-level `concurrency` keeps the newest waiting run and cancels
+   older waiting ones); a commit
    that starts no run (`[skip ci]`) waits for the next merge or a manual run.
    A closed milestone or a manual `release_type` run fails instead, so it is
    not lost: re-close the milestone or start a new manual run (a re-run keeps
-   the old commit and fails again).
+   the old commit and fails again). The same applies when a later merge
+   cancels a milestone or manual run that was still waiting. Closing a
+   planning (non-`v`) milestone or re-running failed jobs also joins the
+   queue: it can cancel a waiting push run, or be cancelled itself. Re-run
+   only when no Release run is waiting, and check that the re-run attempt
+   completed.
 3. When it released, `assets-publish.yml` builds that tag once and publishes it:
    - **npm**: the tarball, with Trusted Publishing (`--provenance`, no token);
    - **gh-pages**: the latest catalog at the site root and an immutable copy at
@@ -75,6 +82,14 @@ on:
         type: choice
         options: [auto, patch, minor, major]
         default: auto
+# On the workflow, not the release job: GitHub keeps only the newest waiting
+# run (push, milestone or manual), which builds the commit it releases. On
+# the release job, a build that finishes later could cancel the tip's waiting
+# release. Scoped to the ref, so a manual run from another branch can't
+# cancel main's waiting run (.github#196).
+concurrency:
+  group: release-version-${{ github.ref }}
+  cancel-in-progress: false
 permissions: {}
 jobs:
   build:
@@ -86,9 +101,6 @@ jobs:
       dry_run: true
   release:
     needs: build
-    concurrency:
-      group: release-version
-      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write # push job: Key Vault read of the App key (.github#110)

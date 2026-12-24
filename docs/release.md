@@ -79,7 +79,10 @@ so a caller without it fails before any job runs. Outputs `released`,
 
 To tag only a commit that builds, run the build first in a job that
 `release` needs and pass the commit it built as `source_sha` (asset repos:
-[assets.md](assets.md#caller), .github#196). The run then releases only when
+[assets.md](assets.md#caller), .github#196). Then move the `concurrency`
+group from the `release` job to the workflow, scoped to the ref
+(`release-version-${{ github.ref }}`), as that caller does: on the job, a
+build that finishes later can cancel the tip's waiting release. The run then releases only when
 the default branch tip is still that commit, or that commit followed only by
 tagged `chore(release)` commits. Otherwise a push run releases
 nothing (`released=false`, with a warning) and the next run on the branch

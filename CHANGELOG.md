@@ -13,7 +13,10 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `-dry-run` so a dry run and a publish can share a workflow run. The asset caller in docs/assets.md runs an
   `assets-publish.yml` dry run first and passes its `source_sha` to
   `release-version.yml`, so a merge that does not build gets no tag, Release
-  or package. Callers that do not pass `source_sha` are unchanged.
+  or package. Its `concurrency` group moves to the workflow, scoped to the ref
+  (`release-version-${{ github.ref }}`), so the newest waiting run survives
+  (push, milestone or manual). Callers that do not pass `source_sha` are
+  unchanged.
 
 - **`pages-deploy-app.yml` setup guide: main-only login and the right Azure
   app** (.github#184; docs and the header comment only, no behaviour change).

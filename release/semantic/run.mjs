@@ -157,10 +157,10 @@ function isReleaseCommit(cwd, c) {
 /**
  * True when HEAD is `base` plus only release commits from release-version
  * (this package's or another one's in the same repo): each passes the push
- * job's checks, so it changes CHANGELOG.md and version fields only. The
- * caller's build runs outside the release concurrency group, so such a
- * release can land between the build and this run without changing what
- * was built (.github#196).
+ * job's checks, so it changes CHANGELOG.md and version fields only. Such a
+ * release (another package's, or an earlier caller run's that did not share
+ * the caller's concurrency group) can land between the build and this run
+ * without changing what was built (.github#196).
  */
 export function onlyReleaseCommitsSince(cwd, base) {
   try {
