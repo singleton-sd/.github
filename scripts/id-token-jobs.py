@@ -22,9 +22,10 @@ eval strings. It fails closed:
    @sha256:<64 hex> (a variable the step's text reassigns does not count),
    the command has no ACTIONS_ID_TOKEN or docker.sock, and it uses only
    these options: -d, --rm, --init, -i, -t, --read-only, --name, -p,
-   --pull, -w, --network (not host or container:), and -v SRC:DST:ro where
-   SRC is under $RUNNER_TEMP with no .. (or a named volume) and the step
-   does not set RUNNER_TEMP. It reads paths, not the filesystem: a symlink
+   --pull, -w, --network (not host, container: or a variable), and
+   -v SRC:DST:ro where SRC is literally ${RUNNER_TEMP}/path with no ..
+   (no other variable) or a named volume. RUNNER_TEMP set in env:, or
+   named in an id-token job other than as $RUNNER_TEMP, fails. It reads paths, not the filesystem: a symlink
    the step makes under $RUNNER_TEMP is not seen.
    Other docker subcommands fail unless they only read or stop containers
    (pull, logs, rm, stop, kill, ps, inspect, wait, version, info, images);
@@ -186,6 +187,8 @@ def shell_problems(text, env):
         m = OTHER_FETCH.search(line)
         if m:
             out.append(f"fetches code at run time ({m.group(0).strip()!r})")
+        if re.search(r"(?<![${\w])RUNNER_TEMP\b", line):
+            out.append(f"sets or names RUNNER_TEMP other than as $RUNNER_TEMP ({line.strip()!r})")
         piped = piped_fetch(line)
         if piped:
             out.append(f"pipes fetched code to {piped!r}")
@@ -209,7 +212,7 @@ def expand(value, env):
 RUN_FLAGS = {"-d", "--detach", "--rm", "--init", "-i", "-t", "-it", "--interactive", "--tty", "--read-only"}
 RUN_VALUES = {"--name", "-p", "--publish", "--pull", "-w", "--workdir", "--network", "--net", "-v", "--volume"}
 GLOBAL_VALUES = {"-H", "--host", "--context", "-c", "-l", "--log-level", "--config"}
-MOUNT_SRC = re.compile(r"(?:(?:\$\{\{\s*runner\.temp\s*\}\}|\$\{RUNNER_TEMP\}|\$RUNNER_TEMP)(?:/[\w.-]+)*|[A-Za-z0-9][\w.-]*)")
+MOUNT_SRC = re.compile(r"(?:\$\{RUNNER_TEMP\}|\$RUNNER_TEMP)(?:/[\w.-]+)*|[A-Za-z0-9][\w.-]*")
 
 
 def docker_problems(seg, env, text):
@@ -237,15 +240,13 @@ def docker_problems(seg, env, text):
             nxt = val if eq else (tokens[i + 1] if i + 1 < len(tokens) else "")
             if name not in RUN_FLAGS | RUN_VALUES:
                 bad.append(f"option {name} is not allowed")
-            elif name in ("--network", "--net") and (expand(nxt, env) == "host" or "$" in expand(nxt, env)
-                                                      or expand(nxt, env).startswith("container:")):
+            elif name in ("--network", "--net") and (nxt == "host" or "$" in nxt or nxt.startswith("container:")):
                 bad.append(f"{name} {nxt}")
             elif name in ("-v", "--volume"):
-                src, _, rest = expand(nxt, env).partition(":")
+                src, _, rest = nxt.partition(":")  # literal text: no variable but RUNNER_TEMP is trusted
                 if not rest.endswith(":ro") and rest != "ro":
                     bad.append(f"{name} {nxt} (not :ro)")
-                if (not MOUNT_SRC.fullmatch(src) or ".." in src.split("/")
-                        or re.search(r"(?:^|[\s;&|(]|export\s+)RUNNER_TEMP=", text, re.M)):
+                if not MOUNT_SRC.fullmatch(src) or ".." in src.split("/") or "RUNNER_TEMP" in env:
                     bad.append(f"{name} {nxt} (source is not under the runner's temp dir)")
             i += 2 if (not eq and name in RUN_VALUES) else 1
             continue

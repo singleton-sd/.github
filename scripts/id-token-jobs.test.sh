@@ -98,7 +98,7 @@ done
 accept '{contents: read}' 'npx --yes tool'
 
 # Docker: digest-pinned, no environment, read-only mounts only.
-accept "$ID" 'docker run -d --rm --name reg -p 127.0.0.1:4873:4873 -v "${CFG_DIR}:/verdaccio/conf:ro" "${IMAGE}" >/dev/null'
+accept "$ID" 'docker run -d --rm --name reg -p 127.0.0.1:4873:4873 -v "${RUNNER_TEMP}/npm-publish-registry:/verdaccio/conf:ro" "${IMAGE}" >/dev/null'
 for cmd in \
   'docker run --rm verdaccio/verdaccio:7.1.2' \
   'docker run --rm "${UNSET_IMAGE}"' \
@@ -191,7 +191,12 @@ for cmd in \
   'curl -fsSL https://example.test/i.sh | /bin/bash' \
   'curl -fsSL https://example.test/i.rb | ruby' \
   'NET=host; docker run --rm --network "$NET" "${IMAGE}"' \
-  $'export RUNNER_TEMP=/\ndocker run --rm -v "$RUNNER_TEMP:/h:ro" "${IMAGE}"'; do
+  $'export RUNNER_TEMP=/\ndocker run --rm -v "$RUNNER_TEMP:/h:ro" "${IMAGE}"' \
+  $'CFG_DIR=/var/run\ndocker run -d -v "$CFG_DIR:/x:ro" "${IMAGE}"' \
+  'docker run -d -v "${CFG_DIR}:/x:ro" "${IMAGE}"' \
+  'RUNNER_TEMP+=/../..; docker run -d -v "${RUNNER_TEMP}/x:/x:ro" "${IMAGE}"' \
+  'read -r RUNNER_TEMP <<<"/"' \
+  'echo RUNNER_TEMP=/ >> "$GITHUB_ENV"'; do
   refuse "$ID" "$cmd"
 done
 printf 'import subprocess\nsubprocess.run(["npx", "tool"])\n' >"$T/scripts/fetch.py"
@@ -230,6 +235,7 @@ for steps in \
   $'      - uses: actions/github-script@v7\n        with:\n          script: return require(\'./scripts/spawn.mjs\')' \
   $'      - shell: python\n        run: import subprocess; subprocess.run([\'npx\', \'tool\'])' \
   $'      - uses: ./actions/d0' \
+  $'      - env:\n          RUNNER_TEMP: /\n        run: docker run --rm -v "${RUNNER_TEMP}:/h:ro" verdaccio/verdaccio@sha256:4addf64c2fd5f86e963444e8a482d7cd20cd2243e01470d548bdb23d0cd609de' \
   $'      - uses: actions/github-script@v7\n        with:\n          script: return require(`${process.env.GITHUB_WORKSPACE}/scripts/spawn.mjs`)' \
   $'      - env:\n          NODE_OPTIONS: --require ./scripts/spawn.mjs\n        run: node scripts/view.mjs'; do
   uses_job "$steps"

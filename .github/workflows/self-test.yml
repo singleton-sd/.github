@@ -786,11 +786,10 @@ jobs:
       - name: Start Verdaccio
         env:
           VERDACCIO_IMAGE: verdaccio/verdaccio:7.1.2@sha256:4addf64c2fd5f86e963444e8a482d7cd20cd2243e01470d548bdb23d0cd609de
-          CFG_DIR: ${{ runner.temp }}/npm-publish-registry
         run: |
           set -euo pipefail
-          cp -a tests/fixtures/npm-publish-registry "$CFG_DIR"
-          chmod -R a+rX "$CFG_DIR"
+          cp -a tests/fixtures/npm-publish-registry "${RUNNER_TEMP}/npm-publish-registry"
+          chmod -R a+rX "${RUNNER_TEMP}/npm-publish-registry"
           pulled=false
           for try in 1 2 3; do
             if docker pull -q "${VERDACCIO_IMAGE}"; then
@@ -806,7 +805,7 @@ jobs:
           fi
           docker run -d --rm --name npm-publish-registry \
             -p 127.0.0.1:4873:4873 \
-            -v "${CFG_DIR}:/verdaccio/conf:ro" \
+            -v "${RUNNER_TEMP}/npm-publish-registry:/verdaccio/conf:ro" \
             "${VERDACCIO_IMAGE}" >/dev/null
           for _ in $(seq 1 60); do
             if curl -sf http://127.0.0.1:4873/-/ping >/dev/null; then

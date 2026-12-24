@@ -27,7 +27,9 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   - a `docker run|create` without an `@sha256` image, or with any option
     outside a short list (`-d`, `--rm`, `--init`, `-i`, `-t`,
     `--read-only`, `--name`, `-p`, `--pull`, `-w`, `--network` other than
-    host, and `-v` read-only from under `$RUNNER_TEMP`); any other `docker` subcommand that does more than
+    host, `container:` or a variable, and `-v` read-only from under
+    `${RUNNER_TEMP}/path` written out, with no `..` and no other
+    variable, or from a named volume); any other `docker` subcommand that does more than
     read or stop containers, and `podman` or `nerdctl`;
   - a container action (`docker://`, or a local action that is not
     composite);
@@ -38,7 +40,7 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
     `github-script` or through `NODE_OPTIONS`/`PYTHONPATH`, a step shell
     other than bash or sh, and composite
     actions nested deeper than 5 levels.
-  I checked the other 21 `id-token` jobs in
+  I checked the other 18 `id-token` jobs in
   `self-test.yml` and the jobs of the reusable workflows they call: none
   fetches code at run time.
 
