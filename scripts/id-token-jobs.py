@@ -19,18 +19,21 @@ eval strings. It fails closed:
    subprocess of a package manager, a shell or a path fails, except
    npm view|config.
 2. Docker. docker [OPTIONS] run|create fails unless the image is pinned by
-   @sha256:<64 hex> (a variable the step's text reassigns does not count)
-   and the command has no -e/--env/--env-file, no ACTIONS_ID_TOKEN, no
-   docker.sock, no --privileged, --pid, --ipc, --userns, --cap-add,
-   --mount, --volumes-from or host network, and every -v/--volume ends in
-   :ro and mounts a path under the runner's temp dir or the workspace.
+   @sha256:<64 hex> (a variable the step's text reassigns does not count),
+   the command has no ACTIONS_ID_TOKEN or docker.sock, and it uses only
+   these options: -d, --rm, --init, -i, -t, --read-only, --name, -p,
+   --pull, -w, --network (not host or container:), and -v SRC:DST:ro where
+   SRC is under $RUNNER_TEMP with no .. (or a named volume) and the step
+   does not set RUNNER_TEMP. It reads paths, not the filesystem: a symlink
+   the step makes under $RUNNER_TEMP is not seen.
    Other docker subcommands fail unless they only read or stop containers
    (pull, logs, rm, stop, kill, ps, inspect, wait, version, info, images);
    podman and nerdctl fail. A container action fails (docker://, or a local
    action that is not composite: it gets the OIDC request variables), and
    so does a job container: without a digest.
 3. Other fetches: pip install, pipx run, uvx, uv tool run, go install|run
-   x@v, gem|cargo install, curl|wget piped to a shell.
+   x@v, gem|cargo install, curl|wget piped (at any later pipe stage, also
+   through sudo or env) to a shell or an interpreter reading its stdin.
 4. A script or local action the check cannot resolve to a file in this
    repository is an error, not a pass. So are a node/python call with an
    option that loads other code (-r, --require, --import, --loader, -m,
@@ -58,8 +61,28 @@ COMPARE = re.compile(r"(?:\[\[?|\btest)\s[^;&|]*\s(?:!=|==|=)\s*$")
 OTHER_FETCH = re.compile(
     r"\b(?:uv\s+)?pip3?\s+install\b|\bpython3?\s+-m\s+pip\s+install\b|\bpipx\s+run\b"
     r"|\buvx\s|\buv\s+tool\s+run\b|\bgo\s+(?:install|run)\s+\S+@|\b(?:gem|cargo)\s+install\b"
-    r"|\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b"
+
 )
+RUNS_STDIN = {"sh", "bash", "zsh", "dash", "ksh", "ash", "python", "python3", "node", "perl", "ruby", "php", "bun", "deno"}
+
+
+def piped_fetch(line):
+    """curl|wget piped, at any later stage, to a shell or interpreter (also via sudo or env)."""
+    for command in re.split(r"&&|\|\||[;&]", line):
+        fetched = False
+        for stage in command.split("|"):
+            words = stage.split()
+            # sudo/env, their options, VAR=value
+            while words and (words[0] in ("sudo", "env") or words[0].startswith("-") or re.match(r"\w+=", words[0])):
+                words = words[2:] if words[0] in ("-u", "-g", "-C", "-D", "-h", "-p", "-U", "-r", "-t") else words[1:]
+            if not words:
+                continue
+            base = words[0].rsplit("/", 1)[-1]
+            if base in ("curl", "wget"):
+                fetched = True
+            elif fetched and base in RUNS_STDIN and not (len(words) > 1 and words[1] in ("-c", "-e", "-m")):
+                return stage.strip()
+    return None
 DOCKER = re.compile(r"(?:^|(?<=[\s;&|(`=]))(?:[\w./-]*/)?(docker|podman|nerdctl)(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+(?:(?:container|image)\s+)?([\w-]+)")
 DOCKER_READ = {"pull", "logs", "rm", "stop", "kill", "ps", "ls", "inspect", "wait", "version", "info", "images"}
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
@@ -163,6 +186,9 @@ def shell_problems(text, env):
         m = OTHER_FETCH.search(line)
         if m:
             out.append(f"fetches code at run time ({m.group(0).strip()!r})")
+        piped = piped_fetch(line)
+        if piped:
+            out.append(f"pipes fetched code to {piped!r}")
         for d in DOCKER.finditer(line):
             tool, sub = d.group(1), d.group(2)
             if tool != "docker":
@@ -178,16 +204,12 @@ def expand(value, env):
     return re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", lambda m: str(env.get(m.group(1), m.group(0))), value)
 
 
-# A bind source must be under the runner's temp dir or the workspace, or relative.
-MOUNT_SRC = re.compile(
-    r"(?:\$\{\{\s*(?:runner\.temp|github\.workspace)\s*\}\}|\$\{?(?:RUNNER_TEMP|GITHUB_WORKSPACE|PWD)\}?)(?:/[^:$]*)?:"
-    r"|(?![/~$])[^:$]*:"
-)
-TAKES_VALUE = {"-e", "--env", "--env-file", "--network", "--net", "-v", "--volume", "--name", "-p", "--publish",
-               "--pid", "--ipc", "--userns", "--cap-add", "--mount", "--volumes-from", "-w", "--workdir", "-u",
-               "--user", "--entrypoint", "-H", "--host", "--context", "-l", "--log-level", "--label", "--platform"}
-BLOCKED = {"-e", "--env", "--env-file", "--privileged", "--pid", "--ipc", "--userns", "--cap-add", "--mount",
-           "--volumes-from"}
+# docker run|create options: only these pass. A bind source must be a
+# path under the runner's temp dir with no .. (or a named volume).
+RUN_FLAGS = {"-d", "--detach", "--rm", "--init", "-i", "-t", "-it", "--interactive", "--tty", "--read-only"}
+RUN_VALUES = {"--name", "-p", "--publish", "--pull", "-w", "--workdir", "--network", "--net", "-v", "--volume"}
+GLOBAL_VALUES = {"-H", "--host", "--context", "-c", "-l", "--log-level", "--config"}
+MOUNT_SRC = re.compile(r"(?:(?:\$\{\{\s*runner\.temp\s*\}\}|\$\{RUNNER_TEMP\}|\$RUNNER_TEMP)(?:/[\w.-]+)*|[A-Za-z0-9][\w.-]*)")
 
 
 def docker_problems(seg, env, text):
@@ -205,7 +227,7 @@ def docker_problems(seg, env, text):
             tokens.append(t)
     i = 1
     while i < len(tokens) and tokens[i] not in ("run", "create"):
-        i += 1
+        i += 2 if tokens[i] in GLOBAL_VALUES else 1
     i += 1
     image = None
     while i < len(tokens):
@@ -213,15 +235,19 @@ def docker_problems(seg, env, text):
         name, eq, val = t.partition("=")
         if t.startswith("-"):
             nxt = val if eq else (tokens[i + 1] if i + 1 < len(tokens) else "")
-            if name in BLOCKED:
-                bad.append(name)
-            elif name in ("--network", "--net") and nxt == "host":
-                bad.append(f"{name} host")
-            elif name in ("-v", "--volume") and not expand(nxt, env).endswith(":ro"):
-                bad.append(f"{name} {nxt} (not :ro)")
-            elif name in ("-v", "--volume") and not MOUNT_SRC.match(expand(nxt, env)):
-                bad.append(f"{name} {nxt} (mounts a host path outside the runner's temp dir or workspace)")
-            i += 2 if (not eq and name in TAKES_VALUE) else 1
+            if name not in RUN_FLAGS | RUN_VALUES:
+                bad.append(f"option {name} is not allowed")
+            elif name in ("--network", "--net") and (expand(nxt, env) == "host" or "$" in expand(nxt, env)
+                                                      or expand(nxt, env).startswith("container:")):
+                bad.append(f"{name} {nxt}")
+            elif name in ("-v", "--volume"):
+                src, _, rest = expand(nxt, env).partition(":")
+                if not rest.endswith(":ro") and rest != "ro":
+                    bad.append(f"{name} {nxt} (not :ro)")
+                if (not MOUNT_SRC.fullmatch(src) or ".." in src.split("/")
+                        or re.search(r"(?:^|[\s;&|(]|export\s+)RUNNER_TEMP=", text, re.M)):
+                    bad.append(f"{name} {nxt} (source is not under the runner's temp dir)")
+            i += 2 if (not eq and name in RUN_VALUES) else 1
             continue
         image = t
         break

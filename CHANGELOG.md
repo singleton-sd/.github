@@ -24,13 +24,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   - a package-manager command outside a short allowlist (`npm ci
     --ignore-scripts`, `npm --version`, `npm config get`, `npm view`,
     `npm pack|publish … --ignore-scripts`);
-  - a `docker run|create` without an `@sha256` image, or with
-    environment, host namespaces, or mounts that are writable or come
-    from outside the runner's temp dir or the workspace; any other `docker` subcommand that does more than
+  - a `docker run|create` without an `@sha256` image, or with any option
+    outside a short list (`-d`, `--rm`, `--init`, `-i`, `-t`,
+    `--read-only`, `--name`, `-p`, `--pull`, `-w`, `--network` other than
+    host, and `-v` read-only from under `$RUNNER_TEMP`); any other `docker` subcommand that does more than
     read or stop containers, and `podman` or `nerdctl`;
   - a container action (`docker://`, or a local action that is not
     composite);
-  - other runtime fetches (`pip install`, `curl | sh` and the like);
+  - other runtime fetches (`pip install`, `curl` or `wget` piped to a
+    shell, `sudo` or an interpreter, and the like);
   - a script path it cannot resolve, a `node`/`python` option that loads
     other code (`-r`, `--import`, `-m`), local code loaded by
     `github-script` or through `NODE_OPTIONS`/`PYTHONPATH`, a step shell
