@@ -99,6 +99,11 @@ test('a working_directory release verifies paths under it', () => {
   quietly(() => verify(readInputs(f.env), f.git));
 });
 
+test('a working_directory with non-ASCII characters verifies (.github#215)', () => {
+  const f = fixture({ wd: 'packages/marqué' });
+  quietly(() => verify(readInputs(f.env), f.git));
+});
+
 test('a release commit touching another file is refused', () => {
   const f = fixture({ mutate: ({ planner }) => writeFileSync(join(planner, 'src.txt'), 'evil\n') });
   assert.throws(() => quietly(() => verify(readInputs(f.env), f.git)), /touches src\.txt/);

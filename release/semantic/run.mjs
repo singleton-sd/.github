@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { getDefaultSearchPlaces } from 'cosmiconfig';
 import semanticRelease from 'semantic-release';
 import { hardenGitEnv } from './git-env.mjs';
+import { milestoneVersion } from './plugins/analyze.mjs';
 import { checkLockfile, checkPackageJson } from '../../scripts/release-version-push.mjs';
 
 export { hardenGitEnv };
@@ -282,7 +283,12 @@ export async function run({
   if (expectedSourceSha && expectedSourceSha !== sourceSha && !onlyReleaseCommitsSince(cwd, expectedSourceSha)) {
     const moved = `The branch tip is ${sourceSha}, not the built commit ${expectedSourceSha}`;
     // Re-closing a milestone that is already released stays a no-op (analyze.mjs).
-    const target = /^v(\d+\.\d+\.\d+)/.exec(milestoneTitle.trim())?.[1];
+    let target = '';
+    try {
+      target = milestoneTitle ? milestoneVersion(milestoneTitle) : '';
+    } catch {
+      // A malformed v<digit> title fails below, as analyze.mjs would.
+    }
     if (target && git(cwd, ['tag', '--list', `${tagPrefix}${target}`])) {
       stdout.write(`Milestone ${target} is already released: nothing to do.\n`);
       return { released: false, version: '', tag: '', cwd, sourceSha: '', releaseSha: '' };

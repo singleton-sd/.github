@@ -88,7 +88,8 @@ tagged `chore(release)` commits. Otherwise a push run releases
 nothing (`released=false`, with a warning) and the next run on the branch
 releases it; a milestone or `release_type` run fails, so the forced release
 is started again (re-close the milestone or a new manual run; a re-run keeps
-the old commit) rather than dropped.
+the old commit) rather than dropped. Re-closing a milestone whose version is
+already tagged stays a no-op, as it is when the tip has not moved (.github#215).
 
 ### Safety
 
