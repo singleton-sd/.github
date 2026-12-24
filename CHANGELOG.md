@@ -4,6 +4,81 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Org default PR template** (.github#193). New
+  `.github/PULL_REQUEST_TEMPLATE.md` is the PR template for every
+  singleton-sd repo that has no template of its own. It holds the body
+  `rules/agent-pr-workflow.md` asks for (`Closes #`, `Agent id:`, Summary,
+  Test plan, Automated checks, Self-review), the
+  `<!-- session-attribution:v1 -->` Session Attribution block, copied
+  exactly from the `session-attribution-and-rework` skill (ADR-035), and
+  last a "Left out, deferred and risks" section, which
+  `templates/00-baseline.mdc` asks every PR body to end with. GitHub
+  fills it in only when a PR is opened in the web UI; a PR opened through
+  the API or `gh` with a body (as agents do) gets nothing, so copy the
+  file into the body. Approved by
+  Pato as an org-wide file; `docs/proposing.md` lists it.
+
+- **assets-publish: pages runs queue and the site root never rolls back**
+  (.github#188). The `pages` job's `assets-pages-<repo>` group has
+  `queue: max`, so a third back-to-back release no longer replaces the
+  waiting second one (which lost its snapshot and archive). `sync-pages`
+  adds an older version's snapshot but leaves the root alone when
+  `releases/` already holds a higher version (a re-run after a newer
+  release), with a notice. Likewise the `npm` job publishes a version
+  older than npm's `latest` under the `backport` dist-tag
+  (`scripts/npm-backport-tag.sh`), one publish per repository at a time
+  (`assets-npm-<repo>` group, `queue: max`). docs/assets.md describes how to recover a
+  partial release: re-run failed jobs while the artifact exists, otherwise
+  cut a new release (`workflow_dispatch`; no republish input).
+
+- **`self-test`: no code fetched at run time in jobs that hold
+  `id-token: write`** (.github#209). `npm-publish-ok` needs `id-token:
+  write` for the npm Trusted Publishing path, but it started its local
+  registry with `npx --yes verdaccio@7.1.2`. That downloaded Verdaccio and
+  its dependency tree, with no lockfile, into a job that could mint an OIDC
+  token for this repo's `main` subject. Verdaccio now runs in the
+  digest-pinned `verdaccio/verdaccio:7.1.2` container. `docker run` gives
+  it no environment, so no OIDC request token or URL reaches it. `npm
+  publish` may still send it a token for audience `npm:127.0.0.1`, which
+  Azure does not accept. The fixture config now writes to the image's
+  `/verdaccio/storage`. The new `scripts/id-token-jobs.py` (run by
+  `scripts/id-token-jobs.test.sh` in `self-ci`) checks every job here that
+  holds `id-token: write` (its own grant, the workflow's, or a reusable
+  workflow's inherited one), its local composite actions (nested ones too),
+  the in-repo scripts they run (`bash|sh|source|.`, `node|python`, `./x.sh`)
+  from the step's or the job's working directory, inline code (`sh -c`,
+  `eval`, `python -c`, `node -e|-p`, heredocs) and `github-script`. It fails closed:
+  - a package-manager command outside a short allowlist (`npm ci
+    --ignore-scripts`, `npm --version`, `npm config get`, `npm view`,
+    `npm pack|publish … --ignore-scripts`);
+  - a `docker run|create` without an `@sha256` image, or with any option
+    outside a short list (`-d`, `--rm`, `--init`, `-i`, `-t`,
+    `--read-only`, `--name`, `-p`, `--pull`, `-w`, `--network` other than
+    host, `container:` or a variable, and `-v` read-only from under
+    `${RUNNER_TEMP}/path` written out, with no `..` and no other
+    variable, or from a named volume); any other `docker` subcommand that does more than
+    read or stop containers, and `podman` or `nerdctl`;
+  - a container action (`docker://`, or a local action that is not
+    composite);
+  - other runtime fetches (`pip install`, `curl` or `wget` piped to a
+    shell, `sudo` or an interpreter, and the like);
+  - a script path it cannot resolve, a `node`/`python` option that loads
+    other code (`-r`, `--import`, `-m`), local code loaded by
+    `github-script` or through `NODE_OPTIONS`/`PYTHONPATH`, a step shell
+    other than bash or sh, and composite
+    actions nested deeper than 5 levels.
+  I checked the other 18 `id-token` jobs in
+  `self-test.yml` and the jobs of the reusable workflows they call: none
+  fetches code at run time.
+
+- **`actions/app-config-read` signs out of Azure itself** (.github#220). With
+  `login: true` its session is in the job's temp folder, not the runner user's
+  `~/.azure`, and ends right after the read, also when the read fails. The
+  logout steps of `config-read.yml` and both `pages-build-app*.yml` move into
+  the action. **Breaking for a direct caller that runs `az` after the action
+  with the action's sign-in** (none is known): sign in yourself, or sign in
+  first and pass `login: false`.
+
 - **Asset repos build the merged commit before it is tagged** (.github#196).
   `release-version.yml` has a new `source_sha` input: when set, it releases
   only if the default branch tip is that commit; otherwise a push run

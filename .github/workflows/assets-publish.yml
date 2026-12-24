@@ -278,6 +278,15 @@ jobs:
     # install: the tarball is verified and published with --ignore-scripts.
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 10
+    # One npm publish per repository at a time, across every caller workflow
+    # and branch (a backport dispatched from a maintenance branch is outside
+    # the caller's ref-scoped release group), so the latest read and the
+    # publish never interleave with another release's (.github#188). Its own
+    # key, not the pages group. No deadlock: a job holding it waits on nothing.
+    concurrency:
+      group: assets-npm-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       id-token: write
@@ -344,7 +353,23 @@ jobs:
             echo "published=false" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          npm publish "${TARBALL}" --provenance --access public --ignore-scripts
+          # A version older than npm's latest (a re-run after a newer release,
+          # .github#188) goes out under the backport dist-tag, so latest never
+          # moves back (npm 11 also refuses to move it implicitly). Only E404
+          # (no package yet) means "no latest"; any other error fails.
+          view_err="${RUNNER_TEMP}/npm-view-latest.err"
+          if ! latest="$(npm view "${NAME}" dist-tags.latest 2>"${view_err}")"; then
+            grep -q E404 "${view_err}" || { cat "${view_err}" >&2; fail "npm view ${NAME} dist-tags.latest failed."; }
+            latest=""
+          fi
+          tag_args=()
+          # Absolute: this step runs in RUNNER_TEMP, the tooling is in the workspace.
+          tag="$(bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/npm-backport-tag.sh" "${VERSION}" "${latest}")"
+          if [ "${tag}" = backport ]; then
+            echo "::notice::npm latest is ${latest}; publishing ${VERSION} under the backport dist-tag."
+            tag_args=(--tag backport)
+          fi
+          npm publish "${TARBALL}" --provenance --access public --ignore-scripts "${tag_args[@]}"
           echo "published=true" >> "${GITHUB_OUTPUT}"
 
   pages:
@@ -355,9 +380,14 @@ jobs:
     # (.github#110). No caller checkout, no install.
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 15
+    # One gh-pages push per repository at a time, in order. queue: max keeps
+    # every waiting run (up to GitHub's 100) instead of only the newest, so a
+    # burst of releases never drops one's snapshot (.github#188). A run that
+    # starts after a newer release published keeps that root (sync-pages).
     concurrency:
       group: assets-pages-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       id-token: write

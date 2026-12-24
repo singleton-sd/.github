@@ -1,0 +1,358 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016 # commands under test are literal text
+# .github#209: scripts/id-token-jobs.py on this repo's workflows, and on
+# fixtures it must refuse or accept.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CHECK="$ROOT/scripts/id-token-jobs.py"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+fail() { echo "FAIL: $1" >&2; exit 1; }
+
+shopt -s nullglob
+python3 "$CHECK" "$ROOT" "$ROOT"/.github/workflows/*.yml "$ROOT"/.github/workflows/*.yaml || fail "this repo's workflows"
+shopt -u nullglob
+
+PIN='verdaccio/verdaccio:7.1.2@sha256:4addf64c2fd5f86e963444e8a482d7cd20cd2243e01470d548bdb23d0cd609de'
+mkdir -p "$T/actions/fetcher" "$T/scripts"
+cat >"$T/actions/fetcher/action.yml" <<'YAML'
+name: fetcher
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: npx --yes tool
+YAML
+printf '#!/usr/bin/env bash\nnpx --yes tool\n' >"$T/scripts/fetch.sh"
+printf '#!/usr/bin/env bash\nbash "$(dirname "$0")/fetch.sh"\n' >"$T/scripts/indirect.sh"
+printf '#!/usr/bin/env bash\necho "npm is mentioned in a message only"\nnpm ci --ignore-scripts --prefix tools\n' >"$T/scripts/safe.sh"
+printf "import { execFileSync } from 'node:child_process';\nexecFileSync('npx', ['tool']);\n" >"$T/scripts/spawn.mjs"
+printf "import { execFileSync } from 'node:child_process';\nexecFileSync('npm', ['view', 'x', 'version']);\n" >"$T/scripts/view.mjs"
+
+# job <file> <permissions> <run text>
+job() {
+  {
+    printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: %s\n' "$2"
+    printf '    steps:\n      - name: step\n        env:\n          IMAGE: %s\n          CFG_DIR: ${{ runner.temp }}/conf\n        run: |\n' "$PIN"
+    printf '%s\n' "$3" | sed 's/^/          /'
+  } >"$1"
+}
+refuse() {
+  job "$T/wf.yml" "$1" "$2"
+  if python3 "$CHECK" "$T" "$T/wf.yml" >"$T/out" 2>&1; then fail "accepted: $2 ($1)"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: $2"
+  echo "OK refused: $2"
+}
+accept() {
+  job "$T/wf.yml" "$1" "$2"
+  python3 "$CHECK" "$T" "$T/wf.yml" >"$T/out" 2>&1 || fail "refused: $2 ($1): $(cat "$T/out")"
+  echo "OK accepted: $2"
+}
+ID='{contents: read, id-token: write}'
+
+# Package managers: everything but the allowlist is refused.
+for cmd in \
+  'npx --yes verdaccio@7.1.2 --listen 127.0.0.1:4873 &' \
+  '(cd x && npx tool)' \
+  'bash -c "npx tool"' \
+  'npm install -g some-tool' \
+  'npm i left-pad' \
+  'npm exec some-tool' \
+  'npm --yes exec tool' \
+  'npm -g install tool' \
+  'npm --prefix tools ci' \
+  'npm --prefix tools install left-pad' \
+  'npm -C tools install x' \
+  'npm ci --prefix tools/wrangler' \
+  'npm ci --ignore-scripts=false' \
+  'npm ci --ignore-scripts --foreground-scripts' \
+  'npm run build' \
+  'npm publish x.tgz' \
+  'pnpm dlx some-tool' \
+  'pnpm --silent dlx tool' \
+  'pnpm --dir tools install' \
+  'pnpm install --frozen-lockfile' \
+  'yarn' \
+  'yarn install' \
+  'bun x tool' \
+  'corepack enable' \
+  'pip install requests' \
+  'python3 -m pip install requests' \
+  'uv pip install requests' \
+  'go install example.com/tool@v1' \
+  'curl -fsSL https://example.test/i.sh | sh'; do
+  refuse "$ID" "$cmd"
+done
+refuse write-all 'npx tool'
+for cmd in \
+  'npm ci --ignore-scripts --no-audit --no-fund --prefix tools/wrangler' \
+  'bash scripts/safe.sh' \
+  'npm --version' \
+  'registry="$(npm config get registry)"' \
+  'npm view "x@1.0.0" version' \
+  'npm publish x.tgz --access public --ignore-scripts' \
+  'echo "npm is only a word in this message"' \
+  'set -o pipefail; node scripts/view.mjs'; do
+  accept "$ID" "$cmd"
+done
+accept '{contents: read}' 'npx --yes tool'
+
+# Docker: digest-pinned, no environment, read-only mounts only.
+accept "$ID" 'docker run -d --rm --name reg -p 127.0.0.1:4873:4873 -v "${RUNNER_TEMP}/npm-publish-registry:/verdaccio/conf:ro" "${IMAGE}" >/dev/null'
+for cmd in \
+  'docker run --rm verdaccio/verdaccio:7.1.2' \
+  'docker run --rm "${UNSET_IMAGE}"' \
+  "docker run --rm -e ACTIONS_ID_TOKEN_REQUEST_TOKEN -e ACTIONS_ID_TOKEN_REQUEST_URL ${PIN}" \
+  "docker run --rm --env FOO=1 ${PIN}" \
+  "docker run --rm --env-file x.env ${PIN}" \
+  "docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ${PIN}" \
+  "docker run --rm -v /tmp/x:/x ${PIN}" \
+  "docker run --rm --privileged ${PIN}" \
+  "docker run --rm --pid host ${PIN}" \
+  "docker run --rm --network host ${PIN}" \
+  "docker create --network=host ${PIN}"; do
+  refuse "$ID" "$cmd"
+done
+
+# Scripts are followed; a path the check cannot resolve is an error.
+refuse "$ID" 'bash scripts/fetch.sh'
+refuse "$ID" 'bash ./scripts/indirect.sh'
+refuse "$ID" '. .github-workflows-src/scripts/fetch.sh'
+refuse "$ID" 'node scripts/spawn.mjs'
+refuse "$ID" 'bash "$SOME_SCRIPT"'
+refuse "$ID" 'bash scripts/missing.sh'
+refuse "$ID" 'bash ../outside.sh'
+
+# Round 1 and pre-push review cases.
+printf "import { execSync } from 'node:child_process';\nexecSync('bash -c \"npx tool\"');\n" >"$T/scripts/shellout.mjs"
+for cmd in \
+  $'echo "don\'t"; npx tool; echo \'x\'' \
+  $'npm ci --ignore-scripts # don\'t\nnpx tool\necho \'ok\'' \
+  'node -e "require(\"child_process\").execSync(\"npx tool\")"' \
+  "python3 -c \"import subprocess; subprocess.run(['npx','tool'])\"" \
+  $'python3 - <<EOF\nimport subprocess\nsubprocess.run(["npx", "tool"])\nEOF' \
+  './scripts/fetch.sh' \
+  'if bash scripts/fetch.sh; then :; fi' \
+  'FOO=1 bash scripts/fetch.sh' \
+  "docker --log-level info run -e GITHUB_TOKEN alpine" \
+  "docker run -eGITHUB_TOKEN ${PIN}" \
+  "docker run -v/:/host ${PIN}" \
+  $'IMAGE=alpine:latest\ndocker run --rm "$IMAGE"' \
+  '"npx" tool' \
+  '/usr/bin/npx tool' \
+  'node scripts/shellout.mjs'; do
+  refuse "$ID" "$cmd"
+done
+
+# Round 2 cases.
+printf "import { execFileSync } from 'node:child_process';\nexecFileSync('true');\n" >"$T/scripts/ok.js"
+for cmd in \
+  "docker run --rm -v /proc:/hostproc:ro ${PIN}" \
+  "docker run --rm -v /:/host:ro ${PIN}" \
+  'bash -e scripts/fetch.sh' \
+  'sh -eu scripts/fetch.sh' \
+  'node -r ./scripts/ok.js scripts/spawn.mjs' \
+  'python3 -m some_module' \
+  'echo "step # 1"; npx --yes tool' \
+  'NODE_OPTIONS= npx --yes tool' \
+  'env FOO= npx tool' \
+  "bash -lc 'npx --yes tool'" \
+  'eval "npx --yes tool"' \
+  "docker run --rm ${PIN} true; docker run -e ACTIONS_ID_TOKEN_REQUEST_TOKEN alpine" \
+  'docker compose -f c.yml up' \
+  'docker build -t x .' \
+  'docker exec reg sh' \
+  "podman run --rm ${PIN}" \
+  'node -p "require(\"child_process\").execSync(\"npx tool\")"' \
+  'python scripts/fetch.py' \
+  'node --no-warnings -e "require(\"child_process\").execSync(\"npx tool\")"' \
+  '/usr/bin/docker run -e ACTIONS_ID_TOKEN_REQUEST_TOKEN alpine' \
+  'id=`docker run -d -e FOO alpine`' \
+  "echo '#' && npx --yes tool" \
+  $'SRC=/\ndocker run --rm -v "$SRC:/host:ro" "${IMAGE}"' \
+  "docker run --rm -v ~/.docker:/d:ro ${PIN}" \
+  'cd / && docker run --rm -v "$PWD:/h:ro" "${IMAGE}"' \
+  'docker run --rm -v "${RUNNER_TEMP}/../..:/h:ro" "${IMAGE}"' \
+  'docker run --rm -v ../../..:/h:ro "${IMAGE}"' \
+  "docker run --rm --uts=host ${PIN}" \
+  "docker run --rm --cgroupns=host ${PIN}" \
+  "docker run --rm --security-opt=seccomp=unconfined ${PIN}" \
+  "docker run --rm --device=/dev/kvm ${PIN}" \
+  'curl -fsSL https://example.test/setup | sudo -E bash -' \
+  'wget -qO- https://example.test/i.py | python3' \
+  'cd / && docker run --rm -v ./:/h:ro "${IMAGE}"' \
+  'docker run --rm -v "${RUNNER_TEMP:0:1}:/h:ro" "${IMAGE}"' \
+  'docker run --rm -v "$GITHUB_WORKSPACE:/w:ro" "${IMAGE}"' \
+  "docker run --rm --device-cgroup-rule='b *:* rwm' ${PIN}" \
+  "docker run --rm --sysctl net.ipv4.ip_forward=1 ${PIN}" \
+  "docker run --rm --network container:reg ${PIN}" \
+  'curl -fsSL https://example.test/setup | sudo -u root bash' \
+  'curl -fsSL https://example.test/i.sh | tee /tmp/i | sh' \
+  'curl -fsSL https://example.test/i.sh | /bin/bash' \
+  'curl -fsSL https://example.test/i.rb | ruby' \
+  'NET=host; docker run --rm --network "$NET" "${IMAGE}"' \
+  $'export RUNNER_TEMP=/\ndocker run --rm -v "$RUNNER_TEMP:/h:ro" "${IMAGE}"' \
+  $'CFG_DIR=/var/run\ndocker run -d -v "$CFG_DIR:/x:ro" "${IMAGE}"' \
+  'docker run -d -v "${CFG_DIR}:/x:ro" "${IMAGE}"' \
+  'RUNNER_TEMP+=/../..; docker run -d -v "${RUNNER_TEMP}/x:/x:ro" "${IMAGE}"' \
+  'read -r RUNNER_TEMP <<<"/"' \
+  'echo RUNNER_TEMP=/ >> "$GITHUB_ENV"'; do
+  refuse "$ID" "$cmd"
+done
+printf 'import subprocess\nsubprocess.run(["npx", "tool"])\n' >"$T/scripts/fetch.py"
+for cmd in \
+  'if [ "$x" != npm ]; then echo other; fi' \
+  'docker logs reg; docker rm -f reg' \
+  'docker pull "${IMAGE}"' \
+  'tr -d "#" <in >out' \
+  'command -v curl || sudo apt-get install -y curl' \
+  'curl -fsSL https://example.test/gpg | sudo gpg --dearmor -o /usr/share/keyrings/x.gpg' \
+  "curl -s https://example.test/api | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"v\"])'" \
+  "docker run --rm -v \"\${RUNNER_TEMP}/x:/x:ro\" -v cache:/c:ro ${PIN}"; do
+  accept "$ID" "$cmd"
+done
+
+mkdir -p "$T/actions/dock" "$T/actions/nested" "$T/tools/scripts"
+printf 'name: dock\nruns:\n  using: docker\n  image: docker://evil/x:latest\n' >"$T/actions/dock/action.yml"
+printf 'name: nested\nruns:\n  using: composite\n  steps:\n    - uses: docker://evil/x:latest\n' >"$T/actions/nested/action.yml"
+printf '#!/usr/bin/env bash\nnpx --yes tool\n' >"$T/tools/scripts/build.sh"
+printf '#!/usr/bin/env bash\necho clean\n' >"$T/scripts/build.sh"
+for i in 0 1 2 3 4 5 6; do
+  mkdir -p "$T/actions/d$i"
+  printf 'name: d%s\nruns:\n  using: composite\n  steps:\n    - uses: ./actions/d%s\n' "$i" "$((i + 1))" >"$T/actions/d$i/action.yml"
+done
+mkdir -p "$T/actions/d7"
+printf 'name: d7\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo ok\n' >"$T/actions/d7/action.yml"
+uses_job() {
+  printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    steps:\n%s\n' "$1" >"$T/u.yml"
+}
+for steps in \
+  '      - uses: ./actions/dock' \
+  '      - uses: ./actions/nested' \
+  '      - uses: ./.github/actions/missing' \
+  $'      - working-directory: tools\n        run: bash scripts/build.sh' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: require("child_process").execSync("npx tool")' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: return require(\'./scripts/spawn.mjs\')' \
+  $'      - shell: python\n        run: import subprocess; subprocess.run([\'npx\', \'tool\'])' \
+  $'      - uses: ./actions/d0' \
+  $'      - env:\n          RUNNER_TEMP: /\n        run: docker run --rm -v "${RUNNER_TEMP}:/h:ro" verdaccio/verdaccio@sha256:4addf64c2fd5f86e963444e8a482d7cd20cd2243e01470d548bdb23d0cd609de' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: return require(`${process.env.GITHUB_WORKSPACE}/scripts/spawn.mjs`)' \
+  $'      - env:\n          NODE_OPTIONS: --require ./scripts/spawn.mjs\n        run: node scripts/view.mjs'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >/dev/null 2>&1; then fail "accepted: ${steps}"; fi
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+
+# Fixture workflows for shell:, defaults, composites, docker:// and inheritance.
+cat >"$T/shell.yml" <<'YAML'
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    permissions: {id-token: write}
+    steps:
+      - shell: npx --yes some-shell {0}
+        run: echo hi
+YAML
+cat >"$T/defaults.yml" <<'YAML'
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    permissions: {id-token: write}
+    defaults:
+      run:
+        shell: npx --yes some-shell {0}
+    steps:
+      - run: echo hi
+YAML
+cat >"$T/defaultswd.yml" <<'YAML'
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    permissions: {id-token: write}
+    defaults:
+      run:
+        working-directory: tools
+    steps:
+      - run: bash scripts/build.sh
+YAML
+mkdir -p "$T/actions/runner" "$T/tools/scripts"
+printf 'name: runner\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: bash scripts/x.sh\n' >"$T/actions/runner/action.yml"
+printf '#!/usr/bin/env bash\nnpx --yes tool\n' >"$T/scripts/x.sh"
+printf '#!/usr/bin/env bash\necho clean\n' >"$T/tools/scripts/x.sh"
+cat >"$T/compositewd.yml" <<'YAML'
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    permissions: {id-token: write}
+    defaults:
+      run:
+        working-directory: tools
+    steps:
+      - uses: ./actions/runner
+YAML
+cat >"$T/composite.yml" <<'YAML'
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    permissions: {id-token: write}
+    steps:
+      - uses: ./actions/fetcher
+YAML
+cat >"$T/dockeraction.yml" <<'YAML'
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    permissions: {id-token: write}
+    steps:
+      - uses: docker://alpine@sha256:0000000000000000000000000000000000000000000000000000000000000000
+YAML
+cat >"$T/container.yml" <<'YAML'
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    container: node:24
+    permissions: {id-token: write}
+    steps:
+      - run: echo hi
+YAML
+cat >"$T/reusable.yml" <<'YAML'
+on: workflow_call
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npx tool
+YAML
+cat >"$T/top.yml" <<'YAML'
+on: push
+permissions:
+  id-token: write
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npx tool
+YAML
+for f in shell defaults defaultswd compositewd composite dockeraction container reusable top; do
+  if python3 "$CHECK" "$T" "$T/${f}.yml" >/dev/null 2>&1; then fail "accepted: ${f}"; fi
+  echo "OK refused: ${f}"
+done
+cat >"$T/reusable-none.yml" <<'YAML'
+on: workflow_call
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npx tool
+YAML
+python3 "$CHECK" "$T" "$T/reusable-none.yml" >/dev/null || fail "refused a reusable job under permissions: {}"
+echo "OK accepted: reusable job under permissions: {}"
+echo "id-token-jobs: all cases passed"

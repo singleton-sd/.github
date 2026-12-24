@@ -775,21 +775,38 @@ jobs:
           print(data["version"])
           PY
 
+      # This job holds id-token: write (npm Trusted Publishing needs it), so
+      # no third-party code may run in its process tree (.github#209).
+      # Verdaccio runs in a digest-pinned container instead: docker run
+      # passes it no environment, so no OIDC request token or URL reaches
+      # it. npm publish may still send it an OIDC token for audience
+      # npm:127.0.0.1 (Trusted Publishing), which Azure does not accept.
+      # scripts/id-token-jobs.py fails if npx, a runtime install or an
+      # unpinned or env-passing container comes back into an id-token job.
       - name: Start Verdaccio
         env:
-          VERDACCIO_VERSION: "7.1.2"
-          CFG_DIR: ${{ runner.temp }}/npm-publish-registry
+          VERDACCIO_IMAGE: verdaccio/verdaccio:7.1.2@sha256:4addf64c2fd5f86e963444e8a482d7cd20cd2243e01470d548bdb23d0cd609de
         run: |
           set -euo pipefail
-          cp -a tests/fixtures/npm-publish-registry "$CFG_DIR"
-          mkdir -p "${CFG_DIR}/storage"
-          (
-            cd "${RUNNER_TEMP}"
-            npx --yes "verdaccio@${VERDACCIO_VERSION}" \
-              --config "${CFG_DIR}/config.yaml" \
-              --listen 127.0.0.1:4873
-          ) >"${RUNNER_TEMP}/verdaccio.log" 2>&1 &
-          echo $! >"${RUNNER_TEMP}/verdaccio.pid"
+          cp -a tests/fixtures/npm-publish-registry "${RUNNER_TEMP}/npm-publish-registry"
+          chmod -R a+rX "${RUNNER_TEMP}/npm-publish-registry"
+          pulled=false
+          for try in 1 2 3; do
+            if docker pull -q "${VERDACCIO_IMAGE}"; then
+              pulled=true
+              break
+            fi
+            echo "::warning::docker pull failed (try ${try} of 3)"
+            sleep $((try * 10))
+          done
+          if [ "$pulled" != true ]; then
+            echo "::error::Could not pull the Verdaccio image"
+            exit 1
+          fi
+          docker run -d --rm --name npm-publish-registry \
+            -p 127.0.0.1:4873:4873 \
+            -v "${RUNNER_TEMP}/npm-publish-registry:/verdaccio/conf:ro" \
+            "${VERDACCIO_IMAGE}" >/dev/null
           for _ in $(seq 1 60); do
             if curl -sf http://127.0.0.1:4873/-/ping >/dev/null; then
               echo "Verdaccio is up"
@@ -798,7 +815,7 @@ jobs:
             sleep 1
           done
           echo "::error::Verdaccio did not become ready"
-          cat "${RUNNER_TEMP}/verdaccio.log" || true
+          docker logs npm-publish-registry || true
           exit 1
 
       # npm publish requires a registry login even when Verdaccio allows $all.
@@ -1350,6 +1367,54 @@ jobs:
           endpoint: https://ssd-global-appcs-runtime-prod-ae.azconfig.io
           key_prefixes: GHA_
           app_prefix: leasemate-marketing
+
+      # .github#220: this job has no id-token permission, so the check
+      # before the sign-in fails. The logout must run all the same, but not
+      # with login: false. A real sign-in is not possible here;
+      # scripts/app-config-read-store.test.sh runs the read and the logout.
+      - name: Put a token cache in the session folder
+        run: |
+          mkdir -p "${RUNNER_TEMP}/app-config-read-azure"
+          echo cache > "${RUNNER_TEMP}/app-config-read-azure/msal_token_cache.json"
+
+      - name: Read with the caller's own session
+        env:
+          APP_CONFIG_FIXTURE: ${{ github.workspace }}/tests/fixtures/app-config/happy-path.json
+        uses: ./actions/app-config-read
+        with:
+          login: "false"
+          label: leasemate-marketing
+
+      - name: Assert login false leaves the session
+        run: test -f "${RUNNER_TEMP}/app-config-read-azure/msal_token_cache.json"
+
+      - name: Login true without id-token must fail
+        id: no-oidc
+        continue-on-error: true
+        env:
+          APP_CONFIG_FIXTURE: ${{ github.workspace }}/tests/fixtures/app-config/happy-path.json
+        uses: ./actions/app-config-read
+        with:
+          label: leasemate-marketing
+
+      - name: Assert no session is left
+        env:
+          OUTCOME: ${{ steps.no-oidc.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "${OUTCOME}" != failure ]; then
+            echo "::error::login: true without id-token gave ${OUTCOME}, expected failure"
+            exit 1
+          fi
+          if [ -e "${RUNNER_TEMP}/app-config-read-azure" ]; then
+            echo "::error::a failed app-config-read left its Azure session folder"
+            exit 1
+          fi
+          if [ -n "${AZURE_CONFIG_DIR:-}" ]; then
+            echo "::error::app-config-read changed AZURE_CONFIG_DIR for later steps"
+            exit 1
+          fi
+          echo "OK no Azure session is left"
 
       - name: Key Vault reference value is not printed
         env:

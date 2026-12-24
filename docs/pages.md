@@ -57,9 +57,10 @@ See the README for inputs, secrets, and caller shape.
   `config` job, the only job with `id-token: write` (.github#140). Its first
   step refuses any `app_config_key_prefixes` entry other than `PUBLIC_`,
   `<NAME>_PUBLIC_` and `GHA_`, before the Azure sign-in (.github#161). It checks
-  out only this repository's helpers, runs no caller code, signs the Azure
-  CLI out right after the read (a job-only `AZURE_CONFIG_DIR`, `az logout`,
-  `az account clear`, a check that `az account show` fails) and hands the
+  out only this repository's helpers, runs no caller code, has no Azure
+  session after the read (`actions/app-config-read` signs in to a job-only
+  `AZURE_CONFIG_DIR` and out again: `az logout`, `az account clear`, a check
+  that `az account show` fails) and hands the
   values to the `build` job as outputs. The `build` job (install, format,
   lint, tests, build, checks and browser tests) has `contents: read` only,
   so caller scripts can neither use an Azure session nor request an OIDC

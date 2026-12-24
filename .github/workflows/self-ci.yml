@@ -151,6 +151,9 @@ jobs:
       - name: Test Azure Key Vault read
         run: bash scripts/azure-kv-read.test.sh
 
+      - name: Test npm backport dist-tag decision
+        run: bash scripts/npm-backport-tag.test.sh
+
       - name: Test release App token key source
         run: bash scripts/release-app-token-source.test.sh
 
@@ -199,6 +202,8 @@ jobs:
         run: bash scripts/app-config-list.test.sh
       - name: Test workflow command encoding of inputs in error messages
         run: bash scripts/workflow-command-escape.test.sh
+      - name: Check that no id-token job fetches code at run time
+        run: bash scripts/id-token-jobs.test.sh
       - name: Test App Configuration label read is unchanged
         run: bash scripts/app-config-golden.test.sh
       - name: Test App Configuration app prefix and snapshot read
