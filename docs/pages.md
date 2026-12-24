@@ -432,6 +432,13 @@ jobs:
         backoffice-fe=${{ needs.build.outputs.artifact_name }}
 ```
 
+In this example and the `functions: true` one below, every other event
+(`pull_request`, `pull_request_target`, `merge_group`, and pushes or
+dispatches on any other branch) builds with `app_config: false`, so with no
+store values. Do not widen the condition: a pull request run must never log
+in (rules/ci.md), and no App Configuration credential matches the other runs,
+so the login would fail the build (#211).
+
 Read the [credential rules](#app-deploys-pages-deploy-appyml) before you
 copy it: today no caller repo outside this one can use it. Do not copy it
 to `kit-ui`: its credential is only for the Storybook deploy of #173, under
