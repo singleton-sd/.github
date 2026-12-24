@@ -366,8 +366,8 @@ Cloudflare Pages (ADR-026 D3/D4). Marketing sites keep `pages-build.yml` /
 Two jobs:
 
 1. `config` (`contents: read`, `id-token: write`): reads
-   `app_config_key_prefixes` (default `PUBLIC_`) from the build store
-   through `actions/app-config-read`. It checks out only this repository's
+   `app_config_key_prefixes` (default `PUBLIC_`) from the build store, or
+   from the prod store of a switched app (inputs below), through `actions/app-config-read`. It checks out only this repository's
    helpers, never the caller's code. Skipped when `app_config: false`.
 2. `build` (`contents: read`, `packages: read`): checks out the caller,
    applies the values from job 1 (each key checked against the prefixes
@@ -394,6 +394,7 @@ because the values end up in a browser bundle.
 | `playwright_browsers` | `chromium` | Space-separated `chromium`/`firefox`/`webkit`; empty skips the install |
 | `app_config` | `true` | Read App Configuration; `false` builds with no store values |
 | `app_config_key_prefixes` | `PUBLIC_` | Comma-separated; each must end in `PUBLIC_` |
+| `app_prefix`, `app_config_snapshot`, `app_config_endpoint` | `""` | Opt-in (#202): the app prefixes, the snapshot and the store to read, as in `pages-build-app-config.yml`. Ignored with `app_config: false`. See [`docs/config.md`](config.md#app-prefix-read-opt-in) |
 | `artifact_name` | `pages-app-dist` | Also the `artifact_name` output |
 
 Secret `node_auth_token` (optional): pass it through the `secrets:` map only
