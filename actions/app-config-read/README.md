@@ -39,7 +39,7 @@ so GitHub can mint an OIDC token.
 
 | Input | Default | Notes |
 | --- | --- | --- |
-| `endpoint` | `https://ssd-global-appcs-build-prod-ae.azconfig.io` | Data-plane URL. Do not pass a store name. |
+| `endpoint` | `https://ssd-global-appcs-build-prod-ae.azconfig.io` | Data-plane URL, not a store name: exactly the build store or the prod store (`https://ssd-global-appcs-runtime-prod-ae.azconfig.io`), any other fails before the Azure sign-in. The prod store needs `app_prefix` and must give at least one public setting; `GHA_` keys do not count (#202) |
 | `label` | caller repo name | Repo-specific override label |
 | `key_prefixes` | `PUBLIC_,NEXT_PUBLIC_,GHA_` | Comma-separated prefixes (ADR-021). Only `PUBLIC_`, `<NAME>_PUBLIC_` and `GHA_`; any other entry, on any line, fails before the Azure sign-in (#167) |
 | `app_prefix` | `""` | Opt-in ADR-031 app prefix read (#82): `<product>` or `<product>,<repo-or-service>`, no colon. Replaces the label read; `label` must be empty. See [`docs/config.md`](../../docs/config.md#app-prefix-read-opt-in) |

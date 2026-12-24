@@ -7,8 +7,11 @@ description: >-
 inputs:
   endpoint:
     description: >-
-      string (optional). Azure App Configuration data-plane endpoint. Use
-      --endpoint; do not pass a store name.
+      string (optional). Azure App Configuration data-plane endpoint:
+      exactly the address of the build store or of the prod store, any other
+      fails before the Azure sign-in. The prod store needs app_prefix and
+      must give at least one public setting (.github#202). Use --endpoint;
+      do not pass a store name.
     required: false
     default: "https://ssd-global-appcs-build-prod-ae.azconfig.io"
   label:
@@ -100,6 +103,35 @@ runs:
         echo "OK key_prefixes"
         # END app-config-read-prefixes
 
+    # Also before the sign-in, on every route. A label read finds no keys in
+    # the prod store and does not fail, so the caller would go on without its
+    # settings (.github#186, .github#202).
+    - name: Check App Configuration store
+      shell: bash
+      env:
+        STORE_ENDPOINT: ${{ inputs.endpoint }}
+        APP_PREFIX: ${{ inputs.app_prefix }}
+      run: |
+        set -euo pipefail
+        # BEGIN app-config-read-store
+        case "${STORE_ENDPOINT}" in
+          # A trailing slash worked before this check, so it stays valid here.
+          # The prod store must be exact: the check after the read compares it.
+          https://ssd-global-appcs-build-prod-ae.azconfig.io | https://ssd-global-appcs-build-prod-ae.azconfig.io/) ;;
+          https://ssd-global-appcs-runtime-prod-ae.azconfig.io)
+            if [ -z "${APP_PREFIX//[[:space:],]/}" ]; then
+              echo "::error::The endpoint is the prod store, so app_prefix is required: that store has no build keys by label (.github#186)."
+              exit 1
+            fi
+            ;;
+          *)
+            echo "::error::The App Configuration endpoint must be exactly one of https://ssd-global-appcs-build-prod-ae.azconfig.io and https://ssd-global-appcs-runtime-prod-ae.azconfig.io (.github#186)."
+            exit 1
+            ;;
+        esac
+        echo "OK endpoint"
+        # END app-config-read-store
+
     - name: Guard OIDC-only login
       if: ${{ inputs.login == 'true' }}
       shell: bash
@@ -165,6 +197,32 @@ runs:
         export APP_CONFIG_LABEL="$label"
         bash "${REPO_ROOT}/scripts/app-config-list.sh" \
           | node "${REPO_ROOT}/scripts/app-config-apply.mjs"
+
+    # The prod store also holds runtime keys under the same app prefix, so
+    # the read can succeed and still find no public setting: a site whose
+    # keys or snapshot are not ready must not be built (.github#186).
+    # GHA_ keys do not count, they set up the pipeline, not the site.
+    - name: Check that the prod store gave settings
+      shell: bash
+      env:
+        STORE_ENDPOINT: ${{ inputs.endpoint }}
+        # Only for the prod store: one env value is limited to 128 KiB, and a
+        # build store read must not get a new limit.
+        APPLIED: ${{ inputs.endpoint == 'https://ssd-global-appcs-runtime-prod-ae.azconfig.io' && steps.apply.outputs.applied || '' }}
+      run: |
+        set -euo pipefail
+        # BEGIN app-config-read-count
+        if [ "${STORE_ENDPOINT}" != "https://ssd-global-appcs-runtime-prod-ae.azconfig.io" ]; then
+          echo "OK build store: no settings check"
+          exit 0
+        fi
+        count="$(node -e 'process.stdout.write(String(Object.keys(JSON.parse(process.env.APPLIED || "{}")).filter((name) => !name.startsWith("GHA_")).length))')"
+        if [[ ! "${count}" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::The prod store gave no public setting: no PUBLIC_ or <NAME>_PUBLIC_ key under app_prefix. Check the keys and the snapshot (.github#186)."
+          exit 1
+        fi
+        echo "OK public settings read: ${count}"
+        # END app-config-read-count
 
     - name: Write job summary
       shell: bash

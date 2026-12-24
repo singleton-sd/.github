@@ -17,7 +17,10 @@ on:
         type: string
         default: ""
       endpoint:
-        description: Azure App Configuration data-plane endpoint
+        description: >-
+          Azure App Configuration data-plane endpoint. Only the build store
+          works: the prod store needs app_prefix, which this workflow does
+          not have (.github#202). Use actions/app-config-read for it.
         type: string
         default: "https://ssd-global-appcs-build-prod-ae.azconfig.io"
       label:

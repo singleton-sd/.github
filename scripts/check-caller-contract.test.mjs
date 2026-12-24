@@ -59,6 +59,19 @@ test("singleton-sd/.github @v1 and @v1.x.y are allowed", () => {
   );
 });
 
+test("singleton-sd @v2 and @v2.x.y are allowed, other majors and branches are not", () => {
+  const uses = (ref) => classifyUses(`singleton-sd/.github/.github/workflows/pages-build-app.yml@${ref}`);
+  assert.equal(uses("v1").kind, "v1");
+  for (const ref of ["v2", "v2.0.0", "v2.13.4"]) {
+    assert.equal(uses(ref).ok, true, ref);
+    assert.equal(uses(ref).kind, "v2", ref);
+  }
+  for (const ref of ["v3", "v3.0.0", "v2.1", "v2.x.y", "v20", "v2-beta", "v2.0.0-rc.1", "main"]) {
+    assert.equal(uses(ref).ok, false, ref);
+  }
+  assert.equal(classifyUses("actions/checkout@v2").ok, false);
+});
+
 test("other singleton-sd refs may be @v1 or SHA, not @main", () => {
   assert.equal(classifyUses("singleton-sd/kit/.github/workflows/ci.yml@v1").ok, true);
   assert.equal(classifyUses(`singleton-sd/kit/.github/workflows/ci.yml@${"a".repeat(40)}`).ok, true);
