@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { archiveName, plan, sameTree, syncPages, tarballName, verify } from './assets-publish.mjs';
+import { archiveName, compareVersions, newestSnapshot, plan, sameTree, syncPages, tarballName, verify } from './assets-publish.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 const tmp = () => mkdtempSync(join(tmpdir(), 'assets-publish-'));
@@ -118,7 +118,7 @@ function dist(content = 'new') {
 test('sync-pages replaces the root, keeps releases and CNAME, adds the snapshot', () => {
   const s = site();
   const d = dist();
-  assert.deepEqual(syncPages({ site: s, dist: d, version: '0.3.0' }), { snapshot: 'added' });
+  assert.deepEqual(syncPages({ site: s, dist: d, version: '0.3.0' }), { snapshot: 'added', root: 'replaced' });
   assert.equal(existsSync(join(s, 'stale.svg')), false);
   assert.equal(readFileSync(join(s, 'index.html'), 'utf8'), 'new');
   assert.equal(readFileSync(join(s, 'CNAME'), 'utf8'), 'assets.example.com');
@@ -140,10 +140,70 @@ test('a CNAME in the catalog replaces the root CNAME', () => {
 test('an identical snapshot is a no-op; a different one fails and changes nothing', () => {
   const s = site();
   syncPages({ site: s, dist: dist(), version: '0.3.0' });
-  assert.deepEqual(syncPages({ site: s, dist: dist(), version: '0.3.0' }), { snapshot: 'unchanged' });
+  assert.deepEqual(syncPages({ site: s, dist: dist(), version: '0.3.0' }), { snapshot: 'unchanged', root: 'replaced' });
   writeFileSync(join(s, 'marker'), 'keep');
   assert.throws(() => syncPages({ site: s, dist: dist('changed'), version: '0.3.0' }), /immutable/);
   assert.equal(readFileSync(join(s, 'marker'), 'utf8'), 'keep');
+});
+
+test('an older version than the newest snapshot adds its snapshot and keeps the root (#188)', () => {
+  const s = site();
+  syncPages({ site: s, dist: dist('newest'), version: '0.10.0' });
+  // An older run's pages job re-run after 0.10.0 published (10 > 9 numerically).
+  const old = dist('older');
+  assert.deepEqual(syncPages({ site: s, dist: old, version: '0.9.1' }), { snapshot: 'added', root: 'kept' });
+  assert.equal(readFileSync(join(s, 'index.html'), 'utf8'), 'newest');
+  assert.ok(sameTree(join(s, 'releases', '0.9.1'), old));
+  assert.equal(readFileSync(join(s, 'releases', '0.10.0', 'index.html'), 'utf8'), 'newest');
+  // Re-running it again changes nothing.
+  assert.deepEqual(syncPages({ site: s, dist: dist('older'), version: '0.9.1' }), { snapshot: 'unchanged', root: 'kept' });
+  assert.equal(readFileSync(join(s, 'index.html'), 'utf8'), 'newest');
+  // A newer release still takes the root.
+  assert.deepEqual(syncPages({ site: s, dist: dist('next'), version: '0.10.1' }), { snapshot: 'added', root: 'replaced' });
+  assert.equal(readFileSync(join(s, 'index.html'), 'utf8'), 'next');
+});
+
+test('newestSnapshot compares X.Y.Z numerically and ignores other names', () => {
+  const s = site();
+  for (const v of ['0.9.0', '0.10.0', '1.0.0-rc.1', 'latest']) mkdirSync(join(s, 'releases', v), { recursive: true });
+  writeFileSync(join(s, 'releases', '2.0.0'), 'a file, not a snapshot');
+  assert.equal(newestSnapshot(s), '0.10.0');
+  assert.equal(newestSnapshot(tmp()), '');
+  assert.ok(compareVersions('1.2.10', '1.2.9') > 0);
+  assert.equal(compareVersions('1.2.3', '1.2.3'), 0);
+});
+
+test('pages runs queue: none is dropped or cancelled while another publishes (#188)', () => {
+  const wf = readFileSync(new URL('../.github/workflows/assets-publish.yml', import.meta.url), 'utf8');
+  const pages = wf.slice(wf.indexOf('\n  pages:\n'));
+  // Without queue: max GitHub keeps only the newest waiting run per group, so
+  // the middle one of three back-to-back releases would lose its snapshot.
+  assert.match(
+    pages,
+    /\n {4}concurrency:\n {6}group: assets-pages-\$\{\{ github\.repository \}\}\n {6}cancel-in-progress: false\n {6}queue: max\n/,
+  );
+});
+
+test('npm publishes queue, one per repository, apart from pages (#188)', () => {
+  const wf = readFileSync(new URL('../.github/workflows/assets-publish.yml', import.meta.url), 'utf8');
+  const npm = wf.slice(wf.indexOf('\n  npm:\n'), wf.indexOf('\n  pages:\n'));
+  assert.match(
+    npm,
+    /\n {4}concurrency:\n {6}group: assets-npm-\$\{\{ github\.repository \}\}\n {6}cancel-in-progress: false\n {6}queue: max\n/,
+  );
+});
+
+test('npm never moves latest back to an older version (#188)', () => {
+  const wf = readFileSync(new URL('../.github/workflows/assets-publish.yml', import.meta.url), 'utf8');
+  // The decision itself is tested in scripts/npm-backport-tag.test.sh.
+  assert.match(wf, /if ! latest="\$\(npm view "\$\{NAME\}" dist-tags\.latest 2>"\$\{view_err\}"\)"; then\n\s+grep -q E404 /);
+  // The publish step runs in RUNNER_TEMP, so the tooling path must be absolute.
+  const step = wf.slice(wf.indexOf('- name: Publish with Trusted Publishing'), wf.indexOf('\n  pages:\n'));
+  assert.match(step, /working-directory: \$\{\{ runner\.temp \}\}/);
+  assert.match(step, /tag="\$\(bash "\$\{GITHUB_WORKSPACE\}\/\.github-workflows-src\/scripts\/npm-backport-tag\.sh" "\$\{VERSION\}" "\$\{latest\}"\)"/);
+  assert.doesNotMatch(step, /bash \.github-workflows-src\//, 'no relative tooling path in the RUNNER_TEMP step');
+  assert.match(wf, /tag_args=\(--tag backport\)/);
+  assert.match(wf, /npm publish "\$\{TARBALL\}" --provenance --access public --ignore-scripts "\$\{tag_args\[@\]\}"\n/);
 });
 
 test('sync-pages refuses symlinks, reserved names and bad input', () => {

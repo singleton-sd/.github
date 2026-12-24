@@ -4,6 +4,33 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Org default PR template** (.github#193). New
+  `.github/PULL_REQUEST_TEMPLATE.md` is the PR template for every
+  singleton-sd repo that has no template of its own. It holds the body
+  `rules/agent-pr-workflow.md` asks for (`Closes #`, `Agent id:`, Summary,
+  Test plan, Automated checks, Self-review), the
+  `<!-- session-attribution:v1 -->` Session Attribution block, copied
+  exactly from the `session-attribution-and-rework` skill (ADR-035), and
+  last a "Left out, deferred and risks" section, which
+  `templates/00-baseline.mdc` asks every PR body to end with. GitHub
+  fills it in only when a PR is opened in the web UI; a PR opened through
+  the API or `gh` with a body (as agents do) gets nothing, so copy the
+  file into the body. Approved by
+  Pato as an org-wide file; `docs/proposing.md` lists it.
+
+- **assets-publish: pages runs queue and the site root never rolls back**
+  (.github#188). The `pages` job's `assets-pages-<repo>` group has
+  `queue: max`, so a third back-to-back release no longer replaces the
+  waiting second one (which lost its snapshot and archive). `sync-pages`
+  adds an older version's snapshot but leaves the root alone when
+  `releases/` already holds a higher version (a re-run after a newer
+  release), with a notice. Likewise the `npm` job publishes a version
+  older than npm's `latest` under the `backport` dist-tag
+  (`scripts/npm-backport-tag.sh`), one publish per repository at a time
+  (`assets-npm-<repo>` group, `queue: max`). docs/assets.md describes how to recover a
+  partial release: re-run failed jobs while the artifact exists, otherwise
+  cut a new release (`workflow_dispatch`; no republish input).
+
 - **`self-test`: no code fetched at run time in jobs that hold
   `id-token: write`** (.github#209). `npm-publish-ok` needs `id-token:
   write` for the npm Trusted Publishing path, but it started its local
