@@ -107,6 +107,32 @@ test('notesLastRelease swaps only the local seed tag', () => {
   assert.deepEqual(notesLastRelease(undefined, env), {});
 });
 
+test('source_sha: only the built commit is released (.github#196)', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'fix: built');
+  const built = git(f.work, 'rev-parse', 'HEAD');
+  commit(f.work, 'fix: merged after the build');
+  const head = git(f.origin, 'rev-parse', 'main');
+  const skipped = await release(f, { expectedSourceSha: built });
+  assert.equal(skipped.released, false);
+  assert.equal(git(f.origin, 'rev-parse', 'main'), head);
+  assert.equal(git(f.origin, 'tag', '--list'), 'v1.0.0');
+  const out = await release(f, { expectedSourceSha: head });
+  assert.deepEqual([out.released, out.tag, out.sourceSha], [true, 'v1.0.1', head]);
+  await assert.rejects(release(f, { expectedSourceSha: 'main' }), /source_sha must be a full commit SHA/);
+});
+
+test('source_sha: a moved tip fails a milestone or forced release instead of dropping it (.github#196)', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: built');
+  const built = git(f.work, 'rev-parse', 'HEAD');
+  commit(f.work, 'fix: merged after the build');
+  await assert.rejects(release(f, { expectedSourceSha: built, milestoneTitle: 'v2.0.0' }), /milestone "v2\.0\.0".*new manual run/);
+  await assert.rejects(release(f, { expectedSourceSha: built, releaseType: 'major' }), /release_type major.*re-close the milestone/);
+  assert.equal((await release(f, { expectedSourceSha: built, releaseType: 'auto' })).released, false);
+  assert.equal(git(f.origin, 'tag', '--list'), 'v1.0.0');
+});
+
 test('bare tags are ignored once a v tag exists', async () => {
   const f = fixture({ tags: ['9.9.9', 'v0.1.0'] });
   commit(f.work, 'fix: a bug');

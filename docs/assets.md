@@ -27,15 +27,30 @@ semantic-release config.
 
 One workflow run per merge to `main`:
 
-1. `release-version.yml` decides the version from the commit types (fix/perf:
+1. `assets-publish.yml` with `dry_run: true` builds and tests the merged
+   commit (validate, test, build, pack, verify). If that fails, nothing is
+   tagged (.github#196).
+2. `release-version.yml` decides the version from the commit types (fix/perf:
    patch, feat: minor; majors only from a closed `vX.Y.Z` milestone or
    `release_type: major`) and pushes `chore(release): vX.Y.Z [skip ci]`,
-   the `vX.Y.Z` tag and the GitHub Release ([release.md](release.md)).
-2. When it released, `assets-publish.yml` builds that tag once and publishes it:
+   the `vX.Y.Z` tag and the GitHub Release ([release.md](release.md)). It
+   gets the built commit as `source_sha` and releases only that commit. When
+   `main` has moved on since the build, a push run releases nothing (with a
+   warning) and the run for the newer commit builds and releases it; a commit
+   that starts no run (`[skip ci]`) waits for the next merge or a manual run.
+   A closed milestone or a manual `release_type` run fails instead, so it is
+   not lost: re-close the milestone or start a new manual run (a re-run keeps
+   the old commit and fails again).
+3. When it released, `assets-publish.yml` builds that tag once and publishes it:
    - **npm**: the tarball, with Trusted Publishing (`--provenance`, no token);
    - **gh-pages**: the latest catalog at the site root and an immutable copy at
      `releases/<version>/`;
    - **GitHub Release**: `<repo>-<version>.tar.gz` and its `.sha256`.
+
+The publish build after the tag runs the same steps on the same commit, so
+it normally passes. If it still fails (a flaky test, a registry outage),
+re-run the failed jobs; when the commit itself has to change, the fix ships
+as the next version: a pushed tag is never moved or reused.
 
 Nothing is published between releases: the site root is always the latest
 release. A merge that releases nothing (`docs:`, `chore:` only) publishes
@@ -59,7 +74,15 @@ on:
         default: auto
 permissions: {}
 jobs:
+  build:
+    permissions:
+      contents: read
+      id-token: write # checked when the run starts, even on a dry run
+    uses: singleton-sd/.github/.github/workflows/assets-publish.yml@v1
+    with:
+      dry_run: true
   release:
+    needs: build
     concurrency:
       group: release-version
       cancel-in-progress: false
@@ -69,6 +92,7 @@ jobs:
     uses: singleton-sd/.github/.github/workflows/release-version.yml@v1
     with:
       release_type: ${{ inputs.release_type || '' }}
+      source_sha: ${{ needs.build.outputs.source_sha }}
   publish:
     needs: release
     if: needs.release.outputs.released == 'true'

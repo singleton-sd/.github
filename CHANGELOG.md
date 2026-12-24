@@ -4,6 +4,17 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Asset repos build the merged commit before it is tagged** (.github#196).
+  `release-version.yml` has a new `source_sha` input: when set, it releases
+  only if the default branch tip is that commit; otherwise a push run
+  releases nothing (`released=false`, with a warning) and a milestone or
+  `release_type` run fails so it can be started again. `assets-publish.yml` has a new `source_sha` output (the
+  commit its build job built), and a dry run's artifact name ends in
+  `-dry-run` so a dry run and a publish can share a workflow run. The asset caller in docs/assets.md runs an
+  `assets-publish.yml` dry run first and passes its `source_sha` to
+  `release-version.yml`, so a merge that does not build gets no tag, Release
+  or package. Callers that do not pass `source_sha` are unchanged.
+
 - **`release-version.yml`: the first release after bare `X.Y.Z` tags links
   to the real previous tag** (.github#191). Its release notes and
   CHANGELOG heading linked to `compare/v0.2.1...v0.2.2`, from the local-only

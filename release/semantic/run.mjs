@@ -30,7 +30,10 @@ const TAG_PREFIX_RE = /^(?:[a-z0-9][a-z0-9-]*-)?v$/;
 const git = (cwd, args) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', env: hardenGitEnv(process.env) }).trim();
 
-export function checkInputs({ tagPrefix, workingDirectory, releaseType }) {
+export function checkInputs({ tagPrefix, workingDirectory, releaseType, sourceSha = '' }) {
+  if (sourceSha && !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sourceSha)) {
+    throw new Error(`source_sha must be a full commit SHA (got '${sourceSha}').`);
+  }
   if (!TAG_PREFIX_RE.test(tagPrefix)) throw new Error(`Invalid tag_prefix '${tagPrefix}': use 'v' or '<name>-v'.`);
   if (workingDirectory.startsWith('/') || workingDirectory.split(/[\\/]/).includes('..')) {
     throw new Error(`working_directory '${workingDirectory}' must stay inside the repository.`);
@@ -191,6 +194,7 @@ export async function run({
   bumpPackageJson = true,
   releaseType = '',
   milestoneTitle = '',
+  expectedSourceSha = '',
   repositoryUrl,
   github = mode === 'release',
   ci = mode === 'release',
@@ -198,7 +202,7 @@ export async function run({
   stdout = process.stdout,
   stderr = process.stderr,
 }) {
-  checkInputs({ tagPrefix, workingDirectory, releaseType });
+  checkInputs({ tagPrefix, workingDirectory, releaseType, sourceSha: expectedSourceSha });
   if (exportDir && mode !== 'local') throw new Error('exportDir needs mode local.');
   refuseCallerConfig(cwd, workingDirectory);
   releaseType = normalizeReleaseType(releaseType);
@@ -207,6 +211,23 @@ export async function run({
     return { released: false, version: '', tag: '', cwd, sourceSha: '', releaseSha: '' };
   }
   const sourceSha = git(cwd, ['rev-parse', 'HEAD']);
+  // The caller built and tested expectedSourceSha before this run (.github#196).
+  // Anything else on the branch tip is untested here. A milestone or a forced
+  // release_type would not carry over to the next push run, so that fails and
+  // a person re-runs it; a plain push releases nothing and warns, and the run
+  // for the newer commit builds and releases it.
+  if (expectedSourceSha && expectedSourceSha !== sourceSha) {
+    const moved = `The branch tip is ${sourceSha}, not the built commit ${expectedSourceSha}`;
+    if (milestoneTitle || releaseType) {
+      throw new Error(
+        `${moved}. This run asked for ${milestoneTitle ? `milestone "${milestoneTitle}"` : `release_type ${releaseType}`}, which the next run would not. A re-run keeps the old commit: re-close the milestone or start a new manual run so it builds the new tip.`,
+      );
+    }
+    stdout.write(
+      `::warning::${moved}: nothing released here. The run for the newer commit builds and releases it; if none started ([skip ci], a GITHUB_TOKEN push), the next merge or a manual run does.\n`,
+    );
+    return { released: false, version: '', tag: '', cwd, sourceSha: '', releaseSha: '' };
+  }
   let releaseCwd = cwd;
   let url = repositoryUrl;
   if (mode === 'local') {
@@ -277,6 +298,7 @@ async function main() {
     bumpPackageJson: e.BUMP_PACKAGE_JSON !== 'false',
     releaseType: e.RELEASE_TYPE || '',
     milestoneTitle: e.MILESTONE_TITLE || '',
+    expectedSourceSha: e.EXPECTED_SOURCE_SHA || '',
     repositoryUrl: e.REPOSITORY_URL || undefined,
     exportDir: e.EXPORT_DIR || '',
   });

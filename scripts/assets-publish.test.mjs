@@ -159,3 +159,38 @@ test('sync-pages refuses symlinks, reserved names and bad input', () => {
   assert.throws(() => syncPages({ site: site(), dist: dist(), version: '../x' }), /not X\.Y\.Z/);
   assert.throws(() => syncPages({ site: tmp(), dist: dist(), version: '0.3.0' }), /not a git checkout/);
 });
+
+// .github#196: the documented caller builds the merged commit before
+// release-version tags it, and its two assets-publish calls share one run.
+function callerJobs() {
+  const doc = readFileSync(new URL('../docs/assets.md', import.meta.url), 'utf8');
+  const block = doc.split('### Caller')[1].split('```yaml\n')[1].split('```')[0];
+  const jobs = {};
+  let name = '';
+  for (const line of block.split('\n').slice(block.split('\n').indexOf('jobs:') + 1)) {
+    const m = /^ {2}([a-z][a-z0-9_-]*):$/.exec(line);
+    if (m) jobs[(name = m[1])] = [];
+    else if (name) jobs[name].push(line.trim());
+  }
+  return jobs;
+}
+
+test('docs caller: release needs the dry-run build and releases only its commit', () => {
+  const jobs = callerJobs();
+  assert.deepEqual(Object.keys(jobs), ['build', 'release', 'publish']);
+  assert.ok(jobs.build.some((l) => l.startsWith('uses: singleton-sd/.github/.github/workflows/assets-publish.yml@v1')));
+  assert.ok(jobs.build.includes('dry_run: true'));
+  assert.ok(jobs.release.includes('needs: build'));
+  assert.ok(jobs.release.includes('source_sha: ${{ needs.build.outputs.source_sha }}'));
+  // An if: (always(), !cancelled(), ...) could let release run after a failed build.
+  assert.ok(!jobs.release.some((l) => l.startsWith('if:')), 'release must not carry an if:');
+  assert.ok(jobs.publish.includes('needs: release'));
+});
+
+test('a dry run and a publish in one workflow run upload different artifacts', () => {
+  const wf = readFileSync(new URL('../.github/workflows/assets-publish.yml', import.meta.url), 'utf8');
+  const name = "assets-publish-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.dry_run && '-dry-run' || '' }}";
+  assert.equal(wf.split(`artifact: ${name}\n`).length, 2, 'build output artifact');
+  assert.equal(wf.split(`name: ${name}\n`).length, 2, 'upload-artifact name');
+  assert.equal(wf.split('name: ${{ needs.build.outputs.artifact }}').length, 3, 'npm and pages download the output');
+});
