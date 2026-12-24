@@ -35,7 +35,9 @@ if [ -z "$pr" ]; then
   exit 0
 fi
 if ! [[ "$pr" =~ ^[1-9][0-9]{0,9}$ ]]; then
-  echo "::error::pr_number must be a pull request number (digits only), got '${pr}'."
+  # Encode %, CR and LF for the workflow command (.github#197).
+  shown="${pr//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
+  echo "::error::pr_number must be a pull request number (digits only), got '${shown}'."
   exit 1
 fi
 if [ "${EVENT:-}" != "workflow_dispatch" ]; then
