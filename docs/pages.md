@@ -414,8 +414,9 @@ jobs:
     uses: singleton-sd/.github/.github/workflows/pages-build-app.yml@v1
     with:
       working_directory: "."
-      # No App Configuration login on a pull request (rules/ci.md).
-      app_config: ${{ github.event_name != 'pull_request' }}
+      # App Configuration only for a push or dispatch on main, the same
+      # condition as the deploy job: never on a pull request (rules/ci.md).
+      app_config: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
   deploy:
     needs: build
     # main only, never on a pull request: no pull request run may get the
@@ -550,7 +551,7 @@ them (owner TODO in ADR-026).
       id-token: write
     uses: singleton-sd/.github/.github/workflows/pages-build-app.yml@v1
     with:
-      app_config: ${{ github.event_name != 'pull_request' }}
+      app_config: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
       functions: true
   deploy:
     needs: build
