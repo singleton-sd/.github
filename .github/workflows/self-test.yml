@@ -1176,6 +1176,39 @@ jobs:
           fi
           echo "OK app-config-read applied ${GOT_COUNT} keys"
 
+      # .github#202: the prod store, app prefixes and a snapshot, the inputs
+      # that both pages-build-app*.yml workflows pass on.
+      - name: Read a snapshot of the prod store
+        id: prod
+        uses: ./actions/app-config-read
+        env:
+          APP_CONFIG_FIXTURE: ${{ github.workspace }}/tests/fixtures/app-config/app-prefix.json
+          APP_CONFIG_AZ_LOG: ${{ runner.temp }}/prod-az.log
+        with:
+          login: "false"
+          endpoint: https://ssd-global-appcs-runtime-prod-ae.azconfig.io
+          key_prefixes: PUBLIC_
+          app_prefix: leasemate,leasemate-marketing
+          snapshot: leasemate-marketing-20261223-abc1234
+
+      - name: Assert the snapshot values
+        env:
+          APPLIED: ${{ steps.prod.outputs.applied }}
+        run: |
+          set -euo pipefail
+          want='{"PUBLIC_LEAD_INTAKE_ENABLED":"false","PUBLIC_SITE_NAME":"LeaseMate Marketing"}'
+          got="$(jq -cS . <<< "${APPLIED}")"
+          if [ "${got}" != "${want}" ]; then
+            echo "::error::the prod store snapshot gave ${got}, expected ${want}"
+            exit 1
+          fi
+          want='endpoint=https://ssd-global-appcs-runtime-prod-ae.azconfig.io snapshot=leasemate-marketing-20261223-abc1234 resolve=false'
+          if [ "$(cat "${RUNNER_TEMP}/prod-az.log")" != "${want}" ]; then
+            echo "::error::the read did not use the prod store snapshot"
+            exit 1
+          fi
+          echo "OK app-config-read used the prod store snapshot"
+
   # Caller-style workspace: the composite lives only under a side-path
   # checkout, matching reusable workflows that resolve ./ against the caller.
   app-config-read-caller-context:
@@ -1293,6 +1326,31 @@ jobs:
           login: "false"
           label: leasemate-marketing
 
+      # .github#202: the store checks hold for direct callers too.
+      - name: Prod store without app_prefix must fail before any az call
+        id: prod-label
+        continue-on-error: true
+        env:
+          APP_CONFIG_FIXTURE: ${{ github.workspace }}/tests/fixtures/app-config/happy-path.json
+          APP_CONFIG_AZ_LOG: ${{ runner.temp }}/prod-label-az.log
+        uses: ./actions/app-config-read
+        with:
+          login: "false"
+          endpoint: https://ssd-global-appcs-runtime-prod-ae.azconfig.io
+          label: leasemate-marketing
+
+      - name: Prod store with GHA_ keys only must fail
+        id: prod-gha-only
+        continue-on-error: true
+        env:
+          APP_CONFIG_FIXTURE: ${{ github.workspace }}/tests/fixtures/app-config/app-prefix.json
+        uses: ./actions/app-config-read
+        with:
+          login: "false"
+          endpoint: https://ssd-global-appcs-runtime-prod-ae.azconfig.io
+          key_prefixes: GHA_
+          app_prefix: leasemate-marketing
+
       - name: Key Vault reference value is not printed
         env:
           GITHUB_ENV: ${{ runner.temp }}/kv.env
@@ -1330,6 +1388,8 @@ jobs:
         env:
           KV_REF: ${{ steps.kv-ref.outcome }}
           BAD_KEY: ${{ steps.bad-key.outcome }}
+          PROD_LABEL: ${{ steps.prod-label.outcome }}
+          PROD_GHA_ONLY: ${{ steps.prod-gha-only.outcome }}
         run: |
           set -euo pipefail
           failed=0
@@ -1344,6 +1404,18 @@ jobs:
             failed=1
           else
             echo "OK bad-key failed"
+          fi
+          if [ "$PROD_LABEL" != failure ] || [ -e "${RUNNER_TEMP}/prod-label-az.log" ]; then
+            echo "::error::prod-label outcome is ${PROD_LABEL}, expected failure before any az call"
+            failed=1
+          else
+            echo "OK the prod store without app_prefix failed before the read"
+          fi
+          if [ "$PROD_GHA_ONLY" != failure ]; then
+            echo "::error::prod-gha-only outcome is ${PROD_GHA_ONLY}, expected failure"
+            failed=1
+          else
+            echo "OK the prod store with GHA_ keys only failed"
           fi
           if [ "$failed" -ne 0 ]; then
             exit 1

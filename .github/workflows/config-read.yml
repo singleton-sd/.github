@@ -17,7 +17,10 @@ on:
         type: string
         default: ""
       endpoint:
-        description: Azure App Configuration data-plane endpoint
+        description: >-
+          Azure App Configuration data-plane endpoint. Only the build store
+          works: the prod store needs app_prefix, which this workflow does
+          not have (.github#202). Use actions/app-config-read for it.
         type: string
         default: "https://ssd-global-appcs-build-prod-ae.azconfig.io"
       label:
@@ -103,6 +106,13 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      # The Azure CLI keeps its session in this job's temp folder, not the
+      # runner user's ~/.azure, so the logout below touches no other job.
+      # With login: false the caller's own session is used and stays.
+      - name: Use a job-only Azure CLI config
+        if: ${{ inputs.login }}
+        run: echo "AZURE_CONFIG_DIR=${RUNNER_TEMP}/azure-config" >> "$GITHUB_ENV"
+
       - name: Read App Configuration
         id: appconfig
         uses: ./.github-workflows-src/actions/app-config-read # zizmor: ignore[self-repository]
@@ -114,6 +124,29 @@ jobs:
           tenant_id: ${{ inputs.tenant_id }}
           subscription_id: ${{ inputs.subscription_id }}
           login: ${{ inputs.login }}
+
+      # Also when the read or its checks fail, but never without the job-only
+      # config: the logout would then reach the runner user's ~/.azure.
+      - name: Log out of Azure
+        if: ${{ always() && inputs.login && env.AZURE_CONFIG_DIR != '' }}
+        run: |
+          set -euo pipefail
+          # BEGIN azure-logout
+          # The job-only config dir (token caches included) always goes, also
+          # when the logout fails.
+          if [ -n "${AZURE_CONFIG_DIR:-}" ]; then
+            trap 'rm -rf "${AZURE_CONFIG_DIR}"' EXIT
+          fi
+          if command -v az >/dev/null 2>&1; then
+            az logout >/dev/null 2>&1 || true
+            az account clear >/dev/null 2>&1 || true
+            if az account show >/dev/null 2>&1; then
+              echo "::error::The Azure CLI is still signed in after az logout; refusing to run caller scripts with it."
+              exit 1
+            fi
+          fi
+          echo "OK Azure CLI signed out"
+          # END azure-logout
 
       - name: Write job summary
         env:

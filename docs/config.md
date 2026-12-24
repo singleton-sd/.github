@@ -43,8 +43,8 @@ they do not union lists.
 ## App prefix read (opt-in)
 
 ADR-031 (Amendment 1) moves keys to app prefixes, `<app>:<ENV_VAR_NAME>`.
-`app-config-read` and `pages-build-app-config.yml` can read that layout
-now, **only when asked** (.github#82, ADR-031 plan P2 and P6, dual-mode).
+`app-config-read`, `pages-build-app-config.yml` and `pages-build-app.yml`
+can read that layout now, **only when asked** (.github#82, .github#202, ADR-031 plan P2 and P6, dual-mode).
 The default endpoint stays the build store, and callers that do not set
 the new inputs keep the label read above, byte for byte
 (`scripts/app-config-golden.test.sh`). The default endpoint and the label
@@ -53,11 +53,23 @@ end. Until then a Pages site switches on its own, with the inputs below and
 the procedure in the ADR-031 migration plan, section 10. The CI identity
 cannot read the prod store yet (ADR-031 Amendment 2, engineering#456).
 
-| Input (`app-config-read` / `pages-build-app-config.yml`) | Meaning |
+| Input (`app-config-read` / `pages-build-app*.yml`) | Meaning |
 | --- | --- |
 | `app_prefix` / `app_prefix` | `<product>` or `<product>,<repo-or-service>`, lowercase, no colon, for example `leasemate,leasemate-marketing` |
 | `snapshot` / `app_config_snapshot` | Snapshot name, for example `leasemate-marketing-20261223-abc1234`. Needs `app_prefix` |
-| `endpoint` / `app_config_endpoint` | The store's https address. `pages-build-app-config.yml` takes only the two stores above, and fails before the Azure sign-in when the prod store (`ssd-global-appcs-runtime-prod-ae`) is set without `app_prefix`: a label read finds no build keys there and does not fail. A prod store read that gives no public setting fails too (`GHA_` keys do not count); a missing single key is found by the compare step of the switch procedure, not here. Empty reads the build store |
+| `endpoint` / `app_config_endpoint` | The store's https address: exactly one of the two above. In the workflows, empty reads the build store |
+
+The action checks the store on every route (`pages-build-app*.yml`,
+`config-read.yml` and direct callers; .github#186, .github#202):
+
+- Before the Azure sign-in, it refuses any other address, and the prod store
+  (`ssd-global-appcs-runtime-prod-ae`) without `app_prefix`: a label read
+  finds no build keys there and does not fail. `config-read.yml` has no
+  `app_prefix` input, so it reads the build store only.
+- A prod store read that gives no public setting fails too. A missing single
+  key is found by the compare step of the switch procedure, not here.
+- `GHA_` keys do not count as public settings, so a job that reads only
+  `GHA_` keys cannot use the prod store. It gets the value as an input.
 
 With `app_prefix`:
 
@@ -108,7 +120,7 @@ Every key-value should carry these six tags. Tags are **not** overrides.
 | Prefix | Store | Notes |
 | --- | --- | --- |
 | `PUBLIC_`, `NEXT_PUBLIC_` | build; prod store for a switched site | Public site settings. Default `app-config-read` prefixes today. |
-| `GHA_` | build; prod store for a switched site | Non-secret pipeline bootstrap (ADR-021). Included in `app-config-read` / `config-read.yml` / `pages-build-app-config.yml` defaults. Callers that need `GHA_PAGES_BASE_URL` for preview should read it in their own job (with `id-token: write`) and pass `pages_base_url` into `pages-deploy.yml` — do not put OIDC on the reusable deploy job (keeps the `@v1` permission contract). |
+| `GHA_` | build; prod store for a switched site, but only in a read that also gives public settings (above) | Non-secret pipeline bootstrap (ADR-021). Included in `app-config-read` / `config-read.yml` / `pages-build-app-config.yml` defaults. Callers that need `GHA_PAGES_BASE_URL` for preview should read it in their own job (with `id-token: write`) and pass `pages_base_url` into `pages-deploy.yml` — do not put OIDC on the reusable deploy job (keeps the `@v1` permission contract). |
 | Runtime keys | runtime | e.g. `CORS_ALLOWED_ORIGINS`, service env names — read by deploy/runtime, not `app-config-read` |
 
 `app-config-read` (and so `config-read.yml` and both `pages-build-app*.yml`

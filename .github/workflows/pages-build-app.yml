@@ -54,8 +54,9 @@ on:
         default: chromium
       app_config:
         description: >-
-          Read app_config_key_prefixes from Azure App Configuration (build
-          store, repo label). False builds with no store values.
+          Read app_config_key_prefixes from Azure App Configuration: the build
+          store by repo label, unless app_prefix is set. False builds with no
+          store values and ignores the three inputs below.
         type: boolean
         default: true
       app_config_key_prefixes:
@@ -65,6 +66,28 @@ on:
           up in a browser bundle.
         type: string
         default: PUBLIC_
+      app_prefix:
+        description: >-
+          Opt-in ADR-031 app prefix read (.github#82): "<product>" or
+          "<product>,<repo-or-service>", without the colon. Reads unlabeled
+          "<prefix>:*" keys instead of the repo label, prefix stripped, the
+          later prefix wins. Empty (the default) keeps the label read.
+        type: string
+        default: ""
+      app_config_snapshot:
+        description: >-
+          Opt-in (.github#82): App Configuration snapshot to read instead of
+          live keys. Needs app_prefix.
+        type: string
+        default: ""
+      app_config_endpoint:
+        description: >-
+          Opt-in (.github#186): the App Configuration store to read, as its
+          https address: the build store or the prod store (docs/config.md).
+          The prod store needs app_prefix. Empty (the default) reads the
+          build store.
+        type: string
+        default: ""
       artifact_name:
         description: Name of the uploaded build output artifact
         type: string
@@ -158,11 +181,45 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      # The Azure CLI keeps its session in this job's temp folder, not the
+      # runner user's ~/.azure, so the logout below touches no other job.
+      - name: Use a job-only Azure CLI config
+        run: echo "AZURE_CONFIG_DIR=${RUNNER_TEMP}/azure-config" >> "$GITHUB_ENV"
+
       - name: Read App Configuration
         id: read
         uses: ./.github-workflows-src/actions/app-config-read # zizmor: ignore[self-repository]
         with:
+          # An empty input would replace the action's default, so name it here.
+          endpoint: ${{ inputs.app_config_endpoint || 'https://ssd-global-appcs-build-prod-ae.azconfig.io' }}
           key_prefixes: ${{ inputs.app_config_key_prefixes }}
+          app_prefix: ${{ inputs.app_prefix }}
+          snapshot: ${{ inputs.app_config_snapshot }}
+
+      # Right after the read: no Azure session outlives it, even in this
+      # job (defence in depth; the build job never had one).
+      # Also when the read or its checks fail, but never without the job-only
+      # config: the logout would then reach the runner user's ~/.azure.
+      - name: Log out of Azure
+        if: ${{ always() && env.AZURE_CONFIG_DIR != '' }}
+        run: |
+          set -euo pipefail
+          # BEGIN azure-logout
+          # The job-only config dir (token caches included) always goes, also
+          # when the logout fails.
+          if [ -n "${AZURE_CONFIG_DIR:-}" ]; then
+            trap 'rm -rf "${AZURE_CONFIG_DIR}"' EXIT
+          fi
+          if command -v az >/dev/null 2>&1; then
+            az logout >/dev/null 2>&1 || true
+            az account clear >/dev/null 2>&1 || true
+            if az account show >/dev/null 2>&1; then
+              echo "::error::The Azure CLI is still signed in after az logout; refusing to run caller scripts with it."
+              exit 1
+            fi
+          fi
+          echo "OK Azure CLI signed out"
+          # END azure-logout
 
   build:
     name: build

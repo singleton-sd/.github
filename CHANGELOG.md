@@ -15,6 +15,31 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `release-version.yml`, so a merge that does not build gets no tag, Release
   or package. Callers that do not pass `source_sha` are unchanged.
 
+- **`config-read.yml`: the Azure session stays in the job** (.github#208).
+  With `login: true` it is kept in the job's temp folder and signed out after
+  the read, also when the read fails, as both `pages-build-app*.yml`
+  workflows do. With `login: false` nothing changes. **Caller impact:** none.
+
+- **`pages-build-app.yml`: opt-in `app_prefix`, `app_config_snapshot` and
+  `app_config_endpoint`; the store checks now hold on every route**
+  (.github#202). An app frontend can read a snapshot of the prod store, as
+  `pages-build-app-config.yml` can since .github#186. The two checks of that
+  workflow moved into `actions/app-config-read`: only the exact address of
+  the build store or the prod store, and the prod store only with
+  `app_prefix`, both before the Azure sign-in; and a prod store read must
+  give at least one public setting (`GHA_` keys do not count). The config
+  job of `pages-build-app.yml` now keeps its Azure session in the job's temp
+  folder and signs out after the read, as `pages-build-app-config.yml` does;
+  both also sign out when the read fails. The caller
+  check of `security-scan.yml` accepts `@v2` and `@v2.x.y` of
+  `singleton-sd/*`, ready for .github#203; no `v2` tag exists yet. **Caller
+  impact:** none expected. A caller that sets no store reads the same keys as
+  before, and the build store's address may still end in a slash. A direct
+  caller of the action, or of `config-read.yml`, now fails if it names a
+  third address, or reads the prod store by label or for `GHA_` keys only.
+  The shared CI identity cannot read the prod store yet (engineering#456), so
+  such a prod store call fails today too, unless it brings its own identity.
+
 - **`release-version.yml`: the first release after bare `X.Y.Z` tags links
   to the real previous tag** (.github#191). Its release notes and
   CHANGELOG heading linked to `compare/v0.2.1...v0.2.2`, from the local-only
@@ -88,7 +113,7 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   migration plan, section 10). Only the build store and the prod store are
   accepted, and the prod store needs `app_prefix`: both are checked before
   the Azure sign-in. A prod store read that gives no public setting
-  fails before the build. Tests in `scripts/pages-build-app-config-store.test.sh`.
+  fails before the build. Tests in `scripts/app-config-read-store.test.sh`.
   **Caller impact:** none. Empty reads the build store, as before.
 
 - **`actions/app-config-read` and `config-read.yml`: allowlist key
