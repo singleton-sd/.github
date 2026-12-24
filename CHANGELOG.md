@@ -10,10 +10,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   waiting second one (which lost its snapshot and archive). `sync-pages`
   adds an older version's snapshot but leaves the root alone when
   `releases/` already holds a higher version (a re-run after a newer
-  release), with a notice. Likewise the `npm` job publishes a version older
-  than npm's `latest` under the `backport` dist-tag. docs/assets.md describes how to recover a partial
-  release: re-run failed jobs while the artifact exists, otherwise cut a
-  new patch release (no republish input).
+  release), with a notice. Likewise the `npm` job publishes a version
+  older than npm's `latest` under the `backport` dist-tag
+  (`scripts/npm-backport-tag.sh`). docs/assets.md describes how to recover a
+  partial release: re-run failed jobs while the artifact exists, otherwise
+  cut a new release (`workflow_dispatch`; no republish input).
 
 - **Asset repos build the merged commit before it is tagged** (.github#196).
   `release-version.yml` has a new `source_sha` input: when set, it releases

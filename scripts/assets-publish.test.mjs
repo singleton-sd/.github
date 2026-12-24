@@ -186,7 +186,13 @@ test('pages runs queue: none is dropped or cancelled while another publishes (#1
 
 test('npm never moves latest back to an older version (#188)', () => {
   const wf = readFileSync(new URL('../.github/workflows/assets-publish.yml', import.meta.url), 'utf8');
-  assert.match(wf, /latest="\$\(npm view "\$\{NAME\}" dist-tags\.latest 2>\/dev\/null \|\| true\)"/);
+  // The decision itself is tested in scripts/npm-backport-tag.test.sh.
+  assert.match(wf, /if ! latest="\$\(npm view "\$\{NAME\}" dist-tags\.latest 2>"\$\{view_err\}"\)"; then\n\s+grep -q E404 /);
+  // The publish step runs in RUNNER_TEMP, so the tooling path must be absolute.
+  const step = wf.slice(wf.indexOf('- name: Publish with Trusted Publishing'), wf.indexOf('\n  pages:\n'));
+  assert.match(step, /working-directory: \$\{\{ runner\.temp \}\}/);
+  assert.match(step, /tag="\$\(bash "\$\{GITHUB_WORKSPACE\}\/\.github-workflows-src\/scripts\/npm-backport-tag\.sh" "\$\{VERSION\}" "\$\{latest\}"\)"/);
+  assert.doesNotMatch(step, /bash \.github-workflows-src\//, 'no relative tooling path in the RUNNER_TEMP step');
   assert.match(wf, /tag_args=\(--tag backport\)/);
   assert.match(wf, /npm publish "\$\{TARBALL\}" --provenance --access public --ignore-scripts "\$\{tag_args\[@\]\}"\n/);
 });
