@@ -58,10 +58,13 @@ paths:
     ignore:
       - 'property "workflow_repository" is not defined'
       - 'property "workflow_sha" is not defined'
+  # assets-publish.yml: job.workflow_* and queue: max on the pages job
+  # (.github#188), as below.
   .github/workflows/assets-publish.yml:
     ignore:
       - 'property "workflow_repository" is not defined'
       - 'property "workflow_sha" is not defined'
+      - 'unexpected key "queue" for "concurrency" section'
   # queue: max (GitHub, May 2026: up to 100 waiting runs per concurrency
   # group) is newer than actionlint 1.7.12 (.github#126).
   .github/workflows/pages-deploy-production.yml:
