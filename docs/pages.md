@@ -433,11 +433,17 @@ jobs:
 ```
 
 In this example and the `functions: true` one below, every other event
-(`pull_request`, `pull_request_target`, `merge_group`, and pushes or
-dispatches on any other branch) builds with `app_config: false`, so with no
-store values. Do not widen the condition: a pull request run must never log
-in (rules/ci.md), and no App Configuration credential matches the other runs,
-so the login would fail the build (#211).
+(`pull_request`, `pull_request_target`, `merge_group`, `schedule` and the
+other events on `main`, and pushes or dispatches on any other branch) builds
+with `app_config: false`, so with no
+store values. Do not widen the condition. A pull request run must never log
+in (rules/ci.md), `pull_request_target` included. If the caller repo's App
+Configuration credential trusts `main`, a `pull_request_target` run (whose
+subject GitHub does not document) and the other events GitHub runs on the
+default branch (`schedule`, `workflow_run`, `issue_comment` and more) may
+match it, and only this condition keeps them from logging in (#212). On
+`merge_group` runs and other branches no credential matches, so the login
+would fail the build (#211).
 
 Read the [credential rules](#app-deploys-pages-deploy-appyml) before you
 copy it: today no caller repo outside this one can use it. Do not copy it
