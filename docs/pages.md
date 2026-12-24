@@ -369,7 +369,9 @@ Two jobs:
 1. `config` (`contents: read`, `id-token: write`): reads
    `app_config_key_prefixes` (default `PUBLIC_`) from the build store, or
    from the prod store of a switched app (inputs below), through `actions/app-config-read`. It checks out only this repository's
-   helpers, never the caller's code. Skipped when `app_config: false`.
+   helpers, never the caller's code. Runs only for a `push` or
+   `workflow_dispatch` on the caller's default branch, and skipped there
+   when `app_config: false` (#234).
 2. `build` (`contents: read`, `packages: read`): checks out the caller,
    applies the values from job 1 (each key checked against the prefixes
    again, and the key count must match what job 1 read, so a dropped job
@@ -393,7 +395,7 @@ because the values end up in a browser bundle.
 | `build_script` | `build` | package.json script |
 | `e2e_script` | `test:e2e` | package.json script run after the build; empty skips |
 | `playwright_browsers` | `chromium` | Space-separated `chromium`/`firefox`/`webkit`; empty skips the install |
-| `app_config` | `true` | Read App Configuration; `false` builds with no store values |
+| `app_config` | `true` | Read App Configuration; `false` builds with no store values. Takes effect only for a `push` or `workflow_dispatch` on the default branch: every other run (pull requests, tags, `schedule`, `workflow_run`, other branches) skips the `config` login and builds with no store values, with a warning when `app_config` is `true` (#234) |
 | `app_config_key_prefixes` | `PUBLIC_` | Comma-separated; each must end in `PUBLIC_` |
 | `app_prefix`, `app_config_snapshot`, `app_config_endpoint` | `""` | Opt-in (#202): the app prefixes, the snapshot and the store to read, as in `pages-build-app-config.yml`. Ignored with `app_config: false`. See [`docs/config.md`](config.md#app-prefix-read-opt-in) |
 | `artifact_name` | `pages-app-dist` | Also the `artifact_name` output |
@@ -414,8 +416,9 @@ jobs:
     uses: singleton-sd/.github/.github/workflows/pages-build-app.yml@v1
     with:
       working_directory: "."
-      # No App Configuration login on a pull request (rules/ci.md).
-      app_config: ${{ github.event_name != 'pull_request' }}
+      # App Configuration only for a push or dispatch on main, the same
+      # condition as the deploy job: never on a pull request (rules/ci.md).
+      app_config: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
   deploy:
     needs: build
     # main only, never on a pull request: no pull request run may get the
@@ -431,13 +434,31 @@ jobs:
         backoffice-fe=${{ needs.build.outputs.artifact_name }}
 ```
 
+In this example and the `functions: true` one below, every other event
+(`pull_request`, `pull_request_target`, `merge_group`, `schedule` and the
+other events on `main`, and pushes or dispatches on any other branch) builds
+with `app_config: false`, so with no
+store values. A pull request run must never log in (rules/ci.md),
+`pull_request_target` included. The workflow itself now applies the same
+condition (#234): its `config` job runs only for a `push` or
+`workflow_dispatch` on the default branch, even with `app_config: true`, so
+no `pull_request`, `pull_request_target`, `pull_request_review`,
+`issue_comment`, `workflow_run`, `schedule` or `merge_group` run logs in,
+and runs on other branches no longer fail the login (#211). If the caller
+repo's App Configuration credential trusts `main`, those default-branch
+events may match it (#212); the workflow's condition keeps them from
+logging in, whatever the caller passes. Keep the caller condition anyway:
+it says in the caller what the build gets.
+
 Read the [credential rules](#app-deploys-pages-deploy-appyml) before you
 copy it: today no caller repo outside this one can use it. Do not copy it
 to `kit-ui`: its credential is only for the Storybook deploy of #173, under
 the condition in `rules/ci.md`.
 
 `self-test.yml` builds [`tests/fixtures/pages-app/`](../tests/fixtures/pages-app/)
-with `app_config: false`. Its build and e2e scripts fail if
+with no store values: `app_config: true` on its pull requests, where the
+`config` job is skipped (#234), and `app_config: false` on `main`. Its build
+and e2e scripts fail if
 `NODE_AUTH_TOKEN` or an OIDC request token reaches them.
 
 ## App deploys: `pages-deploy-app.yml`
@@ -495,17 +516,31 @@ Callers grant `contents: read` and `id-token: write`.
 `ssd-gha-pages-deploy-prod` (`client_id: 12e5d608-a6c7-4a4a-8aaf-c068e14daa48`,
 not a secret), which has Key Vault Secrets User on
 `cloudflare-pages-api-token` only (`rules/secrets.md`). Its federated
-credentials are for `refs/heads/main` only, never `pull_request`, for any
-repository (Pato, engineering#147; the pull request logins were removed in
-singleton-sd/engineering#461). `main` alone is not enough: a plain `main`
-subject matches every job of a `main` run in the caller repo that may ask
-for an OIDC token, not only this deploy job. Any such job that runs the
-caller's code or third-party code (a marketing production build, for
-example) could read the token too (`rules/ci.md`). (In `pages-build-app.yml`
-only the `config` job holds `id-token: write`, and it runs no caller code.)
-That is why no new credential is created for another
-caller repo until #129 settles the subject, so a new app repo cannot
-deploy with this workflow yet. Today the app trusts `main` of this
+credentials are for `refs/heads/main` only, never `pull_request`,
+for any repository (Pato, engineering#147; the pull request logins were
+removed in singleton-sd/engineering#461). `main` alone is not enough: a
+plain `main` subject matches every job of a run on `main` in the caller
+repo, including jobs of reusable workflows it calls from any repository,
+that does not reference an `environment:` and may ask for an OIDC token, not
+only this deploy job. That covers `push` and `workflow_dispatch` runs and
+every event GitHub runs on the default branch (for example `schedule`,
+`workflow_run`, `issue_comment`, `issues` and `repository_dispatch`; the
+list is not complete). GitHub does not document the subject of a
+`pull_request_target` job, which also runs on the base branch, so treat it
+as matching too (.github#212). Other subjects do not match: `pull_request`,
+`merge_group` (its ref is `refs/heads/gh-readonly-queue/...`), tags
+(`ref:refs/tags/...`) and `environment:NAME`. Both lists assume GitHub's
+default subject format: a custom OIDC subject template on the caller repo or
+org changes what matches. "Never `pull_request`" is
+about the credential subject, not about which code can reach the token: a
+`pull_request_target` job that checks out the pull request head and grants
+`id-token: write` would let pull request code reach it. Any job the subject
+matches that runs the caller's code or third-party code (a marketing
+production build, for example) could read the token too (`rules/ci.md`). (In
+`pages-build-app.yml` only the `config` job holds `id-token: write`, and it
+runs no caller code.) That is why no new credential is created for another
+caller repo until #129 settles the subject, so a new app repo cannot deploy
+with this workflow yet. Today the app trusts `main` of this
 repository (self-test) and of `kit-ui` only. The `kit-ui` credential
 (engineering#462) is for its Storybook deploy through this workflow
 (#173) and is not in use until #173 and singleton-sd/kit-ui#130 ship; it
@@ -550,7 +585,7 @@ them (owner TODO in ADR-026).
       id-token: write
     uses: singleton-sd/.github/.github/workflows/pages-build-app.yml@v1
     with:
-      app_config: ${{ github.event_name != 'pull_request' }}
+      app_config: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
       functions: true
   deploy:
     needs: build

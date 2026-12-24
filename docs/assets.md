@@ -43,7 +43,8 @@ One workflow run per merge to `main`:
    that starts no run (`[skip ci]`) waits for the next merge or a manual run.
    A closed milestone or a manual `release_type` run fails instead, so it is
    not lost: re-close the milestone or start a new manual run (a re-run keeps
-   the old commit and fails again). The same applies when a later merge
+   the old commit and fails again). Re-closing a milestone whose version is
+   already tagged stays a no-op (.github#215). The same applies when a later merge
    cancels a milestone or manual run that was still waiting. Closing a
    planning (non-`v`) milestone or re-running failed jobs also joins the
    queue: it can cancel a waiting push run, or be cancelled itself. Re-run

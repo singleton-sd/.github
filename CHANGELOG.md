@@ -15,6 +15,84 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `assets-publish.yml` dry run still works. self-test calls it with
   `contents: read`.
 
+- **pages-build-app: no App Configuration login on pull request events**
+  (.github#234). The `config` job, the only job with `id-token: write`, now
+  runs only for a `push` or `workflow_dispatch` on the caller's default
+  branch, the condition the caller examples already use. A caller that
+  passes `app_config: true` (the default) gets no OIDC login on any other
+  run (`pull_request`, `pull_request_target`, `pull_request_review`,
+  `issue_comment`, `workflow_run`, `schedule`, `merge_group`, or another
+  branch) and builds with no store values, so no pull request run logs in,
+  as `rules/ci.md` requires. The `build` job's condition for a skipped
+  `config` job and its `APP_CONFIG_ENABLED` follow the same condition, so
+  the build runs and expects no values. When the caller passed
+  `app_config: true` and the read was skipped, the build prints a warning,
+  and the job summary shows whether the store was read. So a build on a tag
+  push (whose login failed before: no credential matches a tag subject) or on
+  a `schedule` or `workflow_run` run of `main` now gets no store values. `self-test.yml` passes `app_config: true` on its pull
+  requests, and `scripts/pages-build-app-pr-login.test.mjs` evaluates the
+  workflow's conditions for each event. The `docs/pages.md` input table and
+  the note under the first caller example say so. That note (changed in
+  .github#212) no longer says a `pull_request_target` App Configuration login
+  would fail: since .github#212 it said only the caller's `app_config`
+  condition kept a `pull_request_target` or other default-branch run from
+  logging in, and now the workflow keeps them out too (.github#235). A
+  caller that relied on store values outside a default-branch push or
+  dispatch loses them: in a repo made from `react-app-template`, its
+  `pages.yml` builds same-repository pull request previews and branch dry
+  runs with no store values (no such repo exists yet).
+
+- **docs/pages.md: what a plain `main` subject matches** (.github#212). The
+  Credential paragraph and the `pages-deploy-app.yml` header now say that a
+  plain `main` subject on `ssd-gha-pages-deploy-prod` matches every job of a
+  run on `main` in the caller repo, including jobs of reusable workflows it
+  calls from any repository, that does not reference an `environment:` and
+  may ask for an OIDC token: `push`, `workflow_dispatch` and every event
+  GitHub runs on the default branch (for example `schedule`, `workflow_run`,
+  `issue_comment`, `issues` or `repository_dispatch`), with
+  `pull_request_target` (whose subject GitHub does not document) treated as
+  matching too. `pull_request`, `merge_group` (the `gh-readonly-queue` ref),
+  tag (`ref:refs/tags/...`) and `environment:NAME` subjects do not match
+  (GitHub's default subject format; a custom template changes what matches).
+  "Never `pull_request`" is about the credential subject, not about which
+  code can reach the token: a `pull_request_target` job that checks out the
+  pull request head and grants `id-token: write` would let pull request code
+  reach it. Docs and a workflow comment only.
+
+- **release-version `source_sha` gate: two edge cases** (.github#215). When
+  `main` moved after the build, re-closing a milestone whose version is
+  already tagged is a no-op (`released=false`), as it is when the tip has not
+  moved, instead of failing the run; the title is parsed as `analyze.mjs`
+  parses it, so a malformed `v<digit>` title still fails. A release commit
+  under a working directory with non-ASCII characters (for example
+  `packages/marqué`) is read with `core.quotePath=false` in both the plan's
+  gate and the push job's `verify`, so it counts as a release commit and is
+  pushed instead of being held back or refused.
+
+- **docs/pages.md: App Configuration only on main in the caller examples**
+  (.github#211). Both `pages-build-app.yml` caller examples (the
+  `pages-build-app.yml` section and the `functions: true` section) now turn
+  `app_config` on only for a `push` or `workflow_dispatch` on
+  `refs/heads/main`, the same condition as the deploy job, instead of for
+  every event but `pull_request`. Every other event, `merge_group` and
+  feature-branch pushes included, builds with no store values, so a caller
+  that copies an example no longer fails the `config` login on those runs.
+  Docs only; no workflow change.
+
+- **Org default PR template** (.github#193). New
+  `.github/PULL_REQUEST_TEMPLATE.md` is the PR template for every
+  singleton-sd repo that has no template of its own. It holds the body
+  `rules/agent-pr-workflow.md` asks for (`Closes #`, `Agent id:`, Summary,
+  Test plan, Automated checks, Self-review), the
+  `<!-- session-attribution:v1 -->` Session Attribution block, copied
+  exactly from the `session-attribution-and-rework` skill (ADR-035), and
+  last a "Left out, deferred and risks" section, which
+  `templates/00-baseline.mdc` asks every PR body to end with. GitHub
+  fills it in only when a PR is opened in the web UI; a PR opened through
+  the API or `gh` with a body (as agents do) gets nothing, so copy the
+  file into the body. Approved by
+  Pato as an org-wide file; `docs/proposing.md` lists it.
+
 - **assets-publish: pages runs queue and the site root never rolls back**
   (.github#188). The `pages` job's `assets-pages-<repo>` group has
   `queue: max`, so a third back-to-back release no longer replaces the
@@ -80,7 +158,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `release-version.yml` has a new `source_sha` input: when set, it releases
   only if the default branch tip is that commit; otherwise a push run
   releases nothing (`released=false`, with a warning) and a milestone or
-  `release_type` run fails so it can be started again. `assets-publish.yml` has a new `source_sha` output (the
+  `release_type` run fails so it can be started again (re-closing a milestone
+  that is already released stays a no-op, .github#215). `assets-publish.yml` has a new `source_sha` output (the
   commit its build job built), and a dry run's artifact name ends in
   `-dry-run` so a dry run and a publish can share a workflow run. The asset caller in docs/assets.md runs an
   `assets-publish.yml` dry run first and passes its `source_sha` to

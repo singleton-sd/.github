@@ -43,3 +43,14 @@ Do not add community health files (for example `CODEOWNERS` at the org
 `.github` root beyond this repo's own workflows, `SECURITY.md` as an org
 default, or `profile/README.md`) without the owner's approval. Files in an
 organization `.github` repository can apply org-wide.
+
+Approved so far:
+
+- `.github/PULL_REQUEST_TEMPLATE.md`: the org default PR template, with
+  `Closes #`, a verification section and the exact Session Attribution
+  block from the `session-attribution-and-rework` skill (ADR-035). Approved
+  by Pato on 24 Dec 2026 (.github#193). A repo with its own template keeps
+  it (9 repos have their own template without the block: .github#229).
+  GitHub fills it in only in the web UI; a PR opened through the API or
+  `gh` must copy it. Keep the block identical
+  to the skill's; change it there first.

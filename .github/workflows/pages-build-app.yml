@@ -11,6 +11,14 @@
 # build job installs and builds with read-only permissions; it receives the
 # public values as a job output.
 #
+# The config job runs only for a push or workflow_dispatch on the caller's
+# default branch, whatever app_config says, so no pull request run logs in
+# (rules/ci.md, .github#234): not pull_request or pull_request_target, nor
+# pull_request_review, issue_comment or workflow_run runs that a pull
+# request starts. Every other run builds with no store values. The same condition is
+# repeated in the build job's if: and its APP_CONFIG_ENABLED; keep the three
+# copies equal (scripts/pages-build-app-pr-login.test.mjs).
+#
 # Additive to pages-build.yml / pages-build-app-config.yml (marketing sites):
 # adding packages: read there would break their contents: read callers.
 # Naming: ADR-011 (Singleton SD reusable workflow naming).
@@ -56,7 +64,9 @@ on:
         description: >-
           Read app_config_key_prefixes from Azure App Configuration: the build
           store by repo label, unless app_prefix is set. False builds with no
-          store values and ignores the three inputs below.
+          store values and ignores the three inputs below. Takes effect only
+          for a push or workflow_dispatch on the default branch: every other
+          run (pull requests included) gets no login and no store values.
         type: boolean
         default: true
       app_config_key_prefixes:
@@ -118,7 +128,8 @@ permissions: {}
 jobs:
   config:
     name: config
-    if: ${{ inputs.app_config }}
+    # Push or dispatch on the default branch only, whatever the caller passes (.github#234).
+    if: ${{ inputs.app_config && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 10
     permissions:
@@ -196,7 +207,8 @@ jobs:
   build:
     name: build
     needs: config
-    if: ${{ !cancelled() && (needs.config.result == 'success' || (needs.config.result == 'skipped' && !inputs.app_config)) }}
+    # A skipped config job is fine only when it was not meant to run.
+    if: ${{ !cancelled() && (needs.config.result == 'success' || (needs.config.result == 'skipped' && !(inputs.app_config && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))) }}
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 30
     permissions:
@@ -234,9 +246,17 @@ jobs:
         with:
           working_directory: ${{ inputs.working_directory }}
 
+      # The build only runs after a skipped config job when the skip was on
+      # purpose, so this is the caller's app_config: true outside a push or
+      # dispatch on the default branch.
+      - name: Warn that App Configuration was not read
+        if: ${{ inputs.app_config && needs.config.result == 'skipped' }}
+        run: echo "::warning title=No App Configuration values::app_config is true, but the store is read only for a push or workflow_dispatch on the default branch (.github#234). This build has no store values."
+
       - name: Apply App Configuration values
         env:
-          APP_CONFIG_ENABLED: ${{ inputs.app_config }}
+          # Whether the config job was meant to run (its if:), not the input.
+          APP_CONFIG_ENABLED: ${{ inputs.app_config && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
           APP_CONFIG_APPLIED: ${{ needs.config.outputs.applied }}
           APP_CONFIG_COUNT: ${{ needs.config.outputs.count }}
           APP_CONFIG_KEY_PREFIXES: ${{ inputs.app_config_key_prefixes }}
@@ -414,6 +434,7 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
           APP_CONFIG: ${{ inputs.app_config }}
+          APP_CONFIG_READ: ${{ inputs.app_config && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
           ARTIFACT_NAME: ${{ inputs.artifact_name }}
           FUNCTIONS: ${{ inputs.functions }}
         run: |
@@ -424,6 +445,7 @@ jobs:
             echo "- sha: \`${HEAD_SHA}\`"
             echo "- workflow_sha: \`${WORKFLOW_SHA}\`"
             echo "- app_config: \`${APP_CONFIG}\`"
+            echo "- App Configuration read: \`${APP_CONFIG_READ}\` (push or dispatch on the default branch only)"
             echo "- artifact: \`${ARTIFACT_NAME}\`"
             echo "- functions (/api/bff only): \`${FUNCTIONS}\`"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -1047,10 +1047,13 @@ jobs:
       artifact_name: self-test-pages-app-config-dist
       run_a11y: false
 
-  # Builds the fixture with app_config: false (no Azure in self-test). The
-  # caller still grants id-token: write: nested-job permissions are checked at
-  # parse time even for the skipped config job. The fixture's build and e2e
-  # fail if NODE_AUTH_TOKEN or an OIDC request token reaches them.
+  # Builds the fixture with no store values (no Azure in self-test). On a
+  # pull request it passes app_config: true, and the workflow itself skips the
+  # config job on pull request events (.github#234); on main it passes false.
+  # The caller still grants id-token: write: nested-job permissions are
+  # checked at parse time even for the skipped config job. The fixture's
+  # build and e2e fail if NODE_AUTH_TOKEN or an OIDC request token reaches
+  # them, and pages-build-app-check requires data-env="unset".
   pages-build-app:
     name: pages-build-app
     permissions:
@@ -1060,7 +1063,7 @@ jobs:
     uses: ./.github/workflows/pages-build-app.yml # zizmor: ignore[self-repository]
     with:
       working_directory: tests/fixtures/pages-app
-      app_config: false
+      app_config: ${{ github.event_name == 'pull_request' }}
       playwright_browsers: ""
       artifact_name: self-test-pages-app-dist
 

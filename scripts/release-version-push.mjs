@@ -175,7 +175,8 @@ export function verify(inputs, git) {
   if (subject !== expectedSubject) throw new Error(`Release commit message is '${subject}', expected '${expectedSubject}'.`);
 
   const allowed = new Set(allowedFiles(inputs));
-  const changes = git(['diff-tree', '--no-commit-id', '--no-renames', '-r', '--name-status', sourceSha, releaseSha])
+  // Unquoted paths, as run.mjs isReleaseCommit reads them (.github#215).
+  const changes = git(['-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '--no-renames', '-r', '--name-status', sourceSha, releaseSha])
     .split('\n')
     .filter(Boolean)
     .map((line) => {
