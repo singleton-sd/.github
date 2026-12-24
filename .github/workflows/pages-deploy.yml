@@ -136,7 +136,9 @@ jobs:
           case "${MODE}" in
             production|preview) ;;
             *)
-              echo "::error::mode must be production or preview, got '${MODE}'."
+              # Encode %, CR and LF for the workflow command (.github#197).
+              shown="${MODE//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
+              echo "::error::mode must be production or preview, got '${shown}'."
               exit 1
               ;;
           esac
@@ -144,7 +146,9 @@ jobs:
             case "${PREVIEW_ACTION}" in
               deploy|remove) ;;
               *)
-                echo "::error::preview_action must be deploy or remove, got '${PREVIEW_ACTION}'."
+                # Encode %, CR and LF for the workflow command (.github#197).
+                shown="${PREVIEW_ACTION//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
+                echo "::error::preview_action must be deploy or remove, got '${shown}'."
                 exit 1
                 ;;
             esac
