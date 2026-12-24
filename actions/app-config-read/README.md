@@ -35,6 +35,12 @@ jobs:
 `permissions.id-token: write` is required when `login` is true (the default)
 so GitHub can mint an OIDC token.
 
+With `login: true` the Azure session belongs to the action: it lives in the
+job's temp folder, never in the runner user's `~/.azure`, and is signed out
+right after the read, also when the read fails (#220). A later step that needs
+Azure signs in itself. To share one session, sign in first and pass
+`login: false`: the action then uses your session and leaves it alone.
+
 ## Inputs
 
 | Input | Default | Notes |
@@ -47,7 +53,7 @@ so GitHub can mint an OIDC token.
 | `client_id` | `4764ad98-0805-485d-8167-123cb7e90f63` | Entra app `ssd-appconfig-gha-oidc-prod`. Not a secret. |
 | `tenant_id` | `9a0e57d7-e58e-4e8b-814d-037cd7d9015c` | Not a secret. |
 | `subscription_id` | `01c0bb8b-3770-4765-979a-cb13ae7e3dd2` | Not a secret. |
-| `login` | `true` | Set `false` when the caller already signed in |
+| `login` | `true` | Signs in for the read only and signs out after it. Set `false` when the caller already signed in |
 
 ## Outputs
 

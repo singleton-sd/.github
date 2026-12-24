@@ -1368,6 +1368,54 @@ jobs:
           key_prefixes: GHA_
           app_prefix: leasemate-marketing
 
+      # .github#220: this job has no id-token permission, so the check
+      # before the sign-in fails. The logout must run all the same, but not
+      # with login: false. A real sign-in is not possible here;
+      # scripts/app-config-read-store.test.sh runs the read and the logout.
+      - name: Put a token cache in the session folder
+        run: |
+          mkdir -p "${RUNNER_TEMP}/app-config-read-azure"
+          echo cache > "${RUNNER_TEMP}/app-config-read-azure/msal_token_cache.json"
+
+      - name: Read with the caller's own session
+        env:
+          APP_CONFIG_FIXTURE: ${{ github.workspace }}/tests/fixtures/app-config/happy-path.json
+        uses: ./actions/app-config-read
+        with:
+          login: "false"
+          label: leasemate-marketing
+
+      - name: Assert login false leaves the session
+        run: test -f "${RUNNER_TEMP}/app-config-read-azure/msal_token_cache.json"
+
+      - name: Login true without id-token must fail
+        id: no-oidc
+        continue-on-error: true
+        env:
+          APP_CONFIG_FIXTURE: ${{ github.workspace }}/tests/fixtures/app-config/happy-path.json
+        uses: ./actions/app-config-read
+        with:
+          label: leasemate-marketing
+
+      - name: Assert no session is left
+        env:
+          OUTCOME: ${{ steps.no-oidc.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "${OUTCOME}" != failure ]; then
+            echo "::error::login: true without id-token gave ${OUTCOME}, expected failure"
+            exit 1
+          fi
+          if [ -e "${RUNNER_TEMP}/app-config-read-azure" ]; then
+            echo "::error::a failed app-config-read left its Azure session folder"
+            exit 1
+          fi
+          if [ -n "${AZURE_CONFIG_DIR:-}" ]; then
+            echo "::error::app-config-read changed AZURE_CONFIG_DIR for later steps"
+            exit 1
+          fi
+          echo "OK no Azure session is left"
+
       - name: Key Vault reference value is not printed
         env:
           GITHUB_ENV: ${{ runner.temp }}/kv.env
