@@ -2382,7 +2382,8 @@ jobs:
   # commit assets-publish built. A failed build skips this job through needs.
   # After release-version-dry-run-check: both dry runs upload the plan
   # artifact release-version-plan-<run_id> (overwrite), so this one must not
-  # replace it before that check has read it.
+  # replace it before that check has read it. If that check fails, use
+  # "Re-run all jobs": re-running failed jobs reads this job's bundle.
   assets-gated-release:
     name: assets-gated-release
     needs: [assets-publish-dry-run, release-version-dry-run-check]

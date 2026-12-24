@@ -82,7 +82,8 @@ on:
           Commit the caller built and tested before this run, for example
           assets-publish.yml's source_sha output from a dry run that this job
           needs (.github#196). When set, the run releases only if the checked-out
-          branch tip is that commit. Otherwise a push run releases nothing
+          branch tip is that commit, or that commit followed only by tagged
+          chore(release) commits. Otherwise a push run releases nothing
           (released=false, with a warning) and the next run releases it, and a
           milestone or release_type run fails so it is started again (re-close
           the milestone or a new manual run; a re-run keeps the old commit),

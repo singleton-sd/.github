@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { getDefaultSearchPlaces } from 'cosmiconfig';
 import semanticRelease from 'semantic-release';
 import { hardenGitEnv } from './git-env.mjs';
+import { checkLockfile, checkPackageJson } from '../../scripts/release-version-push.mjs';
 
 export { hardenGitEnv };
 
@@ -109,6 +110,68 @@ export function seedTag(cwd, tagPrefix) {
   const seed = `${tagPrefix}0.0.0`;
   git(cwd, ['tag', seed, root]);
   return { seed, previousTag: '' };
+}
+
+const RELEASE_FILES = new Set(['CHANGELOG.md', 'package.json', 'package-lock.json', 'npm-shrinkwrap.json']);
+const RELEASE_SUBJECT = /^chore\(release\): ((?:[a-z0-9][a-z0-9-]*-)?v(\d+\.\d+\.\d+)) \[skip ci\]$/;
+
+/**
+ * One commit passes the push job's release-commit checks
+ * (scripts/release-version-push.mjs verify) for some package directory.
+ */
+function isReleaseCommit(cwd, c) {
+  const m = RELEASE_SUBJECT.exec(git(cwd, ['log', '-1', '--format=%B', c]));
+  if (!m) return false;
+  const [, tag, version] = m;
+  if (!git(cwd, ['tag', '--points-at', c]).split('\n').includes(tag)) return false;
+  const parents = git(cwd, ['rev-list', '--parents', '-n', '1', c]).split(' ').slice(1);
+  if (parents.length !== 1) return false;
+  const changes = git(cwd, ['diff-tree', '--no-commit-id', '--no-renames', '-r', '--name-status', parents[0], c])
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => line.split('\t'));
+  if (changes.length === 0) return false;
+  // One package directory, and its CHANGELOG.md is part of the commit (as
+  // allowedFiles() in the push job: <working_directory>/CHANGELOG.md and its
+  // package files).
+  const dirOf = (file) => file.split('/').slice(0, -1).join('/');
+  if (new Set(changes.map(([, file]) => dirOf(file))).size !== 1) return false;
+  if (!changes.some(([, file]) => file.split('/').pop() === 'CHANGELOG.md')) return false;
+  try {
+    for (const [status, file] of changes) {
+      const base = file.split('/').pop();
+      if (!RELEASE_FILES.has(base) || status === 'D') return false;
+      if (base === 'CHANGELOG.md') continue;
+      if (status !== 'M') return false;
+      const before = git(cwd, ['show', `${parents[0]}:${file}`]);
+      const after = git(cwd, ['show', `${c}:${file}`]);
+      if (base === 'package.json') checkPackageJson(before, after, version, file);
+      else checkLockfile(before, after, version, file);
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * True when HEAD is `base` plus only release commits from release-version
+ * (this package's or another one's in the same repo): each passes the push
+ * job's checks, so it changes CHANGELOG.md and version fields only. The
+ * caller's build runs outside the release concurrency group, so such a
+ * release can land between the build and this run without changing what
+ * was built (.github#196).
+ */
+export function onlyReleaseCommitsSince(cwd, base) {
+  try {
+    git(cwd, ['merge-base', '--is-ancestor', base, 'HEAD']);
+  } catch {
+    return false;
+  }
+  return git(cwd, ['rev-list', 'HEAD', `^${base}`])
+    .split('\n')
+    .filter(Boolean)
+    .every((c) => isReleaseCommit(cwd, c));
 }
 
 export function buildOptions({ branch, tagPrefix, workingDirectory, bumpPackageJson, repositoryUrl, github, notesRepositoryUrl = '' }) {
@@ -216,7 +279,7 @@ export async function run({
   // release_type would not carry over to the next push run, so that fails and
   // a person re-runs it; a plain push releases nothing and warns, and the run
   // for the newer commit builds and releases it.
-  if (expectedSourceSha && expectedSourceSha !== sourceSha) {
+  if (expectedSourceSha && expectedSourceSha !== sourceSha && !onlyReleaseCommitsSince(cwd, expectedSourceSha)) {
     const moved = `The branch tip is ${sourceSha}, not the built commit ${expectedSourceSha}`;
     if (milestoneTitle || releaseType) {
       throw new Error(

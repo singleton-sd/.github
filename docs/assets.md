@@ -34,7 +34,8 @@ One workflow run per merge to `main`:
    patch, feat: minor; majors only from a closed `vX.Y.Z` milestone or
    `release_type: major`) and pushes `chore(release): vX.Y.Z [skip ci]`,
    the `vX.Y.Z` tag and the GitHub Release ([release.md](release.md)). It
-   gets the built commit as `source_sha` and releases only that commit. When
+   gets the built commit as `source_sha` and releases only that commit (or
+   that commit plus release commits this workflow pushed meanwhile). When
    `main` has moved on since the build, a push run releases nothing (with a
    warning) and the run for the newer commit builds and releases it; a commit
    that starts no run (`[skip ci]`) waits for the next merge or a manual run.
@@ -47,8 +48,10 @@ One workflow run per merge to `main`:
      `releases/<version>/`;
    - **GitHub Release**: `<repo>-<version>.tar.gz` and its `.sha256`.
 
-The publish build after the tag runs the same steps on the same commit, so
-it normally passes. If it still fails (a flaky test, a registry outage),
+The publish build after the tag runs the same steps on the release commit
+(the built commit plus the version bump and CHANGELOG entry), so it normally
+passes; validate or tests that read the version or CHANGELOG can still
+differ. If it still fails (a flaky test, a registry outage),
 re-run the failed jobs; when the commit itself has to change, the fix ships
 as the next version: a pushed tag is never moved or reused.
 
