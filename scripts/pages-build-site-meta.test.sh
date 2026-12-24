@@ -261,9 +261,9 @@ meta "<link rel=\"canonical\" href=\" ${at_limit}b \"><title>T</title>"
 expect "" "T"
 grep -q 'canonical link is longer than 2000 characters' "$T/meta/stderr" || fail "no warning for a canonical over 2000 characters"
 
-# 5. azure-logout (pages-build-app-config.yml only), with an az stub whose
+# 5. azure-logout (actions/app-config-read, the only Azure session of the Pages builds), with an az stub whose
 # "account show" result the test sets.
-python3 -I - "$ROOT/.github/workflows/pages-build-app-config.yml" "$T/azure-logout.sh" <<'PY' || fail "could not extract azure-logout"
+python3 -I - "$ROOT/actions/app-config-read/action.yml" "$T/azure-logout.sh" <<'PY' || fail "could not extract azure-logout"
 import re, sys, textwrap
 found = re.findall(r"# BEGIN azure-logout\n(.*?)\n *# END azure-logout", open(sys.argv[1]).read(), re.S)
 if len(found) != 1:
@@ -300,7 +300,16 @@ grep -q 'still signed in' "$T/out" || fail "no error when az stays signed in"
 # No az on PATH (nothing to sign out of): passes.
 mkdir -p "$T/noaz"
 ln -sf "$(command -v bash)" "$T/noaz/bash"
-env -u AZURE_CONFIG_DIR PATH="$T/noaz" "$T/noaz/bash" "$T/azure-logout.sh" >"$T/out" 2>&1 || fail "azure-logout without az failed: $(cat "$T/out")"
+printf '#!%s\necho "rm $*"\n' "$T/noaz/bash" >"$T/noaz/rm"
+chmod +x "$T/noaz/rm"
+AZURE_CONFIG_DIR="$T/azcfg" PATH="$T/noaz" "$T/noaz/bash" "$T/azure-logout.sh" >"$T/out" 2>&1 || fail "azure-logout without az failed: $(cat "$T/out")"
+grep -qxF "rm -rf $T/azcfg" "$T/out" || fail "azure-logout without az left the config dir"
+# Without its folder it must not reach the runner user's ~/.azure.
+: >"$T/az.log"
+if env -u AZURE_CONFIG_DIR PATH="$T/azbin:$PATH" AZ_LOG="$T/az.log" AZ_STATE="$T/az.state" bash "$T/azure-logout.sh" >"$T/out" 2>&1; then
+  fail "azure-logout without AZURE_CONFIG_DIR should fail"
+fi
+[ ! -s "$T/az.log" ] || fail "azure-logout without AZURE_CONFIG_DIR called az: $(cat "$T/az.log")"
 
 # Jobs (.github#140): the read runs in its own config job, the only one with
 # id-token: write, with no caller checkout and no caller script; the build
@@ -327,13 +336,8 @@ for m in re.finditer(r"uses: actions/checkout@\S+.*\n((?:        .*\n)*)", confi
 if re.search(r"\b(pnpm|npm|npx|yarn)\b", config):
     sys.exit("the config job must not run a package manager")
 steps = re.findall(r"\n      - name: (.+)", config)
-read = steps.index("Read App Configuration")
-if steps.index("Use a job-only Azure CLI config") != read - 1:
-    sys.exit("the job-only AZURE_CONFIG_DIR must be set right before Read App Configuration")
-if 'echo "AZURE_CONFIG_DIR=${RUNNER_TEMP}/azure-config" >> "$GITHUB_ENV"' not in config:
-    sys.exit("AZURE_CONFIG_DIR must point under RUNNER_TEMP")
-if steps.index("Log out of Azure") != read + 1:
-    sys.exit("Log out of Azure must come right after Read App Configuration")
+if steps[-1] != "Read App Configuration":
+    sys.exit("the read (which signs in and out) must be the config job's last step")
 if "applied: ${{ steps.read.outputs.applied }}" not in config or "count: ${{ steps.read.outputs.count }}" not in config:
     sys.exit("the config job must output applied and count")
 bsteps = re.findall(r"\n      - name: (.+)", build)

@@ -128,6 +128,10 @@ workflows) reads only `PUBLIC_`, `<NAME>_PUBLIC_` and `GHA_` prefixes. Its
 first step refuses any other `key_prefixes` entry, on any line, before the
 Azure sign-in (.github#167, the same rule as .github#161).
 
+With `login: true` the action signs in for the read only: its Azure session
+is in the job's temp folder and is signed out right after the read, on every
+route (.github#220). A later step that needs Azure signs in itself.
+
 ### `GHA_*` catalog
 
 | Key | Purpose |
