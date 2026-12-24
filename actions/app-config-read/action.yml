@@ -60,7 +60,9 @@ inputs:
   login:
     description: >-
       string (optional). When true, sign in with azure/login (OIDC).
-      When false, the caller already signed in (or tests stubbed az).
+      The session is the action's own and is signed out after the read, so
+      later steps cannot use it (.github#220). When false, the caller already
+      signed in (or tests stubbed az), and that session stays.
     required: false
     default: "true"
 outputs:
@@ -140,8 +142,14 @@ runs:
         REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
         bash "${REPO_ROOT}/scripts/azure-oidc-guard.sh"
 
+    # The Azure CLI keeps this session in the job's temp folder, never in the
+    # runner user's ~/.azure, which other jobs share (.github#208, #220).
+    # Step env, not GITHUB_ENV: it also holds for azure/login's own cleanup at
+    # the end of the job, and the caller's later steps do not see it.
     - name: Log in to Azure with OIDC
       if: ${{ inputs.login == 'true' }}
+      env:
+        AZURE_CONFIG_DIR: ${{ runner.temp }}/app-config-read-azure
       uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
       with:
         client-id: ${{ inputs.client_id }}
@@ -158,8 +166,13 @@ runs:
         APP_CONFIG_KEY_PREFIXES: ${{ inputs.key_prefixes }}
         APP_CONFIG_APP_PREFIX_INPUT: ${{ inputs.app_prefix }}
         APP_CONFIG_SNAPSHOT_INPUT: ${{ inputs.snapshot }}
+        SESSION_DIR: ${{ inputs.login == 'true' && format('{0}/app-config-read-azure', runner.temp) || '' }}
       run: |
         set -euo pipefail
+        # With login: false the caller's own session is used.
+        if [ -n "${SESSION_DIR}" ]; then
+          export AZURE_CONFIG_DIR="${SESSION_DIR}"
+        fi
         REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
         export APP_CONFIG_STORE="ssd-global-appcs-build-prod-ae"
         # BEGIN app-config-read-mode
@@ -197,6 +210,31 @@ runs:
         export APP_CONFIG_LABEL="$label"
         bash "${REPO_ROOT}/scripts/app-config-list.sh" \
           | node "${REPO_ROOT}/scripts/app-config-apply.mjs"
+
+    # Right after the read, also when it or a check fails: no session outlives
+    # this action. Never with login: false, that session is the caller's.
+    - name: Log out of Azure
+      if: ${{ always() && inputs.login == 'true' }}
+      shell: bash
+      env:
+        AZURE_CONFIG_DIR: ${{ runner.temp }}/app-config-read-azure
+      run: |
+        set -euo pipefail
+        # BEGIN azure-logout
+        : "${AZURE_CONFIG_DIR:?must be the folder of this session}"
+        # The folder (token caches included) always goes, also when the
+        # logout fails.
+        trap 'rm -rf "${AZURE_CONFIG_DIR}"' EXIT
+        if command -v az >/dev/null 2>&1; then
+          az logout >/dev/null 2>&1 || true
+          az account clear >/dev/null 2>&1 || true
+          if az account show >/dev/null 2>&1; then
+            echo "::error::The Azure CLI is still signed in after az logout; refusing to run caller steps with it."
+            exit 1
+          fi
+        fi
+        echo "OK Azure CLI signed out"
+        # END azure-logout
 
     # The prod store also holds runtime keys under the same app prefix, so
     # the read can succeed and still find no public setting: a site whose
