@@ -14,8 +14,9 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   workflow header say that callers only build on pull requests until #129,
   that the deploy app's credentials are for `refs/heads/main` only (never
   `pull_request`, singleton-sd/engineering#461) but that `main` alone is
-  not enough (a plain `main` subject also matches the caller's build
-  job), that no new caller credential is created until #129, that
+  not enough (a plain `main` subject matches every job of a `main` run in
+  the caller repo that may ask for an OIDC token), that no new caller
+  credential is created until #129, that
   `kit-ui`'s credential is for its Storybook deploy only, and that the
   default `client_id`
   (`ssd-appconfig-gha-oidc-prod`) cannot read the token and must never get

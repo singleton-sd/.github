@@ -496,9 +496,12 @@ not a secret), which has Key Vault Secrets User on
 credentials are for `refs/heads/main` only, never `pull_request`, for any
 repository (Pato, engineering#147; the pull request logins were removed in
 singleton-sd/engineering#461). `main` alone is not enough: a plain `main`
-subject also matches the build job of the same run, which has
-`id-token: write` and runs the caller's code, so it could read the token
-too (`rules/ci.md`). That is why no new credential is created for another
+subject matches every job of a `main` run in the caller repo that may ask
+for an OIDC token, not only this deploy job. Any such job that runs the
+caller's code or third-party code (a marketing production build, for
+example) could read the token too (`rules/ci.md`). (In `pages-build-app.yml`
+only the `config` job holds `id-token: write`, and it runs no caller code.)
+That is why no new credential is created for another
 caller repo until #129 settles the subject, so a new app repo cannot
 deploy with this workflow yet. Today the app trusts `main` of this
 repository (self-test) and of `kit-ui` only. The `kit-ui` credential
