@@ -32,7 +32,21 @@ export function loadYaml(text) {
     [
       "-I",
       "-c",
-      "import json,sys,yaml; json.dump(yaml.safe_load(sys.stdin), sys.stdout)",
+      // A YAML date (SINCE: 2026-01-01), as a value or a key, is valid in a
+      // workflow and becomes its ISO string instead of a parse error
+      // (.github#183). Other keys convert as json.dump does (true, null, 1).
+      [
+        "import json,sys,yaml",
+        "def key(k):",
+        "    if isinstance(k, str): return k",
+        "    if isinstance(k, bool) or k is None: return json.dumps(k)",
+        "    return str(k)",
+        "def fix(o):",
+        "    if isinstance(o, dict): return {key(k): fix(v) for k, v in o.items()}",
+        "    if isinstance(o, list): return [fix(v) for v in o]",
+        "    return o",
+        "json.dump(fix(yaml.safe_load(sys.stdin)), sys.stdout, default=str)",
+      ].join("\n"),
     ],
     { input: text, encoding: "utf8", cwd: tmpdir() },
   );

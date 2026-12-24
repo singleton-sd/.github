@@ -30,7 +30,10 @@ on:
         type: boolean
         default: true
       fail_on_findings:
-        description: Fail the job when a scanner reports enforced findings
+        description: >-
+          Fail the job when a scanner reports enforced findings. A
+          runner-policy job that could reach singleton-release fails the job
+          even when this is false (.github#183).
         type: boolean
         default: true
 
@@ -398,6 +401,8 @@ jobs:
 
       # .github#70: in a private repo, a PR that adds a GitHub-hosted job fails
       # unless scripts/runner-allowlist.json lists it with a reason.
+      # .github#183: any job that could reach singleton-release fails, even
+      # with fail_on_findings: false.
       - name: Runner policy
         env:
           SCAN_ROOT: ${{ steps.root.outputs.scan_root }}
@@ -415,6 +420,7 @@ jobs:
             --private "${REPO_PRIVATE}" \
             --base-sha "${BASE_SHA}" \
             --allowlist .github-workflows-src/scripts/runner-allowlist.json \
+            --release-root "${GITHUB_WORKSPACE}" \
             --json-out "${json}"
           code=$?
           set -e
@@ -434,7 +440,7 @@ jobs:
           if code not in (0, 1):
               status, note = "fail", f"exit {code}"
           elif errors:
-              status, note = "fail", "hosted job added without an allow-list entry"
+              status, note = "fail", "hosted job added without an allow-list entry, or a job asks for singleton-release"
           elif skipped:
               status, note = "pass", f"skipped: {skipped}"
           else:
@@ -444,6 +450,11 @@ jobs:
           )
           if code not in (0, 1):
               print(f"::error::runner-policy failed with exit {code}")
+              raise SystemExit(1)
+          # .github#183: a job that could reach singleton-release fails the
+          # scan even with fail_on_findings: false.
+          if int(payload.get("releaseCount") or 0):
+              print("::error::runner-policy: a job asks for the singleton-release runner (see above); this fails whatever fail_on_findings says")
               raise SystemExit(1)
           PY
 
