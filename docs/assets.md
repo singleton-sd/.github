@@ -140,4 +140,6 @@ published):
 Repos that used release-it have tags like `0.2.1`. `release-version.yml` reads
 the highest bare tag on `main` as the last release when no `vX.Y.Z` tag exists
 yet, so the next release continues from it (`v0.2.2` or `v0.3.0`), never
-`0.0.1`. The first new tag is `v`-prefixed; the old tags stay.
+`0.0.1`. The first new tag is `v`-prefixed; the old tags stay. Its notes
+and CHANGELOG heading link to `compare/0.2.1...v0.2.2`, from the real bare
+tag (.github#191).

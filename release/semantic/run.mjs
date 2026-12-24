@@ -81,12 +81,15 @@ const semverCmp = (a, b) => {
  * continues from it instead of restarting at 0.0.1 (.github#112). Otherwise
  * 0.0.0 goes on the root commit, so the first release is 0.x, not 1.0.0.
  * Local only: analyze.mjs deletes the seed before anything is pushed.
+ *
+ * Returns the seed tag ('' when none) and, for a bare seed, the real tag it
+ * stands for: notes.mjs links the compare page to that one (.github#191).
  */
 export function seedTag(cwd, tagPrefix) {
   const tags = git(cwd, ['tag', '--list', `${tagPrefix}*`])
     .split('\n')
     .filter((t) => /^\d+\.\d+\.\d+$/.test(t.slice(tagPrefix.length)));
-  if (tags.length) return '';
+  if (tags.length) return { seed: '', previousTag: '' };
   if (tagPrefix === 'v') {
     const bare = git(cwd, ['tag', '--list', '--merged', 'HEAD'])
       .split('\n')
@@ -96,13 +99,13 @@ export function seedTag(cwd, tagPrefix) {
       const last = bare[bare.length - 1];
       const seed = `v${last}`;
       git(cwd, ['tag', seed, `${last}^{commit}`]);
-      return seed;
+      return { seed, previousTag: last };
     }
   }
   const root = git(cwd, ['rev-list', '--max-parents=0', 'HEAD']).split('\n').pop();
   const seed = `${tagPrefix}0.0.0`;
   git(cwd, ['tag', seed, root]);
-  return seed;
+  return { seed, previousTag: '' };
 }
 
 export function buildOptions({ branch, tagPrefix, workingDirectory, bumpPackageJson, repositoryUrl, github, notesRepositoryUrl = '' }) {
@@ -211,7 +214,7 @@ export async function run({
     releaseCwd = copy.work;
     url = `file://${copy.bare}`;
   }
-  const seed = seedTag(releaseCwd, tagPrefix);
+  const { seed, previousTag } = seedTag(releaseCwd, tagPrefix);
   const options = buildOptions({
     branch,
     tagPrefix,
@@ -230,6 +233,7 @@ export async function run({
       RELEASE_FORCE_TYPE: releaseType,
       RELEASE_MILESTONE_TITLE: milestoneTitle,
       RELEASE_SEED_TAG: seed,
+      RELEASE_NOTES_PREVIOUS_TAG: previousTag,
     },
     stdout,
     stderr,

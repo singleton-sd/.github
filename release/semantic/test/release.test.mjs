@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide, milestoneVersion, typeForTarget } from '../plugins/analyze.mjs';
+import { notesLastRelease } from '../plugins/notes.mjs';
 import { checkInputs, hardenGitEnv, isReleaseMilestone, normalizeReleaseType, refuseCallerConfig } from '../run.mjs';
 
 const CHILD = new URL('./run-child.mjs', import.meta.url).pathname;
@@ -77,6 +78,33 @@ test('bare X.Y.Z tags from an earlier tool seed the next version; the seed is no
   assert.deepEqual([out.released, out.version, out.tag], [true, '0.3.0', 'v0.3.0']);
   assert.equal(git(f.origin, 'tag', '--list', 'v0.2.1'), '');
   assert.equal(git(f.origin, 'tag', '--list', 'v0.3.0'), 'v0.3.0');
+});
+
+test('first release after bare tags links the compare page to the real bare tag (.github#191)', async () => {
+  const f = fixture({ tags: ['0.2.1'] });
+  commit(f.work, 'fix: after release-it');
+  const exportDir = mkdtempSync(join(tmpdir(), 'rv-export-'));
+  const out = await runChild({
+    cwd: f.work,
+    mode: 'local',
+    exportDir,
+    repositoryUrl: 'https://github.com/singleton-sd/demo-app',
+  });
+  assert.equal(out.tag, 'v0.2.2');
+  const notes = readFileSync(join(exportDir, 'notes.md'), 'utf8');
+  assert.match(notes, /https:\/\/github\.com\/singleton-sd\/demo-app\/compare\/0\.2\.1\.\.\.v0\.2\.2\)/);
+  assert.doesNotMatch(notes, /compare\/v0\.2\.1/);
+});
+
+test('notesLastRelease swaps only the local seed tag', () => {
+  const env = { RELEASE_SEED_TAG: 'v0.2.1', RELEASE_NOTES_PREVIOUS_TAG: '0.2.1' };
+  assert.deepEqual(notesLastRelease({ gitTag: 'v0.2.1', version: '0.2.1' }, env), { gitTag: '0.2.1', version: '0.2.1' });
+  const real = { gitTag: 'v1.0.0', version: '1.0.0' };
+  assert.equal(notesLastRelease(real, env), real);
+  assert.equal(notesLastRelease(real, {}), real);
+  const root = { gitTag: 'v0.0.0', version: '0.0.0' };
+  assert.equal(notesLastRelease(root, { RELEASE_SEED_TAG: 'v0.0.0', RELEASE_NOTES_PREVIOUS_TAG: '' }), root);
+  assert.deepEqual(notesLastRelease(undefined, env), {});
 });
 
 test('bare tags are ignored once a v tag exists', async () => {
