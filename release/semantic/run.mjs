@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { getDefaultSearchPlaces } from 'cosmiconfig';
 import semanticRelease from 'semantic-release';
 import { hardenGitEnv } from './git-env.mjs';
+import { milestoneVersion } from './plugins/analyze.mjs';
 import { checkLockfile, checkPackageJson } from '../../scripts/release-version-push.mjs';
 
 export { hardenGitEnv };
@@ -126,7 +127,7 @@ function isReleaseCommit(cwd, c) {
   if (!git(cwd, ['tag', '--points-at', c]).split('\n').includes(tag)) return false;
   const parents = git(cwd, ['rev-list', '--parents', '-n', '1', c]).split(' ').slice(1);
   if (parents.length !== 1) return false;
-  const changes = git(cwd, ['diff-tree', '--no-commit-id', '--no-renames', '-r', '--name-status', parents[0], c])
+  const changes = git(cwd, ['-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '--no-renames', '-r', '--name-status', parents[0], c])
     .split('\n')
     .filter(Boolean)
     .map((line) => line.split('\t'));
@@ -281,6 +282,17 @@ export async function run({
   // for the newer commit builds and releases it.
   if (expectedSourceSha && expectedSourceSha !== sourceSha && !onlyReleaseCommitsSince(cwd, expectedSourceSha)) {
     const moved = `The branch tip is ${sourceSha}, not the built commit ${expectedSourceSha}`;
+    // Re-closing a milestone that is already released stays a no-op (analyze.mjs).
+    let target = '';
+    try {
+      target = milestoneTitle ? milestoneVersion(milestoneTitle) : '';
+    } catch {
+      // A malformed v<digit> title fails below, as analyze.mjs would.
+    }
+    if (target && git(cwd, ['tag', '--list', `${tagPrefix}${target}`])) {
+      stdout.write(`Milestone ${target} is already released: nothing to do.\n`);
+      return { released: false, version: '', tag: '', cwd, sourceSha: '', releaseSha: '' };
+    }
     if (milestoneTitle || releaseType) {
       throw new Error(
         `${moved}. This run asked for ${milestoneTitle ? `milestone "${milestoneTitle}"` : `release_type ${releaseType}`}, which the next run would not. A re-run keeps the old commit: re-close the milestone or start a new manual run so it builds the new tip.`,
