@@ -107,6 +107,89 @@ test('notesLastRelease swaps only the local seed tag', () => {
   assert.deepEqual(notesLastRelease(undefined, env), {});
 });
 
+test('source_sha: only the built commit is released (.github#196)', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'fix: built');
+  const built = git(f.work, 'rev-parse', 'HEAD');
+  commit(f.work, 'fix: merged after the build');
+  const head = git(f.origin, 'rev-parse', 'main');
+  const skipped = await release(f, { expectedSourceSha: built });
+  assert.equal(skipped.released, false);
+  assert.equal(git(f.origin, 'rev-parse', 'main'), head);
+  assert.equal(git(f.origin, 'tag', '--list'), 'v1.0.0');
+  const out = await release(f, { expectedSourceSha: head });
+  assert.deepEqual([out.released, out.tag, out.sourceSha], [true, 'v1.0.1', head]);
+  await assert.rejects(release(f, { expectedSourceSha: 'main' }), /source_sha must be a full commit SHA/);
+});
+
+test('source_sha: a tip moved only by release commits still releases (.github#196)', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'fix: built');
+  const built = git(f.work, 'rev-parse', 'HEAD');
+  const releaseCommit = (subject, tag, file = 'CHANGELOG.md') => {
+    writeFileSync(join(f.work, file), `${subject}\n`);
+    git(f.work, 'add', '-A');
+    git(f.work, 'commit', '--quiet', '-m', subject);
+    if (tag) git(f.work, 'tag', tag);
+    git(f.work, 'push', '--quiet', '--tags', 'origin', 'HEAD:main');
+  };
+  releaseCommit('chore(release): v1.0.1 [skip ci]', 'v1.0.1');
+  releaseCommit('chore(release): web-v2.0.0 [skip ci]', 'web-v2.0.0');
+  const out = await release(f, { expectedSourceSha: built, releaseType: 'patch' });
+  assert.deepEqual([out.released, out.tag], [true, 'v1.0.2']);
+  git(f.work, 'pull', '--quiet', '--tags', 'origin', 'main');
+  // v1.0.2 is a real release commit (package.json version and CHANGELOG.md).
+  const again = await release(f, { expectedSourceSha: built, releaseType: 'patch' });
+  assert.deepEqual([again.released, again.tag], [true, 'v1.0.3']);
+  git(f.work, 'pull', '--quiet', '--tags', 'origin', 'main');
+  const ok = git(f.work, 'rev-parse', 'HEAD');
+  const tipMoved = /branch tip/;
+  releaseCommit('chore(release): v9.9.9 [skip ci]', '');
+  await assert.rejects(release(f, { expectedSourceSha: ok, releaseType: 'patch' }), tipMoved, 'untagged look-alike');
+  git(f.work, 'reset', '--quiet', '--hard', ok);
+  git(f.work, 'push', '--quiet', '--force', 'origin', 'HEAD:main');
+  releaseCommit('chore(release): v9.9.8 [skip ci]', 'v9.9.8-hotfix');
+  await assert.rejects(release(f, { expectedSourceSha: ok, releaseType: 'patch' }), tipMoved, 'tag is not the subject tag');
+  git(f.work, 'reset', '--quiet', '--hard', ok);
+  git(f.work, 'push', '--quiet', '--force', 'origin', 'HEAD:main');
+  releaseCommit('chore(release): v9.9.7 [skip ci]', 'v9.9.7', 'src.js');
+  await assert.rejects(release(f, { expectedSourceSha: ok, releaseType: 'patch' }), tipMoved, 'code change in a release commit');
+  git(f.work, 'reset', '--quiet', '--hard', ok);
+  git(f.work, 'push', '--quiet', '--force', 'origin', 'HEAD:main');
+  mkdirSync(join(f.work, 'test'), { recursive: true });
+  writeFileSync(join(f.work, 'test/CHANGELOG.md'), 'fixture\n');
+  releaseCommit('chore(release): v9.9.5 [skip ci]', 'v9.9.5');
+  await assert.rejects(release(f, { expectedSourceSha: ok, releaseType: 'patch' }), tipMoved, 'files in two directories');
+  for (const [name, edit] of [
+    ['a dependency in package.json', (pkg) => ({ ...pkg, version: '9.9.6', dependencies: { x: '1.0.0' } })],
+    ['a new package.json', null],
+    ['a version bump with no CHANGELOG.md', (pkg) => ({ ...pkg, version: '9.9.6' })],
+  ]) {
+    git(f.work, 'reset', '--quiet', '--hard', ok);
+    git(f.work, 'push', '--quiet', '--force', 'origin', 'HEAD:main');
+    const file = edit ? 'package.json' : 'packages/x/package.json';
+    mkdirSync(join(f.work, 'packages/x'), { recursive: true });
+    const pkg = JSON.parse(readFileSync(join(f.work, 'package.json'), 'utf8'));
+    writeFileSync(join(f.work, file), JSON.stringify(edit ? edit(pkg) : { name: 'x', version: '9.9.6' }));
+    git(f.work, 'add', '-A');
+    git(f.work, 'commit', '--quiet', '-m', 'chore(release): v9.9.6 [skip ci]');
+    git(f.work, 'tag', '-f', 'v9.9.6');
+    git(f.work, 'push', '--quiet', '--force', '--tags', 'origin', 'HEAD:main');
+    await assert.rejects(release(f, { expectedSourceSha: ok, releaseType: 'patch' }), tipMoved, name);
+  }
+});
+
+test('source_sha: a moved tip fails a milestone or forced release instead of dropping it (.github#196)', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: built');
+  const built = git(f.work, 'rev-parse', 'HEAD');
+  commit(f.work, 'fix: merged after the build');
+  await assert.rejects(release(f, { expectedSourceSha: built, milestoneTitle: 'v2.0.0' }), /milestone "v2\.0\.0".*new manual run/);
+  await assert.rejects(release(f, { expectedSourceSha: built, releaseType: 'major' }), /release_type major.*re-close the milestone/);
+  assert.equal((await release(f, { expectedSourceSha: built, releaseType: 'auto' })).released, false);
+  assert.equal(git(f.origin, 'tag', '--list'), 'v1.0.0');
+});
+
 test('bare tags are ignored once a v tag exists', async () => {
   const f = fixture({ tags: ['9.9.9', 'v0.1.0'] });
   commit(f.work, 'fix: a bug');
