@@ -4,6 +4,22 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Error messages encode the inputs they quote** (.github#197). A `%`, CR
+  or LF in an input printed in an `::error::` line is now written as `%25`,
+  `%0D` or `%0A`, so a CR in, for example, `app_prefix` can no longer end
+  the message and start another workflow command (`::stop-commands::`).
+  This covers `app-config-list.sh` (`Invalid app prefix`, `Invalid key
+  prefix`), every other `fail()` helper in `scripts/*.sh` that printed its
+  message raw, and the direct messages for `pr_number`
+  (`app-verify-merge-ref.sh`), `turnstile_policy`
+  (`check-turnstile-policy.sh` and its inline copy in `pages-build.yml`;
+  the copy in `pages-build-app-config.yml` follows in #207) and
+  `template_version_check` (`template-version-check.sh`), as
+  `pages-build-app-guard.sh` and `actions/app-config-read` already did
+  (#167). The new `scripts/workflow-command-escape.test.sh` (in `self-ci`)
+  checks every such helper, the three messages and the `pages-build.yml`
+  step. Error text is unchanged for normal values.
+
 - **`pages-deploy-app.yml` setup guide: main-only login and the right Azure
   app** (.github#184; docs and the header comment only, no behaviour change).
   Both caller examples in `docs/pages.md` now run the deploy job only for a

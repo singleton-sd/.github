@@ -124,4 +124,33 @@ PY
 export APP_CONFIG_KEY_PREFIXES="PUBLIC_,NEXT_PUBLIC_,GHA_"
 export APP_CONFIG_AZ_LOG="$WORKDIR/az.log"
 
+# .github#197: an input quoted in an ::error:: message is encoded (%, CR,
+# LF), so a CR cannot end the message and start another workflow command.
+# expect_escaped <name> <want-substring> then env assignments for the run.
+expect_escaped() {
+  local name="$1" want="$2"
+  shift 2
+  set +e
+  env "$@" bash "$SCRIPT" >/dev/null 2>"$WORKDIR/esc.err"
+  local code=$?
+  set -e
+  [ "$code" -ne 0 ] || fail "${name}: unexpectedly passed"
+  [ "$(wc -l <"$WORKDIR/esc.err")" -eq 1 ] || fail "${name}: the error is not one line: $(cat -A "$WORKDIR/esc.err")"
+  if LC_ALL=C grep -q $'\r' "$WORKDIR/esc.err"; then
+    fail "${name}: a raw CR reached the error: $(cat -A "$WORKDIR/esc.err")"
+  fi
+  grep -qF -- "::error::${want}" "$WORKDIR/esc.err" || fail "${name}: want '::error::${want}', got: $(cat -A "$WORKDIR/esc.err")"
+  echo "OK ${name}"
+}
+expect_escaped "CR in app_prefix" "Invalid app prefix 'leasemate%0D::stop-commands::x'" \
+  APP_CONFIG_APP_PREFIX=$'leasemate\r::stop-commands::x'
+expect_escaped "% in app_prefix" "Invalid app prefix 'lease%25mate'" \
+  APP_CONFIG_APP_PREFIX='lease%mate'
+expect_escaped "repeated app prefix" "App prefix 'leasemate' is listed twice." \
+  APP_CONFIG_APP_PREFIX='leasemate,leasemate'
+expect_escaped "CR in key_prefixes (app prefix read)" "Invalid key prefix 'PUBLIC_%0D::warning::x'" \
+  APP_CONFIG_APP_PREFIX=leasemate APP_CONFIG_KEY_PREFIXES=$'PUBLIC_\r::warning::x'
+expect_escaped "CR and % in key_prefixes (label read)" "Invalid key prefix 'GHA_%0D%25x'" \
+  APP_CONFIG_KEY_PREFIXES=$'PUBLIC_,GHA_\r%x'
+
 echo "OK app-config-list tests"
