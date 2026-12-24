@@ -4,6 +4,33 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **pages-build-app: no App Configuration login on pull request events**
+  (.github#234). The `config` job, the only job with `id-token: write`, now
+  runs only for a `push` or `workflow_dispatch` on the caller's default
+  branch, the condition the caller examples already use. A caller that
+  passes `app_config: true` (the default) gets no OIDC login on any other
+  run (`pull_request`, `pull_request_target`, `pull_request_review`,
+  `issue_comment`, `workflow_run`, `schedule`, `merge_group`, or another
+  branch) and builds with no store values, so no pull request run logs in,
+  as `rules/ci.md` requires. The `build` job's condition for a skipped
+  `config` job and its `APP_CONFIG_ENABLED` follow the same condition, so
+  the build runs and expects no values. When the caller passed
+  `app_config: true` and the read was skipped, the build prints a warning,
+  and the job summary shows whether the store was read. So a build on a tag
+  push (whose login failed before: no credential matches a tag subject) or on
+  a `schedule` or `workflow_run` run of `main` now gets no store values. `self-test.yml` passes `app_config: true` on its pull
+  requests, and `scripts/pages-build-app-pr-login.test.mjs` evaluates the
+  workflow's conditions for each event. The `docs/pages.md` input table and
+  the note under the first caller example say so. That note (changed in
+  .github#212) no longer says a `pull_request_target` App Configuration login
+  would fail: since .github#212 it said only the caller's `app_config`
+  condition kept a `pull_request_target` or other default-branch run from
+  logging in, and now the workflow keeps them out too (.github#235). A
+  caller that relied on store values outside a default-branch push or
+  dispatch loses them: in a repo made from `react-app-template`, its
+  `pages.yml` builds same-repository pull request previews and branch dry
+  runs with no store values (no such repo exists yet).
+
 - **docs/pages.md: what a plain `main` subject matches** (.github#212). The
   Credential paragraph and the `pages-deploy-app.yml` header now say that a
   plain `main` subject on `ssd-gha-pages-deploy-prod` matches every job of a
