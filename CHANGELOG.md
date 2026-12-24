@@ -4,6 +4,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **docs/pages.md: App Configuration only on main in the caller examples**
+  (.github#211). Both `pages-build-app.yml` caller examples (the
+  `pages-build-app.yml` section and the `functions: true` section) now turn
+  `app_config` on only for a `push` or `workflow_dispatch` on
+  `refs/heads/main`, the same condition as the deploy job, instead of for
+  every event but `pull_request`. Every other event, `merge_group` and
+  feature-branch pushes included, builds with no store values, so a caller
+  that copies an example no longer fails the `config` login on those runs.
+  Docs only; no workflow change.
+
 - **Org default PR template** (.github#193). New
   `.github/PULL_REQUEST_TEMPLATE.md` is the PR template for every
   singleton-sd repo that has no template of its own. It holds the body
