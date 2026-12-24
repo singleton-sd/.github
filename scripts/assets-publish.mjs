@@ -8,7 +8,8 @@
 //                   file list, tarball package.json, archive checksum
 //   sync-pages SITE DIST VERSION
 //                   (pages job) make SITE (a gh-pages checkout) hold DIST at the
-//                   root and an immutable copy at releases/VERSION/
+//                   root and an immutable copy at releases/VERSION/; the root
+//                   stays when releases/ already holds a higher version
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -107,11 +108,31 @@ function refuseLinks(root) {
   }
 }
 
+/** Compare two X.Y.Z versions: negative, 0 or positive. */
+export function compareVersions(a, b) {
+  const pa = SEMVER.exec(a).slice(1).map(Number);
+  const pb = SEMVER.exec(b).slice(1).map(Number);
+  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  return 0;
+}
+
+/** The highest X.Y.Z directory under SITE/releases/, or '' when none. */
+export function newestSnapshot(site) {
+  const dir = join(site, 'releases');
+  if (!existsSync(dir)) return '';
+  return readdirSync(dir)
+    .filter((v) => SEMVER.test(v) && lstatSync(join(dir, v)).isDirectory())
+    .reduce((top, v) => (top === '' || compareVersions(v, top) > 0 ? v : top), '');
+}
+
 /**
  * Replace the latest catalog at SITE's root with DIST (keeping releases/,
  * and CNAME and .nojekyll unless DIST has its own) and add DIST as
  * releases/VERSION/. An existing
  * releases/VERSION/ is immutable: identical is a no-op, different fails.
+ * When releases/ already holds a higher version (an older run re-run after a
+ * newer release published, .github#188), only the snapshot is added: the
+ * root keeps the newer catalog.
  */
 export function syncPages({ site, dist, version }) {
   if (!SEMVER.test(version || '')) fail(`Version '${version}' is not X.Y.Z.`);
@@ -127,13 +148,19 @@ export function syncPages({ site, dist, version }) {
     if (!sameTree(snapshot, dist)) fail(`releases/${version}/ already exists with other contents; snapshots are immutable. Release a new version.`);
     snapshotState = 'unchanged';
   }
-  for (const entry of readdirSync(site)) {
-    if (!KEEP_AT_ROOT.has(entry)) rmSync(join(site, entry), { recursive: true, force: true });
+  const newest = newestSnapshot(site);
+  const root = newest !== '' && compareVersions(newest, version) > 0 ? 'kept' : 'replaced';
+  if (root === 'replaced') {
+    for (const entry of readdirSync(site)) {
+      if (!KEEP_AT_ROOT.has(entry)) rmSync(join(site, entry), { recursive: true, force: true });
+    }
+    cpSync(dist, site, { recursive: true });
+  } else {
+    console.log(`::notice::releases/${newest}/ is newer than ${version}: the site root keeps ${newest}; only releases/${version}/ is published.`);
   }
-  cpSync(dist, site, { recursive: true });
   if (snapshotState === 'added') cpSync(dist, snapshot, { recursive: true });
   if (!existsSync(join(site, '.nojekyll'))) writeFileSync(join(site, '.nojekyll'), '');
-  return { snapshot: snapshotState };
+  return { snapshot: snapshotState, root };
 }
 
 function output(values) {

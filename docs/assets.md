@@ -50,9 +50,14 @@ One workflow run per merge to `main`:
    only when no Release run is waiting, and check that the re-run attempt
    completed.
 3. When it released, `assets-publish.yml` builds that tag once and publishes it:
-   - **npm**: the tarball, with Trusted Publishing (`--provenance`, no token);
+   - **npm**: the tarball, with Trusted Publishing (`--provenance`, no token),
+     one publish per repository at a time (`queue: max`); a version older
+     than `latest` goes out under the `backport` dist-tag;
    - **gh-pages**: the latest catalog at the site root and an immutable copy at
-     `releases/<version>/`;
+     `releases/<version>/`. Pages runs of one repo wait in a queue
+     (`queue: max`), so back-to-back releases all publish their snapshot. A
+     version older than the newest snapshot (a re-run after a newer release
+     published) adds its snapshot and leaves the root alone (.github#188);
    - **GitHub Release**: `<repo>-<version>.tar.gz` and its `.sha256`.
 
 The publish build after the tag runs the same steps on the release commit
@@ -61,6 +66,27 @@ passes; validate or tests that read the version or CHANGELOG can still
 differ. If it still fails (a flaky test, a registry outage),
 re-run the failed jobs; when the commit itself has to change, the fix ships
 as the next version: a pushed tag is never moved or reused.
+
+#### Recovering a partial release
+
+A tag that is pushed but not (fully) published (npm, the snapshot or the
+release archive missing) is recovered in one of two ways (.github#188):
+
+- **Re-run failed jobs** on that Release run, while its build artifact exists
+  (7 days). npm, the snapshot and the release assets are each a no-op when
+  they already hold the same contents, and nothing rolls back to an older
+  version: the site root keeps the newer catalog and npm publishes the older
+  version under the `backport` dist-tag, leaving `latest` alone. A re-run
+  after a newer release is therefore safe. Never use
+  **Re-run all jobs**: the release job would plan again. A re-run joins the
+  release queue (see step 2), so re-run when no Release run is waiting.
+- **Cut a new release** once the artifact is gone or the commit has to
+  change: `workflow_dispatch` with `release_type: auto` when `main` has
+  `feat`/`fix` commits since the partial tag, `patch` when it has none.
+
+There is no input that republishes an existing tag: a new patch release is the
+recovery (Pato dropped per-repo `recover_*` inputs, 20 Dec 2026). The partial
+version stays as it is; never move or delete its tag.
 
 Nothing is published between releases: the site root is always the latest
 release. A merge that releases nothing (`docs:`, `chore:` only) publishes

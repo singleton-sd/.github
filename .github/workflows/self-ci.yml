@@ -151,6 +151,9 @@ jobs:
       - name: Test Azure Key Vault read
         run: bash scripts/azure-kv-read.test.sh
 
+      - name: Test npm backport dist-tag decision
+        run: bash scripts/npm-backport-tag.test.sh
+
       - name: Test release App token key source
         run: bash scripts/release-app-token-source.test.sh
 
