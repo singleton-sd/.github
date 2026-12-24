@@ -25,7 +25,9 @@ if [ -z "$template" ]; then
   exit 0
 fi
 if ! [[ "$template" =~ ^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$ ]]; then
-  echo "::error::template_version_check must be an owner/repo name such as singleton-sd/react-app-template, got '${template}'."
+  # Encode %, CR and LF for the workflow command (.github#197).
+  shown="${template//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
+  echo "::error::template_version_check must be an owner/repo name such as singleton-sd/react-app-template, got '${shown}'."
   exit 1
 fi
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"

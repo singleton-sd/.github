@@ -20,7 +20,9 @@ case "${TURNSTILE_POLICY}" in
     fi
     ;;
   *)
-    echo "::error::Unknown turnstile_policy '${TURNSTILE_POLICY}' (expected always or when-lead-intake-enabled)."
+    # Encode %, CR and LF for the workflow command (.github#197).
+    shown="${TURNSTILE_POLICY//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
+    echo "::error::Unknown turnstile_policy '${shown}' (expected always or when-lead-intake-enabled)."
     exit 1
     ;;
 esac
