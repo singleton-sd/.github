@@ -22,6 +22,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   (`ssd-appconfig-gha-oidc-prod`) cannot read the token and must never get
   access to it.
 
+- **`config-read.yml`: the Azure session stays in the job** (.github#208).
+  With `login: true` it is kept in the job's temp folder and signed out after
+  the read, also when the read fails, as both `pages-build-app*.yml`
+  workflows do. With `login: false` nothing changes. **Caller impact:** none.
+
 - **`pages-build-app.yml`: opt-in `app_prefix`, `app_config_snapshot` and
   `app_config_endpoint`; the store checks now hold on every route**
   (.github#202). An app frontend can read a snapshot of the prod store, as

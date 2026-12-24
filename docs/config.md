@@ -120,7 +120,7 @@ Every key-value should carry these six tags. Tags are **not** overrides.
 | Prefix | Store | Notes |
 | --- | --- | --- |
 | `PUBLIC_`, `NEXT_PUBLIC_` | build; prod store for a switched site | Public site settings. Default `app-config-read` prefixes today. |
-| `GHA_` | build; prod store for a switched site | Non-secret pipeline bootstrap (ADR-021). Included in `app-config-read` / `config-read.yml` / `pages-build-app-config.yml` defaults. Callers that need `GHA_PAGES_BASE_URL` for preview should read it in their own job (with `id-token: write`) and pass `pages_base_url` into `pages-deploy.yml` — do not put OIDC on the reusable deploy job (keeps the `@v1` permission contract). |
+| `GHA_` | build; prod store for a switched site, but only in a read that also gives public settings (above) | Non-secret pipeline bootstrap (ADR-021). Included in `app-config-read` / `config-read.yml` / `pages-build-app-config.yml` defaults. Callers that need `GHA_PAGES_BASE_URL` for preview should read it in their own job (with `id-token: write`) and pass `pages_base_url` into `pages-deploy.yml` — do not put OIDC on the reusable deploy job (keeps the `@v1` permission contract). |
 | Runtime keys | runtime | e.g. `CORS_ALLOWED_ORIGINS`, service env names — read by deploy/runtime, not `app-config-read` |
 
 `app-config-read` (and so `config-read.yml` and both `pages-build-app*.yml`
