@@ -506,8 +506,17 @@ not a secret), which has Key Vault Secrets User on
 credentials are for `refs/heads/main` only, never `pull_request`, for any
 repository (Pato, engineering#147; the pull request logins were removed in
 singleton-sd/engineering#461). `main` alone is not enough: a plain `main`
-subject matches every job of a `main` run in the caller repo that may ask
-for an OIDC token, not only this deploy job. Any such job that runs the
+subject matches every job in any workflow of the caller repo that runs on
+`main` and may ask for an OIDC token, not only this deploy job. That covers
+`push` and `workflow_dispatch` runs and every event GitHub runs on the default
+branch (for example `schedule`, `workflow_run`, `issue_comment`, `issues` and
+`repository_dispatch`; the list is not complete). GitHub does not
+document the subject of a `pull_request_target` job, which also runs on the
+base branch, so treat it as matching too (.github#212). "Never
+`pull_request`" is about the credential subject, not about which code can
+reach the token: a `pull_request_target` job that checks out the pull request
+head and grants `id-token: write` would let pull request code reach it. Any
+such job that runs the
 caller's code or third-party code (a marketing production build, for
 example) could read the token too (`rules/ci.md`). (In `pages-build-app.yml`
 only the `config` job holds `id-token: write`, and it runs no caller code.)
