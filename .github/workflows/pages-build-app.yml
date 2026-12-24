@@ -17,7 +17,8 @@
 # pull_request_review, issue_comment or workflow_run runs that a pull
 # request starts. Every other run builds with no store values. The same condition is
 # repeated in the build job's if: and its APP_CONFIG_ENABLED; keep the three
-# copies equal (scripts/pages-build-app-pr-login.test.mjs).
+# copies equal (scripts/pages-build-app-pr-login.test.mjs). The job summary
+# reports needs.config.result instead of a fourth copy (.github#238).
 #
 # Additive to pages-build.yml / pages-build-app-config.yml (marketing sites):
 # adding packages: read there would break their contents: read callers.
@@ -434,7 +435,9 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
           APP_CONFIG: ${{ inputs.app_config }}
-          APP_CONFIG_READ: ${{ inputs.app_config && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          # The build runs only after config succeeded or was skipped on
+          # purpose, so success means the store was read.
+          APP_CONFIG_READ: ${{ needs.config.result == 'success' }}
           ARTIFACT_NAME: ${{ inputs.artifact_name }}
           FUNCTIONS: ${{ inputs.functions }}
         run: |

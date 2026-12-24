@@ -395,7 +395,7 @@ because the values end up in a browser bundle.
 | `build_script` | `build` | package.json script |
 | `e2e_script` | `test:e2e` | package.json script run after the build; empty skips |
 | `playwright_browsers` | `chromium` | Space-separated `chromium`/`firefox`/`webkit`; empty skips the install |
-| `app_config` | `true` | Read App Configuration; `false` builds with no store values. Takes effect only for a `push` or `workflow_dispatch` on the default branch: every other run (pull requests, tags, `schedule`, `workflow_run`, other branches) skips the `config` login and builds with no store values, with a warning when `app_config` is `true` (#234) |
+| `app_config` | `true` | Read App Configuration; `false` builds with no store values. Takes effect only for a `push` or `workflow_dispatch` on the default branch: every other run (pull requests, tags, `schedule`, `workflow_run`, other branches) skips the `config` login and builds with no store values, with a warning when `app_config` is `true` (#234). Production deploys (`pages-deploy-app.yml`) run only on the same events, a `push` or `workflow_dispatch` on `main`, so a build with no store values never reaches production; that is why the build warns and does not fail (PR #237). This holds while the default branch is `main` ([below](#default-branch-other-than-main)) |
 | `app_config_key_prefixes` | `PUBLIC_` | Comma-separated; each must end in `PUBLIC_` |
 | `app_prefix`, `app_config_snapshot`, `app_config_endpoint` | `""` | Opt-in (#202): the app prefixes, the snapshot and the store to read, as in `pages-build-app-config.yml`. Ignored with `app_config: false`. See [`docs/config.md`](config.md#app-prefix-read-opt-in) |
 | `artifact_name` | `pages-app-dist` | Also the `artifact_name` output |
@@ -445,8 +445,10 @@ condition (#234): its `config` job runs only for a `push` or
 no `pull_request`, `pull_request_target`, `pull_request_review`,
 `issue_comment`, `workflow_run`, `schedule` or `merge_group` run logs in,
 and runs on other branches no longer fail the login (#211). If the caller
-repo's App Configuration credential trusts `main`, those default-branch
-events may match it (#212); the workflow's condition keeps them from
+repo's App Configuration credential trusts `main`, the events GitHub runs
+on the default branch (`pull_request_target`, `issue_comment`,
+`workflow_run`, `schedule` and more) may match it (#212); the workflow's
+condition keeps them from
 logging in, whatever the caller passes. Keep the caller condition anyway:
 it says in the caller what the build gets.
 
@@ -460,6 +462,19 @@ with no store values: `app_config: true` on its pull requests, where the
 `config` job is skipped (#234), and `app_config: false` on `main`. Its build
 and e2e scripts fail if
 `NODE_AUTH_TOKEN` or an OIDC request token reaches them.
+
+### Default branch other than `main`
+
+The `config` job follows the caller's default branch
+(`github.event.repository.default_branch`), but `pages-deploy-app.yml`
+deploys production only from `production_branch`, which stays `main`
+because the deploy credential trusts `refs/heads/main` only. In a caller
+whose default branch is not `main` the two disagree: a push to `main` skips
+the `config` job, so the caller examples in this section would deploy a build with no
+store values to production (with only the warning), and a push to the
+default branch reads the store but cannot deploy. Keep the default branch
+`main` in every caller; today the only caller, `react-app-template`, does
+(.github#238).
 
 ## App deploys: `pages-deploy-app.yml`
 
