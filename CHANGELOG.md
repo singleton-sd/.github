@@ -4,6 +4,46 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`self-test`: no code fetched at run time in jobs that hold
+  `id-token: write`** (.github#209). `npm-publish-ok` needs `id-token:
+  write` for the npm Trusted Publishing path, but it started its local
+  registry with `npx --yes verdaccio@7.1.2`. That downloaded Verdaccio and
+  its dependency tree, with no lockfile, into a job that could mint an OIDC
+  token for this repo's `main` subject. Verdaccio now runs in the
+  digest-pinned `verdaccio/verdaccio:7.1.2` container. `docker run` gives
+  it no environment, so no OIDC request token or URL reaches it. `npm
+  publish` may still send it a token for audience `npm:127.0.0.1`, which
+  Azure does not accept. The fixture config now writes to the image's
+  `/verdaccio/storage`. The new `scripts/id-token-jobs.py` (run by
+  `scripts/id-token-jobs.test.sh` in `self-ci`) checks every job here that
+  holds `id-token: write` (its own grant, the workflow's, or a reusable
+  workflow's inherited one), its local composite actions (nested ones too),
+  the in-repo scripts they run (`bash|sh|source|.`, `node|python`, `./x.sh`)
+  from the step's or the job's working directory, inline code (`sh -c`,
+  `eval`, `python -c`, `node -e|-p`, heredocs) and `github-script`. It fails closed:
+  - a package-manager command outside a short allowlist (`npm ci
+    --ignore-scripts`, `npm --version`, `npm config get`, `npm view`,
+    `npm pack|publish … --ignore-scripts`);
+  - a `docker run|create` without an `@sha256` image, or with any option
+    outside a short list (`-d`, `--rm`, `--init`, `-i`, `-t`,
+    `--read-only`, `--name`, `-p`, `--pull`, `-w`, `--network` other than
+    host, `container:` or a variable, and `-v` read-only from under
+    `${RUNNER_TEMP}/path` written out, with no `..` and no other
+    variable, or from a named volume); any other `docker` subcommand that does more than
+    read or stop containers, and `podman` or `nerdctl`;
+  - a container action (`docker://`, or a local action that is not
+    composite);
+  - other runtime fetches (`pip install`, `curl` or `wget` piped to a
+    shell, `sudo` or an interpreter, and the like);
+  - a script path it cannot resolve, a `node`/`python` option that loads
+    other code (`-r`, `--import`, `-m`), local code loaded by
+    `github-script` or through `NODE_OPTIONS`/`PYTHONPATH`, a step shell
+    other than bash or sh, and composite
+    actions nested deeper than 5 levels.
+  I checked the other 18 `id-token` jobs in
+  `self-test.yml` and the jobs of the reusable workflows they call: none
+  fetches code at run time.
+
 - **`actions/app-config-read` signs out of Azure itself** (.github#220). With
   `login: true` its session is in the job's temp folder, not the runner user's
   `~/.azure`, and ends right after the read, also when the read fails. The
