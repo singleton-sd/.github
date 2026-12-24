@@ -775,21 +775,37 @@ jobs:
           print(data["version"])
           PY
 
+      # This job holds id-token: write (npm Trusted Publishing needs it), so
+      # no third-party code may run in its process tree (.github#209).
+      # Verdaccio runs in a digest-pinned container instead: docker run
+      # passes it no environment, so it never sees ACTIONS_ID_TOKEN_REQUEST_*
+      # and cannot mint an OIDC token. scripts/id-token-jobs.test.sh fails
+      # if npx or a runtime install comes back into an id-token job.
       - name: Start Verdaccio
         env:
-          VERDACCIO_VERSION: "7.1.2"
+          VERDACCIO_IMAGE: verdaccio/verdaccio:7.1.2@sha256:4addf64c2fd5f86e963444e8a482d7cd20cd2243e01470d548bdb23d0cd609de
           CFG_DIR: ${{ runner.temp }}/npm-publish-registry
         run: |
           set -euo pipefail
           cp -a tests/fixtures/npm-publish-registry "$CFG_DIR"
-          mkdir -p "${CFG_DIR}/storage"
-          (
-            cd "${RUNNER_TEMP}"
-            npx --yes "verdaccio@${VERDACCIO_VERSION}" \
-              --config "${CFG_DIR}/config.yaml" \
-              --listen 127.0.0.1:4873
-          ) >"${RUNNER_TEMP}/verdaccio.log" 2>&1 &
-          echo $! >"${RUNNER_TEMP}/verdaccio.pid"
+          chmod -R a+rX "$CFG_DIR"
+          pulled=false
+          for try in 1 2 3; do
+            if docker pull -q "${VERDACCIO_IMAGE}"; then
+              pulled=true
+              break
+            fi
+            echo "::warning::docker pull failed (try ${try} of 3)"
+            sleep $((try * 10))
+          done
+          if [ "$pulled" != true ]; then
+            echo "::error::Could not pull the Verdaccio image"
+            exit 1
+          fi
+          docker run -d --rm --name npm-publish-registry \
+            -p 127.0.0.1:4873:4873 \
+            -v "${CFG_DIR}:/verdaccio/conf:ro" \
+            "${VERDACCIO_IMAGE}" >/dev/null
           for _ in $(seq 1 60); do
             if curl -sf http://127.0.0.1:4873/-/ping >/dev/null; then
               echo "Verdaccio is up"
@@ -798,7 +814,7 @@ jobs:
             sleep 1
           done
           echo "::error::Verdaccio did not become ready"
-          cat "${RUNNER_TEMP}/verdaccio.log" || true
+          docker logs npm-publish-registry || true
           exit 1
 
       # npm publish requires a registry login even when Verdaccio allows $all.

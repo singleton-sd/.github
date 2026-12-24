@@ -4,6 +4,26 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`self-test`: no code fetched at run time in jobs that hold
+  `id-token: write`** (.github#209). `npm-publish-ok` needs `id-token:
+  write` for the npm Trusted Publishing path, but it started its local
+  registry with `npx --yes verdaccio@7.1.2`. That downloaded Verdaccio and
+  its dependency tree, with no lockfile, into a job that could mint an OIDC
+  token for this repo's `main` subject. Verdaccio now runs in the
+  digest-pinned `verdaccio/verdaccio:7.1.2` container. `docker run` gives
+  it no environment, so it never sees `ACTIONS_ID_TOKEN_REQUEST_*`. The
+  fixture config now writes to the image's `/verdaccio/storage`. The new
+  `scripts/id-token-jobs.py` (run by `scripts/id-token-jobs.test.sh` in
+  `self-ci`) fails if any workflow job here that holds `id-token: write`
+  (its own grant, the workflow's, or a reusable workflow's inherited one)
+  runs `npx`, `pnpm dlx`, `npm install`, `pip install`, `curl | sh` or
+  similar, or `npm ci` / `pnpm install` without `--ignore-scripts`, in a
+  step's `run:` or `shell:`, in `defaults.run.shell`, or in a local
+  composite action it uses. I checked the other 21 `id-token` jobs in
+  `self-test.yml` and the jobs of the reusable workflows they call: none
+  fetches code at run time. The ones that install anything use `npm ci
+  --ignore-scripts` from a lockfile (pinned wrangler) or SHA-pinned actions.
+
 - **Error messages encode the inputs they quote** (.github#197). A `%`, CR
   or LF in an input printed in an `::error::` line is now written as `%25`,
   `%0D` or `%0A`, so a CR in, for example, `app_prefix` can no longer end
