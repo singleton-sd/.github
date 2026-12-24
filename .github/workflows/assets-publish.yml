@@ -278,6 +278,15 @@ jobs:
     # install: the tarball is verified and published with --ignore-scripts.
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 10
+    # One npm publish per repository at a time, across every caller workflow
+    # and branch (a backport dispatched from a maintenance branch is outside
+    # the caller's ref-scoped release group), so the latest read and the
+    # publish never interleave with another release's (.github#188). Its own
+    # key, not the pages group. No deadlock: a job holding it waits on nothing.
+    concurrency:
+      group: assets-npm-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       id-token: write

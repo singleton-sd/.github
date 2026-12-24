@@ -50,7 +50,9 @@ One workflow run per merge to `main`:
    only when no Release run is waiting, and check that the re-run attempt
    completed.
 3. When it released, `assets-publish.yml` builds that tag once and publishes it:
-   - **npm**: the tarball, with Trusted Publishing (`--provenance`, no token);
+   - **npm**: the tarball, with Trusted Publishing (`--provenance`, no token),
+     one publish per repository at a time (`queue: max`); a version older
+     than `latest` goes out under the `backport` dist-tag;
    - **gh-pages**: the latest catalog at the site root and an immutable copy at
      `releases/<version>/`. Pages runs of one repo wait in a queue
      (`queue: max`), so back-to-back releases all publish their snapshot. A

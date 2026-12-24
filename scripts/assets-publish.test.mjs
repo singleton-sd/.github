@@ -184,6 +184,15 @@ test('pages runs queue: none is dropped or cancelled while another publishes (#1
   );
 });
 
+test('npm publishes queue, one per repository, apart from pages (#188)', () => {
+  const wf = readFileSync(new URL('../.github/workflows/assets-publish.yml', import.meta.url), 'utf8');
+  const npm = wf.slice(wf.indexOf('\n  npm:\n'), wf.indexOf('\n  pages:\n'));
+  assert.match(
+    npm,
+    /\n {4}concurrency:\n {6}group: assets-npm-\$\{\{ github\.repository \}\}\n {6}cancel-in-progress: false\n {6}queue: max\n/,
+  );
+});
+
 test('npm never moves latest back to an older version (#188)', () => {
   const wf = readFileSync(new URL('../.github/workflows/assets-publish.yml', import.meta.url), 'utf8');
   // The decision itself is tested in scripts/npm-backport-tag.test.sh.
