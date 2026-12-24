@@ -11,6 +11,8 @@ import {
   checkPackageJson,
   hardenedEnv,
   makeGit,
+  parseNameStatusZ,
+  printable,
   push,
   readInputs,
   verify,
@@ -102,6 +104,49 @@ test('a working_directory release verifies paths under it', () => {
 test('a working_directory with non-ASCII characters verifies (.github#215)', () => {
   const f = fixture({ wd: 'packages/marqué' });
   quietly(() => verify(readInputs(f.env), f.git));
+});
+
+test('a working_directory with a quote, backslash or control character verifies (.github#232)', () => {
+  for (const wd of ['packages/a"b', 'packages/a\\b', 'packages/tab\there', 'packages/new\nline']) {
+    const f = fixture({ wd });
+    quietly(() => verify(readInputs(f.env), f.git));
+  }
+});
+
+test('a file outside such a working_directory is still refused (.github#232)', () => {
+  const f = fixture({
+    wd: 'packages/a"b',
+    mutate: ({ planner }) => writeFileSync(join(planner, 'packages/a"b.js'), 'evil\n'),
+  });
+  assert.throws(() => quietly(() => verify(readInputs(f.env), f.git)), /touches packages\/a"b\.js/);
+});
+
+test('verify escapes control characters in the paths it logs (.github#232)', () => {
+  const f = fixture({ wd: 'pkg\n::stop-commands::x' });
+  const lines = [];
+  const log = console.log;
+  console.log = (line) => lines.push(line);
+  try {
+    verify(readInputs(f.env), f.git);
+  } finally {
+    console.log = log;
+  }
+  assert.equal(lines.length, 1);
+  assert.doesNotMatch(lines[0], /\n/);
+  assert.match(lines[0], /pkg\\u000a::stop-commands::x\/CHANGELOG\.md/);
+  assert.equal(printable('a\tb"c\\d\u007f'), 'a\\u0009b"c\\d\\u007f');
+});
+
+test('parseNameStatusZ reads NUL-separated entries and fails closed on anything else (.github#232)', () => {
+  assert.deepEqual(parseNameStatusZ('M\0a"b/CHANGELOG.md\0A\0x\ty\nz\0'), [
+    { status: 'M', file: 'a"b/CHANGELOG.md' },
+    { status: 'A', file: 'x\ty\nz' },
+  ]);
+  assert.deepEqual(parseNameStatusZ(''), []);
+  assert.throws(() => parseNameStatusZ('M\0a\0M'), /odd number/);
+  assert.throws(() => parseNameStatusZ('M\ta\0b\0'), /Unexpected/);
+  assert.throws(() => parseNameStatusZ('R100\0a\0b\0'), /odd number|Unexpected/);
+  assert.throws(() => parseNameStatusZ('M\0\0'), /Unexpected/);
 });
 
 test('a release commit touching another file is refused', () => {

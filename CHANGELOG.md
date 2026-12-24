@@ -4,6 +4,22 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **release-version `source_sha` gate: App commits for this package only;
+  NUL-separated paths** (.github#217, .github#232). When `main` moved after
+  the build, the plan now counts a commit as a release commit only when its
+  committer is `singleton-release[bot]@users.noreply.github.com` (the
+  identity the plan job commits as), its tag has this run's `tag_prefix`,
+  and it changes only the files the push job allows for this
+  `working_directory`. A `chore(release)` message merged from a pull request
+  (GitHub's committer) or another package's release in the same repository
+  now counts as a moved tip: a push run releases nothing and the next run
+  releases it; a milestone or `release_type` run fails as before. Both the
+  plan's gate and the push job's `verify` read the release commit's files
+  with `git diff-tree -z`, so a `working_directory` with `"`, `\`, a tab, a
+  newline or another control character is read as is instead of quoted and
+  refused; output that does not parse still fails closed. docs/release.md
+  says so.
+
 - **New `assets-build.yml`: the asset build check with `contents: read`
   only** (.github#195). It runs the `assets-publish.yml` build job alone
   (validate, test, build, pack, verify; nothing published) and outputs
