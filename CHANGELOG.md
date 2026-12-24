@@ -4,6 +4,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **assets-publish: pages runs queue and the site root never rolls back**
+  (.github#188). The `pages` job's `assets-pages-<repo>` group has
+  `queue: max`, so a third back-to-back release no longer replaces the
+  waiting second one (which lost its snapshot and archive). `sync-pages`
+  adds an older version's snapshot but leaves the root alone when
+  `releases/` already holds a higher version (a re-run after a newer
+  release), with a notice. Likewise the `npm` job publishes a version
+  older than npm's `latest` under the `backport` dist-tag
+  (`scripts/npm-backport-tag.sh`), one publish per repository at a time
+  (`assets-npm-<repo>` group, `queue: max`). docs/assets.md describes how to recover a
+  partial release: re-run failed jobs while the artifact exists, otherwise
+  cut a new release (`workflow_dispatch`; no republish input).
+
 - **`self-test`: no code fetched at run time in jobs that hold
   `id-token: write`** (.github#209). `npm-publish-ok` needs `id-token:
   write` for the npm Trusted Publishing path, but it started its local
