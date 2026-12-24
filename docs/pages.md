@@ -503,26 +503,31 @@ Callers grant `contents: read` and `id-token: write`.
 `ssd-gha-pages-deploy-prod` (`client_id: 12e5d608-a6c7-4a4a-8aaf-c068e14daa48`,
 not a secret), which has Key Vault Secrets User on
 `cloudflare-pages-api-token` only (`rules/secrets.md`). Its federated
-credentials are for `refs/heads/main` only, never `pull_request`, for any
-repository (Pato, engineering#147; the pull request logins were removed in
-singleton-sd/engineering#461). `main` alone is not enough: a plain `main`
-subject matches every job in any workflow of the caller repo that runs on
-`main` and may ask for an OIDC token, not only this deploy job. That covers
-`push` and `workflow_dispatch` runs and every event GitHub runs on the default
-branch (for example `schedule`, `workflow_run`, `issue_comment`, `issues` and
-`repository_dispatch`; the list is not complete). GitHub does not
-document the subject of a `pull_request_target` job, which also runs on the
-base branch, so treat it as matching too (.github#212). "Never
-`pull_request`" is about the credential subject, not about which code can
-reach the token: a `pull_request_target` job that checks out the pull request
-head and grants `id-token: write` would let pull request code reach it. Any
-such job that runs the
-caller's code or third-party code (a marketing production build, for
-example) could read the token too (`rules/ci.md`). (In `pages-build-app.yml`
-only the `config` job holds `id-token: write`, and it runs no caller code.)
-That is why no new credential is created for another
-caller repo until #129 settles the subject, so a new app repo cannot
-deploy with this workflow yet. Today the app trusts `main` of this
+credentials are for `refs/heads/main` only, never `pull_request`,
+for any repository (Pato, engineering#147; the pull request logins were
+removed in singleton-sd/engineering#461). `main` alone is not enough: a
+plain `main` subject matches every job of a run on `main` in the caller
+repo, including jobs of reusable workflows it calls from any repository,
+that does not reference an `environment:` and may ask for an OIDC token, not
+only this deploy job. That covers `push` and `workflow_dispatch` runs and
+every event GitHub runs on the default branch (for example `schedule`,
+`workflow_run`, `issue_comment`, `issues` and `repository_dispatch`; the
+list is not complete). GitHub does not document the subject of a
+`pull_request_target` job, which also runs on the base branch, so treat it
+as matching too (.github#212). Other subjects do not match: `pull_request`,
+`merge_group` (its ref is `refs/heads/gh-readonly-queue/...`), tags
+(`ref:refs/tags/...`) and `environment:NAME`. Both lists assume GitHub's
+default subject format: a custom OIDC subject template on the caller repo or
+org changes what matches. "Never `pull_request`" is
+about the credential subject, not about which code can reach the token: a
+`pull_request_target` job that checks out the pull request head and grants
+`id-token: write` would let pull request code reach it. Any job the subject
+matches that runs the caller's code or third-party code (a marketing
+production build, for example) could read the token too (`rules/ci.md`). (In
+`pages-build-app.yml` only the `config` job holds `id-token: write`, and it
+runs no caller code.) That is why no new credential is created for another
+caller repo until #129 settles the subject, so a new app repo cannot deploy
+with this workflow yet. Today the app trusts `main` of this
 repository (self-test) and of `kit-ui` only. The `kit-ui` credential
 (engineering#462) is for its Storybook deploy through this workflow
 (#173) and is not in use until #173 and singleton-sd/kit-ui#130 ship; it
