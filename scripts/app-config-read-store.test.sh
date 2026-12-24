@@ -62,14 +62,34 @@ for wf in ("pages-build-app-config", "pages-build-app"):
     if "- name: Log out of Azure\n        if: ${{ always() && env.AZURE_CONFIG_DIR != '' }}\n" not in config:
         sys.exit(f"{wf}: the logout must run after a failed read too, and only with the job-only config")
     logouts.append(re.search(r"# BEGIN azure-logout\n(.*?)# END azure-logout", config, re.S).group(1))
-if logouts[0] != logouts[1]:
-    sys.exit("the logout differs between the two workflows")
 page = open(f"{root}/.github/workflows/config-read.yml").read()
 read = page.split("- name: Read App Configuration\n", 1)[1].split("\n      - name: ", 1)[0]
 if "\n          endpoint: ${{ inputs.endpoint }}\n" not in read:
     sys.exit("config-read: the read step must pass endpoint")
 if re.search(r"^        (if|continue-on-error):", read, re.M):
     sys.exit("config-read: the read step must always run and always count")
+# config-read.yml (.github#208): the same, but only when it signs in itself:
+# with login: false the caller's own session must stay.
+names = re.findall(r"\n      - name: (.+)", page)
+at = names.index("Read App Configuration")
+if names[at - 1] != "Use a job-only Azure CLI config" or names[at + 1] != "Log out of Azure":
+    sys.exit(f"config-read: the read must sit between the job-only Azure config and the logout: {names}")
+for step in ("Use a job-only Azure CLI config\n        if: ${{ inputs.login }}\n",
+             "Log out of Azure\n        if: ${{ always() && inputs.login && env.AZURE_CONFIG_DIR != '' }}\n"):
+    if f"- name: {step}" not in page:
+        sys.exit(f"config-read: expected the step {step}")
+logouts.append(re.search(r"# BEGIN azure-logout\n(.*?)# END azure-logout", page, re.S).group(1))
+# The folder is the job's own: the logout deletes it. Its failure must count.
+for wf in ("pages-build-app-config", "pages-build-app", "config-read"):
+    page = open(f"{root}/.github/workflows/{wf}.yml").read()
+    step = page.split("- name: Use a job-only Azure CLI config\n", 1)[1].split("\n\n", 1)[0]
+    if '        run: echo "AZURE_CONFIG_DIR=${RUNNER_TEMP}/azure-config" >> "$GITHUB_ENV"' not in step.split("\n"):
+        sys.exit(f"{wf}: the Azure config must be a folder in RUNNER_TEMP: {step}")
+    logout = page.split("- name: Log out of Azure\n", 1)[1].split("# END azure-logout", 1)[0]
+    if "continue-on-error" in step + logout:
+        sys.exit(f"{wf}: a failed logout must fail the job")
+if len(set(logouts)) != 1:
+    sys.exit("the logout differs between the three workflows")
 PY
 
 run() { STORE_ENDPOINT="$1" APP_PREFIX="$2" bash "$T/store.sh" >"$T/out" 2>&1; }
