@@ -4,6 +4,12 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`release-version.yml`: the first release after bare `X.Y.Z` tags links
+  to the real previous tag** (.github#191). Its release notes and
+  CHANGELOG heading linked to `compare/v0.2.1...v0.2.2`, from the local-only
+  seed tag that is never pushed, so the page 404'd. They now link to
+  `compare/0.2.1...v0.2.2`. Releases after a `vX.Y.Z` tag are unchanged.
+
 - **`security-scan.yml` runner policy: a caller job may not ask for
   `singleton-release`** (.github#183). In private repos,
   `scripts/check-runner-policy.mjs` now fails any job in the caller's own
