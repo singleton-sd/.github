@@ -22,7 +22,13 @@ import { getDefaultSearchPlaces } from 'cosmiconfig';
 import semanticRelease from 'semantic-release';
 import { hardenGitEnv } from './git-env.mjs';
 import { milestoneVersion } from './plugins/analyze.mjs';
-import { checkLockfile, checkPackageJson } from '../../scripts/release-version-push.mjs';
+import {
+  RELEASE_COMMITTER_EMAIL,
+  allowedFiles,
+  checkLockfile,
+  checkPackageJson,
+  parseNameStatusZ,
+} from '../../scripts/release-version-push.mjs';
 
 export { hardenGitEnv };
 
@@ -113,40 +119,42 @@ export function seedTag(cwd, tagPrefix) {
   return { seed, previousTag: '' };
 }
 
-const RELEASE_FILES = new Set(['CHANGELOG.md', 'package.json', 'package-lock.json', 'npm-shrinkwrap.json']);
 const RELEASE_SUBJECT = /^chore\(release\): ((?:[a-z0-9][a-z0-9-]*-)?v(\d+\.\d+\.\d+)) \[skip ci\]$/;
 
 /**
  * One commit passes the push job's release-commit checks
- * (scripts/release-version-push.mjs verify) for some package directory.
+ * (scripts/release-version-push.mjs verify) for this run's package: the
+ * singleton-release committer (.github#217), this tag_prefix, and only the
+ * files allowedFiles() gives for this working_directory.
  */
-function isReleaseCommit(cwd, c) {
+function isReleaseCommit(cwd, c, { tagPrefix, allowed, changelog }) {
+  // Only the plan job commits as the App; a PR merged with a release-looking
+  // message gets GitHub's committer, so it does not count (.github#217).
+  if (git(cwd, ['log', '-1', '--format=%ce', c]) !== RELEASE_COMMITTER_EMAIL) return false;
   const m = RELEASE_SUBJECT.exec(git(cwd, ['log', '-1', '--format=%B', c]));
   if (!m) return false;
   const [, tag, version] = m;
+  // Another package's release (another tag prefix) does not count: in a
+  // workspace its version bump can change how this package resolves (.github#217).
+  if (tag !== `${tagPrefix}${version}`) return false;
   if (!git(cwd, ['tag', '--points-at', c]).split('\n').includes(tag)) return false;
   const parents = git(cwd, ['rev-list', '--parents', '-n', '1', c]).split(' ').slice(1);
   if (parents.length !== 1) return false;
-  const changes = git(cwd, ['-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '--no-renames', '-r', '--name-status', parents[0], c])
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => line.split('\t'));
-  if (changes.length === 0) return false;
-  // One package directory, and its CHANGELOG.md is part of the commit (as
-  // allowedFiles() in the push job: <working_directory>/CHANGELOG.md and its
-  // package files).
-  const dirOf = (file) => file.split('/').slice(0, -1).join('/');
-  if (new Set(changes.map(([, file]) => dirOf(file))).size !== 1) return false;
-  if (!changes.some(([, file]) => file.split('/').pop() === 'CHANGELOG.md')) return false;
   try {
-    for (const [status, file] of changes) {
-      const base = file.split('/').pop();
-      if (!RELEASE_FILES.has(base) || status === 'D') return false;
-      if (base === 'CHANGELOG.md') continue;
+    // NUL-separated, so no path is quoted; anything unparseable fails closed (.github#232).
+    const changes = parseNameStatusZ(
+      git(cwd, ['diff-tree', '-z', '--no-commit-id', '--no-renames', '-r', '--name-status', parents[0], c]),
+    );
+    // This package's CHANGELOG.md is part of the commit, and nothing outside
+    // allowedFiles() (as the push job checks).
+    if (!changes.some(({ file }) => file === changelog)) return false;
+    for (const { status, file } of changes) {
+      if (!allowed.has(file) || status === 'D') return false;
+      if (file === changelog) continue;
       if (status !== 'M') return false;
       const before = git(cwd, ['show', `${parents[0]}:${file}`]);
       const after = git(cwd, ['show', `${c}:${file}`]);
-      if (base === 'package.json') checkPackageJson(before, after, version, file);
+      if (file.split('/').pop() === 'package.json') checkPackageJson(before, after, version, file);
       else checkLockfile(before, after, version, file);
     }
   } catch {
@@ -156,23 +164,28 @@ function isReleaseCommit(cwd, c) {
 }
 
 /**
- * True when HEAD is `base` plus only release commits from release-version
- * (this package's or another one's in the same repo): each passes the push
- * job's checks, so it changes CHANGELOG.md and version fields only. Such a
- * release (another package's, or an earlier caller run's that did not share
- * the caller's concurrency group) can land between the build and this run
- * without changing what was built (.github#196).
+ * True when HEAD is `base` plus only this package's release commits from
+ * release-version: each is committed by the singleton-release App, carries
+ * this run's tag prefix and passes the push job's checks for this
+ * working_directory, so it changes CHANGELOG.md and version fields only.
+ * Such a release (an earlier caller run's that did not share the caller's
+ * concurrency group) can land between the build and this run without
+ * changing what was built (.github#196). Another package's release in the
+ * same repository does not count (.github#217): the run releases nothing and
+ * the next run builds and releases the new tip.
  */
-export function onlyReleaseCommitsSince(cwd, base) {
+export function onlyReleaseCommitsSince(cwd, base, { tagPrefix = 'v', workingDirectory = '.', bumpPackageJson = true } = {}) {
   try {
     git(cwd, ['merge-base', '--is-ancestor', base, 'HEAD']);
   } catch {
     return false;
   }
+  const files = allowedFiles({ workingDirectory, bumpPackageJson });
+  const opts = { tagPrefix, allowed: new Set(files), changelog: files[0] };
   return git(cwd, ['rev-list', 'HEAD', `^${base}`])
     .split('\n')
     .filter(Boolean)
-    .every((c) => isReleaseCommit(cwd, c));
+    .every((c) => isReleaseCommit(cwd, c, opts));
 }
 
 export function buildOptions({ branch, tagPrefix, workingDirectory, bumpPackageJson, repositoryUrl, github, notesRepositoryUrl = '' }) {
@@ -280,7 +293,7 @@ export async function run({
   // release_type would not carry over to the next push run, so that fails and
   // a person re-runs it; a plain push releases nothing and warns, and the run
   // for the newer commit builds and releases it.
-  if (expectedSourceSha && expectedSourceSha !== sourceSha && !onlyReleaseCommitsSince(cwd, expectedSourceSha)) {
+  if (expectedSourceSha && expectedSourceSha !== sourceSha && !onlyReleaseCommitsSince(cwd, expectedSourceSha, { tagPrefix, workingDirectory, bumpPackageJson })) {
     const moved = `The branch tip is ${sourceSha}, not the built commit ${expectedSourceSha}`;
     // Re-closing a milestone that is already released stays a no-op (analyze.mjs).
     let target = '';

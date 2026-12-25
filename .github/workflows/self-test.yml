@@ -803,7 +803,10 @@ jobs:
             echo "::error::Could not pull the Verdaccio image"
             exit 1
           fi
-          docker run -d --rm --name npm-publish-registry \
+          # No --rm: a container that exits at startup must stay, so the
+          # docker logs below can show why (.github#225). The hosted runner
+          # discards it at job end.
+          docker run -d --name npm-publish-registry \
             -p 127.0.0.1:4873:4873 \
             -v "${RUNNER_TEMP}/npm-publish-registry:/verdaccio/conf:ro" \
             "${VERDACCIO_IMAGE}" >/dev/null

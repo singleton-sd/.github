@@ -101,15 +101,17 @@ runs:
         out="${RUNNER_TEMP}/assets-publish"
         rm -rf "${out}"
         mkdir -p "${out}/site"
+        # Encode %, CR and LF for the workflow command (.github#197).
+        shown="${DIST_PATH//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
         case "${DIST_PATH}" in
-          /* | *..*) echo "::error::dist_path must stay inside working_directory (got '${DIST_PATH}')."; exit 1 ;;
+          /* | *..*) echo "::error::dist_path must stay inside working_directory (got '${shown}')."; exit 1 ;;
         esac
-        [ -d "${DIST_PATH}" ] || { echo "::error::${DIST_PATH} does not exist after pnpm run build."; exit 1; }
+        [ -d "${DIST_PATH}" ] || { echo "::error::${shown} does not exist after pnpm run build."; exit 1; }
         # --ignore-scripts: the build above already ran; pack runs no lifecycle script.
         packed="$(npm pack --ignore-scripts --pack-destination "${out}" | tail -n1)"
         [ "${packed}" = "${TARBALL}" ] || { echo "::error::npm pack wrote ${packed}, not ${TARBALL}."; exit 1; }
         if [ -n "$(find "${DIST_PATH}" -type l -print -quit)" ]; then
-          echo "::error::${DIST_PATH} contains a symlink; the catalog must be regular files."
+          echo "::error::${shown} contains a symlink; the catalog must be regular files."
           exit 1
         fi
         cp -R "${DIST_PATH}/." "${out}/site/"

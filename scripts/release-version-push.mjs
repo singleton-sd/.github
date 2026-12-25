@@ -131,6 +131,40 @@ export function checkLockfile(before, after, version, label) {
   }
 }
 
+/**
+ * Committer of every release commit: release-version.yml's plan job sets
+ * GIT_COMMITTER_EMAIL to this before semantic-release commits, and the push
+ * job pushes that commit unchanged. The plan's source_sha gate (run.mjs)
+ * counts only commits with this committer (.github#217).
+ */
+export const RELEASE_COMMITTER_EMAIL = 'singleton-release[bot]@users.noreply.github.com';
+
+/**
+ * Parse `git diff-tree -z --no-renames --name-status` output: NUL-separated
+ * status and path fields, so a path with `"`, `\`, a tab, a newline or other
+ * control characters arrives as is, never quoted (.github#232). Anything
+ * else throws, so callers fail closed.
+ */
+export function parseNameStatusZ(out) {
+  const fields = out.split('\0');
+  if (fields.at(-1) === '') fields.pop();
+  if (fields.length % 2 !== 0) throw new Error('Unexpected git diff-tree output: an odd number of fields.');
+  const changes = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const [status, file] = [fields[i], fields[i + 1]];
+    if (!/^[ACDMTUX]$/.test(status) || !file) throw new Error(`Unexpected git diff-tree entry '${printable(status)}'.`);
+    changes.push({ status, file });
+  }
+  return changes;
+}
+
+/**
+ * A path for log and error lines: control characters escaped, so a newline
+ * in a path cannot start a line the runner reads as a workflow command.
+ */
+export const printable = (file) =>
+  file.replace(/[\u0000-\u001f\u007f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
 const RELEASE_REF = 'refs/release-version/branch';
 const RELEASE_TAG_REF = 'refs/release-version/tag';
 
@@ -175,29 +209,27 @@ export function verify(inputs, git) {
   if (subject !== expectedSubject) throw new Error(`Release commit message is '${subject}', expected '${expectedSubject}'.`);
 
   const allowed = new Set(allowedFiles(inputs));
-  // Unquoted paths, as run.mjs isReleaseCommit reads them (.github#215).
-  const changes = git(['-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '--no-renames', '-r', '--name-status', sourceSha, releaseSha])
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      const [status, file] = line.split('\t');
-      return { status, file };
-    });
+  // NUL-separated paths, as run.mjs isReleaseCommit reads them (.github#232).
+  const changes = parseNameStatusZ(
+    git(['diff-tree', '-z', '--no-commit-id', '--no-renames', '-r', '--name-status', sourceSha, releaseSha]),
+  );
   if (changes.length === 0) throw new Error('The release commit changes nothing.');
   for (const { status, file } of changes) {
-    if (!allowed.has(file)) throw new Error(`The release commit touches ${file}; only ${[...allowed].join(', ')} may change.`);
-    if (status === 'D') throw new Error(`The release commit deletes ${file}.`);
+    if (!allowed.has(file)) throw new Error(
+        `The release commit touches ${printable(file)}; only ${[...allowed].map(printable).join(', ')} may change.`,
+      );
+    if (status === 'D') throw new Error(`The release commit deletes ${printable(file)}.`);
   }
   for (const { status, file } of changes) {
     const base = path.posix.basename(file);
     if (base === 'CHANGELOG.md') continue;
-    if (status !== 'M') throw new Error(`${file} must already exist before the release commit.`);
+    if (status !== 'M') throw new Error(`${printable(file)} must already exist before the release commit.`);
     const before = git(['show', `${sourceSha}:${file}`]);
     const after = git(['show', `${releaseSha}:${file}`]);
-    if (base === 'package.json') checkPackageJson(before, after, version, file);
-    else checkLockfile(before, after, version, file);
+    if (base === 'package.json') checkPackageJson(before, after, version, printable(file));
+    else checkLockfile(before, after, version, printable(file));
   }
-  console.log(`Verified ${tag}: ${releaseSha} on top of ${sourceSha}, touching ${changes.map((c) => c.file).join(', ')}.`);
+  console.log(`Verified ${tag}: ${releaseSha} on top of ${sourceSha}, touching ${changes.map((c) => printable(c.file)).join(', ')}.`);
 }
 
 /** Where the remote tag and branch stand: lets a re-run skip a push that already landed. */

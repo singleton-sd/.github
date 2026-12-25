@@ -9,7 +9,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide, milestoneVersion, typeForTarget } from '../plugins/analyze.mjs';
 import { notesLastRelease } from '../plugins/notes.mjs';
-import { checkInputs, hardenGitEnv, isReleaseMilestone, normalizeReleaseType, refuseCallerConfig } from '../run.mjs';
+import {
+  checkInputs,
+  hardenGitEnv,
+  isReleaseMilestone,
+  normalizeReleaseType,
+  onlyReleaseCommitsSince,
+  refuseCallerConfig,
+} from '../run.mjs';
+import { RELEASE_COMMITTER_EMAIL } from '../../../scripts/release-version-push.mjs';
 
 const CHILD = new URL('./run-child.mjs', import.meta.url).pathname;
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -18,9 +26,13 @@ const ENV = {
   HOME: process.env.HOME,
   GIT_AUTHOR_NAME: 'fixture',
   GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
-  GIT_COMMITTER_NAME: 'fixture',
-  GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+  // As release-version.yml sets it, so release commits made here count as
+  // the App's in the source_sha gate (.github#217).
+  GIT_COMMITTER_NAME: 'singleton-release[bot]',
+  GIT_COMMITTER_EMAIL: RELEASE_COMMITTER_EMAIL,
 };
+/** git commit as the singleton-release App (author and committer). */
+const BOT = ['-c', 'user.name=singleton-release[bot]', '-c', `user.email=${RELEASE_COMMITTER_EMAIL}`];
 
 function fixture({ tags = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'rv-test-'));
@@ -129,13 +141,11 @@ test('source_sha: a tip moved only by release commits still releases (.github#19
   const releaseCommit = (subject, tag, file = 'CHANGELOG.md') => {
     writeFileSync(join(f.work, file), `${subject}\n`);
     git(f.work, 'add', '-A');
-    git(f.work, 'commit', '--quiet', '-m', subject);
+    git(f.work, ...BOT, 'commit', '--quiet', '-m', subject);
     if (tag) git(f.work, 'tag', tag);
     git(f.work, 'push', '--quiet', '--tags', 'origin', 'HEAD:main');
   };
   releaseCommit('chore(release): v1.0.1 [skip ci]', 'v1.0.1');
-  mkdirSync(join(f.work, 'packages/marqué'), { recursive: true });
-  releaseCommit('chore(release): web-v2.0.0 [skip ci]', 'web-v2.0.0', 'packages/marqué/CHANGELOG.md');
   const out = await release(f, { expectedSourceSha: built, releaseType: 'patch' });
   assert.deepEqual([out.released, out.tag], [true, 'v1.0.2']);
   git(f.work, 'pull', '--quiet', '--tags', 'origin', 'main');
@@ -173,11 +183,74 @@ test('source_sha: a tip moved only by release commits still releases (.github#19
     const pkg = JSON.parse(readFileSync(join(f.work, 'package.json'), 'utf8'));
     writeFileSync(join(f.work, file), JSON.stringify(edit ? edit(pkg) : { name: 'x', version: '9.9.6' }));
     git(f.work, 'add', '-A');
-    git(f.work, 'commit', '--quiet', '-m', 'chore(release): v9.9.6 [skip ci]');
+    git(f.work, ...BOT, 'commit', '--quiet', '-m', 'chore(release): v9.9.6 [skip ci]');
     git(f.work, 'tag', '-f', 'v9.9.6');
     git(f.work, 'push', '--quiet', '--force', '--tags', 'origin', 'HEAD:main');
     await assert.rejects(release(f, { expectedSourceSha: ok, releaseType: 'patch' }), tipMoved, name);
   }
+});
+
+/**
+ * A repo with a built commit, then one release-looking commit on top, for
+ * onlyReleaseCommitsSince. `wd` holds package.json and CHANGELOG.md.
+ */
+function gateFixture({ wd = '.', tag = 'v1.0.1', committer = BOT, extraFile = '' } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'rv-gate-'));
+  git(dir, 'init', '--quiet', '--initial-branch=main');
+  const base = join(dir, wd);
+  mkdirSync(base, { recursive: true });
+  writeFileSync(join(base, 'package.json'), `${JSON.stringify({ name: 'x', version: '1.0.0' }, null, 2)}\n`);
+  writeFileSync(join(base, 'CHANGELOG.md'), '# Changelog\n');
+  writeFileSync(join(dir, 'src.js'), 'code\n');
+  git(dir, 'add', '-A');
+  git(dir, ...BOT, 'commit', '--quiet', '-m', 'fix: built');
+  const built = git(dir, 'rev-parse', 'HEAD');
+  const version = tag.replace(/^.*v/, '');
+  writeFileSync(join(base, 'package.json'), `${JSON.stringify({ name: 'x', version }, null, 2)}\n`);
+  writeFileSync(join(base, 'CHANGELOG.md'), `# Changelog\n\n## ${version}\n`);
+  if (extraFile) writeFileSync(join(dir, extraFile), 'changed\n');
+  git(dir, 'add', '-A');
+  git(dir, ...committer, 'commit', '--quiet', '-m', `chore(release): ${tag} [skip ci]`);
+  git(dir, 'tag', tag);
+  return { dir, built };
+}
+
+test('source_sha gate: release commits under quoted or control-character paths count (.github#232)', () => {
+  for (const wd of ['packages/a"b', 'packages/a\\b', 'packages/tab\there', 'packages/new\nline', 'packages/marqué']) {
+    const { dir, built } = gateFixture({ wd, tag: 'web-v1.0.1' });
+    assert.equal(onlyReleaseCommitsSince(dir, built, { tagPrefix: 'web-v', workingDirectory: wd }), true, JSON.stringify(wd));
+  }
+  // A file outside the package next to such a path still fails closed.
+  const { dir, built } = gateFixture({ wd: 'packages/a"b', tag: 'web-v1.0.1', extraFile: 'x"\ty.js' });
+  assert.equal(onlyReleaseCommitsSince(dir, built, { tagPrefix: 'web-v', workingDirectory: 'packages/a"b' }), false);
+});
+
+test('source_sha gate: only singleton-release commits count (.github#217)', () => {
+  const ok = gateFixture();
+  assert.equal(onlyReleaseCommitsSince(ok.dir, ok.built), true);
+  // The App as author but GitHub as committer (a rebase or squash merge of a PR).
+  const merged = gateFixture({
+    committer: ['-c', 'user.name=GitHub', '-c', 'user.email=noreply@github.com'],
+  });
+  assert.equal(onlyReleaseCommitsSince(merged.dir, merged.built), false);
+  const person = gateFixture({ committer: ['-c', 'user.name=someone', '-c', 'user.email=someone@example.invalid'] });
+  assert.equal(onlyReleaseCommitsSince(person.dir, person.built), false);
+});
+
+test('source_sha gate: another package or tag prefix does not count (.github#217)', () => {
+  const sibling = gateFixture({ wd: 'packages/web', tag: 'web-v2.0.0' });
+  assert.equal(onlyReleaseCommitsSince(sibling.dir, sibling.built, { tagPrefix: 'web-v', workingDirectory: 'packages/web' }), true);
+  // This run releases the root package (tag prefix v): the sibling's release does not count.
+  assert.equal(onlyReleaseCommitsSince(sibling.dir, sibling.built), false);
+  // Same directory, another tag prefix.
+  assert.equal(onlyReleaseCommitsSince(sibling.dir, sibling.built, { tagPrefix: 'api-v', workingDirectory: 'packages/web' }), false);
+  // Same tag prefix, another directory.
+  assert.equal(onlyReleaseCommitsSince(sibling.dir, sibling.built, { tagPrefix: 'web-v', workingDirectory: 'packages/api' }), false);
+  // bump_package_json false: only CHANGELOG.md may change, so a package.json bump does not count.
+  assert.equal(
+    onlyReleaseCommitsSince(sibling.dir, sibling.built, { tagPrefix: 'web-v', workingDirectory: 'packages/web', bumpPackageJson: false }),
+    false,
+  );
 });
 
 test('source_sha: a moved tip fails a milestone or forced release instead of dropping it (.github#196)', async () => {
