@@ -118,6 +118,7 @@ test('no live run outside an approved caller, off main, or as the App Configurat
   await assert.rejects(planPreview({ ...env, GITHUB_REPOSITORY: 'singleton-sd/site' }, runEvent(), api), /no approved preview credential/);
   await assert.rejects(planPreview({ ...env, CLIENT_ID: '4764ad98-0805-485d-8167-123cb7e90f63' }, runEvent(), api), /App Configuration/);
   await assert.rejects(planPreview({ ...env, CLIENT_ID: '' }, runEvent(), api), /client_id/);
+  await assert.rejects(planPreview({ ...env, PROJECTS: 'site-a=..' }, runEvent(), api), /must not start with/);
   await assert.rejects(planPreview({ ...env, GITHUB_REF: 'refs/heads/feature' }, runEvent(), api), /refs\/heads\/main/);
   await assert.rejects(planPreview({ ...env, GITHUB_EVENT_NAME: 'pull_request' }, runEvent(), api), /workflow_run/);
   // Any caller may dry-run with no client_id.
@@ -246,5 +247,8 @@ test('workflow: called only, plan has no id-token, deploy and cleanup share the 
   assert.match(wf, /client_id:\n(?:\s+.*\n)*?\s+default: ""\n/);
   // The artifact comes from the planned run, never from an input.
   assert.match(all.deploy, /run-id: \$\{\{ needs\.plan\.outputs\.run_id \}\}/);
+  // One matched artifact is extracted straight into path (download-artifact),
+  // so its path must already end in the artifact name.
+  assert.match(all.deploy, /path: \$\{\{ needs\.plan\.outputs\.single == 'true' && format\('\{0\}\/outputs\/\{1\}', runner\.temp, needs\.plan\.outputs\.artifacts\)/);
   assert.doesNotMatch(wf, /secrets:\s*inherit/);
 });

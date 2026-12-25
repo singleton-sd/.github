@@ -125,6 +125,7 @@ jobs:
       head_sha: ${{ steps.plan.outputs.head_sha }}
       run_id: ${{ steps.plan.outputs.run_id }}
       artifacts: ${{ steps.plan.outputs.artifacts }}
+      single: ${{ steps.plan.outputs.single }}
     steps:
       - name: Check out shared scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -200,7 +201,9 @@ jobs:
           run-id: ${{ needs.plan.outputs.run_id }}
           github-token: ${{ github.token }}
           pattern: ${{ needs.plan.outputs.artifacts }}
-          path: ${{ runner.temp }}/outputs
+          # A pattern that matches one artifact extracts it straight into
+          # path; several go to path/<name>. Either way: outputs/<name>.
+          path: ${{ needs.plan.outputs.single == 'true' && format('{0}/outputs/{1}', runner.temp, needs.plan.outputs.artifacts) || format('{0}/outputs', runner.temp) }}
 
       - name: Check the build outputs
         env:

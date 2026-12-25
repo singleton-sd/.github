@@ -52,6 +52,10 @@ function checkCommon(env) {
   const dryRun = env.DRY_RUN ?? 'false';
   if (dryRun !== 'true' && dryRun !== 'false') throw new Error('dry_run must be true or false.');
   const projects = parseProjects(env.PROJECTS);
+  // The artifact name becomes a download path: no '.', '..' or hidden names.
+  for (const { artifact } of projects) {
+    if (artifact.startsWith('.')) throw new Error(`Artifact name ${artifact} must not start with '.'.`);
+  }
   const clientId = (env.CLIENT_ID ?? '').trim();
   if (dryRun === 'false') {
     if (!UUID_RE.test(clientId)) throw new Error('client_id must be the preview identity client ID (a lower-case UUID).');
@@ -268,6 +272,7 @@ async function main(command, env) {
     // download-artifact pattern: only the listed artifacts, each in its own
     // folder (a pattern always extracts to <path>/<name>).
     setOutput('artifacts', artifactPattern(plan.projects));
+    setOutput('single', new Set(plan.projects.map((p) => p.artifact)).size === 1 ? 'true' : 'false');
     return;
   }
   if (command === 'recheck') {
