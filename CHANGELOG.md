@@ -24,6 +24,22 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `--rm`, so a container that exits at startup stays and the step's
   `docker logs` fallback prints why. The hosted runner discards it at job end.
 
+- **release-version `source_sha` gate: App commits for this package only;
+  NUL-separated paths** (.github#217, .github#232). When `main` moved after
+  the build, the plan now counts a commit as a release commit only when its
+  committer is `singleton-release[bot]@users.noreply.github.com` (the
+  identity the plan job commits as), its tag has this run's `tag_prefix`,
+  and it changes only the files the push job allows for this
+  `working_directory`. A `chore(release)` message merged from a pull request
+  (GitHub's committer) or another package's release in the same repository
+  now counts as a moved tip: a push run releases nothing and the next run
+  releases it; a milestone or `release_type` run fails as before. Both the
+  plan's gate and the push job's `verify` read the release commit's files
+  with `git diff-tree -z`, so a `working_directory` with `"`, `\`, a tab, a
+  newline or another control character is read as is instead of quoted and
+  refused; output that does not parse still fails closed. docs/release.md
+  says so.
+
 - **pages-build-app: review follow-ups to .github#234** (.github#238). The
   job summary's `App Configuration read` line now reports whether the
   `config` job succeeded (`needs.config.result`) instead of a fourth copy of

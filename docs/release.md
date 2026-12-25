@@ -84,7 +84,16 @@ group from the `release` job to the workflow, scoped to the ref
 (`release-version-${{ github.ref }}`), as that caller does: on the job, a
 build that finishes later can cancel the tip's waiting release. The run then releases only when
 the default branch tip is still that commit, or that commit followed only by
-tagged `chore(release)` commits. Otherwise a push run releases
+this package's own release commits: tagged `chore(release)` commits
+committed by the singleton-release App, with this run's `tag_prefix`, that
+change only this `working_directory`'s `CHANGELOG.md` and version fields
+(.github#217). A release-looking commit from anyone else, or another
+package's release in the same repository (another `tag_prefix` or
+directory; in a workspace its version bump can change how this package's
+dependencies resolve), counts as a moved tip, so a multi-package repository
+waits for the next run. The committer check keeps out pull request merges
+(GitHub commits those); it is not proof of origin against someone with push
+access who sets the committer by hand. Otherwise a push run releases
 nothing (`released=false`, with a warning) and the next run on the branch
 releases it; a milestone or `release_type` run fails, so the forced release
 is started again (re-close the milestone or a new manual run; a re-run keeps
