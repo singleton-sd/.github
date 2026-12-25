@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# .github#192: commitlint.yml lints the pull request title with the shared
+# rules, because a squash merge lands the PR on main under its title and
+# release-version.yml picks the release from that line.
+# Runs the workflow's "Lint pull request title" step with the real
+# commitlint from release/commitlint (installed into a scratch copy with
+# --ignore-scripts when release/commitlint/node_modules is missing):
+# - "Update lockup" fails and "fix: update lockup" passes, on pull_request
+#   and pull_request_target;
+# - an event with no pull request (push, merge_group) skips with exit 0;
+# - commitlint's default ignores ("Merge branch ...", "Revert ...") do not
+#   apply, and a multi-commit PR's title leaves room for " (#N)" under the
+#   100-character header limit;
+# - a title with CR, LF or % fails with the value encoded, and no raw CR or
+#   second workflow command reaches the log.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+failures=0
+bad() { echo "FAIL: $1" >&2; failures=$((failures + 1)); }
+
+python3 -I - "$ROOT/.github/workflows/commitlint.yml" "$T/step.sh" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+steps = [s for s in doc["jobs"]["commitlint"]["steps"] if s.get("name") == "Lint pull request title"]
+if len(steps) != 1:
+    sys.exit(f"expected one 'Lint pull request title' step, found {len(steps)}")
+step = steps[0]
+env = step.get("env") or {}
+title = env.get("PR_TITLE", "")
+# The title reaches the shell only through env:, never in run:.
+if title != "${{ github.event.pull_request.title }}":
+    sys.exit(f"PR_TITLE must come from github.event.pull_request.title, got {title!r}")
+if "${{" in step["run"]:
+    sys.exit("the title step's run: must not use ${{ }} expressions")
+open(sys.argv[2], "w", encoding="utf-8").write("set -euo pipefail\n" + step["run"])
+PY
+
+# The step reads the shared config from
+# $GITHUB_WORKSPACE/.github-workflows-src/release/commitlint.
+tool="$T/work/.github-workflows-src/release/commitlint"
+mkdir -p "$tool"
+cp "$ROOT/release/commitlint/commitlint.config.mjs" "$ROOT/release/commitlint/commitlint.title.config.mjs" "$tool/"
+if [ -d "$ROOT/release/commitlint/node_modules/@commitlint/cli" ]; then
+  ln -s "$ROOT/release/commitlint/node_modules" "$tool/node_modules"
+else
+  cp "$ROOT/release/commitlint/package.json" "$ROOT/release/commitlint/package-lock.json" "$tool/"
+  (cd "$tool" && bash "$ROOT/scripts/npm-network-retry.sh" npm ci --ignore-scripts --no-audit --no-fund >"$T/npm.log" 2>&1) ||
+    { cat "$T/npm.log" >&2; echo "FAIL: could not install commitlint" >&2; exit 1; }
+fi
+
+# run <name> <want-exit> <want-substring> <event> [VAR=value ...]
+run() {
+  local name="$1" want_code="$2" want_sub="$3" event="$4" code
+  shift 4
+  set +e
+  (cd "$T/work" && env -u PR_NUMBER -u PR_TITLE -u PR_COMMITS GITHUB_WORKSPACE="$T/work" GITHUB_EVENT_NAME="$event" "$@" \
+    bash "$T/step.sh") >"$T/out" 2>&1
+  code=$?
+  set -e
+  if [ "$code" -ne "$want_code" ]; then
+    bad "${name}: exited ${code}, want ${want_code}: $(cat -A "$T/out")"
+  elif LC_ALL=C grep -q $'\r' "$T/out" || grep -qE '^[[:space:]]*::stop-commands::' "$T/out"; then
+    bad "${name}: a raw CR or a second command reached the log: $(cat -A "$T/out")"
+  elif ! grep -qF -- "$want_sub" "$T/out"; then
+    bad "${name}: want '${want_sub}', got: $(cat -A "$T/out")"
+  else
+    echo "OK ${name}"
+  fi
+}
+
+for event in pull_request pull_request_target; do
+  run "${event}: 'Update lockup' fails" 1 \
+    "::error::Pull request title 'Update lockup' does not follow the shared commit types." \
+    "$event" PR_NUMBER=5 PR_TITLE="Update lockup"
+  run "${event}: 'fix: update lockup' passes" 0 "found 0 problems, 0 warnings" \
+    "$event" PR_NUMBER=5 PR_TITLE="fix: update lockup"
+done
+run "scoped breaking feat passes" 0 "found 0 problems, 0 warnings" \
+  pull_request PR_NUMBER=5 PR_TITLE="feat(api)!: drop v0 routes"
+# Dependabot shortens its commit header, not its PR title: a long grouped
+# bump title passes (no header length limit for titles), a bad type does not.
+long="chore(deps): bump actions/create-github-app-token from 3.4.0 to 3.5.0 in the third-party group across 1 directory"
+run "long Dependabot title passes" 0 "found 0 problems, 0 warnings" \
+  pull_request PR_NUMBER=5 PR_TITLE="$long"
+run "long title with no type fails" 1 "type may not be empty" \
+  pull_request PR_NUMBER=5 PR_TITLE="Bump actions/create-github-app-token from 3.4.0 to 3.5.0 in the third-party group across 1 directory"
+# A squash merge of a multi-commit PR adds " (#5)" (5 characters here) to
+# the title, and the push lint caps the header at 100: 95 is the limit.
+t95="fix: $(printf 'x%.0s' $(seq 90))"
+t96="fix: $(printf 'x%.0s' $(seq 91))"
+run "95-character title, 2 commits, passes" 0 "found 0 problems, 0 warnings" \
+  pull_request PR_NUMBER=5 PR_COMMITS=2 PR_TITLE="$t95"
+run "96-character title, 2 commits, fails" 1 \
+  "::error::Pull request title is 96 characters; with ' (#5)' added by a squash merge it must be at most 95" \
+  pull_request PR_NUMBER=5 PR_COMMITS=2 PR_TITLE="$t96"
+run "long Dependabot title, 1 commit, passes" 0 "found 0 problems, 0 warnings" \
+  pull_request PR_NUMBER=5 PR_COMMITS=1 PR_TITLE="$long"
+# commitlint's default ignores do not apply to titles.
+for title in "Merge branch 'main' into feat/x" "Merge pull request #3 from o/x" 'Revert "feat: x"' \
+  "fixup! fix: x" "Initial commit"; do
+  run "ignored-by-default '${title}' fails" 1 "does not follow the shared commit types" \
+    pull_request PR_NUMBER=5 PR_COMMITS=2 PR_TITLE="$title"
+done
+run "capitalised type fails" 1 "does not follow the shared commit types" \
+  pull_request PR_NUMBER=5 PR_TITLE="Fix: update lockup"
+
+# No pull request in the event: nothing to lint, and no failure.
+run "push: skipped" 0 "No pull request in this push event; no title to lint." push
+run "merge_group: skipped" 0 "No pull request in this merge_group event; no title to lint." merge_group
+
+# Workflow-command encoding (.github#197, #243).
+run "title with CR, LF and %" 1 \
+  "::error::Pull request title must be one line (got 'fix: x%0D%0A::stop-commands::y%25'). The check reads" \
+  pull_request PR_NUMBER=5 PR_TITLE=$'fix: x\r\n::stop-commands::y%'
+run "title with %" 1 "::error::Pull request title '100%25 done' does not follow" \
+  pull_request PR_NUMBER=5 PR_TITLE="100% done"
+run "title starting with ::" 1 "::error::Pull request title '::stop-commands::x' does not follow" \
+  pull_request PR_NUMBER=5 PR_TITLE="::stop-commands::x"
+# The title is data, not shell: command substitution is not run.
+# shellcheck disable=SC2016 # the literal $(...) is the point
+run "title with \$(...)" 1 "Pull request title 'fix \$(touch pwned)' does not follow" \
+  pull_request PR_NUMBER=5 PR_TITLE='fix $(touch pwned)'
+[ ! -e "$T/work/pwned" ] || bad "the title was run as shell"
+
+if [ "$failures" -ne 0 ]; then
+  echo "${failures} check(s) failed" >&2
+  exit 1
+fi
+echo "All commitlint PR title checks passed."
