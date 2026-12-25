@@ -3,7 +3,7 @@
 // %0A), so a CR or LF cannot end the message and start another command.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -73,6 +73,19 @@ test('autofix-plan: working_directory and ci_workflow', () => {
     assert.equal(r.status, 1);
     assertEncoded(r.log, '::error::Invalid ');
   }
+});
+
+test('autofix-plan dispatch: the ci_workflow path in the notice and GITHUB_OUTPUT (.github#264)', () => {
+  const out = join(tmp(), 'out');
+  writeFileSync(out, '');
+  let r = run('autofix-plan.mjs', ['dispatch'], { env: { CI_WORKFLOW_PATH: `/nope/${BAD}.yml`, GITHUB_OUTPUT: out } });
+  assert.equal(r.status, 1);
+  assertNoRaw(r.log);
+  assert.match(r.log, /^::error::ci_workflow path "\/nope\/x\\r\\n::stop-commands::y%25\.yml" holds a CR or LF\.$/m);
+  assert.equal(readFileSync(out, 'utf8'), '', 'nothing written to GITHUB_OUTPUT');
+  r = run('autofix-plan.mjs', ['dispatch'], { env: { CI_WORKFLOW_PATH: '/nope/100%.yml', GITHUB_OUTPUT: out } });
+  assert.equal(r.status, 0, r.log);
+  assert.match(r.log, /^::notice::autofix skipped: 100%25\.yml is not on this branch/m);
 });
 
 test('autofix-patch-check: working_directory in a refusal', () => {

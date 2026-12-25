@@ -5,14 +5,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 ## Unreleased
 
 - **Encode inputs in workflow commands printed by `scripts/*.mjs`**
-  (.github#246, .github#247, .github#251). `::error::`, `::warning::` and
+  (.github#246, .github#247, .github#251, .github#264). `::error::`, `::warning::` and
   `::notice::` lines from the Node scripts now encode `%` as `%25`, CR as
   `%0D` and LF as `%0A` wherever they quote a caller input, env value, file
   or API text, as the shell scripts and inline steps do since .github#197 and
   .github#243. One shared module, `scripts/workflow-command.mjs`, holds
   `escapeData` (plus `escapeProperty` for `file=`) and `printable()`, which
   moves there from `release-version-push.mjs`. Covered: the error handlers
-  of `autofix-plan.mjs`, `autofix-patch-check.mjs`, `assets-publish.mjs`,
+  of `autofix-plan.mjs` (and its skip notice; a `CI_WORKFLOW_PATH` with a CR
+  or LF now fails before anything reaches `GITHUB_OUTPUT`, .github#264), `autofix-patch-check.mjs`, `assets-publish.mjs`,
   `pages-deploy-app-plan.mjs`, `lib-release.mjs`,
   `lib-publish-storybook-latest.mjs`, `pages-visual.mjs`,
   `release-version-push.mjs` (the release commit message, .github#247) and

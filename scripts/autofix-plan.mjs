@@ -171,6 +171,8 @@ export function hasDispatchInput(text, name) {
 export function dispatch(env) {
   const file = env.CI_WORKFLOW_PATH ?? '';
   if (!file) return { run: true, reason: 'no ci_workflow: no dispatch check', pr_input: false };
+  // The reason quotes the file name and goes to GITHUB_OUTPUT (.github#264).
+  if (/[\r\n]/.test(file)) throw new Error(`ci_workflow path ${JSON.stringify(file)} holds a CR or LF.`);
   if (!existsSync(file)) {
     return { run: false, reason: `${path.basename(file)} is not on this branch: merge the base branch into the PR`, pr_input: false };
   }
@@ -210,7 +212,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     const modes = { gate, loop, dispatch };
     const result = modes[mode] ? modes[mode](process.env) : null;
     if (!result) throw new Error('usage: autofix-plan.mjs gate|loop|dispatch');
-    if (!result.run && mode !== 'gate') console.log(`::notice::autofix skipped: ${result.reason}`);
+    if (!result.run && mode !== 'gate') console.log(`::notice::autofix skipped: ${escapeData(result.reason)}`);
     console.log(`${result.run ? 'run' : 'skip'}: ${result.reason}`);
     for (const [k, v] of Object.entries(result)) setOutput(k, String(v));
   } catch (error) {
