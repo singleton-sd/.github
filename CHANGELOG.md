@@ -23,9 +23,10 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   values go through `printable()`: the copy that `check-caller-contract.mjs`
   and `lint-contract.mjs` print after each annotation, the `lib-release.mjs`
   plan lines with package names, the `OK` lines of `check-runner-policy.mjs`,
-  the `FAIL` lines of `check-node-setup.mjs`, the verdict and wait lines
-  of `pages-visual.mjs` and the `run.mjs` line that quotes a milestone
-  title. The `assets-publish.yml` npm job now prints npm's
+  the `FAIL` lines of `check-node-setup.mjs`, the verdict, wait and label
+  lines of `pages-visual.mjs`, the `OK` line of
+  `lib-publish-storybook-latest.mjs` and the `run.mjs` line that quotes a
+  milestone title. The `assets-publish.yml` npm job now prints npm's
   `npm view` error text inside its encoded `::error::` line, never as raw
   lines (.github#251). `scripts/workflow-command.test.mjs`,
   `release/semantic/test/workflow-command.test.mjs` and new cases in the

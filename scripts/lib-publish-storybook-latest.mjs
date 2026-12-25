@@ -19,7 +19,7 @@
  */
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { errorText, escapeData } from './workflow-command.mjs';
+import { errorText, escapeData, printable } from './workflow-command.mjs';
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -80,7 +80,7 @@ async function main(env = process.env) {
   });
   const { newest, latest } = newestRelease(env.TAG ?? '', tags, prefix);
   if (newest) {
-    console.log(`OK ${env.TAG} is the newest release; deploying its Storybook.`);
+    console.log(`OK ${printable(env.TAG)} is the newest release; deploying its Storybook.`);
   } else {
     console.log(`::notice::${escapeData(env.TAG)} is older than ${escapeData(latest)}; its Storybook is not deployed, so production keeps the newer one.`);
   }

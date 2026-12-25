@@ -115,25 +115,33 @@ test('lib-release plan: tag_prefix, resume_tag and a package name in the dry_run
   assert.match(r.log, /^@singleton-sd\/x\\u000d\\u000a::stop-commands::y%@0\.1\.0 is already on the registry with no record/m);
 });
 
-test('lib-publish-storybook-latest: TAG in the error', async () => {
+test('lib-publish-storybook-latest: TAG in the error and in the OK line', async () => {
   const server = createServer((req, res) => res.end('[]'));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  try {
+  const storybook = async (env) => {
     const child = spawn(process.execPath, [join(HERE, 'lib-publish-storybook-latest.mjs')], {
       env: {
         PATH: process.env.PATH,
-        TAG: BAD,
         GITHUB_REPOSITORY: 'o/r',
         GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
         GH_TOKEN: 'fake',
+        ...env,
       },
     });
     let log = '';
     child.stdout.on('data', (d) => (log += d));
     child.stderr.on('data', (d) => (log += d));
-    const status = await new Promise((resolve) => child.on('close', resolve));
-    assert.equal(status, 1);
-    assertEncoded(log, "::error::TAG '");
+    return { status: await new Promise((resolve) => child.on('close', resolve)), log };
+  };
+  try {
+    let r = await storybook({ TAG: BAD });
+    assert.equal(r.status, 1);
+    assertEncoded(r.log, "::error::TAG '");
+    // TAG_PREFIX is not validated here: a matching TAG can hold a newline.
+    r = await storybook({ TAG_PREFIX: BAD, TAG: `${BAD}1.0.0` });
+    assert.equal(r.status, 0, r.log);
+    assertNoRaw(r.log);
+    assert.match(r.log, /^OK x\\u000d\\u000a::stop-commands::y%1\.0\.0 is the newest release/m);
   } finally {
     server.close();
   }

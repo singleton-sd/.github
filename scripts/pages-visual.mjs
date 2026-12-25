@@ -548,7 +548,7 @@ async function settledVerdict(env, api, wait) {
     // case a remove and re-add is not listed yet either.
     const likely = !facts.labelAddedAt || facts.removedSince || startedByLabel;
     if (i >= (likely ? 5 : 2)) break;
-    console.log(`${facts.label} is on the pull request but no labeled event after the report is listed yet; checking again.`);
+    console.log(printable(`${facts.label} is on the pull request but no labeled event after the report is listed yet; checking again.`));
     await wait(5000);
   }
   return { facts, verdict };
