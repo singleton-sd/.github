@@ -23,6 +23,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `scripts/pages-deploy-preview.test.mjs` covers the plan, the re-read, the
   cleanup and the workflow's shape.
 
+- **id-token-jobs: four edge cases** (.github#226). `scripts/id-token-jobs.py`
+  now reports an `env:` that is an expression (`env: ${{ fromJSON(inputs.env) }}`,
+  at workflow, job or step level) as a finding instead of crashing with a
+  traceback; accepts `shell: bash -e {0}` and `bash --noprofile --norc -eo
+  pipefail {0}` (also in `defaults.run.shell`), which it used to read as a
+  script path; no longer lets a backslash-escaped quote outside quotes
+  (`echo It\'s done; npx --yes tool; echo 'x'`) hide the command after it;
+  and refuses `docker-compose` and `buildah` like `podman`. Cases in
+  `scripts/id-token-jobs.test.sh`.
+
 - **commitlint: lint the pull request title too** (.github#192). On
   `pull_request` and `pull_request_target`, `commitlint.yml` now also lints
   the PR title with the shared rules in
