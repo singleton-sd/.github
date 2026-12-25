@@ -1,0 +1,444 @@
+# Cloudflare Pages previews for marketing sites and app frontends, and their
+# cleanup (.github#129; host: Cloudflare Pages, Pato, engineering#434).
+#
+# Call it from a workflow_run caller on main, never from a pull request run:
+# no pull_request or pull_request_target run gets the deploy token (Pato,
+# .github#129, 22 Dec 2026). The pull request run only builds (contents:
+# read) and uploads the site. This workflow then:
+#   - plan: reads the triggering run and the pull request from the GitHub API
+#     (number and head commit never come from the artifact), and publishes
+#     nothing for a fork, a Dependabot pull request or a push run;
+#   - deploy: open pull request whose run succeeded and uploaded every listed
+#     artifact: deploys it to branch pr-<n> of each Pages project and outputs
+#     the URL;
+#   - cleanup: closed pull request: deletes the pr-<n> deployments, unless it
+#     was reopened by the time the job runs (#99).
+# Deploy and cleanup of one pull request run one at a time, in order, and
+# each reads the pull request again just before the token is read.
+#
+# The artifact is untrusted: it is checked (index.html, no _worker.js unless
+# functions: true) and uploaded with pinned wrangler from an empty directory;
+# nothing in it is run here.
+#
+# Credential: until Pato approves a caller credential (.github#129 decision
+# card), only this repository's self-test logs in (scripts/
+# pages-deploy-preview.mjs APPROVED_CALLERS); every other caller must pass
+# dry_run: true. Never the App Configuration or release identities.
+#
+# Callers grant contents: read, actions: read, pull-requests: read and
+# id-token: write.
+name: Pages deploy preview
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: >-
+          JSON list of runner labels for every job, for example
+          '["ubuntu-latest"]'. Empty (the default) picks the singleton-home-1 amd64 runners
+          ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
+          repo is private, and ubuntu-latest otherwise (.github#70).
+        type: string
+        default: ""
+      projects:
+        description: >-
+          One "<pages-project>=<artifact-name>" per line (at most 10). The
+          artifact is uploaded by the pull request run that triggered the
+          caller.
+        type: string
+        required: true
+      client_id:
+        description: >-
+          Entra application (client) ID of the preview identity. Not a secret.
+          Required unless dry_run. Never the App Configuration or release identity.
+        type: string
+        default: ""
+      account_id:
+        description: Cloudflare account id (not a secret)
+        type: string
+        default: 6be8bc826d6aa698be2674c595d5f8f5
+      key_vault_name:
+        description: Key Vault holding the Cloudflare Pages token
+        type: string
+        default: ssd-global-kv-prod-ae
+      token_secret_name:
+        description: Key Vault secret name of the Cloudflare Pages token
+        type: string
+        default: cloudflare-pages-api-token
+      tenant_id:
+        description: Entra tenant ID. Not a secret.
+        type: string
+        default: 9a0e57d7-e58e-4e8b-814d-037cd7d9015c
+      subscription_id:
+        description: Azure subscription ID. Not a secret.
+        type: string
+        default: 01c0bb8b-3770-4765-979a-cb13ae7e3dd2
+      functions:
+        description: >-
+          Accept the ADR-033 /api/bff proxy Function in every listed output,
+          as pages-deploy-app.yml does. Off: any _worker.js is refused.
+        type: boolean
+        default: false
+      dry_run:
+        description: >-
+          Plan, download and check, install wrangler and print the commands.
+          No Azure login, no token, nothing deployed or deleted.
+        type: boolean
+        default: false
+      self_test_state:
+        description: >-
+          This repository's self-test only (refused anywhere else): open,
+          reopened or closed for a synthetic pull request numbered by the run id.
+        type: string
+        default: ""
+    outputs:
+      mode:
+        description: deploy, cleanup or skip
+        value: ${{ jobs.plan.outputs.mode }}
+      url:
+        description: Preview URL of the first listed project (empty unless deployed)
+        value: ${{ jobs.deploy.outputs.url }}
+      urls:
+        description: One "<pages-project>=<url>" per line (empty unless deployed)
+        value: ${{ jobs.deploy.outputs.urls }}
+      cleaned:
+        description: >-
+          true when cleanup deleted (or, on a dry run, would delete) the
+          previews; false when the pull request was reopened (#99) and they were kept
+        value: ${{ jobs.cleanup.outputs.cleaned }}
+
+permissions: {}
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      pr: ${{ steps.plan.outputs.pr }}
+      branch: ${{ steps.plan.outputs.branch }}
+      head_sha: ${{ steps.plan.outputs.head_sha }}
+      run_id: ${{ steps.plan.outputs.run_id }}
+      artifacts: ${{ steps.plan.outputs.artifacts }}
+    steps:
+      - name: Check out shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Plan the preview
+        id: plan
+        env:
+          PROJECTS: ${{ inputs.projects }}
+          CLIENT_ID: ${{ inputs.client_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SELF_TEST_STATE: ${{ inputs.self_test_state }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github-workflows-src/scripts/pages-deploy-preview.mjs plan
+
+  deploy:
+    name: deploy
+    needs: plan
+    if: ${{ needs.plan.outputs.mode == 'deploy' }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      id-token: write
+    # Deploy and cleanup of one pull request, one at a time, in order (#99).
+    concurrency:
+      group: pages-deploy-preview-${{ github.repository }}-pr-${{ needs.plan.outputs.pr }}
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
+      urls: ${{ steps.deploy.outputs.urls }}
+    steps:
+      - name: Check out shared actions and tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # Before any token exists: exact versions and integrity from the
+      # lockfile, no install scripts.
+      - name: Install pinned wrangler
+        run: |
+          set -euo pipefail
+          bash .github-workflows-src/scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund --prefix .github-workflows-src/tools/wrangler
+          echo "WRANGLER=${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" >> "${GITHUB_ENV}"
+
+      # From the triggering pull request run (the run id comes from the
+      # event, not from any input). Untrusted data: checked, never run.
+      - name: Download the build outputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ needs.plan.outputs.run_id }}
+          github-token: ${{ github.token }}
+          pattern: ${{ needs.plan.outputs.artifacts }}
+          path: ${{ runner.temp }}/outputs
+
+      - name: Check the build outputs
+        env:
+          PROJECTS: ${{ inputs.projects }}
+          OUTPUTS: ${{ runner.temp }}/outputs
+          FUNCTIONS: ${{ inputs.functions }}
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r _ artifact; do
+            artifact="$(printf '%s' "${artifact}" | tr -d '[:space:]')"
+            [ -n "${artifact}" ] || continue
+            SITE="${OUTPUTS}/${artifact}" bash .github-workflows-src/scripts/pages-app-output-check.sh
+          done <<< "${PROJECTS}"
+
+      - name: Re-read the pull request
+        id: recheck
+        env:
+          MODE: deploy
+          PR_NUMBER: ${{ needs.plan.outputs.pr }}
+          HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
+          SELF_TEST_STATE: ${{ inputs.self_test_state }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github-workflows-src/scripts/pages-deploy-preview.mjs recheck
+
+      # BEGIN generated-nested-pins
+      # Generated by: node scripts/lint-contract.mjs --write-lock. Do not edit.
+      # Nested composite pins so this workflow's actions.lock list covers
+      # GitHub job-setup expansion. if: github.run_attempt == 0 never runs.
+      - name: Lock nested pin azure/login
+        if: ${{ github.run_attempt == 0 }}
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: 00000000-0000-0000-0000-000000000000
+          tenant-id: 00000000-0000-0000-0000-000000000000
+          subscription-id: 00000000-0000-0000-0000-000000000000
+      # END generated-nested-pins
+
+      - name: Read the Cloudflare token (OIDC, Key Vault)
+        if: ${{ !inputs.dry_run && steps.recheck.outputs.go == 'true' }}
+        uses: ./.github-workflows-src/actions/azure-oidc-login # zizmor: ignore[self-repository]
+        with:
+          client-id: ${{ inputs.client_id }}
+          tenant-id: ${{ inputs.tenant_id }}
+          subscription-id: ${{ inputs.subscription_id }}
+          key-vault-name: ${{ inputs.key_vault_name }}
+          secrets: CLOUDFLARE_API_TOKEN=${{ inputs.token_secret_name }}
+
+      - name: Log out of Azure
+        if: ${{ !inputs.dry_run && steps.recheck.outputs.go == 'true' }}
+        run: |
+          set -euo pipefail
+          az logout || true
+          az account clear || true
+          rm -rf "${HOME}/.azure"
+
+      - name: Deploy the previews
+        id: deploy
+        if: ${{ steps.recheck.outputs.go == 'true' }}
+        env:
+          PROJECTS: ${{ inputs.projects }}
+          OUTPUTS: ${{ runner.temp }}/outputs
+          BRANCH: ${{ needs.plan.outputs.branch }}
+          HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          # wrangler cannot sign back in to Azure (as pages-deploy-app.yml).
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          if grep -q '^ACTIONS_ID_TOKEN_REQUEST_' < <(env); then
+            echo "::error::An OIDC request variable is still visible to wrangler."
+            exit 1
+          fi
+          if [[ ! "${CLOUDFLARE_ACCOUNT_ID}" =~ ^[0-9a-f]{32}$ ]]; then
+            echo "::error::account_id must be 32 lower-case hex characters."
+            exit 1
+          fi
+          if [[ ! "${BRANCH}" =~ ^pr-[1-9][0-9]{0,11}$ ]]; then
+            echo "::error::A preview branch must be pr-<number>."
+            exit 1
+          fi
+          if [ "${DRY_RUN}" != "true" ] && [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::error::The Cloudflare token was not read from Key Vault."
+            exit 1
+          fi
+          work="$(mktemp -d)"
+          cd "${work}"
+          urls=""
+          while IFS='=' read -r project artifact; do
+            project="$(printf '%s' "${project}" | tr -d '[:space:]')"
+            artifact="$(printf '%s' "${artifact}" | tr -d '[:space:]')"
+            [ -n "${project}" ] || continue
+            args=(pages deploy "${OUTPUTS}/${artifact}" --project-name "${project}" --branch "${BRANCH}" --commit-hash "${HEAD_SHA}" --commit-dirty=false --force)
+            if [ "${DRY_RUN}" = "true" ]; then
+              echo "dry_run: wrangler ${args[*]}"
+              continue
+            fi
+            log="${RUNNER_TEMP}/wrangler-${project}.log"
+            "${WRANGLER}" "${args[@]}" 2>&1 | tee "${log}"
+            # The branch alias is stable across pushes; else the deployment URL.
+            url="$(grep -oE "https://${BRANCH}\.[a-z0-9.-]+\.pages\.dev" "${log}" | tail -n 1 || true)"
+            [ -n "${url}" ] || url="$(grep -oE 'https://[a-z0-9.-]+\.pages\.dev' "${log}" | tail -n 1 || true)"
+            if [ -z "${url}" ]; then
+              echo "::error::wrangler finished but printed no *.pages.dev URL for ${project}."
+              exit 1
+            fi
+            urls+="${project}=${url}"$'\n'
+          done <<< "${PROJECTS}"
+          first="$(printf '%s' "${urls}" | head -n 1 | cut -d= -f2-)"
+          echo "url=${first}" >> "${GITHUB_OUTPUT}"
+          delim="EOF_$(openssl rand -hex 12)"
+          printf 'urls<<%s\n%s%s\n' "${delim}" "${urls}" "${delim}" >> "${GITHUB_OUTPUT}"
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          BRANCH: ${{ needs.plan.outputs.branch }}
+          HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
+          GO: ${{ steps.recheck.outputs.go }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          URLS: ${{ steps.deploy.outputs.urls }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## pages-deploy-preview deploy: ${BRANCH}"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- Pull request head: \`${HEAD_SHA}\`"
+            echo "- Re-read said go: \`${GO:-not run}\`; dry_run: \`${DRY_RUN}\`"
+            printf '%s\n' "${URLS:-}" | sed '/^$/d; s/^/- Preview: /'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  cleanup:
+    name: cleanup
+    needs: plan
+    if: ${{ needs.plan.outputs.mode == 'cleanup' }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    concurrency:
+      group: pages-deploy-preview-${{ github.repository }}-pr-${{ needs.plan.outputs.pr }}
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      cleaned: ${{ steps.recheck.outputs.go }}
+    steps:
+      - name: Check out shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # Inside the queue: a pull request reopened since the plan keeps its
+      # preview (#99), and its reopen run deploys again after this job.
+      - name: Re-read the pull request
+        id: recheck
+        env:
+          MODE: cleanup
+          PR_NUMBER: ${{ needs.plan.outputs.pr }}
+          HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
+          SELF_TEST_STATE: ${{ inputs.self_test_state }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github-workflows-src/scripts/pages-deploy-preview.mjs recheck
+
+      # BEGIN generated-nested-pins
+      # Generated by: node scripts/lint-contract.mjs --write-lock. Do not edit.
+      # Nested composite pins so this workflow's actions.lock list covers
+      # GitHub job-setup expansion. if: github.run_attempt == 0 never runs.
+      - name: Lock nested pin azure/login
+        if: ${{ github.run_attempt == 0 }}
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: 00000000-0000-0000-0000-000000000000
+          tenant-id: 00000000-0000-0000-0000-000000000000
+          subscription-id: 00000000-0000-0000-0000-000000000000
+      # END generated-nested-pins
+
+      - name: Read the Cloudflare token (OIDC, Key Vault)
+        if: ${{ !inputs.dry_run && steps.recheck.outputs.go == 'true' }}
+        uses: ./.github-workflows-src/actions/azure-oidc-login # zizmor: ignore[self-repository]
+        with:
+          client-id: ${{ inputs.client_id }}
+          tenant-id: ${{ inputs.tenant_id }}
+          subscription-id: ${{ inputs.subscription_id }}
+          key-vault-name: ${{ inputs.key_vault_name }}
+          secrets: CLOUDFLARE_API_TOKEN=${{ inputs.token_secret_name }}
+
+      - name: Log out of Azure
+        if: ${{ !inputs.dry_run && steps.recheck.outputs.go == 'true' }}
+        run: |
+          set -euo pipefail
+          az logout || true
+          az account clear || true
+          rm -rf "${HOME}/.azure"
+
+      - name: Delete the previews
+        if: ${{ steps.recheck.outputs.go == 'true' }}
+        env:
+          PROJECTS: ${{ inputs.projects }}
+          BRANCH: ${{ needs.plan.outputs.branch }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          node .github-workflows-src/scripts/pages-deploy-preview.mjs cleanup
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          BRANCH: ${{ needs.plan.outputs.branch }}
+          HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
+          GO: ${{ steps.recheck.outputs.go }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## pages-deploy-preview cleanup: ${BRANCH}"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- Pull request head: \`${HEAD_SHA}\`"
+            echo "- Re-read said go: \`${GO:-not run}\`; dry_run: \`${DRY_RUN}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"

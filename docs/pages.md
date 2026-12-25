@@ -7,7 +7,8 @@ Reusable marketing GitHub Pages pipeline. Callers pin `@v1`.
 | [`pages-build.yml`](../.github/workflows/pages-build.yml) | Install, format, lint, test, Turnstile check, build, SEO/a11y, write `dist/.nojekyll`, upload artifact. `contents: read` only. |
 | [`pages-build-app-config.yml`](../.github/workflows/pages-build-app-config.yml) | Same as `pages-build.yml`, then read public prefixes from Azure App Configuration (`id-token: write`) |
 | [`pages-build-app.yml`](../.github/workflows/pages-build-app.yml) | React app frontends (ADR-026 D3): install with GitHub Packages read, App Configuration `PUBLIC_*`, build, the app's own e2e, upload artifact for the Cloudflare Pages deploy (#32). No marketing checks, no `.nojekyll`. |
-| [`pages-deploy-app.yml`](../.github/workflows/pages-deploy-app.yml) | Deploy one or more `pages-build-app.yml` outputs to Cloudflare Pages with pinned wrangler (ADR-026 D4, #32): production on the production branch. Callers only build on pull requests and skip this deploy there until #129 ([below](#app-deploys-pages-deploy-appyml)) |
+| [`pages-deploy-app.yml`](../.github/workflows/pages-deploy-app.yml) | Deploy one or more `pages-build-app.yml` outputs to Cloudflare Pages with pinned wrangler (ADR-026 D4, #32): production on the production branch. Callers only build on pull requests and skip this deploy there; previews go through `pages-deploy-preview.yml` ([below](#app-deploys-pages-deploy-appyml)) |
+| [`pages-deploy-preview.yml`](../.github/workflows/pages-deploy-preview.yml) | Cloudflare Pages previews (`pr-<n>`) and their cleanup for marketing sites and app frontends, deployed from a `workflow_run` caller on `main`, never from a pull request run (.github#129). Same-repository pull requests only; forks and Dependabot publish nothing. **Callers outside this repository must pass `dry_run: true` until Pato approves a caller credential**: the workflow refuses to log in for any other repository (`APPROVED_CALLERS` in [`scripts/pages-deploy-preview.mjs`](../scripts/pages-deploy-preview.mjs)). |
 | [`pages-deploy.yml`](../.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production or preview. `dry_run: true` skips the token and push. |
 | [`pages-deploy-production.yml`](../.github/workflows/pages-deploy-production.yml) | Production deploy with the App key from Key Vault over main-only OIDC (no repo secret). Keeps the preview folder; an empty one fails before any push. Deploys queue per repository. See [below](#production-deploys-pages-deploy-productionyml). |
 | [`pages-smoke.yml`](../.github/workflows/pages-smoke.yml) | Check out this reusable workflow's own repo and SHA and run [`scripts/smoke-live.mjs`](../scripts/smoke-live.mjs) against the live URL |
@@ -422,7 +423,7 @@ jobs:
   deploy:
     needs: build
     # main only, never on a pull request: no pull request run may get the
-    # token (#129), and the deploy app trusts refs/heads/main only.
+    # token (.github#129), and the deploy app trusts refs/heads/main only.
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     permissions:
       contents: read
@@ -488,7 +489,7 @@ When it deploys ([`scripts/pages-deploy-app-plan.mjs`](../scripts/pages-deploy-a
 | Trigger | Result |
 | --- | --- |
 | `push` or `workflow_dispatch` on `production_branch` | Production deploy |
-| `pull_request` from the same repository | Preview on branch `pr-<number>`. **Do not call it there:** no pull request run may get the deploy token, so callers only build on pull requests and run the deploy job only for a push or dispatch on `main` (the `if:` in the examples) until #129 deploys previews from `main`. The login would fail anyway: the deploy app trusts `main` only |
+| `pull_request` from the same repository | Preview on branch `pr-<number>`. **Do not call it there:** no `pull_request` or `pull_request_target` run may get the deploy token. Callers only build on pull requests; [`pages-deploy-preview.yml`](../.github/workflows/pages-deploy-preview.yml) deploys the preview from a `workflow_run` run on `main` (.github#129). The login would fail anyway: the deploy app trusts `main` only |
 | `pull_request` from a fork | Skipped (no token reaches fork code paths) |
 | Anything else | Fails, unless `dry_run` (preview plan on branch `dry-run`) |
 

@@ -4,6 +4,25 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **pages-deploy-preview.yml: Cloudflare Pages previews and cleanup**
+  (.github#129). A new reusable workflow for marketing sites and app
+  frontends. It runs from a `workflow_run` caller on `main`, never from a pull
+  request run, so no `pull_request` or `pull_request_target` run gets the
+  deploy token. It reads the pull request number and head commit from the
+  triggering run and the GitHub API (never from the artifact), publishes
+  nothing for forks, Dependabot or non-pull-request runs, deploys an open
+  pull request to branch `pr-<n>` with pinned wrangler and outputs the URL,
+  and deletes the `pr-<n>` deployments once it is closed. Deploy and cleanup
+  of one pull request queue in order, and each reads the pull request again
+  before the token is read, so a reopened pull request keeps its preview
+  (#99). No default identity, and the App Configuration identity is refused.
+  Until Pato approves a caller credential, only this repository may log in;
+  other callers must use `dry_run: true`. `self-test` deploys, reopens and
+  cleans up a preview of `ssd-selftest-a` live on `main` with this
+  repository's existing login (dry on pull requests);
+  `scripts/pages-deploy-preview.test.mjs` covers the plan, the re-read, the
+  cleanup and the workflow's shape.
+
 - **assets-publish npm: a `latest` that is not X.Y.Z publishes with a
   warning** (.github#230). When npm's `latest` dist-tag is a pre-release
   (`1.0.0-rc.1`) or otherwise not a plain X.Y.Z, the npm job no longer stops

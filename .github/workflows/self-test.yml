@@ -2232,6 +2232,21 @@ jobs:
           name: self-test-pages-live-b
           path: live/ssd-selftest-b
           retention-days: 1
+      # .github#129: the preview's own marker, which production never
+      # serves, so the checks below cannot pass on a fallback to production.
+      - name: Write the preview site
+        run: |
+          set -euo pipefail
+          mkdir -p live/preview
+          printf '<!doctype html><title>ssd-selftest-a preview %s %s</title><link rel="stylesheet" href="/style.css"><p>pages-deploy-preview self-test (.github#129)</p>\n' \
+            "${GITHUB_RUN_ID}" "${GITHUB_SHA}" > live/preview/index.html
+          printf 'p { font-family: sans-serif; }\n' > live/preview/style.css
+      - name: Upload the preview site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: self-test-pages-preview
+          path: live/preview
+          retention-days: 1
 
   pages-deploy-app-live:
     name: pages-deploy-app-live
@@ -2286,6 +2301,129 @@ jobs:
             node scripts/smoke-live.mjs --url "${url}" --expect-title "${p} ${GITHUB_SHA}" --timeout-ms 300000
             echo "- \`${p}\`: ${url} serves ${GITHUB_SHA}" >> "${GITHUB_STEP_SUMMARY}"
           done
+
+  # .github#129: pages-deploy-preview.yml from a test caller. A synthetic pull
+  # request numbered by the run id deploys a preview of ssd-selftest-a, a
+  # cleanup after a reopen keeps it (#99), and a cleanup after the close
+  # removes it. Live with this repository's existing login on a push to main
+  # only, the same decision as pages-deploy-app-live; dry on every pull request.
+  pages-deploy-preview-open:
+    name: pages-deploy-preview-open
+    needs: pages-deploy-app-live-site
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      id-token: write
+    uses: ./.github/workflows/pages-deploy-preview.yml # zizmor: ignore[self-repository]
+    with:
+      projects: ssd-selftest-a=self-test-pages-preview
+      client_id: ${{ vars.AZURE_CLIENT_ID }}
+      tenant_id: ${{ vars.AZURE_TENANT_ID }}
+      subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      dry_run: ${{ needs.pages-deploy-app-live-site.outputs.dry_run != 'false' }}
+      self_test_state: open
+
+  pages-deploy-preview-reopened:
+    name: pages-deploy-preview-reopened
+    needs: [pages-deploy-app-live-site, pages-deploy-preview-open]
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      id-token: write
+    uses: ./.github/workflows/pages-deploy-preview.yml # zizmor: ignore[self-repository]
+    with:
+      projects: ssd-selftest-a=self-test-pages-preview
+      client_id: ${{ vars.AZURE_CLIENT_ID }}
+      tenant_id: ${{ vars.AZURE_TENANT_ID }}
+      subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      dry_run: ${{ needs.pages-deploy-app-live-site.outputs.dry_run != 'false' }}
+      self_test_state: reopened
+
+  pages-deploy-preview-kept-check:
+    name: pages-deploy-preview-kept-check
+    needs: [pages-deploy-app-live-site, pages-deploy-preview-open, pages-deploy-preview-reopened]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The preview was deployed and the reopen kept it
+        env:
+          DRY_RUN: ${{ needs.pages-deploy-app-live-site.outputs.dry_run != 'false' }}
+          OPEN_MODE: ${{ needs.pages-deploy-preview-open.outputs.mode }}
+          URL: ${{ needs.pages-deploy-preview-open.outputs.url }}
+          REOPENED_MODE: ${{ needs.pages-deploy-preview-reopened.outputs.mode }}
+          REOPENED_CLEANED: ${{ needs.pages-deploy-preview-reopened.outputs.cleaned }}
+        run: |
+          set -euo pipefail
+          [ "${OPEN_MODE}" = deploy ] || { echo "::error::open planned ${OPEN_MODE}, not deploy"; exit 1; }
+          [ "${REOPENED_MODE}" = cleanup ] || { echo "::error::reopened planned ${REOPENED_MODE}, not cleanup"; exit 1; }
+          [ "${REOPENED_CLEANED}" = false ] || { echo "::error::the reopened cleanup did not keep the preview"; exit 1; }
+          if [ "${DRY_RUN}" = true ]; then
+            [ -z "${URL}" ] || { echo "::error::a dry run output a URL"; exit 1; }
+            echo "OK dry run: deploy planned, reopen kept, nothing deployed"
+            exit 0
+          fi
+          case "${URL}" in
+            "https://pr-${GITHUB_RUN_ID}.ssd-selftest-a.pages.dev") ;;
+            *) echo "::error::unexpected preview URL output"; exit 1 ;;
+          esac
+          node scripts/smoke-live.mjs --url "${URL}/" --expect-title "ssd-selftest-a preview ${GITHUB_RUN_ID} ${GITHUB_SHA}" --timeout-ms 300000
+          echo "- preview ${URL} serves ${GITHUB_SHA} after the reopen" >> "${GITHUB_STEP_SUMMARY}"
+
+  pages-deploy-preview-closed:
+    name: pages-deploy-preview-closed
+    needs: [pages-deploy-app-live-site, pages-deploy-preview-kept-check]
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      id-token: write
+    uses: ./.github/workflows/pages-deploy-preview.yml # zizmor: ignore[self-repository]
+    with:
+      projects: ssd-selftest-a=self-test-pages-preview
+      client_id: ${{ vars.AZURE_CLIENT_ID }}
+      tenant_id: ${{ vars.AZURE_TENANT_ID }}
+      subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      dry_run: ${{ needs.pages-deploy-app-live-site.outputs.dry_run != 'false' }}
+      self_test_state: closed
+
+  pages-deploy-preview-closed-check:
+    name: pages-deploy-preview-closed-check
+    needs: [pages-deploy-app-live-site, pages-deploy-preview-open, pages-deploy-preview-closed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: The cleanup removed the preview
+        env:
+          DRY_RUN: ${{ needs.pages-deploy-app-live-site.outputs.dry_run != 'false' }}
+          URL: ${{ needs.pages-deploy-preview-open.outputs.url }}
+          CLEANED: ${{ needs.pages-deploy-preview-closed.outputs.cleaned }}
+        run: |
+          set -euo pipefail
+          [ "${CLEANED}" = true ] || { echo "::error::the closed cleanup did not run"; exit 1; }
+          if [ "${DRY_RUN}" = true ]; then
+            echo "OK dry run: cleanup planned, nothing deleted"
+            exit 0
+          fi
+          for _ in $(seq 1 30); do
+            code="$(curl -sS -o page.html -w '%{http_code}' "${URL}/" || true)"
+            if [ "${code}" != 200 ] || ! grep -qF "preview ${GITHUB_RUN_ID} ${GITHUB_SHA}" page.html; then
+              echo "OK ${URL} no longer serves ${GITHUB_SHA} (HTTP ${code})"
+              echo "- preview ${URL} removed by the cleanup (HTTP ${code})" >> "${GITHUB_STEP_SUMMARY}"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::${URL} still serves the preview after the cleanup"
+          exit 1
 
   # db-template-sync (engineering#162): only the paths that need no App.
   # This repo is not db-template and has no App credential, so the first call
@@ -2828,6 +2966,11 @@ jobs:
         pages-deploy-app-dry-run,
         pages-deploy-app-live,
         pages-deploy-app-live-check,
+        pages-deploy-preview-open,
+        pages-deploy-preview-reopened,
+        pages-deploy-preview-kept-check,
+        pages-deploy-preview-closed,
+        pages-deploy-preview-closed-check,
         autofix-dirty,
         autofix-clean,
         autofix-no-dispatch,
@@ -2911,6 +3054,11 @@ jobs:
           PAGES_DEPLOY_DRY: ${{ needs.pages-deploy-app-dry-run.result }}
           PAGES_DEPLOY_LIVE: ${{ needs.pages-deploy-app-live.result }}
           PAGES_DEPLOY_LIVE_CHECK: ${{ needs.pages-deploy-app-live-check.result }}
+          PREVIEW_OPEN: ${{ needs.pages-deploy-preview-open.result }}
+          PREVIEW_REOPENED: ${{ needs.pages-deploy-preview-reopened.result }}
+          PREVIEW_KEPT_CHECK: ${{ needs.pages-deploy-preview-kept-check.result }}
+          PREVIEW_CLOSED: ${{ needs.pages-deploy-preview-closed.result }}
+          PREVIEW_CLOSED_CHECK: ${{ needs.pages-deploy-preview-closed-check.result }}
           AUTOFIX_DIRTY: ${{ needs.autofix-dirty.result }}
           AUTOFIX_CLEAN: ${{ needs.autofix-clean.result }}
           AUTOFIX_CHECK: ${{ needs.autofix-check.result }}
@@ -2939,7 +3087,7 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          for pair in "pages-build:${BUILD}" "pages-build-check:${BUILD_CHECK}" "pages-deploy:${DEPLOY}" "pages-deploy-production-dry-run:${DEPLOY_PRODUCTION_DRY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "app-verify-docs-only:${APP_VERIFY_DOCS_ONLY}" "app-verify-docs-only-check:${APP_VERIFY_DOCS_ONLY_CHECK}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}" "lib-publish-storybook-dry-run:${LIB_STORYBOOK_DRY}" "lib-publish-storybook-dry-run-check:${LIB_STORYBOOK_DRY_CHECK}" "db-migrate-dry-run:${DB_MIGRATE_DRY}" "db-migrate-dry-run-digest:${DB_MIGRATE_DIGEST}" "db-migrate-dry-run-check:${DB_MIGRATE_CHECK}" "pages-deploy-app-site:${PAGES_DEPLOY_SITE}" "pages-deploy-app-dry-run:${PAGES_DEPLOY_DRY}" "pages-deploy-app-live:${PAGES_DEPLOY_LIVE}" "pages-deploy-app-live-check:${PAGES_DEPLOY_LIVE_CHECK}" "autofix-dirty:${AUTOFIX_DIRTY}" "autofix-clean:${AUTOFIX_CLEAN}" "autofix-check:${AUTOFIX_CHECK}" "autofix-no-dispatch:${AUTOFIX_NO_DISPATCH}" "token-write-probe:${TOKEN_PROBE}" "db-template-sync-skip:${DB_SYNC_SKIP}" "db-template-sync-dry-run:${DB_SYNC_DRY}" "db-template-sync-check:${DB_SYNC_CHECK}" "pages-build-app-functions:${PAGES_FN_BUILD}" "pages-build-app-functions-check:${PAGES_FN_CHECK}" "pages-deploy-app-functions-dry-run:${PAGES_FN_DEPLOY}" "release-version-dry-run:${RV_DRY}" "release-version-dry-run-check:${RV_DRY_CHECK}" "release-version-scenarios:${RV_SCENARIOS}" "commitlint:${COMMITLINT}" "release-oidc-subject:${RELEASE_OIDC}" "assets-publish-dry-run:${ASSETS_DRY}" "assets-publish-dry-run-check:${ASSETS_DRY_CHECK}" "assets-build:${ASSETS_BUILD}" "assets-build-check:${ASSETS_BUILD_CHECK}" "assets-gated-release:${ASSETS_GATED}" "assets-gated-release-stale:${ASSETS_GATED_STALE}" "assets-gated-release-check:${ASSETS_GATED_CHECK}" "pages-visual-dry-run:${VISUAL_DRY}" "pages-visual-dry-run-check:${VISUAL_DRY_CHECK}"; do
+          for pair in "pages-build:${BUILD}" "pages-build-check:${BUILD_CHECK}" "pages-deploy:${DEPLOY}" "pages-deploy-production-dry-run:${DEPLOY_PRODUCTION_DRY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "app-verify-docs-only:${APP_VERIFY_DOCS_ONLY}" "app-verify-docs-only-check:${APP_VERIFY_DOCS_ONLY_CHECK}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}" "lib-publish-storybook-dry-run:${LIB_STORYBOOK_DRY}" "lib-publish-storybook-dry-run-check:${LIB_STORYBOOK_DRY_CHECK}" "db-migrate-dry-run:${DB_MIGRATE_DRY}" "db-migrate-dry-run-digest:${DB_MIGRATE_DIGEST}" "db-migrate-dry-run-check:${DB_MIGRATE_CHECK}" "pages-deploy-app-site:${PAGES_DEPLOY_SITE}" "pages-deploy-app-dry-run:${PAGES_DEPLOY_DRY}" "pages-deploy-app-live:${PAGES_DEPLOY_LIVE}" "pages-deploy-app-live-check:${PAGES_DEPLOY_LIVE_CHECK}" "pages-deploy-preview-open:${PREVIEW_OPEN}" "pages-deploy-preview-reopened:${PREVIEW_REOPENED}" "pages-deploy-preview-kept-check:${PREVIEW_KEPT_CHECK}" "pages-deploy-preview-closed:${PREVIEW_CLOSED}" "pages-deploy-preview-closed-check:${PREVIEW_CLOSED_CHECK}" "autofix-dirty:${AUTOFIX_DIRTY}" "autofix-clean:${AUTOFIX_CLEAN}" "autofix-check:${AUTOFIX_CHECK}" "autofix-no-dispatch:${AUTOFIX_NO_DISPATCH}" "token-write-probe:${TOKEN_PROBE}" "db-template-sync-skip:${DB_SYNC_SKIP}" "db-template-sync-dry-run:${DB_SYNC_DRY}" "db-template-sync-check:${DB_SYNC_CHECK}" "pages-build-app-functions:${PAGES_FN_BUILD}" "pages-build-app-functions-check:${PAGES_FN_CHECK}" "pages-deploy-app-functions-dry-run:${PAGES_FN_DEPLOY}" "release-version-dry-run:${RV_DRY}" "release-version-dry-run-check:${RV_DRY_CHECK}" "release-version-scenarios:${RV_SCENARIOS}" "commitlint:${COMMITLINT}" "release-oidc-subject:${RELEASE_OIDC}" "assets-publish-dry-run:${ASSETS_DRY}" "assets-publish-dry-run-check:${ASSETS_DRY_CHECK}" "assets-build:${ASSETS_BUILD}" "assets-build-check:${ASSETS_BUILD_CHECK}" "assets-gated-release:${ASSETS_GATED}" "assets-gated-release-stale:${ASSETS_GATED_STALE}" "assets-gated-release-check:${ASSETS_GATED_CHECK}" "pages-visual-dry-run:${VISUAL_DRY}" "pages-visual-dry-run-check:${VISUAL_DRY_CHECK}"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != success ]; then
