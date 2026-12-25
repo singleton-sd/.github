@@ -272,10 +272,11 @@ uploaded with pinned wrangler from an empty directory. Nothing in it runs.
 the plan refuses every live run outside this repository (`APPROVED_CALLERS`
 in [`scripts/pages-deploy-preview.mjs`](../scripts/pages-deploy-preview.mjs)),
 before any login. Callers can wire it up with `dry_run: true` now. The
-`client_id` has no default and must be the preview identity. The App
-Configuration client ID is refused in code. The release identity is not
-checked in code (its client ID lives only in caller variables): never pass
-it.
+`client_id` has no default and must be the preview identity. The plan
+refuses the App Configuration client ID and the caller's release identity,
+read from its `AZURE_RELEASE_CLIENT_ID` variable. That check sees only a
+repository or organization variable, not one scoped to an environment, so
+keep that variable at repository level, and never pass the release identity.
 
 The caller has two workflows:
 
