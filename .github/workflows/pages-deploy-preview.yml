@@ -146,6 +146,7 @@ jobs:
         env:
           PROJECTS: ${{ inputs.projects }}
           CLIENT_ID: ${{ inputs.client_id }}
+          RELEASE_CLIENT_ID: ${{ vars.AZURE_RELEASE_CLIENT_ID }}
           DRY_RUN: ${{ inputs.dry_run }}
           SELF_TEST_STATE: ${{ inputs.self_test_state }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}

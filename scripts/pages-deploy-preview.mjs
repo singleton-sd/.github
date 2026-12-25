@@ -34,9 +34,8 @@ import { parseProjects } from './pages-deploy-app-plan.mjs';
 export const APPROVED_CALLERS = new Set(['singleton-sd/.github']);
 export const SELF_TEST_REPOSITORY = 'singleton-sd/.github';
 // Identities that must never deploy previews: App Configuration (the
-// workflows' default client_id elsewhere). The release identity is passed
-// by variable only and is refused by name in the docs; a preview identity
-// has its own client ID.
+// workflows' default client_id elsewhere) here, and the release identity
+// through the caller's AZURE_RELEASE_CLIENT_ID variable (RELEASE_CLIENT_ID).
 export const REFUSED_CLIENT_IDS = new Set(['4764ad98-0805-485d-8167-123cb7e90f63']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -59,6 +58,12 @@ function checkCommon(env) {
   const clientId = (env.CLIENT_ID ?? '').trim();
   if (dryRun === 'false') {
     if (!UUID_RE.test(clientId)) throw new Error('client_id must be the preview identity client ID (a lower-case UUID).');
+    // The caller's release identity, from its own AZURE_RELEASE_CLIENT_ID
+    // variable (vars in a reusable workflow are the caller's).
+    const release = (env.RELEASE_CLIENT_ID ?? '').trim().toLowerCase();
+    if (release !== '' && clientId === release) {
+      throw new Error('client_id is the release identity: previews never log in as it. Use the preview identity.');
+    }
     if (REFUSED_CLIENT_IDS.has(clientId)) {
       throw new Error('client_id is the App Configuration identity: previews never log in as it. Use the preview identity.');
     }
