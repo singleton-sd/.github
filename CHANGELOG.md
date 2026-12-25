@@ -4,6 +4,26 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Encode inputs in inline workflow error messages** (.github#207,
+  .github#216). Inline steps now encode `%` as `%25`, CR as `%0D` and LF as
+  `%0A` before they print a caller value into a workflow command, as
+  `pages-build.yml` and `scripts/*.sh` do since .github#197, so a CR or LF in
+  an input can no longer end the message and start another command such as
+  `::stop-commands::`. Covered: `turnstile_policy` in
+  `pages-build-app-config.yml`; `mode` and `preview_action` in
+  `pages-deploy.yml`; `artifact_name` in `pages-deploy-production.yml`;
+  `tag` and the two `fail()` helpers in `assets-publish.yml`; `dist_path` in
+  `actions/assets-build` (the composite that `assets-publish.yml` and
+  `assets-build.yml` run); `from` and `to` in `commitlint.yml`; and each
+  `fix_commands` line in the `::group::` and `::notice::` lines of
+  `autofix.yml`. `scripts/workflow-command-escape.test.sh` runs each of these
+  steps with a CR, LF and `%` in the input. Only the error text changes.
+
+- **self-test: keep the Verdaccio logs when it exits at startup**
+  (.github#225). `npm-publish-ok` starts the Verdaccio container without
+  `--rm`, so a container that exits at startup stays and the step's
+  `docker logs` fallback prints why. The hosted runner discards it at job end.
+
 - **release-version `source_sha` gate: App commits for this package only;
   NUL-separated paths** (.github#217, .github#232). When `main` moved after
   the build, the plan now counts a commit as a release commit only when its
