@@ -3,7 +3,13 @@
 # Lints every commit a pull request adds (or a push brings) with the shared
 # rules in release/commitlint/commitlint.config.mjs: the commit type picks
 # the release bump in release-version.yml, so a bad type would skip or
-# mis-size a release. The caller's own commitlint config is never used, so a
+# mis-size a release. When the event carries a pull request
+# (pull_request, pull_request_target), the PR title is linted too, with
+# release/commitlint/commitlint.title.config.mjs (.github#192): a squash
+# merge lands a multi-commit PR on main under its title, and
+# release-version.yml reads that line. Other events (push, merge_group,
+# workflow_dispatch) have no title and skip that step. The caller's own
+# commitlint config is never used, so a
 # local edit cannot loosen CI. Callers also add the husky commit-msg hook
 # for local feedback (docs/release.md); the hook can be skipped, this check
 # cannot.
@@ -69,6 +75,7 @@ jobs:
           node-version: 24
 
       - name: Install commitlint (pinned, no scripts)
+        id: install
         working-directory: .github-workflows-src/release/commitlint
         run: bash ../../scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund
 
@@ -103,6 +110,77 @@ jobs:
               node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" --verbose
           fi
 
+      # .github#192: runs even when the commit lint failed, so both results
+      # show in one run. The title reaches the shell only through env: and
+      # commitlint only on stdin.
+      - name: Lint pull request title
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: .github-workflows-src/release/commitlint
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+        run: |
+          set -euo pipefail
+          tool="${GITHUB_WORKSPACE}/.github-workflows-src/release/commitlint"
+          if [ -z "${PR_NUMBER:-}" ]; then
+            echo "No pull request in this ${GITHUB_EVENT_NAME:-unknown} event; no title to lint."
+            exit 0
+          fi
+          title="${PR_TITLE:-}"
+          # The title comes from the event, so a re-run after a retitle sees
+          # the old one.
+          rerun="The check reads the title from the event: after a retitle, push a commit, or add 'edited' to the caller's pull_request types (docs/release.md#commit-types)."
+          # Encode %, CR and LF before the title goes into a workflow
+          # command (.github#197, #243).
+          shown="${title//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
+          # A squash commit title is one line; a CR or LF would also let
+          # commitlint's echo of the input start a line with "::".
+          if [[ "${title}" == *[$'\r\n']* ]]; then
+            echo "::error::Pull request title must be one line (got '${shown}'). ${rerun}"
+            exit 1
+          fi
+          # A squash merge of a PR with more than one commit (the callers'
+          # COMMIT_OR_PR_TITLE) uses the title plus " (#N)" as the commit
+          # header, which the push lint holds to 100 characters. A one-commit
+          # PR lands under its commit's header, already checked above, so a
+          # long Dependabot title is fine there.
+          # Lengths count UTF-16 units, as commitlint does (an emoji is 2).
+          suffix=" (#${PR_NUMBER})"
+          max=$((100 - ${#suffix}))
+          length="$(node -e 'process.stdout.write(String(process.argv[1].length))' -- "${title}")"
+          if [ "${PR_COMMITS:-0}" -gt 1 ] && [ "${length}" -gt "${max}" ]; then
+            echo "::error::Pull request title is ${length} characters; with '${suffix}' added by a squash merge it must be at most ${max} (got '${shown}'). ${rerun}"
+            exit 1
+          fi
+          # A one-commit PR lands under its commit's header, not its title
+          # (COMMIT_OR_PR_TITLE). GitHub's Revert button titles such a PR
+          # Revert "<header>", like its commit, and release-version.yml
+          # releases that commit as a patch when it says "This reverts commit
+          # <sha>." and the squash keeps the commit message (COMMIT_MESSAGES,
+          # as every caller has). Retitling would change nothing that lands,
+          # so that title is not linted. The commit itself is the commit lint's job
+          # (.github#259). With more than one commit the title lands and must
+          # have a type.
+          if [ "${PR_COMMITS:-0}" -eq 1 ] && [[ "${title}" =~ ^Revert\ \".+\"$ ]]; then
+            echo "One-commit revert PR: its commit lands on main, not the title; title not linted."
+            exit 0
+          fi
+          echo "Linting the title of pull request #${PR_NUMBER}."
+          set +e
+          report="$(printf '%s\n' "${title}" |
+            node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.title.config.mjs" --verbose 2>&1)"
+          code=$?
+          set -e
+          # commitlint echoes the title on a line of its own; the "> "
+          # prefix keeps a title such as "::stop-commands::x" from being
+          # read as a workflow command.
+          printf '%s\n' "${report}" | sed 's/^/> /'
+          if [ "${code}" -ne 0 ]; then
+            echo "::error::Pull request title '${shown}' does not follow the shared commit types. A squash merge uses it as the commit on main and release-version.yml picks the release from it: retitle it as type(scope): summary, for example 'fix: update lockup'. ${rerun}"
+            exit 1
+          fi
+
       - name: Job summary
         if: ${{ always() }}
         env:
@@ -115,5 +193,6 @@ jobs:
             echo
             echo "- Workflow ref: \`${WORKFLOW_REF}\`"
             echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
-            echo "- Rules: release/commitlint/commitlint.config.mjs (types: build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test)"
+            echo "- Checked: the pull request's commits, and its title on pull_request and pull_request_target events"
+            echo "- Rules: release/commitlint/commitlint.config.mjs (titles: commitlint.title.config.mjs) (types: build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test)"
           } >> "${GITHUB_STEP_SUMMARY}"

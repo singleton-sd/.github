@@ -104,7 +104,8 @@ on:
       cleaned:
         description: >-
           true when cleanup deleted (or, on a dry run, would delete) the
-          previews; false when the pull request was reopened (#99) and they were kept
+          previews; false when the pull request was reopened (#99) and they were kept.
+          With several closed pull requests at one commit, the value of the last leg
         value: ${{ jobs.cleanup.outputs.cleaned }}
 
 permissions: {}
@@ -121,6 +122,7 @@ jobs:
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       pr: ${{ steps.plan.outputs.pr }}
+      prs: ${{ steps.plan.outputs.prs }}
       branch: ${{ steps.plan.outputs.branch }}
       head_sha: ${{ steps.plan.outputs.head_sha }}
       run_id: ${{ steps.plan.outputs.run_id }}
@@ -342,7 +344,7 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
   cleanup:
-    name: cleanup
+    name: cleanup pr-${{ matrix.pr }}
     needs: plan
     if: ${{ needs.plan.outputs.mode == 'cleanup' }}
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
@@ -352,9 +354,14 @@ jobs:
       pull-requests: read
       id-token: write
     concurrency:
-      group: pages-deploy-preview-${{ github.repository }}-pr-${{ needs.plan.outputs.pr }}
+      group: pages-deploy-preview-${{ github.repository }}-pr-${{ matrix.pr }}
       cancel-in-progress: false
       queue: max
+    # Every closed pull request at the run's head commit (usually one).
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.plan.outputs.prs) }}
     outputs:
       cleaned: ${{ steps.recheck.outputs.go }}
     steps:
@@ -378,7 +385,7 @@ jobs:
         id: recheck
         env:
           MODE: cleanup
-          PR_NUMBER: ${{ needs.plan.outputs.pr }}
+          PR_NUMBER: ${{ matrix.pr }}
           HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
           SELF_TEST_STATE: ${{ inputs.self_test_state }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -419,7 +426,7 @@ jobs:
         if: ${{ steps.recheck.outputs.go == 'true' }}
         env:
           PROJECTS: ${{ inputs.projects }}
-          BRANCH: ${{ needs.plan.outputs.branch }}
+          BRANCH: pr-${{ matrix.pr }}
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
@@ -432,7 +439,7 @@ jobs:
         env:
           WORKFLOW_REF: ${{ github.workflow_ref }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
-          BRANCH: ${{ needs.plan.outputs.branch }}
+          BRANCH: pr-${{ matrix.pr }}
           HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
           GO: ${{ steps.recheck.outputs.go }}
           DRY_RUN: ${{ inputs.dry_run }}

@@ -342,18 +342,22 @@ How a run is decided:
 | Triggering run | Result |
 | --- | --- |
 | Not a `pull_request` run, or a fork's or Dependabot's | Skip; no token |
-| No pull request, or several, with that head commit in this repository | Skip |
-| Open pull request; the run succeeded and uploaded every listed artifact | Deploy to branch `pr-<n>`; outputs `url` (branch alias) and `urls` |
-| Open pull request; anything else (for example the closed event's run after a reopen) | Skip: the preview stays as it is |
-| Closed pull request, merged or not | Cleanup: delete the project's `pr-<n>` preview deployments |
+| No pull request with that head commit in this repository | Skip |
+| Exactly one open pull request at that commit; the run succeeded and uploaded every listed artifact | Deploy to branch `pr-<n>`; outputs `url` (branch alias) and `urls` |
+| Any other run, with closed pull requests (merged or not) at that commit | Cleanup: delete the `pr-<n>` preview deployments of each (at most 10, with a warning past that); one already deleted is a no-op |
+| Anything else (for example the closed event's run after a reopen) | Skip: the preview stays as it is |
+
+So the caller's build must not run on the `closed` event (the example's
+`if:`): a close run that uploads the site would deploy instead of clean up.
 
 Deploy and cleanup of one pull request run one at a time, in order (one
-concurrency group, `queue: max`). Each reads the pull request again just
+concurrency group per pull request, `queue: max`; cleanup is a matrix, one
+leg per closed pull request). Each reads the pull request again just
 before the token is read:
 - a cleanup for a pull request that was reopened keeps the preview (#99);
 - a deploy for a pull request that is now closed, or has a newer head, stops.
 
-The output `cleaned` says which happened.
+The output `cleaned` says which happened (the last leg's value when several closed pull requests share the commit).
 
 | Input | Default | Notes |
 | --- | --- | --- |
