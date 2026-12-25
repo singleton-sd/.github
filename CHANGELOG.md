@@ -4,6 +4,35 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Encode inputs in workflow commands printed by `scripts/*.mjs`**
+  (.github#246, .github#247, .github#251). `::error::`, `::warning::` and
+  `::notice::` lines from the Node scripts now encode `%` as `%25`, CR as
+  `%0D` and LF as `%0A` wherever they quote a caller input, env value, file
+  or API text, as the shell scripts and inline steps do since .github#197 and
+  .github#243. One shared module, `scripts/workflow-command.mjs`, holds
+  `escapeData` (plus `escapeProperty` for `file=`) and `printable()`, which
+  moves there from `release-version-push.mjs`. Covered: the error handlers
+  of `autofix-plan.mjs`, `autofix-patch-check.mjs`, `assets-publish.mjs`,
+  `pages-deploy-app-plan.mjs`, `lib-release.mjs`,
+  `lib-publish-storybook-latest.mjs`, `pages-visual.mjs`,
+  `release-version-push.mjs` (the release commit message, .github#247) and
+  `release/semantic`'s `classify.mjs` and `run.mjs`; the findings of
+  `check-runner-policy.mjs`, `check-caller-contract.mjs`, `lint-contract.mjs`,
+  `check-node-setup.mjs` and `app-config-apply.mjs`; and the `lib-release.mjs`
+  dry_run lookup warning. Plain log lines next to these that print the same
+  values go through `printable()`: the copy that `check-caller-contract.mjs`
+  and `lint-contract.mjs` print after each annotation, the `lib-release.mjs`
+  plan lines with package names, the `OK` lines of `check-runner-policy.mjs`,
+  the `FAIL` lines of `check-node-setup.mjs`, the verdict and wait lines
+  of `pages-visual.mjs` and the `run.mjs` line that quotes a milestone
+  title. The `assets-publish.yml` npm job now prints npm's
+  `npm view` error text inside its encoded `::error::` line, never as raw
+  lines (.github#251). `scripts/workflow-command.test.mjs`,
+  `release/semantic/test/workflow-command.test.mjs` and new cases in the
+  `pages-visual`, `release-version-push` and `assets-publish` tests feed
+  `x\r\n::stop-commands::y%` to each site. `self-ci.yml` now also runs
+  `scripts/release-version-push.test.mjs`. Only the error text changes.
+
 - **assets-publish npm: a `latest` that is not X.Y.Z publishes with a
   warning** (.github#230). When npm's `latest` dist-tag is a pre-release
   (`1.0.0-rc.1`) or otherwise not a plain X.Y.Z, the npm job no longer stops

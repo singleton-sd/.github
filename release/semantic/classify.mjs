@@ -15,6 +15,7 @@ import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
+import { errorText, escapeData } from '../../scripts/workflow-command.mjs';
 import { hardenGitEnv } from './git-env.mjs';
 
 const TAG_PREFIX_RE = /^(?:[a-z0-9][a-z0-9-]*-)?v$/;
@@ -119,7 +120,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
-    console.error(`::error::${error.message}`);
+    console.error(`::error::${escapeData(errorText(error))}`);
     process.exit(1);
   });
 }

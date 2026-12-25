@@ -20,6 +20,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDefaultSearchPlaces } from 'cosmiconfig';
 import semanticRelease from 'semantic-release';
+import { errorText, escapeData, printable } from '../../scripts/workflow-command.mjs';
 import { hardenGitEnv } from './git-env.mjs';
 import { milestoneVersion } from './plugins/analyze.mjs';
 import {
@@ -284,7 +285,7 @@ export async function run({
   refuseCallerConfig(cwd, workingDirectory);
   releaseType = normalizeReleaseType(releaseType);
   if (milestoneTitle && !isReleaseMilestone(milestoneTitle)) {
-    stdout.write(`Milestone "${milestoneTitle}" does not start with v<version>: not a release milestone, nothing to do.\n`);
+    stdout.write(`Milestone "${printable(milestoneTitle)}" does not start with v<version>: not a release milestone, nothing to do.\n`);
     return { released: false, version: '', tag: '', cwd, sourceSha: '', releaseSha: '' };
   }
   const sourceSha = git(cwd, ['rev-parse', 'HEAD']);
@@ -403,7 +404,7 @@ async function main() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
-    for (const err of error.errors ?? [error]) console.error(`::error::${err.message}`);
+    for (const err of error.errors ?? [error]) console.error(`::error::${escapeData(errorText(err))}`);
     process.exit(1);
   });
 }

@@ -30,6 +30,7 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { errorText, escapeData } from './workflow-command.mjs';
 
 export const AUTOFIX_SUBJECT = 'style: autofix lint and format';
 export const BOT_EMAIL = '41898282+github-actions[bot]@users.noreply.github.com';
@@ -213,7 +214,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     console.log(`${result.run ? 'run' : 'skip'}: ${result.reason}`);
     for (const [k, v] of Object.entries(result)) setOutput(k, String(v));
   } catch (error) {
-    console.error(`::error::${error instanceof Error ? error.message : String(error)}`);
+    console.error(`::error::${escapeData(errorText(error))}`);
     process.exit(1);
   }
 }

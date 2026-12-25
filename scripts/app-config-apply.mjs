@@ -20,6 +20,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { escapeData } from "./workflow-command.mjs";
 
 const KEY_VAULT_CONTENT_TYPE =
   "application/vnd.microsoft.appconfig.keyvaultref+json";
@@ -375,7 +376,7 @@ if (isCli) {
     });
     ({ applied, audit, skipped } = result);
     for (const warning of result.warnings) {
-      console.log(`::warning::${warning}`);
+      console.log(`::warning::${escapeData(warning)}`);
     }
     summary = appPrefixSummaryMarkdown(audit, { store, snapshot, appPrefixes: result.appPrefixes });
   } else {

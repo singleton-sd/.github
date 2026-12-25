@@ -870,3 +870,29 @@ test("#99: cleanup hides the comment and removes the block, unless reopened", as
 test("unknown command is a usage error", async () => {
   assert.equal(await quiet(() => main(["nope"], baseEnv({}), fakeApi({}))), 2);
 });
+
+// .github#246: env values and API text in ::error:: lines are encoded.
+test("::error:: lines encode the artifact name, the label and API errors; plain lines are printable", async (t) => {
+  const BAD = "x\r\n::stop-commands::y%";
+  const ENCODED = "x%0D%0A::stop-commands::y%25";
+  const lines = [];
+  const logged = [];
+  t.mock.method(console, "error", (line) => lines.push(String(line)));
+  t.mock.method(console, "log", (line) => logged.push(String(line)));
+  const none = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [] } });
+  assert.equal(await main(["find-report"], baseEnv({ VISUAL_ARTIFACT_NAME: BAD, VISUAL_EVENT_ACTION: "labeled", VISUAL_EVENT_LABEL: "visual-accepted" }), none, noWait), 1);
+  const labels = fakeApi({ "GET /repos/o/r/issues/7/labels": [], "GET /repos/o/r/issues/7/events": [] });
+  const env = baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()), VISUAL_ACCEPT_LABEL: BAD });
+  assert.equal(await main(["gate"], env, labels, noWait), 1);
+  const failing = { request: async () => { throw new Error(`HTTP 500: ${BAD}`); } };
+  assert.equal(await main(["cleanup"], baseEnv({}), failing), 1);
+  assert.equal(lines.length, 3, lines.join("\n"));
+  for (const line of lines) {
+    assert.match(line, /^::error::/);
+    assert.doesNotMatch(line, /[\r\n]/);
+    assert.ok(line.includes(ENCODED), line);
+  }
+  // The plain verdict line before the gate's ::error:: is printable.
+  for (const line of logged) assert.doesNotMatch(line, /[\r\n]/);
+  assert.ok(logged.some((l) => l.includes("x\\u000d\\u000a::stop-commands::y%")), logged.join("\n"));
+});
