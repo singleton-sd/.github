@@ -212,7 +212,46 @@ subject is refused (`AADSTS70021x`).
 `style`, `test`, an optional `(scope)` and `!` for breaking. Merge commits
 are ignored. CI always uses this copy, so a repository cannot loosen it.
 
+On `pull_request` and `pull_request_target` events it also lints the pull
+request title (.github#192). A squash merge (with
+`squash_merge_commit_title: COMMIT_OR_PR_TITLE`, as leasemate-assets has)
+lands a multi-commit PR on the default branch under its title, and
+`release-version.yml` picks the release from that line, so a title such as
+`Update lockup` would release nothing. Retitle the PR as
+`type(scope): summary`, for example `fix: update lockup`. The title must be
+one line. The check reads the type, not intent: a `!` in the title still
+asks for a major. Events with no pull request (`push`, `merge_group`,
+`workflow_dispatch`) skip the title check.
+
+Titles use the same rules, in
+[`commitlint.title.config.mjs`](../release/commitlint/commitlint.title.config.mjs),
+with two differences:
+
+- commitlint's default ignores are off, so `Merge branch …`,
+  `Merge pull request …`, `Reapply "…"` and `fixup! …` titles fail. A
+  one-commit PR titled `Revert "…"` (GitHub's Revert button) is not linted:
+  a one-commit PR lands under its commit, not its title, and
+  `release-version.yml` releases a commit that says
+  `This reverts commit <sha>.` as a patch (with the default
+  `squash_merge_commit_message: COMMIT_MESSAGES`, which keeps that line). With more than one commit the
+  title lands without that line, so it must have a type: use
+  `fix: revert …` (`revert: …` releases nothing).
+- The 100-character header limit (in UTF-16 units, as commitlint counts)
+  applies only to a PR with more than one commit, less the ` (#N)` a squash
+  merge adds. A one-commit PR lands under its commit header, and Dependabot
+  shortens that header but not its PR title.
+
+The check reads the title from the event, so a re-run after a retitle still
+sees the old title (reading it live would need `pull-requests: read`, which
+callers do not grant). Add `edited` to the caller's `pull_request` types so
+a retitle runs the check again, or push a commit. `edited` also fires on a
+body edit, so keep commitlint in a workflow file of its own:
+
 ```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
 jobs:
   commitlint:
     permissions:
