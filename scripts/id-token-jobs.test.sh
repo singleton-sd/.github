@@ -355,4 +355,40 @@ jobs:
 YAML
 python3 "$CHECK" "$T" "$T/reusable-none.yml" >/dev/null || fail "refused a reusable job under permissions: {}"
 echo "OK accepted: reusable job under permissions: {}"
+
+# .github#226: env expressions, shell options, escaped quotes, docker-compose and buildah.
+for cmd in \
+  $'echo It\\\'s done; npx --yes tool; echo \'x\'' \
+  'docker-compose -f c.yml up' \
+  "buildah run ${PIN} sh"; do
+  refuse "$ID" "$cmd"
+done
+for where in step job workflow; do
+  case "$where" in
+    step) printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    steps:\n      - env: ${{ fromJSON(inputs.env) }}\n        run: echo hi\n' ;;
+    job) printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    env: ${{ fromJSON(inputs.env) }}\n    steps:\n      - run: echo hi\n' ;;
+    workflow) printf 'on: push\nenv: ${{ fromJSON(inputs.env) }}\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    steps:\n      - run: echo hi\n' ;;
+  esac >"$T/envexpr.yml"
+  rc=0
+  python3 "$CHECK" "$T" "$T/envexpr.yml" >"$T/out" 2>&1 || rc=$?
+  [ "$rc" = 1 ] || fail "$where env expression: exit $rc, want 1: $(cat "$T/out")"
+  grep -q "::error::.*env is an expression" "$T/out" || fail "$where env expression: no finding: $(cat "$T/out")"
+  ! grep -q Traceback "$T/out" || fail "$where env expression: traceback"
+  echo "OK refused: $where env expression, no traceback"
+done
+for shell in 'bash -e {0}' 'bash --noprofile --norc -eo pipefail {0}' 'sh -eu {0}'; do
+  printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    steps:\n      - shell: %s\n        run: echo hi\n' "$shell" >"$T/sh.yml"
+  python3 "$CHECK" "$T" "$T/sh.yml" >"$T/out" 2>&1 || fail "refused shell: $shell: $(cat "$T/out")"
+  printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    defaults:\n      run:\n        shell: %s\n    steps:\n      - run: echo hi\n' "$shell" >"$T/sh.yml"
+  python3 "$CHECK" "$T" "$T/sh.yml" >"$T/out" 2>&1 || fail "refused defaults.run.shell: $shell: $(cat "$T/out")"
+  echo "OK accepted: shell $shell"
+done
+printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    steps:\n      - shell: bash --rcfile scripts/fetch.sh {0}\n        run: echo hi\n' >"$T/sh.yml"
+if python3 "$CHECK" "$T" "$T/sh.yml" >/dev/null 2>&1; then fail "accepted: shell bash --rcfile"; fi
+echo "OK refused: shell bash --rcfile scripts/fetch.sh {0}"
+for shell in 'bash -l {0}' 'bash -ei {0}'; do
+  printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    steps:\n      - shell: %s\n        run: echo hi\n' "$shell" >"$T/sh.yml"
+  if python3 "$CHECK" "$T" "$T/sh.yml" >/dev/null 2>&1; then fail "accepted: shell $shell"; fi
+  echo "OK refused: shell $shell (sources profile or rc files)"
+done
 echo "id-token-jobs: all cases passed"
