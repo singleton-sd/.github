@@ -624,9 +624,9 @@ function writePlan(plan, packages, set, dryRun) {
   const dirs = selected.map((pkg) => pkg.dir);
   // Package names come from the caller's package.json: printable, so a
   // newline in one cannot start a workflow command (.github#246).
-  for (const name of set.skipped) console.log(printable(`${name}@${plan.version} is on the registry as recorded: skipped.`));
+  for (const name of set.skipped) console.log(printable(`Package ${name}@${plan.version} is on the registry as recorded: skipped.`));
   for (const name of Object.keys(set.verify)) {
-    console.log(printable(`${name}@${plan.version} is already on the registry with no record: packing it to compare.`));
+    console.log(printable(`Package ${name}@${plan.version} is already on the registry with no record: packing it to compare.`));
   }
   console.log(
     printable(

@@ -548,7 +548,7 @@ async function settledVerdict(env, api, wait) {
     // case a remove and re-add is not listed yet either.
     const likely = !facts.labelAddedAt || facts.removedSince || startedByLabel;
     if (i >= (likely ? 5 : 2)) break;
-    console.log(printable(`${facts.label} is on the pull request but no labeled event after the report is listed yet; checking again.`));
+    console.log(printable(`Label ${facts.label} is on the pull request but no labeled event after the report is listed yet; checking again.`));
     await wait(5000);
   }
   return { facts, verdict };
@@ -661,7 +661,8 @@ export async function main(argv = process.argv.slice(2), env = process.env, api 
       }
       case "gate": {
         const verdict = await gate(env, client, wait);
-        console.log(printable(verdict.reason));
+        // A fixed lead word: the reason can start with the caller's label.
+        console.log(`Verdict: ${printable(verdict.reason)}`);
         if (verdict.pass) return 0;
         if (env.VISUAL_DRY_RUN === "true") {
           console.log("dry_run: the verdict is an output, not a failure.");

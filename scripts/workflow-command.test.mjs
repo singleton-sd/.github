@@ -129,7 +129,7 @@ test('lib-release plan: tag_prefix, resume_tag and a package name in the dry_run
   });
   assert.equal(r.status, 0, r.log);
   assertNoRaw(r.log);
-  assert.match(r.log, /^@singleton-sd\/x\\u000d\\u000a::stop-commands::y%@0\.1\.0 is already on the registry with no record/m);
+  assert.match(r.log, /^Package @singleton-sd\/x\\u000d\\u000a::stop-commands::y%@0\.1\.0 is already on the registry with no record/m);
 });
 
 test('lib-publish-storybook-latest: TAG in the error and in the OK line', async () => {
@@ -223,6 +223,16 @@ test('lint-contract: an error naming file content, and its plain copy', () => {
   assert.match(r.log, /^\S.*x\\u000d\\u000a::stop-commands::y%/m, 'the plain copy is printable');
 });
 
+test('app-config-apply: a value with a newline in the audit line', () => {
+  const r = run('app-config-apply.mjs', [], {
+    input: JSON.stringify([{ key: 'PUBLIC_A', value: 'a\n::add-mask::x', label: null }]),
+    env: { APP_CONFIG_KEY_PREFIXES: 'PUBLIC_', GITHUB_ENV: join(tmp(), 'env') },
+  });
+  assert.equal(r.status, 0, r.log);
+  for (const line of r.log.split(/\r\n|\r|\n/)) assert.ok(!line.trimStart().startsWith('::add-mask::'), r.log);
+  assert.match(r.log, /^appconfig key=PUBLIC_A label=\S* value=a\\u000a::add-mask::x /m);
+});
+
 test('app-config-apply: the snapshot name in the empty-prefix warning', () => {
   const r = run('app-config-apply.mjs', [], {
     input: JSON.stringify([{ key: 'leasemate:PUBLIC_A', value: '1', label: null }]),
@@ -261,5 +271,5 @@ test('check-node-setup: a step name in the followed-ref warning and the FAIL lin
   t.mock.method(console, 'error', (line) => errors.push(String(line)));
   assert.equal(nodeSetupMain(['--root', dir, broken]), 2);
   assertNoRaw(errors.join('\n'));
-  assert.match(errors.join('\n'), /^x\\u000d\\u000a::stop-commands::y%\.yml: YAML parse error/m);
+  assert.match(errors.join('\n'), /^check-node-setup: x\\u000d\\u000a::stop-commands::y%\.yml: YAML parse error/m);
 });

@@ -866,7 +866,7 @@ export function main(argv) {
     try {
       workflow = loadYaml(readFileSync(file, "utf8"));
     } catch (error) {
-      console.error(printable(`${rel}: ${error.message}`));
+      console.error(printable(`check-node-setup: ${rel}: ${error.message}`));
       return 2;
     }
     if (!isShared(rel, workflow)) continue;

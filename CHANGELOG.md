@@ -25,9 +25,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   plan lines with package names, the `OK` lines of `check-runner-policy.mjs`,
   the `FAIL` lines of `check-node-setup.mjs`, the verdict, wait and label
   lines of `pages-visual.mjs`, the `OK` line of
-  `lib-publish-storybook-latest.mjs` and the `run.mjs` line that quotes a
-  milestone title. Commit text that these scripts print whole now runs with workflow
-  commands stopped (`::stop-commands::<random token>` before it,
+  `lib-publish-storybook-latest.mjs`, the `run.mjs` line that quotes a
+  milestone title and the `app-config-apply.mjs` audit lines (a multi-line
+  value now shows `\u000a`; the golden files follow). Such a line never
+  starts with an untrusted value: the `pages-visual.mjs` label and verdict
+  lines now start with `Label` and `Verdict:`, and the `lib-release.mjs`
+  registry lines with `Package`. Commit text that these scripts print whole
+  now runs with workflow commands stopped (`::stop-commands::<random token>` before it,
   `::<token>::` after it, even on an error): `release/semantic/run.mjs`
   around `semanticRelease()`, whose commit-analyzer logs every commit
   message, and the release notes that `classify.mjs notes` echoes (helper
