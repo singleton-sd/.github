@@ -145,11 +145,26 @@ jobs:
           # header, which the push lint holds to 100 characters. A one-commit
           # PR lands under its commit's header, already checked above, so a
           # long Dependabot title is fine there.
+          # Lengths count UTF-16 units, as commitlint does (an emoji is 2).
           suffix=" (#${PR_NUMBER})"
           max=$((100 - ${#suffix}))
-          if [ "${PR_COMMITS:-0}" -gt 1 ] && [ "${#title}" -gt "${max}" ]; then
-            echo "::error::Pull request title is ${#title} characters; with '${suffix}' added by a squash merge it must be at most ${max} (got '${shown}'). ${rerun}"
+          length="$(node -e 'process.stdout.write(String(process.argv[1].length))' -- "${title}")"
+          if [ "${PR_COMMITS:-0}" -gt 1 ] && [ "${length}" -gt "${max}" ]; then
+            echo "::error::Pull request title is ${length} characters; with '${suffix}' added by a squash merge it must be at most ${max} (got '${shown}'). ${rerun}"
             exit 1
+          fi
+          # A one-commit PR lands under its commit's header, not its title
+          # (COMMIT_OR_PR_TITLE). GitHub's Revert button titles such a PR
+          # Revert "<header>", like its commit, and release-version.yml
+          # releases that commit as a patch when it says "This reverts commit
+          # <sha>." and the squash keeps the commit message (COMMIT_MESSAGES,
+          # as every caller has). Retitling would change nothing that lands,
+          # so that title is not linted. The commit itself is the commit lint's job
+          # (.github#259). With more than one commit the title lands and must
+          # have a type.
+          if [ "${PR_COMMITS:-0}" -eq 1 ] && [[ "${title}" =~ ^Revert\ \".+\"$ ]]; then
+            echo "One-commit revert PR: its commit lands on main, not the title; title not linted."
+            exit 0
           fi
           echo "Linting the title of pull request #${PR_NUMBER}."
           set +e

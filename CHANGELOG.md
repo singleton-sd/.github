@@ -10,9 +10,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `release/commitlint/commitlint.config.mjs`, because a squash merge lands
   the PR on the default branch under its title and `release-version.yml`
   picks the release from it. `commitlint.title.config.mjs` turns off
-  commitlint's default ignores (a `Merge branch …` or `Revert "…"` title now
-  fails) and the 100-character header limit; the step applies that limit,
-  less the ` (#N)` a squash merge adds, only to PRs with more than one
+  commitlint's default ignores (a `Merge branch …` or `fixup! …` title now
+  fails; a one-commit `Revert "…"` PR is not linted, since its commit
+  lands, not its title)
+  and the 100-character header limit; the step applies that limit,
+  less the ` (#N)` a squash merge adds and counted in UTF-16 units, only to PRs with more than one
   commit, since a one-commit PR lands under its commit header and Dependabot
   shortens that header but not its PR title. The title reaches the step through `env:` and
   commitlint on stdin; a title with a CR or LF fails, and values printed into

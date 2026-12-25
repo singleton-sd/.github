@@ -8,8 +8,8 @@
 # - "Update lockup" fails and "fix: update lockup" passes, on pull_request
 #   and pull_request_target;
 # - an event with no pull request (push, merge_group) skips with exit 0;
-# - commitlint's default ignores ("Merge branch ...", "Revert ...") do not
-#   apply, and a multi-commit PR's title leaves room for " (#N)" under the
+# - commitlint's default ignores ("Merge branch ...", "fixup! ...") do not
+#   apply (GitHub's Revert "..." title is allowed on a one-commit PR), and a multi-commit PR's title leaves room for " (#N)" under the
 #   100-character header limit;
 # - a title with CR, LF or % fails with the value encoded, and no raw CR or
 #   second workflow command reaches the log.
@@ -55,7 +55,7 @@ run() {
   local name="$1" want_code="$2" want_sub="$3" event="$4" code
   shift 4
   set +e
-  (cd "$T/work" && env -u PR_NUMBER -u PR_TITLE -u PR_COMMITS GITHUB_WORKSPACE="$T/work" GITHUB_EVENT_NAME="$event" "$@" \
+  (cd "$T/work" && env -u PR_NUMBER -u PR_TITLE -u PR_COMMITS LC_ALL=C.UTF-8 GITHUB_WORKSPACE="$T/work" GITHUB_EVENT_NAME="$event" "$@" \
     bash "$T/step.sh") >"$T/out" 2>&1
   code=$?
   set -e
@@ -97,12 +97,26 @@ run "96-character title, 2 commits, fails" 1 \
   pull_request PR_NUMBER=5 PR_COMMITS=2 PR_TITLE="$t96"
 run "long Dependabot title, 1 commit, passes" 0 "found 0 problems, 0 warnings" \
   pull_request PR_NUMBER=5 PR_COMMITS=1 PR_TITLE="$long"
-# commitlint's default ignores do not apply to titles.
-for title in "Merge branch 'main' into feat/x" "Merge pull request #3 from o/x" 'Revert "feat: x"' \
-  "fixup! fix: x" "Initial commit"; do
+# Counted in UTF-16 units, as commitlint does: the emoji counts 2, so this
+# 95-code-point title is 96 and fails (the runner locale is C.UTF-8,
+# where bash counts code points).
+emoji="fix: 🚀$(printf 'x%.0s' $(seq 89))"
+run "emoji title counted in UTF-16 units" 1 "Pull request title is 96 characters" \
+  pull_request PR_NUMBER=5 PR_COMMITS=2 PR_TITLE="$emoji"
+# commitlint's default ignores do not apply to titles (each of these passes
+# the base config).
+for title in "Merge branch 'main' into feat/x" "Merge pull request #3 from o/x" 'Reapply "feat: x"' \
+  "Automatic merge from release" "fixup! fix: x" "amend! fix: x"; do
   run "ignored-by-default '${title}' fails" 1 "does not follow the shared commit types" \
     pull_request PR_NUMBER=5 PR_COMMITS=2 PR_TITLE="$title"
 done
+# A one-commit PR titled Revert "..." (GitHub's Revert button) is not
+# linted: its commit lands, not the title. With more commits the title lands
+# and must have a type.
+run "one-commit Revert PR passes" 0 "One-commit revert PR" \
+  pull_request PR_NUMBER=5 PR_COMMITS=1 PR_TITLE='Revert "feat: add x"'
+run "two-commit Revert title fails" 1 "does not follow the shared commit types" \
+  pull_request PR_NUMBER=5 PR_COMMITS=2 PR_TITLE='Revert "feat: add x"'
 run "capitalised type fails" 1 "does not follow the shared commit types" \
   pull_request PR_NUMBER=5 PR_TITLE="Fix: update lockup"
 
