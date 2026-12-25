@@ -29,7 +29,7 @@ eval strings. It fails closed:
    the step makes under $RUNNER_TEMP is not seen.
    Other docker subcommands fail unless they only read or stop containers
    (pull, logs, rm, stop, kill, ps, inspect, wait, version, info, images);
-   podman and nerdctl fail. A container action fails (docker://, or a local
+   podman, nerdctl, docker-compose and buildah fail. A container action fails (docker://, or a local
    action that is not composite: it gets the OIDC request variables), and
    so does a job container: without a digest.
 3. Other fetches: pip install, pipx run, uvx, uv tool run, go install|run
@@ -39,11 +39,14 @@ eval strings. It fails closed:
    repository is an error, not a pass. So are a node/python call with an
    option that loads other code (-r, --require, --import, --loader, -m,
    or NODE_OPTIONS/PYTHONPATH/PYTHONSTARTUP in env:), code github-script
-   loads from anything but a package name, a step shell other than bash or sh,
-   and composite actions nested deeper than 5 levels.
+   loads from anything but a package name, a step shell other than bash or sh
+   (short options other than -l and -i, `-o NAME`, `--noprofile`, `--norc` and
+   `--posix` pass; anything else in shell: is read as code), an env: that is an expression rather than a map, and composite
+   actions nested deeper than 5 levels.
 
 It guards against mistakes, not against someone who can edit this check:
-it drops quoted messages and comments before rule 1 and 3, and reads only
+it drops quoted messages and comments before rule 1 and 3 (a backslash-escaped
+quote opens no quote), and reads only
 the command forms above. When it refuses something safe, use an
 allowlisted form or extend the allowlist in review.
 
@@ -84,7 +87,7 @@ def piped_fetch(line):
             elif fetched and base in RUNS_STDIN and not (len(words) > 1 and words[1] in ("-c", "-e", "-m")):
                 return stage.strip()
     return None
-DOCKER = re.compile(r"(?:^|(?<=[\s;&|(`=]))(?:[\w./-]*/)?(docker|podman|nerdctl)(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+(?:(?:container|image)\s+)?([\w-]+)")
+DOCKER = re.compile(r"(?:^|(?<=[\s;&|(`=]))(?:[\w./-]*/)?(docker-compose|docker|podman|nerdctl|buildah)(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+(?:(?:container|image)\s+)?([\w-]+)")
 DOCKER_READ = {"pull", "logs", "rm", "stop", "kill", "ps", "ls", "inspect", "wait", "version", "info", "images"}
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 # Words that may come before a command: if/while, !, env, time, sudo, exec,
@@ -105,7 +108,38 @@ SHELLS = {"sh", "bash", "zsh", "env", "dash"}
 SEGMENT_END = re.compile(r"[;&|)`]")
 NPM_CI_OK = {"--ignore-scripts", "--no-audit", "--no-fund"}
 LOCAL_LOAD = re.compile(r"\b(?:require|import)\s*\(\s*(?![`'\"][\w@][\w@/.:-]*[`'\"]\s*\))")  # anything but a package name
-QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
+# A backslash-escaped character outside quotes comes first, so `It\'s` opens no quote.
+QUOTED = re.compile(r"\\.|\"(?:[^\"\\]|\\.)*\"|'[^']*'")
+
+
+def env_of(owner, where, findings):
+    """An env: map, or {} with a finding when it is an expression the check cannot read."""
+    env = owner.get("env")
+    if env is None or isinstance(env, dict):
+        return env or {}
+    findings.append(f"{where}: env is an expression ({env!r}), which the check cannot read")
+    return {}
+
+
+def plain_shell(shell):
+    """True for `bash`/`sh` with only options, -o NAME and {0}: nothing for the check to follow."""
+    words = str(shell).split()
+    if not words or words[0] not in ("bash", "sh"):
+        return False
+    i = 1
+    while i < len(words):
+        w = words[i]
+        if w == "{0}":
+            i += 1
+        elif re.fullmatch(r"-[a-zA-Z]+", w) and not re.search(r"[li]", w):
+            # -l and -i source profile or rc files, which the check does not read
+            # -o NAME (also -eo NAME): the next word names an option
+            i += 2 if w.endswith("o") and i + 1 < len(words) and re.fullmatch(r"[a-z]+", words[i + 1]) else 1
+        elif w in ("--noprofile", "--norc", "--posix"):
+            i += 1
+        else:
+            return False  # --rcfile FILE and the like load code: read it as before
+    return True
 
 
 def grants(perms):
@@ -134,6 +168,8 @@ def lines(text):
 
 def unquote(m):
     s = m.group(0)
+    if s[0] == "\\":
+        return s  # an escaped character, not a quote
     inner = s[1:-1]
     if s[0] == '"' and ("$(" in inner or "`" in inner):
         return s  # command substitution: keep it to be read
@@ -356,10 +392,11 @@ def scan_file(root, path, env, cwd, seen, findings):
 def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0):
     for index, step in enumerate(steps or []):
         label = step.get("name") or step.get("uses") or f"step {index + 1}"
-        senv = {**env, **(step.get("env") or {})}
         swhere = f"{where} step '{label}'"
+        own = env_of(step, swhere, findings)
+        senv = {**env, **own}
         for var in ("NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH"):
-            if var in (step.get("env") or {}) and (var != "NODE_OPTIONS" or LOADS.search(" " + str(step["env"][var]))):
+            if var in own and (var != "NODE_OPTIONS" or LOADS.search(" " + str(own[var]))):
                 findings.append(f"{swhere}: env {var} loads code the check does not follow")
         scwd = os.path.join(root, str(step["working-directory"])) if step.get("working-directory") else cwd
         if scwd and "$" in scwd:
@@ -376,7 +413,7 @@ def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0):
         if step.get("shell") and not re.match(r"^(?:bash|sh)(?:\s|$)", str(step["shell"])):
             findings.append(f"{swhere}: shell {step['shell']!r} is not bash or sh, so the check cannot read its run:")
         for key in ("run", "shell"):
-            if step.get(key):
+            if step.get(key) and not (key == "shell" and plain_shell(step[key])):
                 scan_text(root, str(step[key]), senv, f"{swhere} ({key})", scwd, None, seen, findings)
         if uses.startswith("./"):
             m = re.match(r"^\./(?:\.github-workflows-src/)?(actions/[A-Za-z0-9_-]+)/?$", uses)
@@ -409,14 +446,14 @@ def scan_job(root, path, doc, name, job, findings):
     image = container.get("image") if isinstance(container, dict) else container
     if image and not DIGEST.search(str(image)):
         findings.append(f"{where}: container image {image!r} not pinned by @sha256 digest")
-    env = {**(doc.get("env") or {}), **(job.get("env") or {})}
+    env = {**env_of(doc, f"{os.path.relpath(path, root)}: workflow", findings), **env_of(job, where, findings)}
     for var in ("NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH"):
         if var in env and (var != "NODE_OPTIONS" or LOADS.search(" " + str(env[var]))):
             findings.append(f"{where}: env {var} loads code the check does not follow")
     cwd = root
     for label, defaults in (("workflow defaults.run", doc.get("defaults")), ("defaults.run", job.get("defaults"))):
         run = (defaults or {}).get("run") or {}
-        if run.get("shell"):
+        if run.get("shell") and not plain_shell(run["shell"]):
             scan_text(root, str(run["shell"]), env, f"{where} {label}.shell", root, None, seen, findings)
             if not re.match(r"^(?:bash|sh)(?:\s|$)", str(run["shell"])):
                 findings.append(f"{where}: {label}.shell {run['shell']!r} is not bash or sh, so the check cannot read run:")
