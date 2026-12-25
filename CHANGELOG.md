@@ -4,6 +4,20 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **assets-publish npm: a `latest` that is not X.Y.Z publishes with a
+  warning** (.github#230). When npm's `latest` dist-tag is a pre-release
+  (`1.0.0-rc.1`) or otherwise not a plain X.Y.Z, the npm job no longer stops
+  with no `::error::` (which blocked every later release until someone moved
+  the dist-tag by hand). It publishes with no backport tag, as before
+  .github#188, and prints a `::warning::` that names the old `latest` and the
+  repair, `npm dist-tag add <package>@<version> latest`. Only exit 2 with
+  the `latest-not-semver` marker from `scripts/npm-backport-tag.sh` means
+  that; a version that is not X.Y.Z now exits 1 and still fails, as do any
+  other script failure and registry errors other than E404 (no package yet).
+  The script's stderr now encodes the values it quotes (`%`, CR, LF). The `latest` read now uses `npm view --prefer-online`, so a cached
+  `latest` cannot hide a backport. `scripts/assets-publish.test.mjs` runs the
+  publish step's script against a stub npm to pin each case.
+
 - **Encode inputs in inline workflow error messages** (.github#207,
   .github#216). Inline steps now encode `%` as `%25`, CR as `%0D` and LF as
   `%0A` before they print a caller value into a workflow command, as
