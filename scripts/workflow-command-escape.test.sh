@@ -91,13 +91,14 @@ open(sys.argv[3], "w", encoding="utf-8").write("set -euo pipefail\n" + runs[0])
 PY
 }
 
-# step <name> <file> <marker> <want-substring> [VAR=value ...]: run that step
-# in a scratch directory with the given environment. Its log must hold the
-# encoded value, with no raw CR and no second command.
+# step <name> <exit-code> <file> <marker> <want-substring> [VAR=value ...]:
+# run that step in a scratch directory with the given environment. It must
+# exit with <exit-code> (so the check still stops the step), and its log
+# must hold the encoded value, with no raw CR and no second command.
 inline=0
 step() {
-  local name="$1" file="$2" marker="$3" want_sub="$4"
-  shift 4
+  local name="$1" want_code="$2" file="$3" marker="$4" want_sub="$5" code
+  shift 5
   inline=$((inline + 1))
   if ! extract_step "$file" "$marker" "$T/step.sh" 2>"$T/out"; then
     bad "${name}: $(cat "$T/out")"
@@ -108,8 +109,11 @@ step() {
   (cd "$T/work" && env GITHUB_OUTPUT="$T/gh-output" GITHUB_STEP_SUMMARY="$T/gh-summary" \
     RUNNER_TEMP="$T/runner" GITHUB_WORKSPACE="$T/work" GITHUB_REPOSITORY=o/r GITHUB_REF=refs/heads/main "$@" \
     bash "$T/step.sh") >"$T/out" 2>&1
+  code=$?
   set -e
-  if LC_ALL=C grep -q $'\r' "$T/out" || grep -q '^::stop-commands::' "$T/out"; then
+  if [ "$code" -ne "$want_code" ]; then
+    bad "${name}: exited ${code}, want ${want_code}: $(cat -A "$T/out")"
+  elif LC_ALL=C grep -q $'\r' "$T/out" || grep -q '^::stop-commands::' "$T/out"; then
     bad "${name}: a raw CR or a second command reached the log: $(cat -A "$T/out")"
   elif ! grep -qF -- "$want_sub" "$T/out"; then
     bad "${name}: want '${want_sub}', got: $(cat -A "$T/out")"
@@ -123,32 +127,32 @@ W=.github/workflows
 
 # pages-build.yml and pages-build-app-config.yml keep inline copies of
 # check-turnstile-policy.sh.
-step "pages-build.yml turnstile_policy" "$W/pages-build.yml" "Unknown turnstile_policy" \
+step "pages-build.yml turnstile_policy" 1 "$W/pages-build.yml" "Unknown turnstile_policy" \
   "::error::Unknown turnstile_policy '${enc}'" TURNSTILE_POLICY="$v"
-step "pages-build-app-config.yml turnstile_policy" "$W/pages-build-app-config.yml" "Unknown turnstile_policy" \
+step "pages-build-app-config.yml turnstile_policy" 1 "$W/pages-build-app-config.yml" "Unknown turnstile_policy" \
   "::error::Unknown turnstile_policy '${enc}'" TURNSTILE_POLICY="$v"
-step "pages-deploy.yml mode" "$W/pages-deploy.yml" "mode must be production or preview" \
+step "pages-deploy.yml mode" 1 "$W/pages-deploy.yml" "mode must be production or preview" \
   "::error::mode must be production or preview, got '${enc}'." \
   REPOSITORY= PREVIEW_UMBRELLA=pr-preview MODE="$v"
-step "pages-deploy.yml preview_action" "$W/pages-deploy.yml" "mode must be production or preview" \
+step "pages-deploy.yml preview_action" 1 "$W/pages-deploy.yml" "mode must be production or preview" \
   "::error::preview_action must be deploy or remove, got '${enc}'." \
   REPOSITORY= PREVIEW_UMBRELLA=pr-preview MODE=preview PREVIEW_ACTION="$v"
-step "pages-deploy-production.yml artifact_name" "$W/pages-deploy-production.yml" "artifact_name may only contain" \
+step "pages-deploy-production.yml artifact_name" 1 "$W/pages-deploy-production.yml" "artifact_name may only contain" \
   "(got '${enc}')." DRY_RUN=true ARTIFACT_NAME="$v"
-step "assets-publish.yml tag" "$W/assets-publish.yml" "tag must be vX.Y.Z" \
+step "assets-publish.yml tag" 1 "$W/assets-publish.yml" "tag must be vX.Y.Z" \
   "::error::tag must be vX.Y.Z (got '${enc}')." DRY_RUN=false DEFAULT_BRANCH=main TAG="$v"
-step "assets-build action dist_path (absolute)" actions/assets-build/action.yml "dist_path must stay inside" \
+step "assets-build action dist_path (absolute)" 1 actions/assets-build/action.yml "dist_path must stay inside" \
   "::error::dist_path must stay inside working_directory (got '/${enc}')." DIST_PATH="/$v"
-step "assets-build action dist_path (missing)" actions/assets-build/action.yml "dist_path must stay inside" \
+step "assets-build action dist_path (missing)" 1 actions/assets-build/action.yml "dist_path must stay inside" \
   "::error::${enc} does not exist after pnpm run build." DIST_PATH="$v"
-step "commitlint.yml from" "$W/commitlint.yml" "must be a commit SHA or ref name" \
+step "commitlint.yml from" 1 "$W/commitlint.yml" "must be a commit SHA or ref name" \
   "::error::from must be a commit SHA or ref name (got '${enc}')." FROM="$v" TO=HEAD
 # fix_commands is read line by line, so only a CR (and %) can reach the
 # ::group:: and ::notice:: lines. The command is a comment after false.
 fix=$'false #a\r::stop-commands::b%'
-step "autofix.yml fix_commands ::group::" "$W/autofix.yml" "fix_commands is empty" \
+step "autofix.yml fix_commands ::group::" 0 "$W/autofix.yml" "fix_commands is empty" \
   "::group::false #a%0D::stop-commands::b%25" WORKING_DIRECTORY=. FIX_COMMANDS="$fix"
-step "autofix.yml fix_commands ::notice::" "$W/autofix.yml" "fix_commands is empty" \
+step "autofix.yml fix_commands ::notice::" 0 "$W/autofix.yml" "fix_commands is empty" \
   "::notice::'false #a%0D::stop-commands::b%25' exited 1" WORKING_DIRECTORY=. FIX_COMMANDS="$fix"
 
 # One-line fail() helpers in workflow and composite steps encode their
