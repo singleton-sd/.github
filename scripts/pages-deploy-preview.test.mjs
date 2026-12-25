@@ -62,7 +62,7 @@ test('a same-repository open pull request deploys to pr-<n>, number and head fro
     `/repos/${REPO}/pulls?state=all&head=singleton-sd%3Afeat%2Fx&per_page=100`,
     `/repos/${REPO}/actions/runs/99/artifacts?per_page=100`,
   ]);
-  await assert.rejects(planPreview(env, runEvent({ head_branch: 'a b' }), api), /head_branch/);
+  await assert.rejects(planPreview(env, runEvent({ head_branch: 'a\nb' }), api), /head_branch/);
 });
 
 test('a fork publishes nothing and makes no API call', async () => {
@@ -93,6 +93,24 @@ test('the pull request must have this head in this repository, exactly once', as
   const two = await planPreview(env, runEvent(), fakeApi({ pulls: [pull(), pull({ number: 8 })] }).api);
   assert.equal(two.mode, 'skip');
   assert.match(two.reason, /exactly one/);
+  // Several pull requests at the same commit: the open one deploys from a
+  // build run; any other run cleans every closed one.
+  const c10 = pull({ number: 10, state: 'closed' });
+  const reused = await planPreview(env, runEvent(), fakeApi({ pulls: [c10, pull({ number: 11 })] }).api);
+  assert.equal(reused.mode, 'deploy');
+  assert.equal(reused.pr, '11');
+  const closeOf10 = await planPreview(env, runEvent(), fakeApi({ artifacts: [], pulls: [c10, pull({ number: 11 })] }).api);
+  assert.equal(closeOf10.mode, 'cleanup');
+  assert.deepEqual(closeOf10.prs, ['10']);
+  const bothClosed = await planPreview(env, runEvent(), fakeApi({ artifacts: [], pulls: [c10, pull({ number: 11, state: 'closed' })] }).api);
+  assert.deepEqual(bothClosed.prs, ['10', '11']);
+  const many = Array.from({ length: 12 }, (_, i) => pull({ number: 20 + i, state: 'closed' }));
+  const capped = await planPreview(env, runEvent(), fakeApi({ artifacts: [], pulls: many }).api);
+  assert.equal(capped.prs.length, 10);
+  assert.match(capped.warning, /first 10 only/);
+  const twoOpenOneClosed = await planPreview(env, runEvent(), fakeApi({ pulls: [pull(), pull({ number: 8 }), c10] }).api);
+  assert.deepEqual([twoOpenOneClosed.mode, twoOpenOneClosed.prs], ['cleanup', ['10']]);
+  assert.equal((await planPreview(env, runEvent({ head_branch: 'feat/a+b' }), fakeApi().api)).mode, 'deploy');
 });
 
 test('an open pull request deploys only after a successful run that uploaded every artifact', async () => {
@@ -108,7 +126,7 @@ test('a closed pull request, merged or not, plans cleanup whatever the run concl
   for (const conclusion of ['success', 'skipped', 'failure']) {
     const p = await planPreview(env, runEvent({ conclusion }), fakeApi({ pulls: [pull({ state: 'closed' })], artifacts: [] }).api);
     assert.equal(p.mode, 'cleanup', conclusion);
-    assert.equal(p.branch, 'pr-7');
+    assert.deepEqual(p.prs, ['7']);
   }
 });
 
@@ -236,7 +254,9 @@ test('workflow: called only, plan has no id-token, deploy and cleanup share the 
   assert.match(wf, /^permissions: \{\}$/m);
   for (const job of ['deploy', 'cleanup']) {
     assert.match(all[job], /id-token: write/);
-    assert.match(all[job], /group: pages-deploy-preview-\$\{\{ github\.repository \}\}-pr-\$\{\{ needs\.plan\.outputs\.pr \}\}\n\s+cancel-in-progress: false\n\s+queue: max/);
+    // The same group for one pull request: deploy's planned pr, cleanup's matrix pr.
+    const prExpr = job === 'deploy' ? 'needs\\.plan\\.outputs\\.pr' : 'matrix\\.pr';
+    assert.match(all[job], new RegExp(`group: pages-deploy-preview-\\$\\{\\{ github\\.repository \\}\\}-pr-\\$\\{\\{ ${prExpr} \\}\\}\\n\\s+cancel-in-progress: false\\n\\s+queue: max`));
     // The re-read comes before the token, and the token only when it says go.
     const re = all[job].indexOf('Re-read the pull request');
     const login = all[job].indexOf('Read the Cloudflare token');
@@ -249,6 +269,8 @@ test('workflow: called only, plan has no id-token, deploy and cleanup share the 
   assert.match(wf, /client_id:\n(?:\s+.*\n)*?\s+default: ""\n/);
   // The artifact comes from the planned run, never from an input.
   assert.match(all.deploy, /run-id: \$\{\{ needs\.plan\.outputs\.run_id \}\}/);
+  assert.match(all.cleanup, /pr: \$\{\{ fromJSON\(needs\.plan\.outputs\.prs\) \}\}/);
+  assert.match(all.cleanup, /BRANCH: pr-\$\{\{ matrix\.pr \}\}/);
   // One matched artifact is extracted straight into path (download-artifact),
   // so its path must already end in the artifact name.
   assert.match(all.deploy, /path: \$\{\{ needs\.plan\.outputs\.single == 'true' && format\('\{0\}\/outputs\/\{1\}', runner\.temp, needs\.plan\.outputs\.artifacts\)/);

@@ -44,7 +44,7 @@ const DEPENDABOT = 'dependabot[bot]';
 export const SELF_TEST_STATES = new Set(['open', 'reopened', 'closed']);
 
 function skip(reason, projects) {
-  return { mode: 'skip', reason, pr: '', branch: '', headSha: '', runId: '', projects };
+  return { mode: 'skip', reason, pr: '', prs: [], branch: '', headSha: '', runId: '', projects };
 }
 
 function checkCommon(env) {
@@ -101,6 +101,7 @@ export async function planPreview(env, event, api) {
       mode: state === 'open' ? 'deploy' : 'cleanup',
       reason: `self-test (${state})`,
       pr: env.GITHUB_RUN_ID,
+      prs: [env.GITHUB_RUN_ID],
       branch: `pr-${env.GITHUB_RUN_ID}`,
       headSha: env.GITHUB_SHA,
       runId: env.GITHUB_RUN_ID,
@@ -129,32 +130,49 @@ export async function planPreview(env, event, api) {
   // By head branch, any state: the commits/<sha>/pulls list leaves out a
   // pull request closed without merging, whose preview must still go.
   const headBranch = String(run.head_branch ?? '');
-  if (!/^[A-Za-z0-9._\/-]{1,255}$/.test(headBranch)) throw new Error('The triggering run has no valid head_branch.');
+  // Any name git allows; it is URL-encoded below, never used in a shell.
+  if (headBranch === '' || headBranch.length > 255 || /[\u0000-\u001f\u007f]/.test(headBranch)) {
+    throw new Error('The triggering run has no valid head_branch.');
+  }
   const owner = repo.split('/')[0];
   const pulls =
     (await api(`/repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:${headBranch}`)}&per_page=100`)) ?? [];
   const matches = pulls.filter((p) => p?.head?.sha === headSha && p?.head?.repo?.full_name === repo);
   if (matches.length === 0) return skip(`no pull request in ${repo} has head ${headSha}`, projects);
-  if (matches.length > 1) {
-    return skip(`${matches.length} pull requests have head ${headSha}; previews need exactly one`, projects);
+  for (const p of matches) {
+    if (!PR_RE.test(String(p.number))) throw new Error('The pull request number is invalid.');
+    if (p.state !== 'open' && p.state !== 'closed') throw new Error(`Unexpected pull request state ${p.state}.`);
   }
-  const pr = matches[0];
-  if (!PR_RE.test(String(pr.number))) throw new Error('The pull request number is invalid.');
-  if (pr.user?.login === DEPENDABOT) return skip('Dependabot pull request: nothing is published', projects);
-  const base = { pr: String(pr.number), branch: `pr-${pr.number}`, headSha, runId, projects };
-
-  if (pr.state === 'closed') return { mode: 'cleanup', reason: 'pull request closed', ...base };
-  if (pr.state !== 'open') throw new Error(`Unexpected pull request state ${pr.state}.`);
-  if (run.conclusion !== 'success') return skip(`the triggering run finished ${run.conclusion || '(empty)'}`, projects);
-  const listed = (await api(`/repos/${repo}/actions/runs/${runId}/artifacts?per_page=100`))?.artifacts ?? [];
-  const names = new Set(listed.filter((a) => !a.expired).map((a) => a.name));
-  const missing = projects.filter((p) => !names.has(p.artifact)).map((p) => p.artifact);
-  if (missing.length > 0) {
-    // A run with no build (the closed event's run, for example) uploads
-    // nothing: keep whatever preview is there.
-    return skip(`the triggering run uploaded no ${missing.join(', ')}`, projects);
+  if (matches.some((p) => p.user?.login === DEPENDABOT)) return skip('Dependabot pull request: nothing is published', projects);
+  // One branch can carry several pull requests at the same commit. A run
+  // whose build uploaded the site deploys the one open pull request; any
+  // other run cleans up every closed one (whichever close started it; an
+  // already deleted preview is a no-op). A reopened one is open: kept (#99).
+  // So the caller's build must not run on the closed event.
+  const open = matches.filter((p) => p.state === 'open');
+  const allClosed = matches.filter((p) => p.state === 'closed').map((p) => String(p.number));
+  const closed = allClosed.slice(0, 10);
+  const warning =
+    allClosed.length > closed.length ? `${allClosed.length} closed pull requests have head ${headSha}; cleaning the first 10 only` : '';
+  let built = false;
+  if (open.length === 1 && run.conclusion === 'success') {
+    const listed = (await api(`/repos/${repo}/actions/runs/${runId}/artifacts?per_page=100`))?.artifacts ?? [];
+    const names = new Set(listed.filter((a) => !a.expired).map((a) => a.name));
+    built = projects.every((p) => names.has(p.artifact));
   }
-  return { mode: 'deploy', reason: 'open same-repository pull request', ...base };
+  if (built) {
+    const pr = String(open[0].number);
+    return { mode: 'deploy', reason: 'open same-repository pull request', pr, prs: [pr], branch: `pr-${pr}`, headSha, runId, projects };
+  }
+  if (closed.length > 0) {
+    // A run of another, open pull request at this commit that did not build
+    // also lands here: its cleanup of an already deleted preview is a no-op.
+    return { mode: 'cleanup', reason: `closed pull request(s) ${closed.join(', ')}`, warning, pr: closed[0], prs: closed, branch: `pr-${closed[0]}`, headSha, runId, projects };
+  }
+  if (open.length > 1) return skip(`${open.length} open pull requests have head ${headSha}; previews need exactly one`, projects);
+  // No build in this run (the closed event's run after a reopen, a failed
+  // run): keep whatever preview is there.
+  return skip(`the triggering run finished ${run.conclusion || '(empty)'} without every listed artifact`, projects);
 }
 
 /**
@@ -269,8 +287,10 @@ async function main(command, env) {
     const event = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')) : {};
     const plan = await planPreview(env, event, githubApi(env));
     console.log(`Mode ${plan.mode}${plan.branch ? ` on branch ${plan.branch}` : ''}: ${plan.reason}`);
+    if (plan.warning) console.log(`::warning::${plan.warning}`);
     setOutput('mode', plan.mode);
     setOutput('pr', plan.pr);
+    setOutput('prs', JSON.stringify(plan.prs));
     setOutput('branch', plan.branch);
     setOutput('head_sha', plan.headSha);
     setOutput('run_id', plan.runId);
