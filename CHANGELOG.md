@@ -4,6 +4,28 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **commitlint: lint the pull request title too** (.github#192). On
+  `pull_request` and `pull_request_target`, `commitlint.yml` now also lints
+  the PR title with the shared rules in
+  `release/commitlint/commitlint.config.mjs`, because a squash merge lands
+  the PR on the default branch under its title and `release-version.yml`
+  picks the release from it. `commitlint.title.config.mjs` turns off
+  commitlint's default ignores (a `Merge branch …` or `fixup! …` title now
+  fails; a one-commit `Revert "…"` PR is not linted, since its commit
+  lands, not its title)
+  and the 100-character header limit; the step applies that limit,
+  less the ` (#N)` a squash merge adds and counted in UTF-16 units, only to PRs with more than one
+  commit, since a one-commit PR lands under its commit header and Dependabot
+  shortens that header but not its PR title. The title reaches the step through `env:` and
+  commitlint on stdin; a title with a CR or LF fails, and values printed into
+  workflow commands are encoded (`%`, CR, LF). `push`, `merge_group` and other
+  events with no pull request skip the title check. PRs whose title is not
+  `type(scope): summary` now fail `commitlint` until retitled; add `edited`
+  to the caller's `pull_request` types so a retitle re-runs it
+  ([docs/release.md](docs/release.md#commit-types)).
+  `scripts/commitlint-pr-title.test.sh` runs the step with the real
+  commitlint: `Update lockup` fails, `fix: update lockup` passes.
+
 - **assets-publish npm: a `latest` that is not X.Y.Z publishes with a
   warning** (.github#230). When npm's `latest` dist-tag is a pre-release
   (`1.0.0-rc.1`) or otherwise not a plain X.Y.Z, the npm job no longer stops
