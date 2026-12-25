@@ -26,13 +26,20 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   the `FAIL` lines of `check-node-setup.mjs`, the verdict, wait and label
   lines of `pages-visual.mjs`, the `OK` line of
   `lib-publish-storybook-latest.mjs` and the `run.mjs` line that quotes a
-  milestone title. The `assets-publish.yml` npm job now prints npm's
-  `npm view` error text inside its encoded `::error::` line, never as raw
-  lines (.github#251). `scripts/workflow-command.test.mjs`,
+  milestone title. Commit text that these scripts print whole now runs with workflow
+  commands stopped (`::stop-commands::<random token>` before it,
+  `::<token>::` after it, even on an error): `release/semantic/run.mjs`
+  around `semanticRelease()`, whose commit-analyzer logs every commit
+  message, and the release notes that `classify.mjs notes` echoes (helper
+  `withCommandsStopped`). `run.mjs` sends semantic-release's stderr to
+  stdout, so the runner sees it inside the guard. The `assets-publish.yml`
+  npm job now prints npm's `npm view` error text inside its encoded
+  `::error::` line, never as raw lines (.github#251). `scripts/workflow-command.test.mjs`,
   `release/semantic/test/workflow-command.test.mjs` and new cases in the
   `pages-visual`, `release-version-push` and `assets-publish` tests feed
   `x\r\n::stop-commands::y%` to each site. `self-ci.yml` now also runs
-  `scripts/release-version-push.test.mjs`. Only the error text changes.
+  `scripts/release-version-push.test.mjs`. Only log and annotation output
+  changes.
 
 - **assets-publish npm: a `latest` that is not X.Y.Z publishes with a
   warning** (.github#230). When npm's `latest` dist-tag is a pre-release

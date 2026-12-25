@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { main as nodeSetupMain } from './check-node-setup.mjs';
-import { errorText, escapeData, escapeProperty, printable } from './workflow-command.mjs';
+import { errorText, escapeData, escapeProperty, printable, withCommandsStopped } from './workflow-command.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const ROOT = join(HERE, '..');
@@ -48,6 +48,23 @@ test('escapeData, escapeProperty, errorText and printable', () => {
   assert.equal(errorText(new Error('boom')), 'boom');
   assert.equal(errorText('plain'), 'plain');
   assert.equal(printable('a\r\nb\u007f'), 'a\\u000d\\u000ab\\u007f');
+});
+
+test('withCommandsStopped: a fresh token, and the resume line even on a throw or a rejection (.github#247)', async () => {
+  const lines = [];
+  const write = (line) => lines.push(line);
+  assert.equal(withCommandsStopped(write, () => 'sync'), 'sync');
+  assert.throws(() => withCommandsStopped(write, () => { throw new Error('boom'); }), /boom/);
+  await assert.rejects(withCommandsStopped(write, async () => { throw new Error('later'); }), /later/);
+  assert.equal(await withCommandsStopped(write, async () => 'async'), 'async');
+  assert.equal(lines.length, 8);
+  const tokens = [];
+  for (let i = 0; i < 8; i += 2) {
+    const [, token] = /^::stop-commands::([0-9a-f]{32})\n$/.exec(lines[i]);
+    assert.equal(lines[i + 1], `::${token}::\n`);
+    tokens.push(token);
+  }
+  assert.equal(new Set(tokens).size, 4);
 });
 
 test('autofix-plan: working_directory and ci_workflow', () => {
@@ -162,6 +179,11 @@ test('check-runner-policy: a job id from the caller workflow', () => {
   r = run('check-runner-policy.mjs', ['--root', root, '--repo', 'o/r', '--private', 'true', '--allowlist', allowlist]);
   assertNoRaw(r.log);
   assert.match(r.log, /^OK \.github\/workflows\/ci\.yml: job x\\u000d\\u000a::stop-commands::y% /m);
+  // An argument error quotes the argument, printable.
+  r = run('check-runner-policy.mjs', [BAD]);
+  assert.equal(r.status, 2);
+  assertNoRaw(r.log);
+  assert.match(r.log, /^runner-policy: unknown or incomplete argument: x\\u000d\\u000a::stop-commands::y%$/m);
 });
 
 test('check-caller-contract: a finding from the caller workflow, and its plain copy', () => {
@@ -174,6 +196,18 @@ test('check-caller-contract: a finding from the caller workflow, and its plain c
   const r = run('check-caller-contract.mjs', ['--root', root]);
   assertEncoded(r.log, '::error::.github/workflows/ci.yml: third-party action pinned by tag or branch: ');
   assert.match(r.log, /^\S.*x\\u000d\\u000a::stop-commands::y%/m, 'the plain copy is printable');
+});
+
+test('check-caller-contract: a warning that names the file, and its plain copy', () => {
+  const root = tmp();
+  mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
+  writeFileSync(
+    join(root, '.github', 'workflows', `${BAD}.yml`),
+    `on: push\npermissions: {}\njobs:\n  j:\n    permissions: {}\n    runs-on: x\n    steps:\n      - uses: azure/login@${'a'.repeat(40)}\n`,
+  );
+  const r = run('check-caller-contract.mjs', ['--root', root, '--enforce-banned-steps', 'false']);
+  assertEncoded(r.log, '::warning::.github/workflows/');
+  assert.match(r.log, /^\.github\/workflows\/x\\u000d\\u000a::stop-commands::y%\.yml: banned step /m, 'the plain copy is printable');
 });
 
 test('lint-contract: an error naming file content, and its plain copy', () => {
@@ -220,4 +254,12 @@ test('check-node-setup: a step name in the followed-ref warning and the FAIL lin
   assert.equal(nodeSetupMain(['--root', ROOT, file]), 1);
   assertNoRaw(logged.join('\n'));
   assert.match(logged.join('\n'), /^FAIL .*step "x\\u000d\\u000a::stop-commands::y%" runs npm/m);
+  // A file that is not YAML: the parse error names the file, printable.
+  const broken = join(dir, `${BAD}.yml`);
+  writeFileSync(broken, 'on: [\n');
+  const errors = [];
+  t.mock.method(console, 'error', (line) => errors.push(String(line)));
+  assert.equal(nodeSetupMain(['--root', dir, broken]), 2);
+  assertNoRaw(errors.join('\n'));
+  assert.match(errors.join('\n'), /^x\\u000d\\u000a::stop-commands::y%\.yml: YAML parse error/m);
 });

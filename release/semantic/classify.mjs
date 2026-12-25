@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
-import { errorText, escapeData } from '../../scripts/workflow-command.mjs';
+import { errorText, escapeData, withCommandsStopped } from '../../scripts/workflow-command.mjs';
 import { hardenGitEnv } from './git-env.mjs';
 
 const TAG_PREFIX_RE = /^(?:[a-z0-9][a-z0-9-]*-)?v$/;
@@ -75,7 +75,10 @@ export async function notes({ commits, last, version, prefix, repositoryUrl }) {
 
 function setOutput(name, value) {
   const text = String(value);
-  console.log(`${name}: ${text.includes('\n') ? `\n${text}` : text}`);
+  // Multi-line values (the notes) hold commit text: commands stay stopped
+  // while it is echoed (.github#247).
+  if (text.includes('\n')) withCommandsStopped((line) => process.stdout.write(line), () => console.log(`${name}:\n${text}`));
+  else console.log(`${name}: ${text}`);
   if (!process.env.GITHUB_OUTPUT) return;
   if (text.includes('\n')) {
     const delimiter = `EOF_${randomBytes(8).toString('hex')}`;

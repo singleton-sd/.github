@@ -892,6 +892,14 @@ test("::error:: lines encode the artifact name, the label and API errors; plain 
     assert.doesNotMatch(line, /[\r\n]/);
     assert.ok(line.includes(ENCODED), line);
   }
+  // No report, and no accept-label event: the keep_last line names the artifact.
+  assert.equal(await main(["find-report"], baseEnv({ VISUAL_ARTIFACT_NAME: BAD }), none, noWait), 0);
+  // The label is on but no labeled event is listed: the settle loop names it.
+  const stale = fakeApi({ "GET /repos/o/r/issues/7/labels": [{ name: BAD }], "GET /repos/o/r/issues/7/events": [] });
+  assert.equal(await main(["gate"], env, stale, noWait), 1);
+  for (const text of ["No live x\\u000d\\u000a::stop-commands::y% report", "x\\u000d\\u000a::stop-commands::y% is on the pull request"]) {
+    assert.ok(logged.some((l) => l.startsWith(text)), `${text} not in:\n${logged.join("\n")}`);
+  }
   // The plain verdict line before the gate's ::error:: is printable.
   for (const line of logged) assert.doesNotMatch(line, /[\r\n]/);
   assert.ok(logged.some((l) => l.includes("x\\u000d\\u000a::stop-commands::y%")), logged.join("\n"));

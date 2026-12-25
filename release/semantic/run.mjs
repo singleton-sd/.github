@@ -20,7 +20,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDefaultSearchPlaces } from 'cosmiconfig';
 import semanticRelease from 'semantic-release';
-import { errorText, escapeData, printable } from '../../scripts/workflow-command.mjs';
+import { errorText, escapeData, printable, withCommandsStopped } from '../../scripts/workflow-command.mjs';
 import { hardenGitEnv } from './git-env.mjs';
 import { milestoneVersion } from './plugins/analyze.mjs';
 import {
@@ -336,18 +336,25 @@ export async function run({
     notesRepositoryUrl: mode === 'local' && repositoryUrl ? repositoryUrl : '',
   });
   if (!ci) options.ci = false;
-  const result = await semanticRelease(options, {
-    cwd: releaseCwd,
-    env: {
-      ...releaseEnv(env, ci),
-      RELEASE_FORCE_TYPE: releaseType,
-      RELEASE_MILESTONE_TITLE: milestoneTitle,
-      RELEASE_SEED_TAG: seed,
-      RELEASE_NOTES_PREVIOUS_TAG: previousTag,
-    },
-    stdout,
-    stderr,
-  });
+  // semantic-release logs every commit message ("Analyzing commit: ..."), so
+  // commands stay stopped while it runs (.github#247). Its plugins here print
+  // no workflow command and write no GITHUB_OUTPUT.
+  const result = await withCommandsStopped(
+    (line) => stdout.write(line),
+    () =>
+      semanticRelease(options, {
+        cwd: releaseCwd,
+        env: {
+          ...releaseEnv(env, ci),
+          RELEASE_FORCE_TYPE: releaseType,
+          RELEASE_MILESTONE_TITLE: milestoneTitle,
+          RELEASE_SEED_TAG: seed,
+          RELEASE_NOTES_PREVIOUS_TAG: previousTag,
+        },
+        stdout,
+        stderr,
+      }),
+  );
   if (!result || !result.nextRelease) {
     return { released: false, version: '', tag: '', cwd: releaseCwd, sourceSha, releaseSha: '' };
   }
@@ -390,6 +397,10 @@ async function main() {
     expectedSourceSha: e.EXPECTED_SOURCE_SHA || '',
     repositoryUrl: e.REPOSITORY_URL || undefined,
     exportDir: e.EXPORT_DIR || '',
+    // One stream: the runner sees semantic-release's errors between the
+    // stop-commands lines, in order (.github#247).
+    stdout: process.stdout,
+    stderr: process.stdout,
   });
   const lines = [
     `released=${out.released}`,
@@ -404,7 +415,8 @@ async function main() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
-    for (const err of error.errors ?? [error]) console.error(`::error::${escapeData(errorText(err))}`);
+    // stdout, after the guard's resume line on the same stream (.github#247).
+    for (const err of error.errors ?? [error]) process.stdout.write(`::error::${escapeData(errorText(err))}\n`);
     process.exit(1);
   });
 }
