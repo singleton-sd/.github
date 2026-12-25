@@ -248,6 +248,145 @@ changed and one unchanged page) and checks the verdict and the manifest
 tested in `scripts/pages-visual.test.mjs`, and the input checks and the
 fixture in `scripts/pages-visual-inputs.test.sh` (`self-ci`).
 
+## Previews: `pages-deploy-preview.yml`
+
+Cloudflare Pages previews and their cleanup for marketing sites and app
+frontends (.github#129; host: Cloudflare Pages, engineering#434; production
+of marketing sites stays on GitHub Pages).
+
+**The token rule.** No `pull_request` or `pull_request_target` run may get
+the Cloudflare deploy token. A branch can change its own workflow, and the Cloudflare
+token can edit every Pages project on the account. So a preview is deployed
+by a `workflow_run` run on `main`, and only by this workflow's `deploy` and
+`cleanup` jobs, for same-repository pull requests that are not Dependabot's.
+Nothing is published for a fork. The pull request run only builds, with
+the build workflow's own permissions (`contents: read` for `pages-build.yml`;
+`contents: read`, `packages: read` and `id-token: write` for
+`pages-build-app.yml`, whose `config` job skips the login on pull requests),
+and never holds the Cloudflare token. The artifact is untrusted data. It is checked
+(`index.html` at its root; no `_worker.js` unless `functions: true`) and
+uploaded with pinned wrangler from an empty directory. Nothing in it runs.
+
+**No caller can log in yet.** The caller credential waits on Pato's decision
+(decision card on .github#258). Until a credential is approved and created,
+the plan refuses every live run outside this repository (`APPROVED_CALLERS`
+in [`scripts/pages-deploy-preview.mjs`](../scripts/pages-deploy-preview.mjs)),
+before any login. Callers can wire it up with `dry_run: true` now. The
+`client_id` has no default and must be the preview identity. The App
+Configuration client ID is refused in code. The release identity is not
+checked in code (its client ID lives only in caller variables): never pass
+it.
+
+The caller has two workflows:
+
+```yaml
+# .github/workflows/preview-build.yml: builds only, no token.
+name: preview-build
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+permissions: {}
+jobs:
+  build:
+    if: ${{ github.event.action != 'closed' }}
+    permissions:
+      contents: read
+    uses: singleton-sd/.github/.github/workflows/pages-build.yml@v1
+  # Runs on close, so that run completes and triggers the cleanup.
+  closed:
+    if: ${{ github.event.action == 'closed' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: echo "closed"
+```
+
+```yaml
+# .github/workflows/preview-deploy.yml: runs from main.
+name: preview-deploy
+on:
+  workflow_run:
+    workflows: [preview-build]
+    types: [completed]
+permissions: {}
+jobs:
+  preview:
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      id-token: write
+    uses: singleton-sd/.github/.github/workflows/pages-deploy-preview.yml@v1
+    with:
+      projects: leasemate-marketing=pages-dist
+      dry_run: true # until a caller credential is approved (.github#129)
+```
+
+For an app frontend, the `build` job calls `pages-build-app.yml` and grants
+`contents: read`, `packages: read` and `id-token: write` (GitHub checks
+nested-job permissions at parse time); the `closed` job and the deploy
+caller stay the same.
+
+The org starter `workflow-templates/pages-preview.yml` still deploys GitHub
+Pages `pr-preview/` previews from the pull request run with the release App
+key. It is kept until the sites move (out of scope for .github#129); a new
+site should use this workflow instead, once a caller credential exists.
+
+Build a marketing site's preview with base path `/`. On Cloudflare the
+preview is at the root of `pr-<n>.<project>.pages.dev`, not under
+`pr-preview/`.
+
+How a run is decided:
+
+| Triggering run | Result |
+| --- | --- |
+| Not a `pull_request` run, or a fork's or Dependabot's | Skip; no token |
+| No pull request, or several, with that head commit in this repository | Skip |
+| Open pull request; the run succeeded and uploaded every listed artifact | Deploy to branch `pr-<n>`; outputs `url` (branch alias) and `urls` |
+| Open pull request; anything else (for example the closed event's run after a reopen) | Skip: the preview stays as it is |
+| Closed pull request, merged or not | Cleanup: delete the project's `pr-<n>` preview deployments |
+
+Deploy and cleanup of one pull request run one at a time, in order (one
+concurrency group, `queue: max`). Each reads the pull request again just
+before the token is read:
+- a cleanup for a pull request that was reopened keeps the preview (#99);
+- a deploy for a pull request that is now closed, or has a newer head, stops.
+
+The output `cleaned` says which happened.
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `projects` | (required) | `<pages-project>=<artifact-name>` per line, at most 10; artifact names must not start with `.` |
+| `client_id` | `""` | Preview identity; required unless `dry_run` |
+| `dry_run` | `false` | Plan, download, check, print; no login, nothing deployed or deleted |
+| `functions` | `false` | As in `pages-deploy-app.yml` |
+| `account_id`, `key_vault_name`, `token_secret_name`, `tenant_id`, `subscription_id` | As `pages-deploy-app.yml` | Not secrets |
+| `self_test_state` | `""` | This repository's self-test only |
+
+**Residual risks** (on .github#258 for Pato):
+- The Cloudflare token cannot be scoped per Pages project. A caller with a
+  credential could deploy or delete `pr-<n>` previews of another
+  repository's project. The workflow always uses a `pr-<n>` branch, never
+  production.
+- Previews run the pull request's own code in visitors' browsers, and with
+  `functions: true` also its `/api/bff` Function. Keep secrets off the Pages
+  Preview environment.
+
+`self-test` runs it from a test caller, with a synthetic pull request
+numbered by the run id:
+- `pages-deploy-preview-open` deploys a preview of `ssd-selftest-a`;
+- `pages-deploy-preview-reopened` runs a cleanup that finds the pull request
+  open again and keeps the preview; `pages-deploy-preview-kept-check` smokes
+  the URL output;
+- `pages-deploy-preview-closed` deletes it; `pages-deploy-preview-closed-check`
+  waits until the alias no longer serves the preview.
+
+These jobs run live only on a push to `main`, with this repository's
+existing login, and dry on pull requests.
+[`scripts/pages-deploy-preview.test.mjs`](../scripts/pages-deploy-preview.test.mjs)
+(`self-ci`) covers the plan, the re-read, the cleanup and the workflow's
+shape.
+
 ## Production deploys: `pages-deploy-production.yml`
 
 Production deploy for marketing sites whose repository has the four
@@ -555,7 +694,7 @@ matches that runs the caller's code or third-party code (a marketing
 production build, for example) could read the token too (`rules/ci.md`). (In
 `pages-build-app.yml` only the `config` job holds `id-token: write`, and it
 runs no caller code.) That is why no new credential is created for another
-caller repo until #129 settles the subject, so a new app repo cannot deploy
+caller repo until the #129 credential decision settles the subject, so a new app repo cannot deploy
 with this workflow yet. Today the app trusts `main` of this
 repository (self-test) and of `kit-ui` only. The `kit-ui` credential
 (engineering#462) is for its Storybook deploy through this workflow

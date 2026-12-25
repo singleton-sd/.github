@@ -6,7 +6,8 @@
 # the run). Production only from a push or dispatch on production_branch; a
 # same-repo pull request would get previews on branch pr-<number>; a fork
 # pull request is skipped. Callers only build on pull requests and skip this
-# workflow there until #129: no pull request run may get the token.
+# workflow there: no pull request run may get the token. Previews go through
+# pages-deploy-preview.yml from a workflow_run caller on main (.github#129).
 #
 # A real deploy logs in as ssd-gha-pages-deploy-prod (pass its client_id),
 # whose credentials are for refs/heads/main only, never pull_request

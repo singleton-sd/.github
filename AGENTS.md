@@ -13,8 +13,8 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   sync (`node scripts/lint-contract.mjs --write-lock`;
   `gh actions-lock --verify-local`).
 - Reusable Pages workflows are `pages-build.yml`, `pages-build-app-config.yml`,
-  `pages-deploy.yml`, `pages-deploy-production.yml`, `pages-smoke.yml`, and
-  `pages-visual.yml`. Org starters are
+  `pages-deploy.yml`, `pages-deploy-production.yml`, `pages-deploy-preview.yml`,
+  `pages-smoke.yml`, and `pages-visual.yml`. Org starters are
   `pages-production.yml` and `pages-preview.yml`. Reusable security workflow
   is `security-scan.yml`. Reusable config workflow is `config-read.yml`;
   composite is `actions/app-config-read`. Reusable app workflow is
