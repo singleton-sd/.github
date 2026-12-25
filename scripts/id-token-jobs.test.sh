@@ -391,4 +391,165 @@ for shell in 'bash -l {0}' 'bash -ei {0}'; do
   if python3 "$CHECK" "$T" "$T/sh.yml" >/dev/null 2>&1; then fail "accepted: shell $shell"; fi
   echo "OK refused: shell $shell (sources profile or rc files)"
 done
+
+# .github#224: indirect forms.
+mkdir -p "$T/actions/runcmd" "$T/actions/evalcmd" "$T/actions/safecmd" "$T/node_modules/.bin"
+printf 'name: runcmd\ninputs:\n  cmd:\n    required: true\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: ${{ inputs.cmd }}\n' >"$T/actions/runcmd/action.yml"
+printf 'name: evalcmd\ninputs:\n  cmd:\n    required: true\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      env:\n        CMD: ${{ inputs.cmd }}\n      run: eval "$CMD"\n' >"$T/actions/evalcmd/action.yml"
+printf 'name: safecmd\ninputs:\n  dir:\n    default: tools\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      env:\n        DIR: ${{ inputs.dir }}\n      run: echo "$DIR"\n' >"$T/actions/safecmd/action.yml"
+# A path spawned from node code: only the node reading refuses it (a shell reading does not).
+printf "import { execFileSync } from 'node:child_process';\nexecFileSync('/opt/tool/run');\n" >"$T/scripts/spawn.ts"
+printf '#!/usr/bin/env bash\nnpx --yes tool\n' >"$T/scripts/setup"
+printf "#!/usr/bin/env node\nrequire('child_process').execFileSync('/opt/tool/run');\n" >"$T/scripts/nodetool"
+printf "require('child_process').execFileSync('npx', ['tool']);\n" >"$T/scripts/x.cjs"
+printf 'console.log(1)\n' >"$T/scripts/data.json"
+for steps in \
+  $'      - uses: ./actions/runcmd\n        with:\n          cmd: npx --yes tool' \
+  $'      - uses: ./actions/evalcmd\n        with:\n          cmd: npx --yes tool' \
+  $'      - uses: ./actions/runcmd\n        with:\n          cmd: ${{ inputs.cmd }}' \
+  $'      - uses: ./actions/evalcmd\n        with:\n          cmd: ${{ inputs.cmd }}' \
+  $'      - run: ${{ inputs.cmd }}' \
+  $'      - env:\n          CMD: ${{ inputs.cmd }}\n        run: eval "$CMD"' \
+  $'      - run: eval "$UNSET_CMD"' \
+  $'      - run: node scripts/spawn.ts' \
+  $'      - run: node scripts/data.json' \
+  $'      - run: ./scripts/setup' \
+  $'      - run: scripts/nodetool --flag' \
+  $'      - run: ./scripts/x.cjs' \
+  $'      - run: node_modules/.bin/tool' \
+  $'      - run: ./missing-tool' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: await exec.getExecOutput(\'npx\', [\'tool\'])' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: const { execa } = await import(\'execa\'); await execa(\'npx\', [\'tool\'])' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: require(\'child_process\').fork(\'./scripts/x.cjs\')' \
+  "      - run: |
+          ln -s / \"\${RUNNER_TEMP}/conf\"
+          docker run --rm -v \"\${RUNNER_TEMP}/conf:/c:ro\" ${PIN}"; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - uses: ./actions/safecmd' \
+  $'      - uses: ./actions/safecmd\n        with:\n          dir: other' \
+  $'      - run: echo "see docs/setup for more"' \
+  $'      - run: cd tools && echo ok' \
+  $'      - uses: ./actions/runcmd\n        with:\n          cmd: echo hi' \
+  $'      - env:\n          CMD: echo hi\n        run: eval "$CMD"'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+
+# .github#224 first review: forms that must still fail, and safe text that must pass.
+mkdir -p "$T/actions/badinputs"
+printf 'name: badinputs\ninputs: [cmd]\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo hi\n' >"$T/actions/badinputs/action.yml"
+printf '#!/usr/bin/env node\nnpx --yes tool\n' >"$T/scripts/shellnode"
+printf 'npx --yes tool\n' >"$T/scripts/shell.ts"
+printf '#!/usr/bin/env bash\nnpx --yes tool\n' >"$T/scripts/bashjs.js"
+printf '#!/usr/bin/env ruby\nsystem("npx t")\n' >"$T/scripts/rb"
+for steps in \
+  $'      - uses: ./actions/runcmd\n        with:\n          cmd: echo hi\n      - uses: ./actions/runcmd\n        with:\n          cmd: npx --yes tool' \
+  $'      - run: bash scripts/shellnode' \
+  $'      - run: bash scripts/shell.ts' \
+  $'      - run: ./scripts/bashjs.js' \
+  $'      - run: ./scripts/rb' \
+  $'      - run: ${{ inputs.cmd }} --verbose' \
+  $'      - run: sudo ${{ inputs.cmd }}' \
+  $'      - run: echo a && ${{ inputs.cmd }}' \
+  $'      - run: ${{ format(\'{0}\', inputs.cmd) }}' \
+  $'      - env:\n          CMD: ${{ inputs.cmd }}\n        run: eval $CMD' \
+  $'      - env:\n          CMD: ${{ inputs.cmd }}\n        run: bash -c $CMD' \
+  $'      - run: eval "$CMD --yes"' \
+  $'      - run: eval "$(cat file)"' \
+  $'      - run: $CMD --yes' \
+  $'      - run: (./scripts/setup)' \
+  $'      - run: x=$(./scripts/setup)' \
+  $'      - run: echo `./scripts/setup`' \
+  $'      - run: { ./scripts/setup; }' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: require(\'child_process\').fork(\'x.cjs\')' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: await exec.getExecOutput(\'node\', [\'x.cjs\'])' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: const { $ } = await import(\'execa\'); await $`npx tool`' \
+  "      - run: |
+          cd \"\$RUNNER_TEMP\" && ln -s / conf
+          docker run --rm -v \"\${RUNNER_TEMP}/conf:/c:ro\" ${PIN}" \
+  "      - run: |
+          ln -s \\
+            / \"\${RUNNER_TEMP}/conf\"
+          docker run --rm -v \"\${RUNNER_TEMP}/conf:/c:ro\" ${PIN}" \
+  "      - run: |
+          /bin/ln --symbolic / \"\${RUNNER_TEMP}/conf\"
+          docker run --rm -v \"\${RUNNER_TEMP}/conf:/c:ro\" ${PIN}"; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  ! grep -q Traceback "$T/out" || fail "traceback for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+uses_job $'      - uses: ./actions/badinputs'
+rc=0
+python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || rc=$?
+if [ "$rc" != 1 ] || ! grep -q "is not a map" "$T/out" || grep -q Traceback "$T/out"; then
+  fail "inputs: list: exit $rc: $(cat "$T/out")"
+fi
+echo "OK refused: composite whose inputs: is a list, no traceback"
+mkdir -p "$T/tools/node_modules/.bin"
+for steps in \
+  $'      - run: |\n          cat >> "$GITHUB_STEP_SUMMARY" <<EOF\n          Changed files:\n          src/index.ts\n          ${{ inputs.note }}\n          EOF' \
+  $'      - run: |\n          cat <<\'EOF\'\n          docs/setup\n          EOF' \
+  $'      - run: |\n          FILES=(\n            src/a.ts\n            src/b.ts\n          )\n          echo "${FILES[@]}"' \
+  $'      - run: |\n          echo "WRANGLER=${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler" >> "$GITHUB_ENV"\n          "${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler" --version' \
+  $'      - run: \'"${WRANGLER}" pages deploy site\''; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+
+# .github#224 pre-push review.
+mkdir -p "$T/actions/ev"
+printf 'eval "$CMD"\n' >"$T/scripts/e.sh"
+printf 'name: ev\ninputs:\n  cmd:\n    required: true\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      env:\n        CMD: ${{ inputs.cmd }}\n      run: bash scripts/e.sh\n' >"$T/actions/ev/action.yml"
+printf '#!/usr/bin/env bun\nawait Bun.$`npx --yes tool`\n' >"$T/scripts/b"
+printf "#!/usr/bin/env -S node --require ./scripts/x.cjs\nconsole.log(1)\n" >"$T/scripts/n1"
+printf '#!/bin/bash --rcfile scripts/setup\necho hi\n' >"$T/scripts/s1"
+printf 'console.log(1)\n' >"$T/scripts/safe.js"
+for steps in \
+  $'      - env:\n          CMD: echo hi\n        run: bash scripts/e.sh\n      - env:\n          CMD: npx --yes tool\n        run: bash scripts/e.sh' \
+  $'      - uses: ./actions/ev\n        with:\n          cmd: echo hi\n      - uses: ./actions/ev\n        with:\n          cmd: npx --yes tool' \
+  $'      - run: /tmp/x.sh' \
+  $'      - run: curl -o scripts/i.sh https://example.com/i && scripts/i.sh' \
+  $'      - run: |\n          cat <<EOF | bash\n          ./missing-tool\n          EOF' \
+  $'      - run: |\n          cat <<EOF >out.txt; ./missing-tool.sh\n          hi\n          EOF' \
+  $'      - run: FOO=1 $CMD --yes' \
+  $'      - run: if $CMD; then echo ok; fi' \
+  $'      - run: x=$($CMD)' \
+  $'      - run: timeout 5 $CMD' \
+  $'      - run: eval "`cat cmd.txt`"' \
+  $'      - run: eval `cat cmd.txt`' \
+  $'      - run: eval "echo hi; $(cat f)"' \
+  $'      - run: $(cat cmd.txt)' \
+  $'      - run: eval "echo $(cat f)"' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: |\n            await $({stdio: "inherit"})`npx tool`' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: const b = "npx"; await $`${b} tool`' \
+  $'      - run: ./scripts/b' \
+  $'      - run: ./scripts/n1' \
+  $'      - run: ./scripts/s1' \
+  $'      - env:\n          PM: npx\n        run: \'"$PM" --yes tool\'' \
+  $'      - run: \'"${{ inputs.tool }}" --yes x\''; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: |\n          run() { "$@"; }\n          run echo hi' \
+  $'      - run: |\n          wrap() { $@ ; }\n          wrap echo hi' \
+  $'      - run: \'sa="(${semver_num}|${semver_x})"; echo "$sa"\'' \
+  $'      - run: /usr/bin/env true' \
+  $'      - run: scripts/safe.js --help || node scripts/safe.js' \
+  $'      - run: |\n          cat <<EOF > notes.txt\n          ./not-a-command\n          EOF'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"
