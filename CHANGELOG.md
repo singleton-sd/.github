@@ -4,6 +4,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **assets-publish: the npm job runs in the `npm` GitHub environment**
+  (singleton-sd/engineering#571). The `npm` job of `assets-publish.yml` now
+  has `environment: npm`; `build` and `pages` have none, so the `pages`
+  job's OIDC subject is unchanged. Each caller repo creates an `npm`
+  environment limited to `main` before its first release on this version
+  (GitHub otherwise creates it on first use with no branch limit). Only
+  after its releases run this version does it set the npm Trusted
+  Publisher's environment name to `npm` (set earlier, npm refuses the
+  publish; a new repo that starts on this version can set it straight
+  away); see singleton-sd/engineering#571 for the per-repo setting and
+  [docs/assets.md](docs/assets.md#one-time-setup-per-repo). Test in
+  `scripts/assets-publish.test.mjs`.
+
 - **Encode inputs in workflow commands printed by `scripts/*.mjs`**
   (.github#246, .github#247, .github#251, .github#264). `::error::`, `::warning::` and
   `::notice::` lines from the Node scripts now encode `%` as `%25`, CR as

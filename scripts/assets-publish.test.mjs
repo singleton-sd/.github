@@ -193,6 +193,25 @@ test('npm publishes queue, one per repository, apart from pages (#188)', () => {
   );
 });
 
+test('only the npm job runs in a GitHub environment, named npm (engineering#571)', () => {
+  const wf = readFileSync(new URL('../.github/workflows/assets-publish.yml', import.meta.url), 'utf8');
+  const body = wf.slice(wf.indexOf('\njobs:\n') + '\njobs:\n'.length);
+  // Job keys sit at two spaces; split the jobs block on them.
+  const jobs = {};
+  for (const chunk of body.split(/\n(?= {2}[A-Za-z0-9_-]+:\n)/)) {
+    const key = chunk.match(/^ {2}([A-Za-z0-9_-]+):\n/);
+    if (key) jobs[key[1]] = chunk;
+  }
+  assert.deepEqual(Object.keys(jobs).sort(), ['build', 'npm', 'pages']);
+  const envs = (job) => [...jobs[job].matchAll(/^ {4}environment:(.*)$/gm)].map((m) => m[1].trim());
+  assert.deepEqual(envs('npm'), ['npm']);
+  // pages keeps its main-ref OIDC subject for the Azure federated credential.
+  assert.deepEqual(envs('pages'), []);
+  assert.deepEqual(envs('build'), []);
+  // No environment anywhere else (a nested or block form) either.
+  assert.equal([...wf.matchAll(/^\s*environment:/gm)].length, 1);
+});
+
 test('npm never moves latest back to an older version (#188)', () => {
   const wf = readFileSync(new URL('../.github/workflows/assets-publish.yml', import.meta.url), 'utf8');
   // The decision itself is tested in scripts/npm-backport-tag.test.sh.
