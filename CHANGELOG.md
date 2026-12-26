@@ -4,6 +4,26 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **id-token-jobs: more command positions and job-wide symlinks**
+  (.github#265). Command position now follows `sudo`/`env` with options
+  (`sudo -E`, `sudo -u root`, `env -i`), `command`, `nice`, `stdbuf`,
+  `xargs` (also `-I {}`), `find -exec` and `case` arms (one-line, `(a)`,
+  `a | b`, after `;;`). A `$RUNNER_TEMP` mount fails when any step, script or
+  code the check reads makes a symlink (a called script, `python3 -c`,
+  `node -e`, `cp -s`). A whole-line `echo "NAME=value" >> "$GITHUB_ENV"`
+  gives later steps `NAME`, so `"$NAME"` as a command and
+  `NODE_OPTIONS=--require` are read; `PATH`, `BASH_ENV`, `LD_*` and other
+  loader names fail, as does any other shell write to `$GITHUB_ENV` or
+  `$GITHUB_PATH` and github-script's `core.exportVariable`/`addPath` (a write
+  from node or python code is not read yet: .github#271). A quoted `"$VAR"`
+  as a command fails unless it has a value the check reads, written once in
+  the job (not twice, not by a called file, not before node or python code
+  that names `$GITHUB_ENV`). `command -v NAME` is a lookup, not a run. `echo … | bash` and a
+  backslash-escaped `\npx` fail. `cp -a`, `cp -r`, `rsync -a` and `mv`
+  count as making a symlink unless they copy a literal repo path holding none. `deno` in any form, `env -S`,
+  `@actions/exec` loaded or called with a non-literal command, JS code
+  spawning perl, ruby, php or pwsh, and `npm:`/`jsr:`/URL imports fail.
+  Cases in `scripts/id-token-jobs.test.sh`.
 - **Add `pages-visual-images.yml`** (.github#273): the desktop and mobile
   screenshots of each changed page in one pull request comment, from the
   report of `pages-visual.yml`. The images are stored on
