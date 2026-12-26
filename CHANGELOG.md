@@ -27,20 +27,26 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `$VAR`, `${VAR:-}`, `$(` or backtick as the command word, and a `${{ }}` in
   command position, fail too. Any path in command position (`./x`,
   `dir/file`, `/tmp/x`, `~/x`, `$VAR/x`, also after `elif`, `time -p` and
-  `timeout -k`) must resolve to a file here, from the directory a `cd`
-  before it left (a `cd` inside `( )`, to a variable or `~`, or `popd`
-  leaves none); only `/bin`, `/usr/bin`, `/usr/local/bin` tools and
+  `timeout -k`, or an interpreter called by its absolute path) must resolve
+  to a file here, from the directory a `cd` before it left (a `cd` inside a
+  block, `( )` or `if`, to a variable or `~`, `popd`, or a sourced file
+  that changes directory leaves none). A path the job writes (`>`,
+  `curl -o`, `tee`, `cp`, in any step) and then runs fails, and so does a
+  repo path run after `sed -i`, `patch`, `git apply`/`checkout`, `tar x`,
+  `unzip` or `curl -O`; only `/bin`, `/usr/bin`, `/usr/local/bin` tools and
   `<dir>/node_modules/.bin/<name>` are exempt. Files are read as the command
   that runs them reads them (`bash x` as shell, `node`/`tsx`/`ts-node x` as
   node, a direct run by the interpreter its `#!` names after `env -S`);
-  `deno run` fails. A `#!` naming another interpreter (`npx`, bun, deno,
+  `deno` fails in any form. A `#!` naming another interpreter (`npx`, bun, deno,
   ruby, ...) or one outside `/bin` and `/usr/bin`, loading code
-  (`--require`) or passing `--rcfile` fails. A `run:` that is not a string,
-  and `"${cmd[@]}"` unless `cmd` is a one-line literal array, fail; `.ts`/`.mts`/`.cts`
+  (`--require`), passing `--rcfile` or setting a variable fails. A `run:` that is not a string,
+  and `"${cmd[@]}"` unless `cmd` is only ever set to a one-line literal array, fail; `.ts`/`.mts`/`.cts`
   are node code. `getExecOutput`, `execa`, `fork`, `execaNode` and execa
   templates join the JS exec checks, and a `$RUNNER_TEMP` mount fails in a
-  step that runs `ln -s` or `ln --symbolic`. Here-doc bodies (unless piped
-  to a shell) and multi-line arrays are data. Not modelled yet: options
+  step that runs `ln -s` or `ln --symbolic`. Comment lines never continue
+  with a backslash. `eval "\$CMD"` and a bare `eval ./x` / `bash -c ./x`
+  are read. Here-doc bodies (unless piped to a shell or interpreter) and
+  multi-line arrays are data. Not modelled yet: options
   after `sudo`/`env`, `command`, `nice`, `xargs`, `find -exec`, and symlinks
   made by a called script (.github#265). Cases in
   `scripts/id-token-jobs.test.sh`.

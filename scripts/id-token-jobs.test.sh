@@ -675,6 +675,99 @@ for steps in \
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
 
+# .github#266 round 2.
+mkdir -p "$T/r2/sub"
+printf '#!/usr/bin/env -S NODE_OPTIONS=--require=./e.js node\nconsole.log(1)\n' >"$T/scripts/envtool"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r2/sub/run.sh"
+printf '#!/usr/bin/env bash\ncd sub\n' >"$T/r2/goes.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r2/stays.sh"
+mkdir -p "$T/r3"
+printf '#!/usr/bin/env bash\ncd sub\n' >"$T/r3/goes.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r3/run.sh"
+printf '#!/usr/bin/env bash\nnpx --yes tool\n' >"$T/r2/run.sh"
+for steps in \
+  $'      - run: /bin/bash scripts/missing.sh' \
+  $'      - run: /usr/bin/env node scripts/missing.js' \
+  $'      - run: |\n          # a note \\\n          npx --yes tool' \
+  $'      - run: ./scripts/envtool' \
+  $'      - run: CMD=./missing-tool; eval "\\$CMD"' \
+  $'      - run: eval ./missing-tool' \
+  $'      - run: bash -c ./missing-tool' \
+  $'      - run: ./missing-tool>out.log' \
+  $'      - run: |\n          curl -sSLo tools/node_modules/.bin/t https://example.com/x\n          tools/node_modules/.bin/t' \
+  $'      - run: |\n          cat > r2/stays.sh <<EOT\n          npx --yes tool\n          EOT\n          ./r2/stays.sh' \
+  $'      - run: |\n          cp /tmp/x r2/stays.sh\n          bash r2/stays.sh' \
+  $'      - run: \'cmd=(); "${cmd[@]}"\'' \
+  $'      - run: \'cmd=(ls); cmd[0]="$X"; "${cmd[@]}"\'' \
+  $'      - run: \'cmd=(ls); read -ra cmd; "${cmd[@]}"\'' \
+  $'      - run: |\n          cd r2\n          (\n          cd sub\n          )\n          ./run.sh' \
+  $'      - run: |\n          cd r2\n          if false; then\n          cd sub\n          fi\n          ./run.sh' \
+  $'      - run: |\n          cd r3\n          . ./goes.sh\n          ./run.sh' \
+  $'      - run: |\n          cd r2\n          if true; then cd sub; fi\n          ./run.sh' \
+  $'      - run: deno task build' \
+  $'      - run: deno eval "1"' \
+  $'      - run: |\n          cat <<\'EOT\' | node\n          require(\'child_process\').execSync(\'npx --yes tool\')\n          EOT' \
+  $'      - run: |\n          cat <<\'EOT\' | ruby\n          x\n          EOT' \
+  $'      - run: |\n          tsx <<\'EOT\'\n          require(\'child_process\').execSync(\'./missing-tool\')\n          EOT'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: |\n          cd r2\n          . ./stays.sh\n          ./sub/run.sh' \
+  $'      - run: \'X=("${A[@]}")\'' \
+  $'      - run: /bin/bash scripts/safe.sh' \
+  $'      - run: |\n          node <<\'EOT\'\n          console.log(1)\n          EOT' \
+  $'      - run: |\n          # one \\\n          echo two'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+
+# .github#266 round 2, pre-push review.
+mkdir -p "$T/r4/sub"
+printf '#!/usr/bin/env bash\n. ./b.sh\n' >"$T/r4/a.sh"
+printf '#!/usr/bin/env bash\ncd sub\n' >"$T/r4/b.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r4/run.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r4/sub/run.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/only.sh"
+printf "require('child_process').execSync('npx --yes tool')\n" >"$T/scripts/payload.js"
+for steps in \
+  $'      - run: |\n          echo \\\\\n          # old flag\n          ./missing-tool' \
+  $'      - run: bash <<< "./missing-tool"' \
+  $'      - run: node < scripts/payload.js' \
+  $'      - run: |\n          cd r4\n          cat > run.sh <<EOT\n          x\n          EOT\n          cd ..\n          bash r4/run.sh' \
+  $'      - run: |\n          cp /tmp/x r4/\n          ./r4/run.sh' \
+  $'      - run: |\n          curl -sSLor4/run.sh https://example.com/x\n          ./r4/run.sh' \
+  $'      - run: |\n          sed -i s/a/b/ r4/run.sh\n          ./r4/run.sh' \
+  $'      - run: curl -o r4/run.sh https://example.com/x\n      - run: ./r4/run.sh' \
+  $'      - run: |\n          cd r4\n          if false; then\n          echo build done\n          cd sub\n          fi\n          ./run.sh' \
+  $'      - run: |\n          cd r4\n          . ./a.sh\n          ./run.sh' \
+  $'      - run: /usr/local/bin/deno task build' \
+  $'      - run: |\n          cat <<\'EOT\' | sudo -E node\n          require(\'child_process\').execSync(\'./missing-tool\')\n          EOT' \
+  $'      - run: \'cmd=(ls "$X"); unset "cmd[0]"; "${cmd[@]}"\'' \
+  $'      - run: cd r4; eval ./only.sh' \
+  $'      - run: |\n          cp /tmp/x r4/run.sh 2>/dev/null\n          ./r4/run.sh'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+printf 'X=1\f# ; node -e "require(\x27child_process\x27).execSync(\x27npx --yes tool\x27)"\n' >"$T/scripts/ff.sh"
+uses_job $'      - run: bash scripts/ff.sh'
+if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: form feed before #"; fi
+echo "OK refused: form feed before #"
+for steps in \
+  $'      - run: echo eval ./data' \
+  $'      - run: |\n          patch=0\n          ./r4/run.sh' \
+  $'      - run: echo hi 2>/dev/null; ./r4/run.sh' \
+  $'      - run: |\n          cd r4\n          echo for you\n          cd sub\n          ./run.sh'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+
 # .github#265: command positions and symlinks the check did not model.
 printf '#!/usr/bin/env bash\nln -s / "$RUNNER_TEMP/conf"\n' >"$T/scripts/mklink.sh"
 printf "import { execFileSync } from 'node:child_process';\nexecFileSync('/opt/tool/run');\n" >"$T/scripts/sp.ts"
