@@ -249,9 +249,8 @@ fixture in `scripts/pages-visual-inputs.test.sh` (`self-ci`).
 
 ## Production deploys: `pages-deploy-production.yml`
 
-Production deploy for marketing sites whose repository has the four
-`AZURE_RELEASE_*` variables and a `main`-only federated credential on the
-release app (.github#126, .github#110). No repository secret is accepted:
+Production deploy for marketing sites whose repository has a `main`-only
+federated credential on the release app (.github#126, .github#110). No repository secret is accepted:
 the singleton-release App key comes from Key Vault through
 [`actions/release-app-token`](../actions/release-app-token/action.yml). It is
 a separate file from `pages-deploy.yml` because GitHub checks a reusable
@@ -341,8 +340,8 @@ jobs:
     uses: singleton-sd/.github/.github/workflows/pages-deploy-production.yml@v1
 ```
 
-Set `RELEASE_APP_ID`, `AZURE_RELEASE_CLIENT_ID`, `AZURE_TENANT_ID` and
-`AZURE_RELEASE_KEY_VAULT_NAME` as repository variables (see
+No repository variable is needed: the App ID and vault come from App
+Configuration (.github#275, see
 [release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)).
 The release app needs a federated credential for the repository
 (`repo:singleton-sd@275041854/<repo>@<repo id>:ref:refs/heads/main`).

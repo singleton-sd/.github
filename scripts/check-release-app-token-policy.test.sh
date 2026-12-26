@@ -416,7 +416,6 @@ jobs:
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
       - uses: ./.github-workflows-src/actions/release-app-token
         with:
-          app-id: "1"
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 EOF
 )"
@@ -426,3 +425,37 @@ bash "$SCRIPT" "$TREE" >"$OUT" 2>&1 || {
   exit 1
 }
 echo "OK the fallback key into release-app-token and never-run nested pins pass"
+
+# .github#275: the action reads its settings itself; no caller passes them.
+# shellcheck disable=SC2016 # literal workflow expressions
+for line in 'app-id: ${{ vars.RELEASE_APP_ID || secrets.RELEASE_APP_ID }}' \
+  'key-vault-name: ${{ vars.AZURE_RELEASE_KEY_VAULT_NAME }}' \
+  'azure-subscription-id: s'; do
+  TREE="$(tree_with "retired-${line%%:*}" release-version.yml <<EOF
+permissions: {}
+jobs:
+  push:
+    permissions:
+      id-token: write
+    steps:
+      - uses: ./.github-workflows-src/actions/release-app-token
+        with:
+          ${line}
+EOF
+)"
+  expect_fail "$TREE" "${line%%:*} input is retired" "release-app-token ${line%%:*} input is refused"
+done
+for var in AZURE_RELEASE_CLIENT_ID AZURE_TENANT_ID; do
+  TREE="$(tree_with "retired-${var}" assets-publish.yml <<EOF
+jobs:
+  pages:
+    permissions:
+      id-token: write
+    steps:
+      - uses: ./.github-workflows-src/actions/release-app-token
+        with:
+          azure-tenant-id: \${{ vars.${var} }}
+EOF
+)"
+  expect_fail "$TREE" "passes a retired release variable" "vars.${var} into release-app-token is refused"
+done

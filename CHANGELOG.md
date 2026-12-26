@@ -4,6 +4,22 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **release-app-token reads its settings from App Configuration**
+  (.github#275, hard cut). On the OIDC path, after `azure/login` and before
+  the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and
+  `platform:GHA_RELEASE_KEY_VAULT_NAME` (unlabeled) from
+  `https://ssd-global-appcs-runtime-prod-ae.azconfig.io` and checks both;
+  a missing or bad value fails the run, naming the key and the rule. The
+  client and tenant IDs are built in (a non-empty input wins). `app-id` and
+  `key-vault-name` are deprecated and ignored with a warning; the
+  repo-secret path for direct callers (`private-key` with `app-id`, no Azure
+  input) is unchanged. `release-version.yml`, `lib-publish.yml`,
+  `assets-publish.yml`, `pages-deploy-production.yml` and `self-release.yml`
+  pass no release variable and no `private-key` any more, and
+  `check-release-app-token-policy.sh` refuses them. A releasing repository
+  now needs only its federated credential. Needs the role and keys from
+  engineering#578 before it ships.
+
 - **id-token-jobs: indirect forms** (.github#224). `scripts/id-token-jobs.py`
   now reads each call to a local composite action with that call's `with:`
   values (or the input defaults) in place of `${{ inputs.X }}`, and reads a

@@ -64,9 +64,8 @@ on:
     secrets:
       RELEASE_APP_PRIVATE_KEY:
         description: >-
-          Transition fallback (.github#110): singleton-release App private key,
-          used only when the caller has none of the AZURE_RELEASE_* variables.
-          App ID comes from vars.RELEASE_APP_ID.
+          Deprecated and ignored (.github#275): the App key comes from Key
+          Vault over main-only OIDC. Kept so callers that still pass it work.
         required: false
     outputs:
       version:
@@ -375,12 +374,6 @@ jobs:
       - name: Mint the singleton-release App token
         id: app-token
         uses: ./.github-workflows-src/actions/release-app-token # zizmor: ignore[self-repository]
-        with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
-          azure-client-id: ${{ vars.AZURE_RELEASE_CLIENT_ID }}
-          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          key-vault-name: ${{ vars.AZURE_RELEASE_KEY_VAULT_NAME }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Update gh-pages
         env:
