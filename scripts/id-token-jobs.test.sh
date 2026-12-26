@@ -725,4 +725,39 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+
+# .github#265 first review.
+for steps in \
+  $'      - run: printf "N=./x\\n" >> "$GITHUB_ENV"' \
+  $'      - run: echo "N=./x" | tee -a "$GITHUB_ENV"' \
+  $'      - run: |\n          cat >> "$GITHUB_ENV" <<EOT\n          N=./x\n          EOT' \
+  $'      - run: \'{ echo "N=./x"; } >> "$GITHUB_ENV"\'' \
+  $'      - run: echo "N=./safe" >> "$GITHUB_ENV"; printf "N=%s\\n" ./x >> "$GITHUB_ENV"' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: core.exportVariable(\'NODE_OPTIONS\', \'--require ./e.js\')' \
+  $'      - run: case "$A" in a) ./missing-tool;; esac' \
+  $'      - run: |\n          case "$A" in\n            (a) ./missing-tool;;\n          esac' \
+  $'      - run: |\n          case "$A" in\n            a | b) ./missing-tool;;\n          esac' \
+  $'      - run: |\n          case "$A" in\n            a) echo a;; b) ./missing-tool;;\n          esac' \
+  $'      - run: ls | xargs -I{} ./missing-tool {}' \
+  $'      - run: ls | xargs -I {} ./missing-tool {}' \
+  $'      - run: env -S \'./missing-tool a\'' \
+  $'      - run: deno task build' \
+  $'      - run: deno eval "console.log(1)"' \
+  $'      - run: deno scripts/spawn.ts' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: |\n            const {exec: run} = require(\'@actions/exec\'); await run(cmd)' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: await exec .exec(cmd)' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: await exec[\'exec\'](cmd)'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - env:\n          GITHUB_ENV: ${{ runner.temp }}/kv.env\n        run: \': >"${GITHUB_ENV}"\'' \
+  $'      - run: ls | xargs -0 rm' \
+  $'      - run: case "$A" in a) echo a;; *) echo other;; esac'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"

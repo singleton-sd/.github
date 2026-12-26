@@ -63,9 +63,13 @@ eval strings. It fails closed:
    and so does a ${{ }} in command position. A backslash-newline is removed
    before reading, as bash does. Here-doc bodies (unless piped to or read by a shell)
    and multi-line arrays are data. Command position also follows sudo and
-   env with their options, command, nice, stdbuf, xargs, find -exec and a
-   case arm, and an npm:, jsr: or URL import in node code fails. echo
-   "NAME=value" >> "$GITHUB_ENV" gives later steps NAME. These also fail: a node/python call with an
+   env with their options, command, nice, stdbuf, xargs (-I {}), find -exec
+   and case arms. echo "NAME=value" >> "$GITHUB_ENV" gives later steps NAME;
+   any other write to $GITHUB_ENV in a step's run: (printf, tee, a here-doc)
+   or core.exportVariable fails (a write from a called script is not seen).
+   These also fail: deno in any form, env -S, an npm:, jsr: or URL import in
+   node code, @actions/exec loaded or called with a non-literal command, a
+   node/python call with an
    option that loads other code (-r, --require, --import, --loader, -m,
    or NODE_OPTIONS/PYTHONPATH/PYTHONSTARTUP in env:), code github-script
    loads from anything but a package name, a step shell other than bash or sh
@@ -123,13 +127,19 @@ DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 # timeout N, nohup and VAR=value assignments.
 # Also sudo/env options (sudo -u root, env -i), command, nice, stdbuf, xargs and their options.
 OPTS = r"(?:\s+-\w*[ugCDhpUrtn](?:\s+[^\s-]\S*)|\s+--?[\w-]+(?:=\S*)?)*"
+XARGS_OPTS = r"(?:\s+-[ILPnsdEa]\s*(?!-)\S+|\s+-\S+)*"  # -I {} and -I{} take a value
 PREFIX = (
     r"(?:(?:if|elif|while|until|!|time(?:\s+-p)?|exec|nohup"
     r"|timeout(?:\s+-[sk]\s*\S+|\s+--(?:signal|kill-after)(?:=|\s+)\S+|\s+-\w+|\s+--[\w-]+(?:=\S*)?)*\s+\S+|[A-Za-z_][A-Za-z0-9_]*=\S*"
-    r"|(?:sudo|env|command|nice|stdbuf|xargs)" + OPTS + r")\s+)*"
+    r"|xargs" + XARGS_OPTS + r"|(?:sudo|env|command|nice|stdbuf)" + OPTS + r")\s+)*"
 )
-# A case arm (x) ./run;;) and find -exec/-execdir/-ok also start a command.
-CMD_START = r"(?:^|[;&|(`]|(?<!\$)\{|\bthen|\bdo|\belse|^\s*[^\s()]+\)|\s-(?:exec|execdir|ok|okdir))\s*" + PREFIX
+# A case arm (x) ./run;; on its own line, after "in" or after ;; ;& ;;&, with (a) and a | b patterns)
+# and find -exec/-execdir/-ok also start a command.
+ARM = r"\(?[^\s()|;]+(?:\s*\|\s*[^\s()|;]+)*\)"
+CMD_START = (
+    r"(?:^|[;&|(`]|(?<!\$)\{|\bthen|\bdo|\belse|^\s*" + ARM + r"|\bin\s+" + ARM + r"|;;?&?\s*" + ARM
+    + r"|\s-(?:exec|execdir|ok|okdir))\s*" + PREFIX
+)
 CALL = re.compile(CMD_START + r"(bash|sh|source|\.|node|python3?|tsx|ts-node|deno\s+run)((?:\s+-\S+)*)\s+(\"(?:\$\([^)]*\)|[^\"])*\"|\S+)")
 LOADS = re.compile(r"(?:^|\s)(?:-r|--require|--import|--loader|--experimental-loader|-m)(?:[\s=]|$)")
 # Any relative path in command position (`./scripts/setup`, `node_modules/.bin/tool`, `x/y.cjs`).
@@ -234,7 +244,10 @@ def code_problems(lang, code):
         out.append(f"{lang} code runs a script or command through fork, execaNode or an execa template; review and allowlist")
     if lang == "node" and re.search(r"""(?:\bfrom|\bimport\s*\(?|\brequire\s*\()\s*["'`](?:npm:|jsr:|https?:)""", code):
         out.append(f"{lang} code imports a module from npm:, jsr: or a URL at run time")
-    if lang == "node" and re.search(r"\bexec\.(?:exec|getExecOutput)\s*\(\s*(?![\[\s]*['\"][^'\"`$]*['\"])", code):
+    if lang == "node" and (
+        re.search(r"\bexec\s*(?:\.\s*|\[\s*['\"])(?:exec|getExecOutput)\b['\"\]\s]*\(\s*(?![\[\s]*['\"][^'\"`$]*['\"])", code)
+        or re.search(r"""(?:require\s*\(|from)\s*['"]@actions/exec['"]""", code)
+    ):
         out.append(f"{lang} code runs exec.exec or getExecOutput with a command the check cannot read")
     if OTHER_FETCH.search(code) or (lang.startswith("python") and re.search(r"\bos\.(?:system|exec\w*|spawn\w*|popen)\b", code)):
         out.append(f"{lang} code may fetch or run code; review and allowlist")
@@ -493,6 +506,11 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
                 run_var(q.group(1) or q.group(2), q.group(0), True)
             else:
                 findings.append(f"{where}: runs {q.group(0).strip()!r}…, which the check cannot read")
+    for line in clean(commands):
+        if re.search(CMD_START + r"deno\b", line):
+            findings.append(f"{where}: runs deno, whose tasks, imports and eval the check does not model")
+        if re.search(r"\benv\s+(?:-\S+\s+)*(?:-\w*S|--split-string)\b", line):
+            findings.append(f"{where}: runs env -S, whose split command the check does not read")
     dir_vars = SCRIPT_DIR_VAR.findall(text) if script_dir else []
     for problem in shell_problems(text, env):
         findings.append(f"{where}: {problem}")
@@ -668,8 +686,16 @@ def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0, written=No
         for key in ("run", "shell"):
             if step.get(key) and not (key == "shell" and plain_shell(step[key])):
                 scan_text(root, str(step[key]), senv, f"{swhere} ({key})", scwd, None, seen, findings)
-        for m in ENV_WRITE.finditer(str(step.get("run") or "")):
+        body = str(step.get("run") or "")
+        for m in ENV_WRITE.finditer(body):
             written[m.group(2)] = m.group(3)
+        # Any other write to $GITHUB_ENV (printf, tee, a here-doc, a { } group, core.exportVariable) could set
+        # a command or NODE_OPTIONS for later steps that the check would not see.
+        to_env = len(re.findall(r"""(?:>>?|\btee\s+(?:-a\s+)?)\s*["']?\$\{?GITHUB_ENV\b""", body))
+        if "GITHUB_ENV" not in own and to_env > len(ENV_WRITE.findall(body)):
+            findings.append(f"{swhere}: writes $GITHUB_ENV in a form the check cannot read (only echo \"NAME=value\" >> \"$GITHUB_ENV\")")
+        if re.search(r"\bexportVariable\s*\(", str((step.get("with") or {}).get("script") or "")):
+            findings.append(f"{swhere}: github-script sets env for later steps (core.exportVariable), which the check cannot read")
         if uses.startswith("./"):
             m = re.match(r"^\./(?:\.github-workflows-src/)?(actions/[A-Za-z0-9_-]+)/?$", uses)
             action = None
