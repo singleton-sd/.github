@@ -15,7 +15,12 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   and deletes the `pr-<n>` deployments once it is closed. Deploy and cleanup
   of one pull request queue in order, and each reads the pull request again
   before the token is read, so a reopened pull request keeps its preview
-  (#99). No default identity, and the App Configuration identity is refused.
+  (#99). No default identity; the App Configuration and release identities
+  are refused by client ID, and the token is read only from the Cloudflare
+  Pages token secret. Deploy and cleanup, the only jobs with a token, always
+  run on GitHub-hosted `ubuntu-latest` (`runs_on` picks the plan runner
+  only; `scripts/runner-allowlist.json`), and they run the caller gate again
+  and check the run id and head commit against the triggering run.
   Until Pato approves a caller credential, only this repository may log in;
   other callers must use `dry_run: true`. `self-test` deploys, reopens and
   cleans up a preview of `ssd-selftest-a` live on `main` with this

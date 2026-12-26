@@ -6,6 +6,18 @@
       "workflow": "publish.yml",
       "job": "publish",
       "reason": "docker build and push need a Docker socket"
+    },
+    {
+      "repo": "singleton-sd/.github",
+      "workflow": "pages-deploy-preview.yml",
+      "job": "deploy",
+      "reason": "shared workflow job that reads the account-wide Cloudflare token in every caller (.github#129): pinned to GitHub-hosted ubuntu-latest so a token-holding job never shares a reused self-hosted runner with pull request code; a short job (a few minutes)"
+    },
+    {
+      "repo": "singleton-sd/.github",
+      "workflow": "pages-deploy-preview.yml",
+      "job": "cleanup",
+      "reason": "shared workflow job that reads the account-wide Cloudflare token in every caller (.github#129): pinned to GitHub-hosted ubuntu-latest so a token-holding job never shares a reused self-hosted runner with pull request code; a short job (a few minutes)"
     }
   ]
 }

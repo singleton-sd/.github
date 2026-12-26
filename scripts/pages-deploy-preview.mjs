@@ -33,10 +33,20 @@ import { parseProjects } from './pages-deploy-app-plan.mjs';
 // that approval and its credential in place.
 export const APPROVED_CALLERS = new Set(['singleton-sd/.github']);
 export const SELF_TEST_REPOSITORY = 'singleton-sd/.github';
-// Identities that must never deploy previews: App Configuration (the
-// workflows' default client_id elsewhere) here, and the release identity
-// through the caller's AZURE_RELEASE_CLIENT_ID variable (RELEASE_CLIENT_ID).
-export const REFUSED_CLIENT_IDS = new Set(['4764ad98-0805-485d-8167-123cb7e90f63']);
+// Identities that must never deploy previews, by client ID (not secrets):
+// App Configuration (the workflows' default client_id elsewhere) and the
+// org-wide release app ssd-gha-release-oidc, whose credential matches any
+// job on main (docs/release.md). The caller's AZURE_RELEASE_CLIENT_ID
+// variable (RELEASE_CLIENT_ID) is checked as well, as a second layer.
+export const REFUSED_CLIENT_IDS = new Map([
+  ['4764ad98-0805-485d-8167-123cb7e90f63', 'the App Configuration identity'],
+  ['72b3e9de-7266-4b35-9ed9-06cbfb527f67', 'the release identity (ssd-gha-release-oidc)'],
+]);
+// The only Key Vault secret the token is read from: the Cloudflare Pages
+// token. Never another vault (ssd-devtools-kv-prod-ae holds the release App
+// key). Add the preview token here only with the caller credential Pato
+// approves (.github#129 decision card).
+export const ALLOWED_TOKEN_SECRETS = new Set(['ssd-global-kv-prod-ae/cloudflare-pages-api-token']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const PR_RE = /^[1-9][0-9]{0,11}$/;
@@ -55,17 +65,20 @@ function checkCommon(env) {
   for (const { artifact } of projects) {
     if (artifact.startsWith('.')) throw new Error(`Artifact name ${artifact} must not start with '.'.`);
   }
+  const vault = `${(env.KEY_VAULT_NAME ?? '').trim()}/${(env.TOKEN_SECRET_NAME ?? '').trim()}`;
+  if (!ALLOWED_TOKEN_SECRETS.has(vault)) {
+    throw new Error(`key_vault_name/token_secret_name ${vault} is not the Cloudflare Pages token: use ${[...ALLOWED_TOKEN_SECRETS].join(' or ')}.`);
+  }
   const clientId = (env.CLIENT_ID ?? '').trim();
   if (dryRun === 'false') {
     if (!UUID_RE.test(clientId)) throw new Error('client_id must be the preview identity client ID (a lower-case UUID).');
-    // The caller's release identity, from its own AZURE_RELEASE_CLIENT_ID
-    // variable (vars in a reusable workflow are the caller's).
+    const refused = REFUSED_CLIENT_IDS.get(clientId);
+    if (refused) throw new Error(`client_id is ${refused}: previews never log in as it. Use the preview identity.`);
+    // Second layer: the caller's own AZURE_RELEASE_CLIENT_ID variable (vars
+    // in a reusable workflow are the caller's).
     const release = (env.RELEASE_CLIENT_ID ?? '').trim().toLowerCase();
     if (release !== '' && clientId === release) {
       throw new Error('client_id is the release identity: previews never log in as it. Use the preview identity.');
-    }
-    if (REFUSED_CLIENT_IDS.has(clientId)) {
-      throw new Error('client_id is the App Configuration identity: previews never log in as it. Use the preview identity.');
     }
     if (!APPROVED_CALLERS.has(env.GITHUB_REPOSITORY ?? '')) {
       throw new Error(
@@ -76,6 +89,17 @@ function checkCommon(env) {
     if (env.GITHUB_REF !== 'refs/heads/main') throw new Error(`A preview deploy runs only from refs/heads/main (ref ${env.GITHUB_REF || '(empty)'}).`);
   }
   return { dryRun: dryRun === 'true', projects };
+}
+
+function checkSelfTest(env, dryRun) {
+  if (!SELF_TEST_STATES.has(env.SELF_TEST_STATE)) throw new Error('self_test_state must be open, reopened or closed.');
+  if (env.GITHUB_REPOSITORY !== SELF_TEST_REPOSITORY || env.WORKFLOW_REPOSITORY !== SELF_TEST_REPOSITORY) {
+    throw new Error('self_test_state is only for this repository\'s self-test.');
+  }
+  if (!dryRun && !(env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_REF === 'refs/heads/main')) {
+    throw new Error('A live self-test preview runs only on a push to main.');
+  }
+  if (!PR_RE.test(env.GITHUB_RUN_ID ?? '') || !SHA_RE.test(env.GITHUB_SHA ?? '')) throw new Error('GITHUB_RUN_ID or GITHUB_SHA is invalid.');
 }
 
 /**
@@ -89,14 +113,7 @@ export async function planPreview(env, event, api) {
   if (state !== '') {
     // Self-test only: a synthetic pull request numbered by the run id, so
     // concurrent main runs never share a preview branch.
-    if (!SELF_TEST_STATES.has(state)) throw new Error('self_test_state must be open, reopened or closed.');
-    if (repo !== SELF_TEST_REPOSITORY || env.WORKFLOW_REPOSITORY !== SELF_TEST_REPOSITORY) {
-      throw new Error('self_test_state is only for this repository\'s self-test.');
-    }
-    if (!dryRun && !(env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_REF === 'refs/heads/main')) {
-      throw new Error('A live self-test preview runs only on a push to main.');
-    }
-    if (!PR_RE.test(env.GITHUB_RUN_ID ?? '') || !SHA_RE.test(env.GITHUB_SHA ?? '')) throw new Error('GITHUB_RUN_ID or GITHUB_SHA is invalid.');
+    checkSelfTest(env, dryRun);
     return {
       mode: state === 'open' ? 'deploy' : 'cleanup',
       reason: `self-test (${state})`,
@@ -176,21 +193,44 @@ export async function planPreview(env, event, api) {
 }
 
 /**
- * Run inside the per-pull-request queue, before the token is read. Deploy
- * goes on only while the pull request is open at the same head; cleanup only
- * while it is closed (a reopened pull request keeps its preview, #99).
+ * Run inside the per-pull-request queue, before the token is read, on the
+ * GitHub-hosted runner of the deploy or cleanup job. The plan job may run on
+ * a runner the caller picks (runs_on), so its outputs are not trusted here:
+ * the caller gate runs again, and the run id and head commit must be the
+ * triggering run's, from this runner's own event file. Deploy goes on only
+ * while the pull request is open at the same head; cleanup only while it is
+ * closed (a reopened pull request keeps its preview, #99).
  */
-export async function recheck(env, api) {
+export async function recheck(env, event, api) {
   const mode = env.MODE;
   if (mode !== 'deploy' && mode !== 'cleanup') throw new Error(`recheck: unexpected mode ${mode}.`);
+  const { dryRun } = checkCommon(env);
+  const repo = env.GITHUB_REPOSITORY ?? '';
   const state = env.SELF_TEST_STATE ?? '';
   let pr;
   if (state !== '') {
-    if (!SELF_TEST_STATES.has(state)) throw new Error('self_test_state must be open, reopened or closed.');
-    pr = { state: state === 'closed' ? 'closed' : 'open', head: { sha: env.HEAD_SHA } };
+    checkSelfTest(env, dryRun);
+    if (env.HEAD_SHA !== env.GITHUB_SHA || env.PR_NUMBER !== env.GITHUB_RUN_ID || env.RUN_ID !== env.GITHUB_RUN_ID) throw new Error('recheck: the plan does not match this self-test run.');
+    pr = { state: state === 'closed' ? 'closed' : 'open', head: { sha: env.HEAD_SHA, repo: { full_name: repo } } };
   } else {
+    if (env.GITHUB_EVENT_NAME !== 'workflow_run') throw new Error(`recheck: event ${env.GITHUB_EVENT_NAME || '(empty)'} is not workflow_run.`);
+    const run = event?.workflow_run ?? {};
+    if (
+      run.event !== 'pull_request' ||
+      run.head_repository?.full_name !== repo ||
+      (event.repository?.id !== undefined && run.head_repository?.id !== event.repository.id) ||
+      run.actor?.login === DEPENDABOT ||
+      run.triggering_actor?.login === DEPENDABOT ||
+      String(run.id ?? '') !== String(env.RUN_ID ?? '') ||
+      String(run.head_sha ?? '') !== env.HEAD_SHA
+    ) {
+      throw new Error('recheck: the plan does not match the triggering pull request run.');
+    }
     if (!PR_RE.test(env.PR_NUMBER ?? '')) throw new Error('recheck: PR_NUMBER is invalid.');
-    pr = await api(`/repos/${env.GITHUB_REPOSITORY}/pulls/${env.PR_NUMBER}`);
+    pr = await api(`/repos/${repo}/pulls/${env.PR_NUMBER}`);
+    if (pr?.head?.repo?.full_name !== repo || pr?.user?.login === DEPENDABOT) {
+      throw new Error(`recheck: pull request ${env.PR_NUMBER} is not a same-repository pull request.`);
+    }
   }
   if (mode === 'deploy') {
     if (pr?.state !== 'open') return { go: false, reason: 'the pull request was closed: no preview' };
@@ -301,7 +341,8 @@ async function main(command, env) {
     return;
   }
   if (command === 'recheck') {
-    const r = await recheck(env, githubApi(env));
+    const event = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')) : {};
+    const r = await recheck(env, event, githubApi(env));
     console.log(`${r.go ? 'Going on' : 'Stopping'}: ${r.reason}`);
     if (!r.go) console.log(`::notice::${r.reason}`);
     setOutput('go', r.go ? 'true' : 'false');

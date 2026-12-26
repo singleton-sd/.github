@@ -23,7 +23,16 @@
 # Credential: until Pato approves a caller credential (.github#129 decision
 # card), only this repository's self-test logs in (scripts/
 # pages-deploy-preview.mjs APPROVED_CALLERS); every other caller must pass
-# dry_run: true. Never the App Configuration or release identities.
+# dry_run: true. Never the App Configuration or release identities, and only
+# the Cloudflare Pages token secret.
+#
+# Runners: deploy and cleanup, the only jobs that get a token, always run on
+# GitHub-hosted ubuntu-latest, whatever runs_on says. They never share a
+# runner with pull request code (a self-hosted runner is reused between
+# jobs), and an Entra credential that matches job_workflow_ref pins the
+# workflow's code, not its runner. runs_on picks the plan job's runner only;
+# deploy and cleanup trust nothing from plan: they run the caller gate again
+# and check the run id and head commit against the triggering run.
 #
 # Callers grant contents: read, actions: read, pull-requests: read and
 # id-token: write.
@@ -34,10 +43,11 @@ on:
     inputs:
       runs_on:
         description: >-
-          JSON list of runner labels for every job, for example
+          JSON list of runner labels for the plan job only, for example
           '["ubuntu-latest"]'. Empty (the default) picks the singleton-home-1 amd64 runners
           ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
-          repo is private, and ubuntu-latest otherwise (.github#70).
+          repo is private, and ubuntu-latest otherwise (.github#70). deploy and
+          cleanup always run on GitHub-hosted ubuntu-latest.
         type: string
         default: ""
       projects:
@@ -58,7 +68,9 @@ on:
         type: string
         default: 6be8bc826d6aa698be2674c595d5f8f5
       key_vault_name:
-        description: Key Vault holding the Cloudflare Pages token
+        description: >-
+          Key Vault holding the Cloudflare Pages token. Only
+          ssd-global-kv-prod-ae with cloudflare-pages-api-token is accepted.
         type: string
         default: ssd-global-kv-prod-ae
       token_secret_name:
@@ -149,6 +161,8 @@ jobs:
           PROJECTS: ${{ inputs.projects }}
           CLIENT_ID: ${{ inputs.client_id }}
           RELEASE_CLIENT_ID: ${{ vars.AZURE_RELEASE_CLIENT_ID }}
+          KEY_VAULT_NAME: ${{ inputs.key_vault_name }}
+          TOKEN_SECRET_NAME: ${{ inputs.token_secret_name }}
           DRY_RUN: ${{ inputs.dry_run }}
           SELF_TEST_STATE: ${{ inputs.self_test_state }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
@@ -159,7 +173,9 @@ jobs:
     name: deploy
     needs: plan
     if: ${{ needs.plan.outputs.mode == 'deploy' }}
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    # GitHub-hosted, whatever runs_on says: a token-holding job never shares
+    # a runner with pull request code (scripts/runner-allowlist.json).
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
@@ -227,7 +243,15 @@ jobs:
           MODE: deploy
           PR_NUMBER: ${{ needs.plan.outputs.pr }}
           HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
+          RUN_ID: ${{ needs.plan.outputs.run_id }}
+          PROJECTS: ${{ inputs.projects }}
+          CLIENT_ID: ${{ inputs.client_id }}
+          RELEASE_CLIENT_ID: ${{ vars.AZURE_RELEASE_CLIENT_ID }}
+          KEY_VAULT_NAME: ${{ inputs.key_vault_name }}
+          TOKEN_SECRET_NAME: ${{ inputs.token_secret_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
           SELF_TEST_STATE: ${{ inputs.self_test_state }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node .github-workflows-src/scripts/pages-deploy-preview.mjs recheck
 
@@ -268,7 +292,8 @@ jobs:
         env:
           PROJECTS: ${{ inputs.projects }}
           OUTPUTS: ${{ runner.temp }}/outputs
-          BRANCH: ${{ needs.plan.outputs.branch }}
+          # From the pull request number the re-read checked.
+          BRANCH: pr-${{ needs.plan.outputs.pr }}
           HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -326,7 +351,7 @@ jobs:
         env:
           WORKFLOW_REF: ${{ github.workflow_ref }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
-          BRANCH: ${{ needs.plan.outputs.branch }}
+          BRANCH: pr-${{ needs.plan.outputs.pr }}
           HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
           GO: ${{ steps.recheck.outputs.go }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -347,7 +372,8 @@ jobs:
     name: cleanup pr-${{ matrix.pr }}
     needs: plan
     if: ${{ needs.plan.outputs.mode == 'cleanup' }}
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    # GitHub-hosted, whatever runs_on says (as deploy).
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -387,7 +413,15 @@ jobs:
           MODE: cleanup
           PR_NUMBER: ${{ matrix.pr }}
           HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
+          RUN_ID: ${{ needs.plan.outputs.run_id }}
+          PROJECTS: ${{ inputs.projects }}
+          CLIENT_ID: ${{ inputs.client_id }}
+          RELEASE_CLIENT_ID: ${{ vars.AZURE_RELEASE_CLIENT_ID }}
+          KEY_VAULT_NAME: ${{ inputs.key_vault_name }}
+          TOKEN_SECRET_NAME: ${{ inputs.token_secret_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
           SELF_TEST_STATE: ${{ inputs.self_test_state }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node .github-workflows-src/scripts/pages-deploy-preview.mjs recheck
 
