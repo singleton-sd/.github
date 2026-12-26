@@ -4,6 +4,47 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **id-token-jobs: indirect forms** (.github#224). `scripts/id-token-jobs.py`
+  now reads each call to a local composite action with that call's `with:`
+  values (or the input defaults) in place of `${{ inputs.X }}`, and reads a
+  shell file again for each `env:` it runs with. `eval` and `sh -c` read what
+  an `env:` value holds, quoted or not, also with options or `--` before the
+  string, and fail on a `$VAR`, `$(` or backtick in what they evaluate. A
+  `$VAR`, `${VAR:-}`, `$(` or backtick as the command word, and a `${{ }}` in
+  command position, fail too. Any path in command position (`./x`,
+  `dir/file`, `/tmp/x`, `~/x`, `$VAR/x`, also after `elif`, `time -p` and
+  `timeout -k`, or an interpreter called by its absolute path) must resolve
+  to a file here, from the directory a `cd` before it left (a `cd` inside a
+  block, `( )` or `if`, to a variable or `~`, `popd`, or a sourced file
+  that changes directory leaves none). A path the job writes (`>`,
+  `curl -o`, `tee`, `cp`, in any step) and then runs fails, and so does a
+  repo path run after `sed -i`, `patch`, `git apply`/`checkout`, `tar x`,
+  `unzip`, `curl -O`, `git switch` or `gh pr checkout`; perl, ruby, php,
+  pwsh, java, bun, `nodejs` and `pythonX.Y` fail; a quoted literal path as
+  the command is resolved and an escaped one fails; only `/bin`, `/usr/bin`, `/usr/local/bin` tools and
+  `<dir>/node_modules/.bin/<name>` after `npm ci --prefix <dir>` are exempt. Files are read as the command
+  that runs them reads them (`bash x` as shell, `node`/`tsx`/`ts-node x` as
+  node, a direct run by the interpreter its `#!` names after `env -S`);
+  `deno` fails in any form. A `#!` naming another interpreter (`npx`, bun, deno,
+  ruby, ...) or one outside `/bin` and `/usr/bin`, loading code
+  (`--require`), passing `--rcfile` or setting a variable fails. A `run:` that is not a string,
+  and `"${cmd[@]}"` unless `cmd` is only ever set to a one-line literal array, fail; `.ts`/`.mts`/`.cts`
+  are node code. `getExecOutput`, `execa`, `fork`, `execaNode` and execa
+  templates join the JS exec checks, and a `$RUNNER_TEMP` mount fails in a
+  step that runs `ln -s` or `ln --symbolic`. Comment lines never continue
+  with a backslash. `eval "\$CMD"` and a bare `eval ./x` / `bash -c ./x`
+  are read. Here-doc bodies (unless piped to a shell or interpreter) and
+  multi-line arrays are data. Quotes, comments, `$( )` and here-doc
+  bodies are tracked as bash does; a write or unpack counts for what runs
+  after it (and for all of a loop; a run in a function body or in code
+  run through `sh -c`/`eval`/`$VAR` sees every write in the text). A quoted or partly quoted command path is read
+  or fails; perl, ruby, php, pwsh, java, bun, nodejs and pythonX.Y fail;
+  wrappers and tools named by `/usr/bin` path, `git -C`, and `sed … -i`
+  are seen. Not modelled yet: options
+  after `sudo`/`env`, `command`, `nice`, `xargs`, `find -exec`, and symlinks
+  made by a called script (.github#265). Cases in
+  `scripts/id-token-jobs.test.sh`.
+
 - **Encode inputs in workflow commands printed by `scripts/*.mjs`**
   (.github#246, .github#247, .github#251, .github#264). `::error::`, `::warning::` and
   `::notice::` lines from the Node scripts now encode `%` as `%25`, CR as
