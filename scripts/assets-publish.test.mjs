@@ -348,6 +348,19 @@ test('npm publish step: registry errors and other script failures still fail (#2
   assert.doesNotMatch(r.log, /::warning::/);
 });
 
+test('npm publish step: npm view error text is encoded, never raw lines (#251)', () => {
+  const r = runPublishStep({ version: '0.9.0', viewErr: 'npm error code E500\r\n::stop-commands::y%\n::add-mask::z' });
+  assert.notEqual(r.status, 0);
+  assert.equal(r.published, '');
+  assert.ok(
+    r.log.includes(
+      '::error::npm view @singleton-sd/demo-assets dist-tags.latest failed. Its error output: npm error code E500%0D%0A::stop-commands::y%25%0A::add-mask::z\n',
+    ),
+    r.log,
+  );
+  for (const line of r.log.split(/\r\n|\r|\n/)) assert.ok(!/^\s*::(stop-commands|add-mask)::/.test(line), r.log);
+});
+
 test('sync-pages refuses symlinks, reserved names and bad input', () => {
   const d = dist();
   symlinkSync('/etc/passwd', join(d, 'leak'));

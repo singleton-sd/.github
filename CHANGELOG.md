@@ -15,6 +15,48 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   [docs/assets.md](docs/assets.md#one-time-setup-per-repo). Test in
   `scripts/assets-publish.test.mjs`.
 
+- **Encode inputs in workflow commands printed by `scripts/*.mjs`**
+  (.github#246, .github#247, .github#251, .github#264). `::error::`, `::warning::` and
+  `::notice::` lines from the Node scripts now encode `%` as `%25`, CR as
+  `%0D` and LF as `%0A` wherever they quote a caller input, env value, file
+  or API text, as the shell scripts and inline steps do since .github#197 and
+  .github#243. One shared module, `scripts/workflow-command.mjs`, holds
+  `escapeData` (plus `escapeProperty` for `file=`) and `printable()`, which
+  moves there from `release-version-push.mjs`. Covered: the error handlers
+  of `autofix-plan.mjs` (and its skip notice; a `CI_WORKFLOW_PATH` with a CR
+  or LF now fails before anything reaches `GITHUB_OUTPUT`, .github#264), `autofix-patch-check.mjs`, `assets-publish.mjs`,
+  `pages-deploy-app-plan.mjs`, `lib-release.mjs`,
+  `lib-publish-storybook-latest.mjs`, `pages-visual.mjs`,
+  `release-version-push.mjs` (the release commit message, .github#247) and
+  `release/semantic`'s `classify.mjs` and `run.mjs`; the findings of
+  `check-runner-policy.mjs`, `check-caller-contract.mjs`, `lint-contract.mjs`,
+  `check-node-setup.mjs` and `app-config-apply.mjs`; and the `lib-release.mjs`
+  dry_run lookup warning. Plain log lines next to these that print the same
+  values go through `printable()`: the copy that `check-caller-contract.mjs`
+  and `lint-contract.mjs` print after each annotation, the `lib-release.mjs`
+  plan lines with package names, the `OK` lines of `check-runner-policy.mjs`,
+  the `FAIL` lines of `check-node-setup.mjs`, the verdict, wait and label
+  lines of `pages-visual.mjs`, the `OK` line of
+  `lib-publish-storybook-latest.mjs`, the `run.mjs` line that quotes a
+  milestone title and the `app-config-apply.mjs` audit lines (a multi-line
+  value now shows `\u000a`; the golden files follow). Such a line never
+  starts with an untrusted value: the `pages-visual.mjs` label and verdict
+  lines now start with `Label` and `Verdict:`, and the `lib-release.mjs`
+  registry lines with `Package`. Commit text that these scripts print whole
+  now runs with workflow commands stopped (`::stop-commands::<random token>` before it,
+  `::<token>::` after it, even on an error): `release/semantic/run.mjs`
+  around `semanticRelease()`, whose commit-analyzer logs every commit
+  message, and the release notes that `classify.mjs notes` echoes (helper
+  `withCommandsStopped`). `run.mjs` sends semantic-release's stderr to
+  stdout, so the runner sees it inside the guard. The `assets-publish.yml`
+  npm job now prints npm's `npm view` error text inside its encoded
+  `::error::` line, never as raw lines (.github#251). `scripts/workflow-command.test.mjs`,
+  `release/semantic/test/workflow-command.test.mjs` and new cases in the
+  `pages-visual`, `release-version-push` and `assets-publish` tests feed
+  `x\r\n::stop-commands::y%` to each site. `self-ci.yml` now also runs
+  `scripts/release-version-push.test.mjs`. Only log and annotation output
+  changes.
+
 - **id-token-jobs: four edge cases** (.github#226). `scripts/id-token-jobs.py`
   now reports an `env:` that is an expression (`env: ${{ fromJSON(inputs.env) }}`,
   at workflow, job or step level) as a finding instead of crashing with a
