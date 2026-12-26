@@ -247,6 +247,74 @@ changed and one unchanged page) and checks the verdict and the manifest
 tested in `scripts/pages-visual.test.mjs`, and the input checks and the
 fixture in `scripts/pages-visual-inputs.test.sh` (`self-ci`).
 
+## Screenshots: `pages-visual-images.yml`
+
+`pages-visual-images.yml` (.github#273) shows the desktop and mobile
+screenshot of every changed or new page in one pull request comment, which
+each push updates. Call it after `pages-visual.yml`, in the same workflow:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, closed]
+
+jobs:
+  visual:
+    if: github.event.action != 'closed'
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    uses: singleton-sd/.github/.github/workflows/pages-visual.yml@v1
+    with:
+      dry_run: true
+
+  screenshots:
+    needs: visual
+    # Also on closed, when visual is skipped: that run removes the images.
+    if: ${{ !cancelled() && needs.visual.result != 'failure' }}
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: singleton-sd/.github/.github/workflows/pages-visual-images.yml@v1
+```
+
+`dry_run: true` on `pages-visual.yml` only reports. To keep the
+`visual-accepted` gate, start from the caller in
+[Visual review](#visual-review-pages-visualyml) instead, with its `types`,
+`concurrency` and no `if` on `visual`, and add `screenshots` with
+`if: ${{ !cancelled() }}`: the gate fails until the label is added.
+
+- **Report:** `manifest.json` also needs `routes`, a list with one entry for
+  each screenshot: `route`, `viewport` (`desktop` and `mobile` are shown),
+  `status` (`new`, `changed`, `unchanged` or `removed`) and `prFile`, the
+  path of the PNG inside the report. A page is shown when any of its
+  screenshots is new, changed or removed, and named as removed when all are.
+- **Storage:** the images are one commit with no parent on
+  `refs/visual/<report_name>/pr-<number>` in the caller's repository, which
+  is why the job needs `contents: write`. It is not a branch: a clone does
+  not fetch it and it starts no workflow. Each push replaces it and `closed`
+  removes it, with the images in the comment. The edit history of the
+  comment keeps the old addresses, and GitHub may go on serving them to
+  whoever can read the repository. An image that must be gone needs GitHub
+  Support.
+- **Merge conflicts:** GitHub starts no workflow for a pull request with a
+  merge conflict, so closing one keeps its images. Remove them with
+  `gh api -X DELETE
+  repos/<owner>/<repo>/git/refs/visual/<report_name>/pr-<number>`.
+- **Who sees them:** whoever can read the repository. In a private one they
+  load on github.com for a signed-in reader, not in notification emails.
+- **Untrusted report:** the job never checks out or runs the pull request.
+  It stores regular PNG files inside the report only, up to 10 MB and
+  4000 by 20000 pixels each, and 50 MB and 400 million pixels together. It
+  makes page addresses safe for markdown. The comment says which screenshot it left out and why.
+- **`max_pages`** (default 10, at most 30): the comment names the other
+  pages. Before, after and difference stay in the report artifact.
+- A pull request from a fork gets no comment: its token is read-only.
+
+`self-test` runs it with `dry_run` on the report of the visual fixture; the
+script is tested in `scripts/pages-visual-images.test.mjs` (`self-ci`).
+
 ## Production deploys: `pages-deploy-production.yml`
 
 Production deploy for marketing sites whose repository has the four

@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Add `pages-visual-images.yml`** (.github#273): the desktop and mobile
+  screenshots of each changed page in one pull request comment, from the
+  report of `pages-visual.yml`. The images are stored on
+  `refs/visual/<report_name>/pr-<number>`, not on a branch; that ref goes when
+  the pull request closes (not when it has a merge conflict: `docs/pages.md`
+  has the command). A separate workflow, because it needs
+  `contents: write`; `pages-visual.yml` and its callers do not change.
+
 - **id-token-jobs: indirect forms** (.github#224). `scripts/id-token-jobs.py`
   now reads each call to a local composite action with that call's `with:`
   values (or the input defaults) in place of `${{ inputs.X }}`, and reads a
