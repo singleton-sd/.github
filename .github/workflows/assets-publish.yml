@@ -9,9 +9,9 @@
 #   build  (contents: read, no token, no id-token) checks out the release tag,
 #          installs, runs validate / test / build, packs the npm tarball and
 #          the catalog archive. The only job that runs caller or npm code.
-#   npm    (id-token: write for npm Trusted Publishing) verifies the artifact
-#          and publishes the tarball with --provenance --ignore-scripts. No
-#          checkout of the caller, no install.
+#   npm    (id-token: write for npm Trusted Publishing, in the caller's `npm`
+#          environment) verifies the artifact and publishes the tarball with
+#          --provenance --ignore-scripts. No checkout of the caller, no install.
 #   pages  (id-token: write for the main-only Key Vault read of the
 #          singleton-release App key, .github#110) verifies the artifact,
 #          replaces the gh-pages latest catalog, adds the immutable
@@ -216,11 +216,16 @@ jobs:
     # install: the tarball is verified and published with --ignore-scripts.
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 10
+    # Runs in the caller repo's `npm` environment, limited to the default
+    # branch (docs/assets.md, singleton-sd/engineering#571). Only this job:
+    # the pages job keeps its main-ref OIDC subject.
+    environment: npm
     # One npm publish per repository at a time, across every caller workflow
-    # and branch (a backport dispatched from a maintenance branch is outside
-    # the caller's ref-scoped release group), so the latest read and the
-    # publish never interleave with another release's (.github#188). Its own
-    # key, not the pages group. No deadlock: a job holding it waits on nothing.
+    # (a caller's own release concurrency group covers that one workflow
+    # only; build already refuses a publish off the default branch), so the
+    # latest read and the publish never interleave with another release's
+    # (.github#188). Its own key, not the pages group. No deadlock: a job
+    # holding it waits on nothing.
     concurrency:
       group: assets-npm-${{ github.repository }}
       cancel-in-progress: false
