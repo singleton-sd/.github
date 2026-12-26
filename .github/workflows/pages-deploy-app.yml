@@ -23,7 +23,7 @@
 # subjects do not match (default subject format; a custom subject template
 # on the caller repo or org changes this). Any job it matches may run
 # caller, pull request or third-party code, so no new caller credential
-# until #129 settles the subject. "Never pull_request" is about the subject,
+# until the .github#129 credential decision settles the subject. "Never pull_request" is about the subject,
 # not about which code can reach the token (docs/pages.md, .github#212).
 # The default client_id (ssd-appconfig-gha-oidc-prod) cannot read the token
 # and must never get access to it.
