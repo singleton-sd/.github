@@ -16,6 +16,7 @@
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { errorText, escapeData } from './workflow-command.mjs';
 
 const PROJECT_RE = /^[a-z0-9][a-z0-9-]{0,57}$/;
 const ARTIFACT_RE = /^[A-Za-z0-9._-]{1,100}$/;
@@ -92,7 +93,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     setOutput('branch', plan.branch);
     setOutput('matrix', JSON.stringify(plan.projects));
   } catch (error) {
-    console.error(`::error::${error instanceof Error ? error.message : String(error)}`);
+    console.error(`::error::${escapeData(errorText(error))}`);
     process.exit(1);
   }
 }

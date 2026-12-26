@@ -12,30 +12,77 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `node -e`, `cp -s`). `echo "NAME=value" >> "$GITHUB_ENV"` gives later steps
   `NAME`, so `"$NAME"` as a command and `NODE_OPTIONS=--require` are read.
   `exec.exec`/`getExecOutput` with a non-literal command, JS code spawning
-  perl, ruby, php or pwsh, and `npm:`/`jsr:`/URL imports fail; `tsx`,
-  `ts-node` and `deno run` read their file as node code. Cases in
+  perl, ruby, php or pwsh, and `npm:`/`jsr:`/URL imports fail. Cases in
   `scripts/id-token-jobs.test.sh`.
 
 - **id-token-jobs: indirect forms** (.github#224). `scripts/id-token-jobs.py`
   now reads each call to a local composite action with that call's `with:`
   values (or the input defaults) in place of `${{ inputs.X }}`, and reads a
   shell file again for each `env:` it runs with. `eval` and `sh -c` read what
-  an `env:` value holds, quoted or not, and fail on a `$VAR`, `$(` or
-  backtick in what they evaluate; a `$VAR` (quoted when `env:` names it), `$(`
-  or backtick as the command word, and a `${{ }}` in command position, fail
-  too. A `./`, `../`, `node_modules/` or absolute script path in command
-  position (also inside `( )`, backticks, `{ }` and `$( )`), or a bare
-  `dir/file.sh` (`.js`, `.ts`, `.py`, ...), must resolve to a file here.
-  Files are read as the command that runs them reads them (`bash x` as
-  shell, `node x` as node, a direct run by its `#!`). A `#!` naming another
-  interpreter (bun, deno, ruby, ...), loading code (`--require`) or passing
-  `--rcfile` fails; `.ts`/`.mts`/`.cts` are node code. `getExecOutput`,
-  `execa`, `fork`, `execaNode` and execa templates join the JS exec checks,
-  and a `$RUNNER_TEMP` mount fails in a step that runs `ln -s` or
-  `ln --symbolic`. Here-doc bodies (unless piped to a shell) and multi-line
-  arrays are data. Not modelled yet: options after `sudo`/`env`, `command`,
-  `nice`, `xargs`, `find -exec`, and symlinks made by a called script
-  (.github#265). Cases in `scripts/id-token-jobs.test.sh`.
+  an `env:` value holds, quoted or not, also with options or `--` before the
+  string, and fail on a `$VAR`, `$(` or backtick in what they evaluate. A
+  `$VAR`, `${VAR:-}`, `$(` or backtick as the command word, and a `${{ }}` in
+  command position, fail too. Any path in command position (`./x`,
+  `dir/file`, `/tmp/x`, `~/x`, `$VAR/x`, also after `elif`, `time -p` and
+  `timeout -k`) must resolve to a file here, from the directory a `cd`
+  before it left (a `cd` inside `( )`, to a variable or `~`, or `popd`
+  leaves none); only `/bin`, `/usr/bin`, `/usr/local/bin` tools and
+  `<dir>/node_modules/.bin/<name>` are exempt. Files are read as the command
+  that runs them reads them (`bash x` as shell, `node`/`tsx`/`ts-node x` as
+  node, a direct run by the interpreter its `#!` names after `env -S`);
+  `deno run` fails. A `#!` naming another interpreter (`npx`, bun, deno,
+  ruby, ...) or one outside `/bin` and `/usr/bin`, loading code
+  (`--require`) or passing `--rcfile` fails. A `run:` that is not a string,
+  and `"${cmd[@]}"` unless `cmd` is a one-line literal array, fail; `.ts`/`.mts`/`.cts`
+  are node code. `getExecOutput`, `execa`, `fork`, `execaNode` and execa
+  templates join the JS exec checks, and a `$RUNNER_TEMP` mount fails in a
+  step that runs `ln -s` or `ln --symbolic`. Here-doc bodies (unless piped
+  to a shell) and multi-line arrays are data. Not modelled yet: options
+  after `sudo`/`env`, `command`, `nice`, `xargs`, `find -exec`, and symlinks
+  made by a called script (.github#265). Cases in
+  `scripts/id-token-jobs.test.sh`.
+
+- **Encode inputs in workflow commands printed by `scripts/*.mjs`**
+  (.github#246, .github#247, .github#251, .github#264). `::error::`, `::warning::` and
+  `::notice::` lines from the Node scripts now encode `%` as `%25`, CR as
+  `%0D` and LF as `%0A` wherever they quote a caller input, env value, file
+  or API text, as the shell scripts and inline steps do since .github#197 and
+  .github#243. One shared module, `scripts/workflow-command.mjs`, holds
+  `escapeData` (plus `escapeProperty` for `file=`) and `printable()`, which
+  moves there from `release-version-push.mjs`. Covered: the error handlers
+  of `autofix-plan.mjs` (and its skip notice; a `CI_WORKFLOW_PATH` with a CR
+  or LF now fails before anything reaches `GITHUB_OUTPUT`, .github#264), `autofix-patch-check.mjs`, `assets-publish.mjs`,
+  `pages-deploy-app-plan.mjs`, `lib-release.mjs`,
+  `lib-publish-storybook-latest.mjs`, `pages-visual.mjs`,
+  `release-version-push.mjs` (the release commit message, .github#247) and
+  `release/semantic`'s `classify.mjs` and `run.mjs`; the findings of
+  `check-runner-policy.mjs`, `check-caller-contract.mjs`, `lint-contract.mjs`,
+  `check-node-setup.mjs` and `app-config-apply.mjs`; and the `lib-release.mjs`
+  dry_run lookup warning. Plain log lines next to these that print the same
+  values go through `printable()`: the copy that `check-caller-contract.mjs`
+  and `lint-contract.mjs` print after each annotation, the `lib-release.mjs`
+  plan lines with package names, the `OK` lines of `check-runner-policy.mjs`,
+  the `FAIL` lines of `check-node-setup.mjs`, the verdict, wait and label
+  lines of `pages-visual.mjs`, the `OK` line of
+  `lib-publish-storybook-latest.mjs`, the `run.mjs` line that quotes a
+  milestone title and the `app-config-apply.mjs` audit lines (a multi-line
+  value now shows `\u000a`; the golden files follow). Such a line never
+  starts with an untrusted value: the `pages-visual.mjs` label and verdict
+  lines now start with `Label` and `Verdict:`, and the `lib-release.mjs`
+  registry lines with `Package`. Commit text that these scripts print whole
+  now runs with workflow commands stopped (`::stop-commands::<random token>` before it,
+  `::<token>::` after it, even on an error): `release/semantic/run.mjs`
+  around `semanticRelease()`, whose commit-analyzer logs every commit
+  message, and the release notes that `classify.mjs notes` echoes (helper
+  `withCommandsStopped`). `run.mjs` sends semantic-release's stderr to
+  stdout, so the runner sees it inside the guard. The `assets-publish.yml`
+  npm job now prints npm's `npm view` error text inside its encoded
+  `::error::` line, never as raw lines (.github#251). `scripts/workflow-command.test.mjs`,
+  `release/semantic/test/workflow-command.test.mjs` and new cases in the
+  `pages-visual`, `release-version-push` and `assets-publish` tests feed
+  `x\r\n::stop-commands::y%` to each site. `self-ci.yml` now also runs
+  `scripts/release-version-push.test.mjs`. Only log and annotation output
+  changes.
 
 - **id-token-jobs: four edge cases** (.github#226). `scripts/id-token-jobs.py`
   now reports an `env:` that is an expression (`env: ${{ fromJSON(inputs.env) }}`,

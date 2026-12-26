@@ -19,6 +19,7 @@
  */
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { errorText, escapeData, printable } from './workflow-command.mjs';
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -79,16 +80,16 @@ async function main(env = process.env) {
   });
   const { newest, latest } = newestRelease(env.TAG ?? '', tags, prefix);
   if (newest) {
-    console.log(`OK ${env.TAG} is the newest release; deploying its Storybook.`);
+    console.log(`OK ${printable(env.TAG)} is the newest release; deploying its Storybook.`);
   } else {
-    console.log(`::notice::${env.TAG} is older than ${latest}; its Storybook is not deployed, so production keeps the newer one.`);
+    console.log(`::notice::${escapeData(env.TAG)} is older than ${escapeData(latest)}; its Storybook is not deployed, so production keeps the newer one.`);
   }
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `newest=${newest}\nlatest=${latest}\n`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   main().catch((err) => {
-    console.error(`::error::${err.message} Nothing was deployed; the packages are already published.`);
+    console.error(`::error::${escapeData(errorText(err))} Nothing was deployed; the packages are already published.`);
     process.exit(1);
   });
 }

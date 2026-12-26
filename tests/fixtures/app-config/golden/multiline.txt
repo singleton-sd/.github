@@ -4,8 +4,7 @@ endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=PUBLIC_* label=\
 endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=NEXT_PUBLIC_* label=\0,pipeline,leasemate-marketing resolve=false
 endpoint=https://ssd-global-appcs-build-prod-ae.azconfig.io key=GHA_* label=\0,pipeline,leasemate-marketing resolve=false
 --- stdout
-appconfig key=PUBLIC_FOOTER label=(none) value=line one
-line two etag=etag-multi lastModified=2026-01-04T00:00:00+00:00
+appconfig key=PUBLIC_FOOTER label=(none) value=line one\u000aline two etag=etag-multi lastModified=2026-01-04T00:00:00+00:00
 appconfig applied 1 key(s)
 --- env
 PUBLIC_FOOTER<<APPCONFIG_X

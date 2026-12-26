@@ -38,27 +38,34 @@ eval strings. It fails closed:
    x@v, gem|cargo install, curl|wget piped (at any later pipe stage, also
    through sudo or env) to a shell or an interpreter reading its stdin.
 4. A script or local action the check cannot resolve to a file in this
-   repository is an error, not a pass: a ./, ../, node_modules/ or absolute
-   script path in command position (also after ( ` { $( and if/then/do), a
-   dir/file.sh (.bash, .js, .ts, .py, ...), node with a file other than
-   .js/.mjs/.cjs/.ts/.mts/.cts, and python with a file other than .py. Any
-   other bare dir/file or $GITHUB_WORKSPACE path is followed when it names a
-   file here (else it is text or a tool an allowlisted install put there).
-   A file is read as the command that runs it reads it: bash, sh and source
-   as shell, node and python as code, and a file run directly by its #! line
-   (shell when it has none); a #! naming another interpreter (bun, deno,
-   ruby, ...), loading code (--require) or passing shell options the check
-   does not follow (--rcfile) fails. Each call to a local composite action,
+   repository is an error, not a pass: any path in command position (./x,
+   dir/file, /abs, ~/x, $VAR/x; also after ( ` { $( and if/elif/then/do,
+   time -p and timeout -k) that names no file here, except a system tool
+   (/bin, /usr/bin, /usr/local/bin, not a .sh/.js/.py there) or
+   <dir>/node_modules/.bin/<name>. A relative path is resolved from the
+   directory a cd before it left; a cd the check cannot follow (a variable,
+   ~, bare cd, popd, a cd inside ( )) leaves none, so the path fails. node
+   (also tsx, ts-node) with a file other than .js/.mjs/.cjs/.ts/.mts/.cts,
+   python with a file other than .py, and deno run, fail. A file is read as the command that runs it
+   reads it: bash, sh and source as shell, node and python as code, and a
+   file run directly by the interpreter its #! line names after env and -S
+   (shell when it has none); any other interpreter (npx, bun, deno, ruby,
+   ...), one outside /bin and /usr/bin, an env option or PATH= the check
+   does not model, a #! that loads code (--require) or passes shell options
+   the check does not follow (--rcfile) fails. A run: that is not a string
+   fails. "${cmd[@]}" as the command word passes only when every cmd=( … )
+   is one line starting with a literal word. Each call to a local composite action,
    and each env: a shell file is read with, is read again. eval and sh -c
-   read what an env: value holds, and fail when what they evaluate holds a
-   $VAR, $( or backtick the check cannot read. A $VAR (quoted when env:
-   names it), $( or backtick as the command word fails, and so does a ${{ }}
-   in command position. Here-doc bodies (unless piped to or read by a shell)
+   read what an env: value holds (also with options or -- before the
+   string), and fail when what they evaluate holds a $VAR, $( or backtick
+   the check cannot read. A $VAR (quoted when env: or the text sets it),
+   ${VAR:-} and other expansions, $( or backtick as the command word fails,
+   and so does a ${{ }} in command position. A backslash-newline is removed
+   before reading, as bash does. Here-doc bodies (unless piped to or read by a shell)
    and multi-line arrays are data. Command position also follows sudo and
    env with their options, command, nice, stdbuf, xargs, find -exec and a
-   case arm; tsx, ts-node and deno run read their file as node code, and an
-   npm:, jsr: or URL import in node code fails. echo "NAME=value" >>
-   "$GITHUB_ENV" gives later steps NAME (other writes are not read). So are a node/python call with an
+   case arm, and an npm:, jsr: or URL import in node code fails. echo
+   "NAME=value" >> "$GITHUB_ENV" gives later steps NAME. These also fail: a node/python call with an
    option that loads other code (-r, --require, --import, --loader, -m,
    or NODE_OPTIONS/PYTHONPATH/PYTHONSTARTUP in env:), code github-script
    loads from anything but a package name, a step shell other than bash or sh
@@ -117,7 +124,8 @@ DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 # Also sudo/env options (sudo -u root, env -i), command, nice, stdbuf, xargs and their options.
 OPTS = r"(?:\s+-\w*[ugCDhpUrtn](?:\s+[^\s-]\S*)|\s+--?[\w-]+(?:=\S*)?)*"
 PREFIX = (
-    r"(?:(?:if|while|until|!|time|exec|nohup|timeout\s+\S+|[A-Za-z_][A-Za-z0-9_]*=\S*"
+    r"(?:(?:if|elif|while|until|!|time(?:\s+-p)?|exec|nohup"
+    r"|timeout(?:\s+-[sk]\s*\S+|\s+--(?:signal|kill-after)(?:=|\s+)\S+|\s+-\w+|\s+--[\w-]+(?:=\S*)?)*\s+\S+|[A-Za-z_][A-Za-z0-9_]*=\S*"
     r"|(?:sudo|env|command|nice|stdbuf|xargs)" + OPTS + r")\s+)*"
 )
 # A case arm (x) ./run;;) and find -exec/-execdir/-ok also start a command.
@@ -130,21 +138,33 @@ LOADS = re.compile(r"(?:^|\s)(?:-r|--require|--import|--loader|--experimental-lo
 # npm ci installed).
 NODE_EXT = (".mjs", ".js", ".cjs", ".ts", ".mts", ".cts")
 WORKSPACE = r"(?:\$\{?GITHUB_WORKSPACE\}?/|\$\{\{\s*github\.workspace\s*\}\}/)"
-DIRECT = re.compile(CMD_START + r"((?:\./|\.\./|node_modules/|/|" + WORKSPACE + r")[\w./-]*[\w.-]|(?:[\w.-]+/)+[\w.-]+)(?=[\s;&|)`}]|$)")
+DIRECT = re.compile(
+    CMD_START + r"((?:\./|\.\./|node_modules/|/|~/|" + WORKSPACE + r"|\$\{?[A-Za-z_]\w*\}?/)[\w./-]*[\w.-]|(?:[\w.-]+/)+[\w.-]+)(?=[\s;&|)`}]|$)"
+)
+# What may run without resolving here: a system tool, or a bin an allowlisted install put in node_modules.
+# cd/pushd and their operand (read on quote-masked lines; the operand is taken from the raw line).
+CD = re.compile(CMD_START + r"(cd|pushd|popd)\b(?:\s+-[LPe]+)*\s*([^\s;&|)]*)")
+SYSTEM_BIN = re.compile(r"/(?:usr/(?:local/)?)?s?bin/[\w.-]+")
+# A <prefix>/node_modules/.bin/<name> (npm ci --prefix tools); a bare node_modules/.bin/x must resolve.
+INSTALLED_BIN = re.compile(r"(?:(?:\$\{?GITHUB_WORKSPACE\}?|\$\{\{\s*github\.workspace\s*\}\}|(?!\.{1,2}/)[\w.-]+)/)+node_modules/\.bin/[\w.-]+")
 SCRIPT_EXT = (".sh", ".bash") + NODE_EXT + (".py",)
 EXPR_CMD = re.compile(CMD_START + r"\$\{\{")
 # An unquoted $VAR as the command word (word-splitting runs what it holds).
 VAR_WORD = r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))"  # "$@" in a wrapper runs the script's own args: not here
-VAR_CMD = re.compile(CMD_START + VAR_WORD + r"(?=[\s;&|)`}]|$)")  # read on clean() lines
+# ${X:-}, ${X%y} as the command word are unreadable; ${#X} is a number and "${cmd[@]}" runs an array
+# whose words are read where it is set (cmd=(npm ci) puts npm in command position).
+EXPANSION = r"\$\{(?!#)(?![A-Za-z_]\w*\[[@*]\]\})[^}]*\}"
+ARRAY_CMD = re.compile(CMD_START + r"\"?\$\{([A-Za-z_]\w*)\[[@*]\]\}\"?(?=[\s;&|)]|$)")
+VAR_CMD = re.compile(CMD_START + r"(?:" + VAR_WORD + r"|" + EXPANSION + r")(?=[\s;&|)`}]|$)")  # ${X:-}, ${X%y}: unreadable  # read on clean() lines
 SUBST_CMD = re.compile(CMD_START + r"(?:\$\(|`)")  # read on clean() lines
 # A quoted word as the command: only at a plain command start (quotes kept, so no ( or { inside a string).
-QUOTED_START = r"(?:^|[;&|]|\bthen|\bdo|\belse)\s*(?:(?:sudo|exec|env|time|nohup|!)\s+)*\""
-QUOTED_CMD = re.compile(QUOTED_START + r"(?:\$\{\{|\$\(|" + VAR_WORD + r"\"(?=[\s;&|]|$))")
-SH_BARE = re.compile(r"(?:\beval|\b(?:bash|sh)\b(?:\s+-[^\sc]\S*)*\s+-[a-z]*c[a-z]*)\s+(\$\(|`|\$\{?([A-Za-z_]\w*|[0-9@*])\}?)")
+QUOTED_START = r"(?:^|[;&|]|\bthen|\bdo|\belse|\belif)\s*(?:(?:sudo|exec|env|time|nohup|!)\s+)*\""
+# Not a case pattern ("$x" | "$y") ...): a quoted word followed by | or ) is not the command.
+QUOTED_CMD = re.compile(QUOTED_START + r"(?:\$\{\{|\$\(|(?:" + VAR_WORD + r"|" + EXPANSION + r")\"(?=[\s;&|]|$)(?!\s*(?:\|[^;&|][^;&]*)?\)))")
+SH_BARE = re.compile(r"(?:\beval|\b(?:bash|sh)\b(?:\s+-[^\sc]\S*)*\s+-[a-z]*c[a-z]*)(?:\s+-\S*)*\s+(\$\(|`|\$\{?([A-Za-z_]\w*|[0-9@*])\}?)")
 HEREDOC_ANY = re.compile(r"^([^\n]*?)<<-?\s*['\"]?(\w+)['\"]?([^\n]*)\n(.*?)\n\s*\2\s*$", re.S | re.M)
-SHEBANG_SHELL = re.compile(r"^#!\s*\S*?(?:/env\s+)?\S*\b(?:bash|sh|dash)\b")
-INLINE = re.compile(r"\b(python3?|node)\b(?:\s+(?!-[cep]\s|--eval\s|--print\s)-\S+)*\s+(?:-[cep]|--eval|--print)\s+('([^']*)'|\"((?:[^\"\\]|\\.)*)\")", re.S)
-SH_INLINE = re.compile(r"(?:\b(?:bash|sh)\b(?:\s+-[^\sc]\S*)*\s+-[a-z]*c[a-z]*|\beval)\s+('([^']*)'|\"((?:[^\"\\]|\\.)*)\")", re.S)
+INLINE = re.compile(r"\b(python3?|node|tsx|ts-node)\b(?:\s+(?!-[cep]\s|--eval\s|--print\s)-\S+)*\s+(?:-[cep]|--eval|--print)\s+('([^']*)'|\"((?:[^\"\\]|\\.)*)\")", re.S)
+SH_INLINE = re.compile(r"(?:\b(?:bash|sh)\b(?:\s+-[^\sc]\S*)*\s+-[a-z]*c[a-z]*|\beval)(?:\s+-\S*)*\s+('([^']*)'|\"((?:[^\"\\]|\\.)*)\")", re.S)
 HEREDOC = re.compile(r"\b(python3?|node)\b[^\n]*<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n(.*?)\n\s*\2\s*$", re.S | re.M)
 JS_EXEC = re.compile(
     r"\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork|getExecOutput|execa|execaSync|execaNode"
@@ -224,7 +244,7 @@ def code_problems(lang, code):
 def lines(text):
     """Comment lines dropped, continuations joined; quotes kept."""
     text = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
-    return re.sub(r"\\\n", " ", text).splitlines()
+    return re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1 ", text).splitlines()  # an escaped \\ ends the line
 
 
 def unquote(m):
@@ -232,7 +252,7 @@ def unquote(m):
     if s[0] == "\\":
         return s  # an escaped character, not a quote
     inner = s[1:-1]
-    if s[0] == '"' and ("$(" in inner or "`" in inner):
+    if s[0] == '"' and ("$(" in inner or "`" in re.sub(r"\\.", "", inner)):  # \` is a literal backtick
         return s  # command substitution: keep it to be read
     return inner if inner and not re.search(r"\s", inner) else '""'  # a bare word, or a dropped message
 
@@ -388,7 +408,7 @@ def resolve(root, raw, cwd, script_dir, dir_vars=()):
         path = path[2:]
     if path.startswith(".github-workflows-src/"):
         path, base = path[len(".github-workflows-src/"):], root
-    if "$" in path or path.startswith("/") or base is None:
+    if "$" in path or path.startswith(("/", "~")) or base is None:
         return None
     full = os.path.realpath(os.path.join(base, path))
     if not full.startswith(os.path.realpath(root) + os.sep) or not os.path.isfile(full):
@@ -405,6 +425,7 @@ def mark(text, seen):
 
 
 def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
+    text = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", text)  # bash removes a backslash-newline (not an escaped \\)
     mark(text, seen)
     for m in INLINE.finditer(text):
         code = m.group(3) if m.group(3) is not None else m.group(4).replace('\\"', '"')
@@ -446,13 +467,13 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
         value = env.get(name)
         if value is not None and "${{" not in str(value) and "$" not in re.sub(WORKSPACE, "", str(value)):
             scan_text(root, str(value), env, f"{where} (${name})", cwd, script_dir, seen, findings)
-        elif not quoted or value is not None:
-            # unquoted: word-split into a command; quoted: env: names it but the check cannot read it
+        elif not quoted or value is not None or re.search(rf"(?:^|[\s;&|(]|export\s+){name}=|\bfor\s+{name}\s+in\b|\bread\b[^;&|\n]*\s{name}\b|\bprintf\s+-v\s+{name}\b", text, re.M):
+            # unquoted: word-split into a command; quoted: env: or this text sets it, but the check cannot read it
             findings.append(f"{where}: runs {word.strip()!r}, a command the check cannot read")
 
     def keep_var(m):  # quoted text masked, but a quoted "$VAR" stays as it is
         q = m.group(0)
-        return q if q[0] == "\\" or re.fullmatch(r'"' + VAR_WORD + '"', q) else "_q_"
+        return q if q[0] == "\\" or re.fullmatch(r'"(?:' + VAR_WORD + r"|" + EXPANSION + r'|\$\{\w+\[[@*]\]\})"', q) else "_q_"
 
     marked = [re.sub(r"(^|\s)#(\s.*)?$", "", QUOTED.sub(keep_var, line)) for line in lines(commands)]
     for line in marked:
@@ -460,6 +481,12 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
             findings.append(f"{where}: runs the output of a command substitution ({line.strip()!r}), which the check cannot read")
         for v in VAR_CMD.finditer(line):
             run_var(v.group(1) or v.group(2), v.group(0), False)
+        for a in ARRAY_CMD.finditer(line):
+            # "${cmd[@]}" runs the array's first word: readable only when every cmd=( … ) here is one
+            # line starting with a literal word (its words then sit in command position after the "(").
+            sets = re.findall(rf"(?:^|[\s;&|(]){a.group(1)}=(.*)$", text, re.M)
+            if not sets or not all(re.match(r"""\((?!\s*["']?\$)[^)\n]*\)""", v) for v in sets):
+                findings.append(f"{where}: runs {a.group(0).strip()!r}, an array the check cannot read")
     for line in marked + [x for x in lines(commands) if "${{" in x]:
         for q in QUOTED_CMD.finditer(line):
             if q.group(1) or q.group(2):
@@ -469,36 +496,79 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
     dir_vars = SCRIPT_DIR_VAR.findall(text) if script_dir else []
     for problem in shell_problems(text, env):
         findings.append(f"{where}: {problem}")
-    # A path in command position, read with quoted messages dropped.
-    targets = [("run", m.group(1)) for line in clean(commands) for m in DIRECT.finditer(line)]
-    for line in lines(text):
-        for m in CALL.finditer(line):
-            runner, opts, target = m.group(1), m.group(2), m.group(3)
-            if runner in ("tsx", "ts-node") or runner.startswith("deno"):
-                runner = "node"  # runs a JS/TS file; deno's npm:/jsr:/URL imports are refused in code_problems
-            inline = r"(^|\s)(-[cep]|--eval|--print)(\s|$)" if runner == "node" else r"(^|\s)-[a-z]*c[a-z]*(\s|$)"
-            if target in ("-", "-c", "-e", "-p") or re.search(inline, opts) or target.startswith(("'", "-")):
-                continue  # inline code: read above
-            if runner.startswith(("node", "python")) and LOADS.search(opts + " " + target):
-                findings.append(f"{where}: runs {runner}{opts} {target}, which loads code the check does not follow")
-                continue
-            if runner == "." and target in ("==", "="):
-                continue
-            targets.append((runner, target))
-    for runner, target in targets:
-        path = resolve(root, target, cwd, script_dir, dir_vars)
+    # Paths in command position, each from the directory that a cd before it (earlier in the text) left.
+    # Every event is found on one line whose quoted text is masked to the same length, so positions
+    # agree; a cd the check cannot follow (a variable, ~, -, bare cd, popd, a cd inside ( ) or $( ),
+    # outside the repo) leaves no directory, so a relative path after it fails.
+    targets = []
+    here = cwd
+    for raw in lines(commands):
+        masked = QUOTED.sub(lambda m: m.group(0) if m.group(0).startswith('"$(') else m.group(0)[0] + "_" * (len(m.group(0)) - 2) + m.group(0)[-1], raw)
+        masked = re.sub(r"(^|\s)#\s.*$", lambda m: m.group(1) + " " * (len(m.group(0)) - len(m.group(1))), masked)
+        events = [(m.start(1), "cd", m) for m in CD.finditer(masked)]
+        events += [(m.start(1), "run", m) for m in DIRECT.finditer(masked)]
+        events += [(m.start(1), "call", m) for m in CALL.finditer(raw)]
+        for pos, kind, m in sorted(events, key=lambda e: e[0]):
+            if kind == "cd":
+                operand = raw[m.start(2):m.end(2)].strip("\"'")
+                inside = masked[:pos].count("(") > masked[:pos].count(")")
+                plain = here is not None and operand and not inside and re.fullmatch(r"[\w.][\w./-]*", operand)
+                nxt = os.path.normpath(os.path.join(here, operand)) if plain else None
+                here = nxt if nxt and (nxt == root or nxt.startswith(root + os.sep)) and os.path.isdir(nxt) else None
+            elif kind == "run":
+                after = masked[m.end(1):].lstrip()
+                if after.startswith(")") and not masked[:m.start(1)].strip(" |"):
+                    continue  # a case pattern (linux/amd64) ...)
+                targets.append(("run", m.group(1), here))
+            else:
+                runner, opts, target = m.group(1), m.group(2), m.group(3)
+                target = target if target.startswith(("'", '"')) else re.split(r"[;&|)`]", target)[0]  # bash x.sh; ...
+                if runner.startswith("deno"):
+                    findings.append(f"{where}: runs deno run, whose imports (npm:, jsr:, URLs) the check does not model")
+                    continue
+                if runner in ("tsx", "ts-node"):
+                    runner = "node"  # runs a JS/TS file
+                inline = r"(^|\s)(-[cep]|--eval|--print)(\s|$)" if runner == "node" else r"(^|\s)-[a-z]*c[a-z]*(\s|$)"
+                if target in ("-", "-c", "-e", "-p") or re.search(inline, opts) or target.startswith(("'", "-")):
+                    continue  # inline code: read above
+                if runner.startswith(("node", "python")) and LOADS.search(opts + " " + target):
+                    findings.append(f"{where}: runs {runner}{opts} {target}, which loads code the check does not follow")
+                    continue
+                if runner == "." and target in ("==", "="):
+                    continue
+                targets.append((runner, target, here))
+    for runner, target, at in targets:
+        path = resolve(root, target, at, script_dir, dir_vars) if at is not None or not re.match(r"\.{0,2}/|[\w.-]+/", target) else None
         if path is not None and runner == "node" and not path.endswith(NODE_EXT):
             findings.append(f"{where}: runs node {target}, a file type the check does not model")
         elif path is not None and runner.startswith("python") and not path.endswith(".py"):
             findings.append(f"{where}: runs {runner} {target}, a file type the check does not model")
-        elif path is None and runner == "run" and target.startswith("/") and not target.endswith(SCRIPT_EXT):
-            continue  # a system tool (/usr/bin/env, /bin/ln)
-        elif path is None and runner == "run" and not re.match(r"\.{0,2}/|node_modules/", target) and not target.endswith(SCRIPT_EXT):
-            continue  # a bare dir/file or workspace path that names no file here: text or an installed tool
+        elif path is None and runner == "run" and (SYSTEM_BIN.fullmatch(target) or INSTALLED_BIN.fullmatch(target)) and not target.endswith(SCRIPT_EXT):
+            continue  # /usr/bin/env, tools/node_modules/.bin/wrangler: not code from this repo
         elif path is None:
             findings.append(f"{where}: runs {runner} {target}, which the check cannot resolve to a file in this repository")
         else:
-            scan_file(root, path, env, cwd, seen, findings, runner)
+            scan_file(root, path, env, at, seen, findings, runner)
+
+
+def shebang(first):
+    """The interpreter's base name and its args: #!/usr/bin/env -S npx tsx is ("npx", ["tsx"]).
+    An interpreter outside /bin, /usr/bin and /usr/local/bin, an env option other than -S and -i,
+    or a PATH= assignment gives "" (not modelled)."""
+    words = first[2:].split()
+    if not words or not re.fullmatch(r"/(?:usr/(?:local/)?)?bin/[\w.+-]+", words[0]):
+        return "", []
+    if os.path.basename(words[0]) == "env":
+        words = words[1:]
+        while words and (words[0].startswith("-") or re.match(r"\w+=", words[0])):
+            w = words.pop(0)
+            if w.startswith("--split-string="):
+                words.insert(0, w.split("=", 1)[1])
+            elif w.startswith("PATH=") or not (re.fullmatch(r"-[iS]+", w) or w == "--ignore-environment" or re.match(r"\w+=", w)):
+                return "", []
+        if not words or "/" in words[0]:
+            return "", []
+    return os.path.basename(words[0]), words[1:]
 
 
 def scan_file(root, path, env, cwd, seen, findings, runner="bash"):
@@ -508,30 +578,29 @@ def scan_file(root, path, env, cwd, seen, findings, runner="bash"):
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
     first = text.split("\n", 1)[0] if text.startswith("#!") else ""
+    interp, args = shebang(first) if first and runner == "run" else ("", [])
     if runner.startswith("python"):
         lang = "python"
     elif runner == "node":
         lang = "node"
-    elif runner != "run" or not first or SHEBANG_SHELL.match(first):
+    elif runner != "run" or not first or interp in ("sh", "bash", "dash"):
         lang = "shell"
-    elif re.search(r"\b(?:node|tsx|ts-node)\b", first):
+    elif interp in ("node", "tsx", "ts-node"):
         lang = "node"
-    elif re.search(r"\bpython", first):
+    elif re.fullmatch(r"python3?(?:\.\d+)?", interp):
         lang = "python"
     else:
         findings.append(f"{rel}: its #! line ({first!r}) names an interpreter the check does not model")
         return
-    if first and runner == "run":
-        args = re.sub(r"^#!\s*\S+(?:\s+-S)?(?:\s+(?:env\b|-S))*\s*", "", first)  # what follows the interpreter
-        shell_args = re.sub(r"^\S*/", "", args) if lang == "shell" else ""
-        if lang != "shell" and LOADS.search(" " + args):
+    if interp:
+        if lang != "shell" and LOADS.search(" " + " ".join(args)):
             findings.append(f"{rel}: its #! line ({first!r}) loads code the check does not follow")
             return
-        if lang == "shell" and len(shell_args.split()) > 1 and not plain_shell(shell_args):
+        if lang == "shell" and args and not plain_shell(" ".join([interp] + args)):
             findings.append(f"{rel}: its #! line ({first!r}) passes shell options the check does not follow")
             return
     # A shell file reads env: (eval "$CMD", $VAR), so each env is read again.
-    key = (path, lang, tuple(sorted((str(k), str(v)) for k, v in env.items())) if lang == "shell" else ())
+    key = (path, lang, (cwd, tuple(sorted((str(k), str(v)) for k, v in env.items()))) if lang == "shell" else ())
     if key in seen:
         return
     seen.add(key)
@@ -594,6 +663,8 @@ def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0, written=No
                 findings.append(f"{swhere}: github-script loads local code, which the check does not follow")
         if step.get("shell") and not re.match(r"^(?:bash|sh)(?:\s|$)", str(step["shell"])):
             findings.append(f"{swhere}: shell {step['shell']!r} is not bash or sh, so the check cannot read its run:")
+        if step.get("run") is not None and not isinstance(step["run"], (str, int, float)):
+            findings.append(f"{swhere}: run is a {type(step['run']).__name__}, not a string, so the check cannot read it")
         for key in ("run", "shell"):
             if step.get(key) and not (key == "shell" and plain_shell(step[key])):
                 scan_text(root, str(step[key]), senv, f"{swhere} ({key})", scwd, None, seen, findings)
