@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { escapeData, printable } from "./workflow-command.mjs";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(THIS_DIR, "..");
@@ -1112,8 +1113,8 @@ function main(argv = process.argv.slice(2)) {
   const result = lintRepo(args.root, { writeLock: args.writeLock });
   if (result.errors.length > 0) {
     for (const error of result.errors) {
-      process.stderr.write(`::error::${error}\n`);
-      process.stderr.write(`${error}\n`);
+      process.stderr.write(`::error::${escapeData(error)}\n`);
+      process.stderr.write(`${printable(error)}\n`);
     }
     return 1;
   }

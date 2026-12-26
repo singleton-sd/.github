@@ -54,6 +54,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { listCallerWorkflowFiles, loadYaml } from "./check-caller-contract.mjs";
+import { escapeData, printable } from "./workflow-command.mjs";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ALLOWLIST = join(THIS_DIR, "runner-allowlist.json");
@@ -737,20 +738,20 @@ export function main(argv = process.argv.slice(2)) {
     const allowlist = loadAllowlist(args.allowlist || DEFAULT_ALLOWLIST);
     result = checkRunnerPolicy(args.root, { ...args, allowlist });
   } catch (error) {
-    console.error(`runner-policy: ${error.message}`);
+    console.error(`runner-policy: ${printable(error.message)}`);
     return 2;
   }
   if (result.skipped) {
     console.log(`runner-policy: skipped, ${result.skipped}`);
   }
   for (const line of result.allowed) {
-    console.log(`OK ${line}`);
+    console.log(`OK ${printable(line)}`);
   }
   for (const line of result.warnings) {
-    console.log(`::warning::${line}`);
+    console.log(`::warning::${escapeData(line)}`);
   }
   for (const line of result.errors) {
-    console.log(`::error::${line}`);
+    console.log(`::error::${escapeData(line)}`);
   }
   if (args.jsonOut) {
     writeFileSync(
