@@ -1,5 +1,5 @@
 // Tests for scripts/release-version-push.mjs (release-version.yml push job, .github#110).
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,11 +12,11 @@ import {
   hardenedEnv,
   makeGit,
   parseNameStatusZ,
-  printable,
   push,
   readInputs,
   verify,
 } from './release-version-push.mjs';
+import { printable } from './workflow-command.mjs';
 
 const ENV = {
   PATH: process.env.PATH,
@@ -33,7 +33,7 @@ const pkg = (version, extra = {}) => `${JSON.stringify({ name: 'fixture', versio
  * origin (bare) with main at SOURCE; a planner clone that makes the release
  * commit + tag and bundles them; a pusher clone checked out at SOURCE.
  */
-function fixture({ wd = '.', mutate } = {}) {
+function fixture({ wd = '.', mutate, message = 'chore(release): v0.1.1 [skip ci]' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'rv-push-'));
   const origin = join(dir, 'origin.git');
   const planner = join(dir, 'planner');
@@ -54,7 +54,7 @@ function fixture({ wd = '.', mutate } = {}) {
   writeFileSync(join(base, 'CHANGELOG.md'), '# Changelog\n\n## 0.1.1\n\n- thing\n');
   if (mutate) mutate({ planner, base });
   sh(planner, 'add', '-A');
-  sh(planner, 'commit', '--quiet', '-m', 'chore(release): v0.1.1 [skip ci]');
+  sh(planner, 'commit', '--quiet', '-m', message);
   const releaseSha = sh(planner, 'rev-parse', 'HEAD');
   sh(planner, 'tag', 'v0.1.1');
   const bundle = join(dir, 'release.bundle');
@@ -135,6 +135,17 @@ test('verify escapes control characters in the paths it logs (.github#232)', () 
   assert.doesNotMatch(lines[0], /\n/);
   assert.match(lines[0], /pkg\\u000a::stop-commands::x\/CHANGELOG\.md/);
   assert.equal(printable('a\tb"c\\d\u007f'), 'a\\u0009b"c\\d\\u007f');
+});
+
+test('the CLI prints a release commit message whose body starts with :: as one ::error:: line (.github#247)', () => {
+  // git drops a CR from the message; the body still starts with ::.
+  const f = fixture({ message: 'chore(release): v0.1.1\n\n::stop-commands::y%' });
+  const script = new URL('./release-version-push.mjs', import.meta.url).pathname;
+  const r = spawnSync(process.execPath, [script, 'verify'], { cwd: f.pusher, env: { ...ENV, ...f.env }, encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  const lines = (r.stdout + r.stderr).split(/\r\n|\r|\n/).filter(Boolean);
+  assert.equal(lines.length, 1, r.stdout + r.stderr);
+  assert.match(lines[0], /^::error::Release commit message is 'chore\(release\): v0\.1\.1%0A%0A::stop-commands::y%25', expected/);
 });
 
 test('parseNameStatusZ reads NUL-separated entries and fails closed on anything else (.github#232)', () => {
