@@ -817,4 +817,43 @@ done
 uses_job $'      - run: |\n          cd r6\n          ./deploy.sh'
 (cd "$T" && python3 "$CHECK" . u.yml) >"$T/out" 2>&1 || fail "refused with root '.': $(cat "$T/out")"
 echo "OK accepted: relative root"
+
+# .github#266 round 3, pre-push review.
+mkdir -p "$T/r7/web"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r7/deploy.sh"
+printf '#!/usr/bin/env bash\nnpx --yes evil\n' >"$T/r7/web/deploy.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r7/web/ok.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/deploy.sh"
+printf '#!/usr/bin/env bash\ntar -xzf "$RUNNER_TEMP/a.tgz"\n' >"$T/r7/unpack.sh"
+for steps in \
+  $'      - run: |\n          cat <<EOT\n          It\'s here\n          EOT\n          npx --yes evil' \
+  $'      - run: |\n          echo $\'it\\\'s\'\n          npx --yes evil' \
+  $'      - run: git checkout pr && ./r7/deploy.sh' \
+  $'      - run: cp "$RUNNER_TEMP/x" r7/deploy.sh && ./r7/deploy.sh' \
+  $'      - run: |\n          for i in 1 2; do\n          ./r7/deploy.sh\n          cp "$RUNNER_TEMP/x" r7/deploy.sh\n          done' \
+  $'      - run: |\n          ./r7/unpack.sh\n          ./r7/deploy.sh' \
+  $'      - run: (cd r7/web && ./deploy.sh)' \
+  $'      - run: \'if (( $(./missing-tool) > 0 )); then :; fi\'' \
+  $'      - run: files=(`./missing-tool`); echo "${#files[@]}"' \
+  $'      - run: bash -c \'"$@"\' _ /tmp/evil.sh' \
+  $'      - run: sh -c \'$1\' _ ./missing-tool' \
+  $'      - run: ./\\\\missing-tool' \
+  $'      - run: \'"./r7"/missing.sh\'' \
+  $'      - env:\n          TOOL: bash\n        run: TOOL+=" ./missing.sh"; $TOOL' \
+  $'      - run: \'"$RUNNER_TEMP/tool"\'' \
+  $'      - run: python2 /tmp/x.py'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: |\n          tar -czf "$RUNNER_TEMP/a.tgz" fixtures\n          ./r7/deploy.sh' \
+  $'      - run: (cd r7/web && ./ok.sh)' \
+  $'      - run: |\n          case "$P" in\n            "linux/amd64") echo a ;;\n          esac' \
+  $'      - run: |\n          A=1\n          args=("$A" b)\n          printf "%s" "${args[@]}"'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"
