@@ -74,7 +74,11 @@ eval strings. It fails closed:
    comments and $( ) are tracked across lines as bash does; (( )) and
    one-line NAME=( … ) arrays are not commands; a cd inside a ( ) on one
    line moves nothing after it. A write or in-place change counts only for
-   what runs after it. Here-doc bodies (unless piped to or read by a shell)
+   what runs after it (in a loop, for all
+   of it; a run in a function body, after every write in the text; for code run through sh -c,
+   eval or $VAR, every write in the text). A wrapper or tool named by its
+   /usr/bin path is read as the bare name; git options before the
+   subcommand and sed -i after other options are seen. Here-doc bodies (unless piped to or read by a shell)
    and multi-line arrays are data; one piped to node, tsx or python is read
    as code, and one piped to another interpreter fails. Not modelled: options after sudo or env,
    command, nice, xargs and find -exec (.github#265). So are a node/python call with an
@@ -134,10 +138,10 @@ DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 # Words that may come before a command: if/while, !, env, time, sudo, exec,
 # timeout N, nohup and VAR=value assignments.
 PREFIX = (
-    r"(?:(?:if|elif|while|until|!|env|time(?:\s+-p)?|sudo|exec|nohup"
-    r"|timeout(?:\s+-[sk]\s*\S+|\s+--(?:signal|kill-after)(?:=|\s+)\S+|\s+-\w+|\s+--[\w-]+(?:=\S*)?)*\s+\S+|[A-Za-z_][A-Za-z0-9_]*=\S*)\s+)*"
+    r"(?:(?:if|elif|while|until|!|" + r"(?:/(?:usr/(?:local/)?)?s?bin/)?(?:env|time(?:\s+-p)?|sudo|exec|nohup)"
+    r"|(?:/(?:usr/(?:local/)?)?s?bin/)?timeout(?:\s+-[sk]\s*\S+|\s+--(?:signal|kill-after)(?:=|\s+)\S+|\s+-\w+|\s+--[\w-]+(?:=\S*)?)*\s+\S+|[A-Za-z_][A-Za-z0-9_]*=\S*)\s+)*"
 )
-CMD_START = r"(?:^|[;&|(`]|(?<!\$)\{|\bthen|\bdo|\belse)\s*" + PREFIX
+CMD_START = r"(?:^|[;&|(`]|(?<!\$)\{|\b(?:then|do|else)(?![\w./-]))\s*" + PREFIX
 CALL = re.compile(CMD_START + r"(?:/(?:usr/(?:local/)?)?bin/(?:env\s+)?)?(bash|sh|source|\.|node|python3?|tsx|ts-node|deno\s+run)((?:\s+-\S+)*)\s+(\"(?:\$\([^)]*\)|[^\"])*\"|\S+)")
 LOADS = re.compile(r"(?:^|\s)(?:-r|--require|--import|--loader|--experimental-loader|-m)(?:[\s=]|$)")
 # Any relative path in command position (`./scripts/setup`, `node_modules/.bin/tool`, `x/y.cjs`).
@@ -157,10 +161,11 @@ WRITE_TO = re.compile(
     r"""(?:>{1,2}\|?|(?:^|\s)(?:-[A-Za-z]*[oO]|--output(?:-document)?)(?:=|\s*)|\btee(?:\s+-a)?\s+)\s*["']?([^\s"';&|<>()]+)"""
 )
 COPY_TO = re.compile(r"(?:^|[;&|(]\s*|\s)(?:sudo\s+)?(?:cp|mv|install|ln|rsync)\b((?:\s+(?![0-9]*>)[^\s;&|<>]+)+)")
+GIT = r"git(?:\s+-[Cc]\s*\S+|\s+--[\w-]+(?:=\S+)?)*\s+"  # git -C dir / -c k=v / --git-dir=x <subcommand>
 # Commands that change files in place or unpack them: a step running a repo path after one of these fails.
 IN_PLACE = re.compile(
-    CMD_START + r"(?:sed\s+(?:-\S+\s+)*(?:-\w*i|--in-place)|tar\s+x\w*(?=\s|$)|tar\b[^;&|\n]*?\s(?:-[A-Za-z]*x[A-Za-z]*|--extract|--get)(?=\s|$)"
-    r"|git\s+(?:switch|reset|rebase|submodule|worktree)\b|gh\s+(?:pr\s+checkout|release\s+download|run\s+download)\b|perl\s+(?:-\S+\s+)*-\w*i|patch(?=\s|$)|git\s+(?:apply|am|checkout|restore|pull|merge|cherry-pick|stash)\b"
+    CMD_START + r"(?:/(?:usr/(?:local/)?)?s?bin/)?(?:sed\b[^;&|\n]*?\s(?:-[A-Za-z]*i\S*|--in-place)(?=[\s=]|$)|tar\s+x\w*(?=\s|$)|tar\b[^;&|\n]*?\s(?:-[A-Za-z]*x[A-Za-z]*|--extract|--get)(?=\s|$)"
+    r"|" + GIT + r"(?:switch|reset|rebase|submodule|worktree)\b|gh\s+(?:pr\s+checkout|release\s+download|run\s+download)\b|perl\s+(?:-\S+\s+)*-\w*i|patch(?=\s|$)|" + GIT + r"(?:apply|am|checkout|restore|pull|merge|cherry-pick|stash)\b"
     r"|tar\s+-?\w*x|unzip\b|curl\b[^;&|\n]*(?:\s-\w*O|--remote-name)\b|wget\b(?![^;&|\n]*\s-\w*O))"
 )
 SYSTEM_BIN = re.compile(r"/(?:usr/(?:local/)?)?s?bin/[\w.-]+")
@@ -180,16 +185,16 @@ SUBST_CMD = re.compile(CMD_START + r"(?:\$\(|`)")  # read on clean() lines
 QUOTED_START = CMD_START + r"\""
 # A quoted ("./x", '/tmp/x', "${GITHUB_WORKSPACE}/x") or backslash-escaped (\./x) path as the command word.
 QUOTED_PATH = re.compile(CMD_START + r"""(["'])((?:\.{0,2}/|~/|\$\{?\w+\}?/|[\w.-]+/)[^"'`]*)\1(?=[\s;&|)<>]|$)""")
-ODD_PATH = re.compile(CMD_START + r"""(\\\.{0,2}/\S*|[\w.~/-]*/[\w.-]*(?:\\|["'][^\s"']*["'])\S*|["']_*["']/\S*)""")
+ODD_PATH = re.compile(CMD_START + r"""(\\\.{0,2}/\S*|\$\{?\w+\}?/[^\s"'\\]*["'\\]\S*|[\w.~/-]*/[\w.-]*(?:\\|["'][^\s"']*["'])\S*|["']_*["']/\S*)""")
 # What may come before a case pattern on its line: nothing, `in`, or the ;; ;& ;;& that ends an arm,
 # then other patterns of the same arm (a | b).
-CASE_BEFORE = r"(?:.*(?:;;&?|;&|\bin)\s*)?\s*\(?(?:\s*[^\s|;&()]+\s*\|)*\s*"
+CASE_BEFORE = r"(?:.*\bcase\b.*\bin\b\s*|.*(?:;;&?|;&)\s*)?\s*\(?(?:\s*[^\s|;&()]+\s*\|)*\s*"
 # Interpreters the check does not model, given a file or code.
 OTHER_INTERP = re.compile(CMD_START + r"(?:/\S*/)?(python\d+\.\d+|python2|nodejs|perl|ruby|php|pwsh|powershell|java|bun|lua|Rscript)(?=\s|$)")
 # Not a case pattern ("$x" | "$y") ...): a quoted word followed by | or ) is not the command.
 QUOTED_CMD = re.compile(QUOTED_START + r"(?:\$\{\{|\$\(|(?:" + VAR_WORD + r"|" + EXPANSION + r")\"(?=[\s;&|]|$)(?!\s*(?:\|[^;&|][^;&]*)?\)))")
 SH_BARE = re.compile(
-    r"(?:(?:^|[;&|(`]|\bthen|\bdo|\belse)\s*(?:[A-Za-z_]\w*=\S*\s+)*eval|\b(?:bash|sh)\b(?:\s+-[^\sc]\S*)*\s+-[a-z]*c[a-z]*)(?:\s+-\S*)*\s+"
+    r"(?:(?:^|[;&|(`]|\b(?:then|do|else)(?![\w./-]))\s*(?:[A-Za-z_]\w*=\S*\s+)*eval|\b(?:bash|sh)\b(?:\s+-[^\sc]\S*)*\s+-[a-z]*c[a-z]*)(?:\s+-\S*)*\s+"
     r"(\$\(|`|\$\{?([A-Za-z_]\w*|[0-9@*])\}?|([^\s'\"$`;&|\\-][^;&|\n]*))"  # $VAR, $(, `, or a bare word and its args
 )
 HEREDOC_ANY = re.compile(r"^([^\n]*?)<<-?\s*['\"]?(\w+)['\"]?([^\n]*)\n(.*?)\n\s*\2\s*$", re.S | re.M)
@@ -266,13 +271,19 @@ def join_lines(text, sep="", balance=False):
     out, buf = [], None
     stack = []  # open quotes and $( contexts carried across lines: "'", '"', "$'" (ANSI-C) or "("
     heredoc, hbuf = None, None  # a here-doc body is data: its quotes are not tracked (a shell fed it joins its lines)
+    pending, quoted_doc = None, False  # a here-doc whose body starts once the opening command line ends
     for line in text.split("\n"):
         if heredoc is not None:
-            if hbuf is None and line.strip() == heredoc:
+            # <<EOF: the shell joins body lines before it looks for EOF; <<'EOF': the first EOF line ends it
+            if (hbuf is None or quoted_doc) and line.strip() == heredoc:
+                if hbuf is not None:
+                    out.append(hbuf)
+                    hbuf = None
                 out.append(line)
                 heredoc = None
                 continue
-            cont = re.search(r"(?<!\\)(?:\\\\)*\\$", line) and not re.search(r"(?:^|\s)#", line)  # a comment continues nothing
+            # a shell fed the body joins its lines either way (a comment continues nothing)
+            cont = re.search(r"(?<!\\)(?:\\\\)*\\$", line) and not re.search(r"(?:^|\s)#", line)
             hbuf = (line[:-1] if cont else line) if hbuf is None else hbuf + sep + (line[:-1] if cont else line)
             if not cont:
                 out.append(hbuf)
@@ -314,10 +325,10 @@ def join_lines(text, sep="", balance=False):
             elif c == "#" and (i == 0 or line[i - 1] in " \t;&|()<>"):
                 comment = True  # a trailing comment: its backslash continues nothing
                 break
-            elif c == "<" and top in (None, "(") and not heredoc:
+            elif c == "<" and top in (None, "(") and not pending:
                 h = re.match(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1", line[i:])
                 if h and line[i + 2:i + 3] != "<" and line[:i].count("((") <= line[:i].count("))"):  # not $(( n << s ))
-                    heredoc = h.group(2)
+                    pending, quoted_doc = h.group(2), bool(h.group(1))
                     i += len(h.group(0)) - 1
             i += 1
         top = stack[-1] if stack else None
@@ -330,6 +341,7 @@ def join_lines(text, sep="", balance=False):
         if not cont:
             out.append((start or "") + buf + (quote or "") if balance else buf)
             buf = None
+            heredoc, pending = pending, None  # cat <<EOF \ (next line) >x: the body starts after the whole command
     for rest in (buf, hbuf):
         if rest is not None:
             out.append(rest)
@@ -543,6 +555,12 @@ def no_arrays(line, run=()):
     )
 
 
+def land(path, at, root):
+    """Where a written path lands: (path as written, normalised full path)."""
+    path = re.sub(r"^(?:\$\{?(?:GITHUB_WORKSPACE|PWD)\}?|\$\{\{\s*github\.workspace\s*\}\})/", "", path.strip("\"'"))
+    return path, os.path.normpath(path if os.path.isabs(path) else os.path.join(at if at is not None else root, path))
+
+
 def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
     # bash never continues a comment line, so drop those first; then remove each backslash-newline
     # (not an escaped \\ at a line end), as bash does before it reads the line.
@@ -565,17 +583,25 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
         else:
             known = m.group(2) is not None and not assigns(m.group(2), text)
             evaluated.append(str(env.get(m.group(2), m.group(1))) if known else m.group(1))
+    own_env = {k: v for k, v in env.items() if not assigns(k, text)}
+    deferred = []  # code run through sh -c, eval or $VAR: read once this text's writes are noted (order unknown)
+
+    def inner(code, inner_env, label, at):
+        deferred.append((code, inner_env, label, at))
+
     for code in evaluated:
         if "${{" in code or "`" in code or "$(" in code or re.search(r"(?:^|[\s;&|(])\"?\$\{?(?:[A-Za-z_]|[0-9@*])", code):
             findings.append(f"{where}: evaluates {code.strip()!r}, which the check cannot read")
             continue
         # read from the step's directory; after a cd the check cannot tell where it runs
-        scan_text(root, code, env, f"{where} (sh -c)", None if CD.search(text) else cwd, script_dir, seen, findings)
+        inner(code, own_env, f"{where} (sh -c)", None if CD.search(text) else cwd)
     for code in single:
-        if "${{" in code or re.search(CMD_START + r"(?:exec\s+)?\"?\$\{?[0-9@*]", code):  # bash -c '"$@"' _ ./x
+        # a command word this text set (export X=/tmp/t; bash -c '"$X"'): the inner shell runs what the check cannot read
+        outer = [n for n in re.findall(CMD_START + r"\"?\$\{?([A-Za-z_]\w*)", code) if assigns(n, text) and not assigns(n, code)]
+        if "${{" in code or outer or re.search(CMD_START + r"(?:exec\s+)?\"?\$\{?[0-9@*]", code):  # bash -c '"$@"' _ ./x
             findings.append(f"{where}: evaluates {code.strip()!r}, which the check cannot read")
             continue
-        scan_text(root, code, env, f"{where} (sh -c)", None if CD.search(text) else cwd, script_dir, seen, findings)
+        inner(code, own_env, f"{where} (sh -c)", None if CD.search(text) else cwd)
 
     def cut(m):
         for problem in code_problems("node" if m.group(1) in ("tsx", "ts-node") else m.group(1), m.group(3)):
@@ -586,7 +612,8 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
     # Here-doc bodies are data, except one fed to a shell (bash <<EOF), for the command-position checks.
     # A multi-line array (FILES=( … )) holds words, not commands.
     text_arrays = re.sub(r"^(\s*[A-Za-z_]\w*\+?=\()[^()]*\n[^()]*\)", r"\1)", text, flags=re.M)
-    to_shell = r"(?:^|[\s;&|(])(?:bash|sh|zsh|dash|source|\.)\s*(?:-\S+\s*)*"
+    shell_word = r"(?:(?:/\S*/)?(?:sudo|env|exec|nice|command)(?:\s+-\S+|\s+\w+=\S*)*\s+)*(?:/\S*/)?(?:bash|sh|zsh|dash|ksh|ash|source|\.)"
+    to_shell = r"(?:^|[\s;&|(])" + shell_word + r"\s*(?:-\S+\s*)*"
     def body(m):
         piped = re.search(
             r"\|\s*(?:(?:sudo|env|exec|nice|xargs|command)(?:\s+-\S+)*\s+)*(?:/\S*/)?(nodejs|node|tsx|ts-node|python3?|perl|ruby|php|bun|deno)\b",
@@ -598,7 +625,7 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
                 findings.extend(f"{where}: {p}" for p in code_problems(lang, m.group(4)))
             else:
                 findings.append(f"{where}: pipes a here-doc to {piped.group(1)}, which the check does not model")
-        if re.search(to_shell + "$", m.group(1)) or re.search(r"\|\s*(?:sudo\s+)?(?:bash|sh|zsh|dash|source|\.)(?:\s|$)", m.group(3)):
+        if re.search(to_shell + "$", m.group(1)) or re.search(r"\|\s*" + shell_word + r"(?:\s|$)", m.group(3)):
             return m.group(0)
         return m.group(1) + " " + m.group(3)
 
@@ -609,7 +636,7 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
     def run_var(name, word, quoted):
         value = None if assigns(name, text) else env.get(name)  # the text's own value wins over env:
         if value is not None and "${{" not in str(value) and "$" not in str(value):
-            scan_text(root, str(value), env, f"{where} (${name})", cwd, script_dir, seen, findings)
+            inner(str(value), env, f"{where} (${name})", None if CD.search(text) else cwd)
         elif not quoted or value is not None or re.search(rf"(?:^|[\s;&|(]|export\s+){name}=|\bfor\s+{name}\s+in\b|\bread\b[^;&|\n]*\s{name}\b|\bprintf\s+-v\s+{name}\b", text, re.M):
             # unquoted: word-split into a command; quoted: env: or this text sets it, but the check cannot read it
             findings.append(f"{where}: runs {word.strip()!r}, a command the check cannot read")
@@ -657,6 +684,9 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
     # outside the repo) leaves no directory, so a relative path after it fails.
     targets = []
     here = cwd
+    FUNC = r"(?:^|[\s;&|(])(?:function\s+[\w:.-]+|[\w:.-]+\s*\(\s*\))\s*(?:\{|\(|$)"
+    func_depth = None  # inside a function body: it runs when called, so every write in the text counts for it
+    in_case = re.search(r"(?:^|[\s;&|(])case\s", commands)  # a quoted word before ) is a case pattern only in a case
     depth = 0  # if/while/for/case/{ }/( ) blocks open across lines: a cd inside one may not run, or not last
     before = set(seen)  # what earlier steps (and texts) of the job wrote: before every line here
     local = []  # ((line, column), mark) for this text, so a write only counts for what runs after it
@@ -673,9 +703,14 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
         path, full = where_to(path, at)
         note(("written", full, path.endswith("/") or os.path.isdir(full)), key)
 
+    def at_key(n, pos):  # a run inside a function body comes after every write in the text
+        return (float("inf"), pos) if func_depth is not None else (n, pos)
+
     for n, raw in enumerate(lines(commands)):
         masked = QUOTED.sub(lambda m: m.group(0) if m.group(0).startswith('"$(') else m.group(0)[0] + "_" * (len(m.group(0)) - 2) + m.group(0)[-1], raw)
         masked = no_arrays(re.sub(r"(^|\s)#\s.*$", lambda m: m.group(1) + " " * (len(m.group(0)) - len(m.group(1))), masked), run_arrays)
+        if func_depth is None and re.search(FUNC, masked):
+            func_depth = depth
         loop = depth > 0 or re.search(r"(?:^|[;&|(])\s*(?:for|while|until)\b", masked)
         for w in WRITE_TO.finditer(masked):
             wrote(raw[w.start(1):w.end(1)], here, (n, w.start()))
@@ -689,19 +724,20 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
         for c in re.finditer(r"\bnpm\s+ci\b(?:[^;&|\n]*?\s--prefix(?:=|\s+)(\S+))?", masked):
             prefix = raw[c.start(1):c.end(1)] if c.group(1) else "."
             note(("npm-ci", where_to(prefix, here)[1]), (n, c.start()))
-        opened = len(re.findall(r"(?:^|[;&|(]|\bthen|\bdo|\belse|!)\s*(?:if|while|until|for|case|select)\b|\{(?=\s|$)|\($", masked))
+        opened = len(re.findall(r"(?:^|[;&|(]|\b(?:then|do|else)(?![\w./-])|!)\s*(?:if|while|until|for|case|select)\b|\{(?=\s|$)|\($", masked))
         closed = len(re.findall(r"(?:^|[;&|])\s*(?:fi|done|esac)\b|(?:^|[\s;])\}|^\s*\)\s*$", masked))
         for q in QUOTED_PATH.finditer(raw):
-            case_arm = re.match(r"\s*(?:\)|\|(?!\|)[^;&]*\))", raw[q.end():]) and re.fullmatch(CASE_BEFORE, masked[:q.start(1)])
+            case_arm = in_case and re.match(r"\s*(?:\)|\|(?!\|)[^;&]*\))", raw[q.end():]) and re.fullmatch(CASE_BEFORE, masked[:q.start(1)])
             if case_arm or re.search(r"[\w\]]\+?=\(\s*$", raw[:q.start(1)]):
                 continue  # "linux/amd64") …;; or args=("./x" …): not a command
             if masked[q.start(1)] == raw[q.start(1)] and (len(q.group(2)) < 1 or masked[q.start(2)] == "_"):
                 if not re.search(r"\$(?!\{?GITHUB_WORKSPACE\b)", q.group(2)):
-                    targets.append(("run", q.group(2), here, (n, q.start(2))))
+                    targets.append(("run", q.group(2), here, at_key(n, q.start(2))))
                 else:
                     findings.append(f"{where}: runs {q.group(0).strip()!r}, a path the check cannot read")
         for q in ODD_PATH.finditer(masked):
-            if re.search(r"[)|]$", q.group(1)) and re.fullmatch(CASE_BEFORE, masked[:q.start(1)]):
+            arm_end = q.group(1).endswith(")") or (q.group(1).endswith("|") and re.match(r"(?!\|)[^;&]*\)", masked[q.end(1):]))
+            if in_case and arm_end and re.fullmatch(CASE_BEFORE, masked[:q.start(1)]):
                 continue  # a case pattern: "${base%/}"/*)
             findings.append(f"{where}: runs {raw[q.start(1):q.end(1)]!r}, a quoted or escaped path the check does not read")
         events = [(m.start(1), "cd", m) for m in CD.finditer(masked)]
@@ -736,7 +772,7 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
                 after = masked[m.end(1):].lstrip()
                 if after.startswith(")") and not masked[:m.start(1)].strip(" |"):
                     continue  # a case pattern (linux/amd64) ...)
-                targets.append(("run", m.group(1), here, (n, pos)))
+                targets.append(("run", m.group(1), here, at_key(n, pos)))
             else:
                 runner, opts, target = m.group(1), m.group(2), m.group(3)
                 target = target if target.startswith(("'", '"')) else re.split(r"[;&|)`]", target)[0]  # bash x.sh; ...
@@ -753,7 +789,7 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
                     continue
                 if runner == "." and target in ("==", "="):
                     continue
-                targets.append((runner, target, here, (n, pos)))
+                targets.append((runner, target, here, at_key(n, pos)))
                 if runner in ("source", ".") and here is not None:
                     # a sourced file runs in this shell: a cd there moves us (one the check cannot read: no directory)
                     src = resolve(root, target, here, script_dir, dir_vars)
@@ -762,12 +798,17 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
         while restore:
             here = restore.pop()[1]
         depth = max(0, depth + opened - closed)
+        if func_depth is not None and depth <= func_depth:
+            func_depth = None
     mine = {mark for _, mark in local}
+    inner_writes = set()  # what code run through sh -c, eval or $VAR wrote: counts for every run in the text
+    for code, inner_env, label, at in deferred:
+        inner_writes |= scan_text(root, code, inner_env, label, at, script_dir, seen, findings)
     for runner, target, at, key in targets:
         bare, full = where_to(target, at)
         # earlier steps and files this text ran before (seen, less this text's own marks), then this text's
         # marks that come before the run (an npm ci on the same line counts: npm ci --prefix t && t/.bin/x)
-        marks = (seen - mine) | before | {m for k, m in local if k < key or (m[0] == "npm-ci" and k[0] == key[0])}
+        marks = (seen - mine) | before | inner_writes | {m for k, m in local if k < key or (m[0] == "npm-ci" and k[0] == key[0])}
         hit = [w for w in marks if w[0] == "written" and (w[1] == full or w[2] and full.startswith(w[1] + os.sep))]
         if hit or (("in-place",) in marks and not SYSTEM_BIN.fullmatch(bare)):
             findings.append(f"{where}: runs {target}, which this job may have written or changed")
@@ -785,6 +826,7 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
             findings.append(f"{where}: runs {runner} {target}, which the check cannot resolve to a file in this repository")
         else:
             scan_file(root, path, env, at, seen, findings, runner)
+    return mine | inner_writes
 
 
 def shebang(first):
@@ -839,7 +881,8 @@ def scan_file(root, path, env, cwd, seen, findings, runner="bash"):
             findings.append(f"{rel}: its #! line ({first!r}) passes shell options the check does not follow")
             return
     # A shell file reads env: (eval "$CMD", $VAR), so each env is read again.
-    key = (path, lang, (cwd, tuple(sorted((str(k), str(v)) for k, v in env.items()))) if lang == "shell" else ())
+    writes = tuple(sorted(str(m) for m in seen if m and m[0] in ("written", "in-place", "npm-ci")))  # a write since: read again
+    key = (path, lang, (cwd, tuple(sorted((str(k), str(v)) for k, v in env.items()))) if lang == "shell" else (), writes)
     if key in seen:
         return
     seen.add(key)

@@ -34,7 +34,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   step that runs `ln -s` or `ln --symbolic`. Comment lines never continue
   with a backslash. `eval "\$CMD"` and a bare `eval ./x` / `bash -c ./x`
   are read. Here-doc bodies (unless piped to a shell or interpreter) and
-  multi-line arrays are data. Not modelled yet: options
+  multi-line arrays are data. Quotes, comments, `$( )` and here-doc
+  bodies are tracked as bash does; a write or unpack counts for what runs
+  after it (and for all of a loop; a run in a function body or in code
+  run through `sh -c`/`eval`/`$VAR` sees every write in the text). A quoted or partly quoted command path is read
+  or fails; perl, ruby, php, pwsh, java, bun, nodejs and pythonX.Y fail;
+  wrappers and tools named by `/usr/bin` path, `git -C`, and `sed … -i`
+  are seen. Not modelled yet: options
   after `sudo`/`env`, `command`, `nice`, `xargs`, `find -exec`, and symlinks
   made by a called script (.github#265). Cases in
   `scripts/id-token-jobs.test.sh`.
