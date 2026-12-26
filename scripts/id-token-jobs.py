@@ -69,9 +69,16 @@ eval strings. It fails closed:
    and multi-line arrays are data; one piped to node, tsx or python is read
    as code, and one piped to another interpreter fails. Command position also follows sudo and
    env with their options, command, nice, stdbuf, xargs (-I {}), find -exec
-   and case arms. echo "NAME=value" >> "$GITHUB_ENV" gives later steps NAME;
-   any other write to $GITHUB_ENV in a step's run: (printf, tee, a here-doc)
-   or core.exportVariable fails (a write from a called script is not seen).
+   and case arms (setsid, ionice, doas too; env -C, sudo -D and -execdir
+   fail). A whole line echo "NAME=value" >> "$GITHUB_ENV" (no quote,
+   backslash or backtick in the value) gives later steps NAME; PATH,
+   BASH_ENV, LD_*, PYTHON*, GIT_* and a NODE_OPTIONS holding $ fail, and so
+   does any other write to $GITHUB_ENV or $GITHUB_PATH (printf, tee, a copy
+   of the path in another variable) and core.exportVariable/addPath. In a
+   called file such a copy is not followed. A quoted "$VAR" as the command
+   fails unless env: or such a write gives it a value the check reads.
+   cp -a/-P/-R, rsync -a and mv count as making a symlink unless they copy a
+   literal repo path with none in it.
    These also fail: deno in any form, env -S, an npm:, jsr: or URL import in
    node code, @actions/exec loaded or called with a non-literal command, a
    node/python call with an
@@ -108,21 +115,32 @@ OTHER_FETCH = re.compile(
 RUNS_STDIN = {"sh", "bash", "zsh", "dash", "ksh", "ash", "python", "python3", "node", "perl", "ruby", "php", "bun", "deno"}
 
 
+WRAPPERS = {"sudo", "env", "command", "nice", "stdbuf", "xargs", "timeout", "nohup", "exec", "setsid", "ionice", "doas"}
+
+
 def piped_fetch(line):
-    """curl|wget piped, at any later stage, to a shell or interpreter (also via sudo or env)."""
+    """curl|wget piped, at any later stage, to a shell or interpreter (also via sudo, env, nice, xargs, ...)."""
     for command in re.split(r"&&|\|\||[;&]", line):
         fetched = False
         for stage in command.split("|"):
             words = stage.split()
-            # sudo/env, their options, VAR=value
-            while words and (words[0] in ("sudo", "env") or words[0].startswith("-") or re.match(r"\w+=", words[0])):
-                words = words[2:] if words[0] in ("-u", "-g", "-C", "-D", "-h", "-p", "-U", "-r", "-t") else words[1:]
+            # wrappers, their options (and option values), VAR=value
+            wrapped = False
+            while words and (words[0] in WRAPPERS or words[0].startswith("-") or re.match(r"\w+=", words[0])
+                             or (wrapped == "timeout" and re.fullmatch(r"[\d.]+[smhd]?", words[0]))):
+                if words[0] in WRAPPERS:
+                    wrapped = words[0]
+                short = {"xargs": "ILPnsdEa", "timeout": "sk", "stdbuf": "oei", "nice": "n", "ionice": "cnp"}.get(wrapped, "ugCDhpUrtn")
+                takes = re.fullmatch(rf"-[{short}]|--(?:user|group|chdir|unset|adjustment|arg-file|max-args|max-lines|max-procs|delimiter|signal|kill-after)", words[0])
+                words = words[2:] if takes else words[1:]
             if not words:
                 continue
             base = words[0].rsplit("/", 1)[-1]
             if base in ("curl", "wget"):
                 fetched = True
-            elif fetched and base in RUNS_STDIN and not (len(words) > 1 and words[1] in ("-c", "-e", "-m")):
+            elif fetched and (base in RUNS_STDIN or base in ("nodejs", "tsx", "ts-node")) and not (
+                len(words) > 1 and words[1] in ("-c", "-e", "-m") and wrapped != "xargs"
+            ):
                 return stage.strip()
     return None
 DOCKER = re.compile(r"(?:^|(?<=[\s;&|(`=]))(?:[\w./-]*/)?(docker-compose|docker|podman|nerdctl|buildah)(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+(?:(?:container|image)\s+)?([\w-]+)")
@@ -131,16 +149,27 @@ DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 # Words that may come before a command: if/while, !, env, time, sudo, exec,
 # timeout N, nohup and VAR=value assignments.
 # Also sudo/env options (sudo -u root, env -i), command, nice, stdbuf, xargs and their options.
-OPTS = r"(?:\s+-\w*[ugCDhpUrtn](?:\s+[^\s-]\S*)|\s+--?[\w-]+(?:=\S*)?)*"
-XARGS_OPTS = r"(?:\s+-[ILPnsdEa]\s*(?!-)\S+|\s+-\S+)*"  # -I {} and -I{} take a value
+# An option that takes a value (short, attached or not; long with = or a space), else any other option.
+def opts(short, long):
+    return rf"(?:\s+-[A-Za-z]*[{short}]\s*(?!-)\S+|\s+--(?:{long})(?:=|\s+)\S+|\s+-\S+)*"
+
+
+WRAP = (
+    r"sudo" + opts("ugCDhpUrtTR", "user|group|chdir|close-from|host|prompt|role|type|other-user|chroot|command-timeout")
+    + r"|env" + opts("uC", "unset|chdir") + r"|nice" + opts("n", "adjustment") + r"|stdbuf" + opts("oei", "input|output|error")
+    + r"|ionice" + opts("cnp", "class|classdata|pid") + r"|doas" + opts("uC", "user") + r"|(?:command|setsid)(?:\s+-\S+)*"
+)
+XARGS_OPTS = opts("ILPnsdEa", "max-args|arg-file|delimiter|max-lines|max-procs|eof|replace|max-chars|process-slot-var")
+# Wrappers that run the command in another directory: the check does not follow them.
+CHDIR = re.compile(r"\b(?:env\b[^;&|\n]*\s(?:-\w*C|--chdir)|sudo\b[^;&|\n]*\s(?:-\w*D|--chdir)|-execdir|-okdir)\b")
 PREFIX = (
     r"(?:(?:if|elif|while|until|!|time(?:\s+-p)?|exec|nohup"
     r"|timeout(?:\s+-[sk]\s*\S+|\s+--(?:signal|kill-after)(?:=|\s+)\S+|\s+-\w+|\s+--[\w-]+(?:=\S*)?)*\s+\S+|[A-Za-z_][A-Za-z0-9_]*=\S*"
-    r"|xargs" + XARGS_OPTS + r"|(?:sudo|env|command|nice|stdbuf)" + OPTS + r")\s+)*"
+    r"|xargs" + XARGS_OPTS + r"|" + WRAP + r")\s+)*"
 )
 # A case arm (x) ./run;; on its own line, after "in" or after ;; ;& ;;&, with (a) and a | b patterns)
 # and find -exec/-execdir/-ok also start a command.
-ARM = r"\(?[^\s()|;]+(?:\s*\|\s*[^\s()|;]+)*\)"
+ARM = r"\(?[^\s()|;]+(?:\s*\|\s*[^\s()|;]+)*\s*\)"
 CMD_START = (
     r"(?:^|[;&|(`]|(?<!\$)\{|\bthen|\bdo|\belse|^\s*" + ARM + r"|\bin\s+" + ARM + r"|;;?&?\s*" + ARM
     + r"|\s-(?:exec|execdir|ok|okdir))\s*" + PREFIX
@@ -200,18 +229,24 @@ JS_EXEC = re.compile(
     r"\s*\(\s*\[?\s*['\"`]([^'\"`\s]+)['\"`\s]*(?:,\s*\[?\s*['\"`]([\w-]+))?"
 )
 SHELLS = {"sh", "bash", "zsh", "env", "dash"}
-INTERPRETERS = RUNS_STDIN | {"tsx", "ts-node", "pwsh", "powershell"}  # run a file or inline code the call names
+INTERPRETERS = RUNS_STDIN | {"tsx", "ts-node", "pwsh", "powershell", "nodejs"} | WRAPPERS  # run a file or inline code the call names
 SEGMENT_END = re.compile(r"[;&|)`]")
 NPM_CI_OK = {"--ignore-scripts", "--no-audit", "--no-fund"}
 LOCAL_LOAD = re.compile(r"\b(?:require|import)\s*\(\s*(?![`'\"][\w@][\w@/.:-]*[`'\"]\s*\))")  # anything but a package name
 # A backslash-escaped character outside quotes comes first, so `It\'s` opens no quote.
 # Making a symlink, in shell or code; with a $RUNNER_TEMP mount anywhere in the job it fails (read job-wide).
 SYMLINK = re.compile(
-    r"(?:^|[\s;&|(`'\"/])(?:ln\s+(?:[^;&|\n]*\s)?(?:-\w*s\w*|--symbolic)|cp\s+(?:[^;&|\n]*\s)?(?:-\w*s\w*|--symbolic-link))(?=\s|$)"
+    r"(?:^|[\s;&|(`'\"/])(?:ln\s+(?:[^;&|\n]*\s)?(?:-\w*s\w*|--symbolic)|cp\s+(?:[^;&|\n]*\s)?(?:-\w*s\w*|--symbolic-link)"
+    r"|tar\s+-?\w*x\w*|unzip|mount\s+(?:[^;&|\n]*\s)?(?:--bind|--rbind|-\w*B))(?=\s|$)"
     r"|\bsymlink(?:Sync)?\s*\(|\bos\.symlink\s*\(|\.symlink_to\s*\(",
     re.M,
 )
-TEMP_MOUNT = re.compile(r"(?:-v|--volume|--mount)[\s=]+[\"']?[^\s\"']*\$\{?RUNNER_TEMP")
+# Copies and moves that keep a symlink as a symlink: fine only from a literal repo path that holds none.
+KEEP_LINKS = re.compile(
+    r"(?:^|[\s;&|(])(?:sudo\s+)?(?:cp\s+(?:-\S+\s+)*-\w*[aPdR]\w*|cp\s+(?:-\S+\s+)*--(?:archive|no-dereference)|rsync\s+(?:-\S+\s+)*-\w*[al]\w*"
+    r"|rsync\s+(?:-\S+\s+)*--(?:archive|links)|mv)((?:[ \t]+-\S+)*)((?:[ \t]+[^\s;&|<>]+)+)"
+)
+TEMP_MOUNT = re.compile(r"(?:-v|--volume|--mount)[\s=]*[\"']?[^\s\"']*\$\{?RUNNER_TEMP")
 QUOTED = re.compile(r"\\.|\"(?:[^\"\\]|\\.)*\"|'[^']*'")
 
 
@@ -249,22 +284,27 @@ def grants(perms):
     return perms == "write-all" or (isinstance(perms, dict) and perms.get("id-token") == "write")
 
 
-def code_problems(lang, code):
+def code_problems(lang, code, github_script=False):
     """python3/node code: a subprocess of a package manager, shell or path."""
     out = []
     for m in JS_EXEC.finditer(code):
         cmd, sub = m.group(1), m.group(2)
         base = cmd.rsplit("/", 1)[-1]
-        if re.fullmatch(PMS, base) or base in SHELLS or base in INTERPRETERS or "/" in cmd:
+        if re.fullmatch(PMS, base) or base in SHELLS or base in INTERPRETERS or re.fullmatch(r"python[\d.]*", base) or "/" in cmd:
             if not (base == "npm" and sub in ("view", "config") and "/" not in cmd):
                 out.append(f"{lang} code runs {cmd} {sub or ''} outside the allowlist".rstrip())
     if lang == "node" and re.search(r"\b(?:fork|execaNode)\s*\(|(?:^|[\s=(,;])\$\s*(?:\([^)]*\))?\s*`|\bexeca\s*\([^)]*\)\s*`", code, re.M):
         out.append(f"{lang} code runs a script or command through fork, execaNode or an execa template; review and allowlist")
     if lang == "node" and re.search(r"""(?:\bfrom|\bimport\s*\(?|\brequire\s*\()\s*["'`](?:npm:|jsr:|https?:)""", code):
         out.append(f"{lang} code imports a module from npm:, jsr: or a URL at run time")
+    # github-script's exec global: only exec.exec / exec.getExecOutput called directly with one literal command
+    # string is read; any other use of it (destructured, aliased, exec?.exec, a built string) and any load of
+    # @actions/exec fails.
+    uses_exec = [m for m in re.finditer(r"(?<![\w.$'\"`])exec\b(?!\s*\()", code)]
+    plain = r"""\.(?:exec|getExecOutput)\s*\(\s*(['"])[^'"`$\\]*\1\s*[,)]"""
     if lang == "node" and (
-        re.search(r"\bexec\s*(?:\.\s*|\[\s*['\"])(?:exec|getExecOutput)\b['\"\]\s]*\(\s*(?![\[\s]*['\"][^'\"`$]*['\"])", code)
-        or re.search(r"""(?:require\s*\(|from)\s*['"]@actions/exec['"]""", code)
+        github_script and any(not re.match(plain, code[m.end():]) for m in uses_exec)
+        or re.search(r"""(?:require\s*\(|from|import\s*\()\s*['"]@actions/exec['"]""", code)
     ):
         out.append(f"{lang} code runs exec.exec or getExecOutput with a command the check cannot read")
     if OTHER_FETCH.search(code) or (lang.startswith("python") and re.search(r"\bos\.(?:system|exec\w*|spawn\w*|popen)\b", code)):
@@ -468,19 +508,63 @@ def resolve(root, raw, cwd, script_dir, dir_vars=()):
     return full
 
 
-def mark(text, seen):
+def mark(text, seen, root=None, cwd=None):
     """Note, job-wide, that something makes a symlink or mounts $RUNNER_TEMP."""
     if SYMLINK.search(text):
         seen.add(("symlink",))
+    for m in KEEP_LINKS.finditer(text):
+        for src in m.group(2).split()[:-1]:  # every operand but the destination
+            src = src.strip("\"'")
+            base = cwd or root
+            literal = root and re.fullmatch(r"[\w.][\w./-]*", src)
+            full = os.path.realpath(os.path.join(base, src)) if literal else None
+            inside = full and full.startswith(os.path.realpath(root) + os.sep) and os.path.exists(full) and not os.path.islink(os.path.join(base, src))
+            links = inside and any(os.path.islink(os.path.join(d, n)) for d, ds, fs in os.walk(full) for n in ds + fs)
+            if not inside or links:
+                seen.add(("symlink",))
     if TEMP_MOUNT.search(text):
         seen.add(("mount",))
 
 
+def env_redirected(env):
+    """A step env: that points GITHUB_ENV at a literal file under the runner's temp dir (not github.env)."""
+    return bool(re.fullmatch(r"\$\{\{\s*runner\.temp\s*\}\}/[\w./-]+", str(env.get("GITHUB_ENV", ""))) and ".." not in str(env.get("GITHUB_ENV")))
+
+
+def env_problems(text, env, in_file=False):
+    """$GITHUB_ENV and $GITHUB_PATH set what later steps run: only the plain echo form is read. In a called
+    file, a copy of the path in another variable (azure-kv-read.sh's TARGET_FILE) is not followed."""
+    out = []
+    alias = "" if in_file else r"|[A-Za-z_]\w*=[\"']?\$\{?GITHUB_(?:ENV|PATH)"
+    redirected = env_redirected(env)
+    for line in lines(text):
+        if not re.search(r"GITHUB_(?:ENV|PATH)\b|\b(?:exportVariable|addPath)\b", line):
+            continue
+        m = ENV_WRITE.match(line)
+        if m:
+            if redirected:
+                continue
+            name, value = m.group(1), m.group(2)
+            if ENV_DANGER.match(name) or (name in ("NODE_OPTIONS",) and ("$" in value or LOADS.search(value))):
+                out.append(f"sets {name} for later steps, which changes what they run")
+            continue
+        if re.search(r"GITHUB_PATH\b", line) and re.search(r">|\btee\b|\bof=|\b(?:cp|mv|dd|install)\b" + alias, line):
+            out.append(f"adds to $GITHUB_PATH ({line.strip()!r}), which changes what later steps run")
+        elif re.search(r"GITHUB_ENV\b", line) and re.search(r">|\btee\b|\bof=|\b(?:cp|mv|dd|install)\b" + alias, line):
+            if not (redirected and re.fullmatch(r"\s*:?\s*>\s*\"?\$\{?GITHUB_ENV\}?\"?\s*", line)):
+                out.append(f"writes $GITHUB_ENV in a form the check cannot read ({line.strip()!r}); only echo \"NAME=value\" >> \"$GITHUB_ENV\" is read")
+        elif re.search(r"\b(?:exportVariable|addPath)\s*\(", line):
+            out.append("sets env or PATH for later steps (core.exportVariable/addPath), which the check cannot read")
+    return out
+
+
 def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
+    for problem in env_problems(text, env, script_dir is not None):
+        findings.append(f"{where}: {problem}")
     # bash never continues a comment line, so drop those first; then remove each backslash-newline
     # (not an escaped \\ at a line end), as bash does before it reads the line.
     text = "\n".join(join_lines(text))
-    mark(text, seen)
+    mark(text, seen, root, cwd)
     for m in INLINE.finditer(text):
         code = m.group(3) if m.group(3) is not None else m.group(4).replace('\\"', '"')
         for problem in code_problems("node" if m.group(1) in ("tsx", "ts-node") else m.group(1), code):
@@ -535,8 +619,8 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
         value = env.get(name)
         if value is not None and "${{" not in str(value) and "$" not in re.sub(WORKSPACE, "", str(value)):
             scan_text(root, str(value), env, f"{where} (${name})", cwd, script_dir, seen, findings)
-        elif not quoted or value is not None or re.search(rf"(?:^|[\s;&|(]|export\s+){name}=|\bfor\s+{name}\s+in\b|\bread\b[^;&|\n]*\s{name}\b|\bprintf\s+-v\s+{name}\b", text, re.M):
-            # unquoted: word-split into a command; quoted: env: or this text sets it, but the check cannot read it
+        else:
+            # set by nothing the check reads (env:, a parsed $GITHUB_ENV write), or set to something it cannot read
             findings.append(f"{where}: runs {word.strip()!r}, a command the check cannot read")
 
     def keep_var(m):  # quoted text masked, but a quoted "$VAR" stays as it is
@@ -566,7 +650,9 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
     for line in clean(commands):
         if re.search(CMD_START + r"(?:/(?:usr/(?:local/)?)?bin/(?:env\s+)?)?deno\b", line):
             findings.append(f"{where}: runs deno, whose tasks, imports and eval the check does not model")
-        if re.search(r"\benv\s+(?:-\S+\s+)*(?:-\w*S|--split-string)\b", line):
+        if CHDIR.search(line):
+            findings.append(f"{where}: runs a command in another directory (env -C, sudo -D, find -execdir), which the check does not follow")
+        if re.search(r"\benv\b[^;&|\n]*\s(?:-\w*S|--split-string)\b", line):
             findings.append(f"{where}: runs env -S, whose split command the check does not read")
     dir_vars = SCRIPT_DIR_VAR.findall(text) if script_dir else []
     for problem in shell_problems(text, env):
@@ -706,7 +792,7 @@ def scan_file(root, path, env, cwd, seen, findings, runner="bash"):
         return
     seen.add(key)
     if lang != "shell":
-        mark(text, seen)
+        mark(text, seen, root, cwd)
         findings.extend(f"{rel}: {p}" for p in code_problems(lang, text))
     else:
         scan_text(root, text, env, rel, cwd, os.path.dirname(path), seen, findings)
@@ -736,7 +822,11 @@ def with_inputs(steps, given, action, where, findings):
 
 
 # echo "NAME=value" >> "$GITHUB_ENV": later steps of the job get NAME.
-ENV_WRITE = re.compile(r"""\becho\s+(["']?)([A-Za-z_]\w*)=(.*?)\1\s*>>\s*["']?\$\{?GITHUB_ENV\}?["']?""")
+# The one $GITHUB_ENV write the check reads: a whole line, echo "NAME=value" >> "$GITHUB_ENV", the value with
+# no quote, backslash, backtick or $( (so the stored text is what the shell writes).
+ENV_WRITE = re.compile(r"""^\s*echo\s+"([A-Za-z_]\w*)=([^"\\`]*)"\s*>>\s*"?\$\{?GITHUB_ENV\}?"?\s*$""")
+# Names whose value changes what later steps run or load, whatever it holds.
+ENV_DANGER = re.compile(r"^(?:PATH|BASH_ENV|ENV|LD_\w+|NODE_PATH|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|PERL5OPT|PERL5LIB|RUBYOPT|GIT_\w+)$")
 
 
 def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0, written=None):
@@ -758,7 +848,7 @@ def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0, written=No
         if re.match(r"^actions/github-script@", uses):
             script = str((step.get("with") or {}).get("script") or "")
             mark(script, seen)
-            for problem in code_problems("node", script):
+            for problem in code_problems("node", script, True):
                 findings.append(f"{swhere}: {problem}")
             if LOCAL_LOAD.search(script):
                 findings.append(f"{swhere}: github-script loads local code, which the check does not follow")
@@ -769,16 +859,13 @@ def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0, written=No
         for key in ("run", "shell"):
             if step.get(key) and not (key == "shell" and plain_shell(step[key])):
                 scan_text(root, str(step[key]), senv, f"{swhere} ({key})", scwd, None, seen, findings)
-        body = str(step.get("run") or "")
-        for m in ENV_WRITE.finditer(body):
-            written[m.group(2)] = m.group(3)
-        # Any other write to $GITHUB_ENV (printf, tee, a here-doc, a { } group, core.exportVariable) could set
-        # a command or NODE_OPTIONS for later steps that the check would not see.
-        to_env = len(re.findall(r"""(?:>>?|\btee\s+(?:-a\s+)?)\s*["']?\$\{?GITHUB_ENV\b""", body))
-        if "GITHUB_ENV" not in own and to_env > len(ENV_WRITE.findall(body)):
-            findings.append(f"{swhere}: writes $GITHUB_ENV in a form the check cannot read (only echo \"NAME=value\" >> \"$GITHUB_ENV\")")
-        if re.search(r"\bexportVariable\s*\(", str((step.get("with") or {}).get("script") or "")):
-            findings.append(f"{swhere}: github-script sets env for later steps (core.exportVariable), which the check cannot read")
+        if not env_redirected(senv):
+            for line in lines(str(step.get("run") or "")):
+                m = ENV_WRITE.match(line)
+                if m:
+                    written[m.group(1)] = m.group(2)
+        if re.search(r"\b(?:exportVariable|addPath)\s*\(", str((step.get("with") or {}).get("script") or "")):
+            findings.append(f"{swhere}: github-script sets env or PATH for later steps (core.exportVariable/addPath), which the check cannot read")
         if uses.startswith("./"):
             m = re.match(r"^\./(?:\.github-workflows-src/)?(actions/[A-Za-z0-9_-]+)/?$", uses)
             action = None

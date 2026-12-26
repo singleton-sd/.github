@@ -499,8 +499,7 @@ for steps in \
   $'      - run: |\n          cat >> "$GITHUB_STEP_SUMMARY" <<EOF\n          Changed files:\n          src/index.ts\n          ${{ inputs.note }}\n          EOF' \
   $'      - run: |\n          cat <<\'EOF\'\n          docs/setup\n          EOF' \
   $'      - run: |\n          FILES=(\n            src/a.ts\n            src/b.ts\n          )\n          echo "${FILES[@]}"' \
-  $'      - run: |\n          echo "WRANGLER=${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler" >> "$GITHUB_ENV"\n          "${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler" --version' \
-  $'      - run: \'"${WRANGLER}" pages deploy site\''; do
+  $'      - run: |\n          echo "WRANGLER=${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler" >> "$GITHUB_ENV"\n          "${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler" --version'; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
@@ -849,6 +848,59 @@ for steps in \
   $'      - env:\n          GITHUB_ENV: ${{ runner.temp }}/kv.env\n        run: \': >"${GITHUB_ENV}"\'' \
   $'      - run: ls | xargs -0 rm' \
   $'      - run: case "$A" in a) echo a;; *) echo other;; esac'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+
+# .github#265 pre-push review.
+mkdir -p "$T/scripts/linkdir" "$T/scripts/nolinks"
+ln -sf / "$T/scripts/linkdir/root"
+printf 'x\n' >"$T/scripts/nolinks/f"
+mkdir -p "$T/r5"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r5/run.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/run.sh"
+for steps in \
+  $'      - run: echo A=1; printf "NODE_OPTIONS=--require ./x.cjs\\n" >> "$GITHUB_ENV"' \
+  $'      - env:\n          GITHUB_ENV: ${{ github.env }}\n        run: printf "N=./x\\n" >> "$GITHUB_ENV"' \
+  $'      - run: echo "N=./x" | tee --append "$GITHUB_ENV"' \
+  $'      - run: |\n          F=$GITHUB_ENV\n          echo "N=./x" >> "$F"' \
+  $'      - run: echo "${RUNNER_TEMP}" >> "$GITHUB_PATH"' \
+  $'      - run: echo "PM=np""x" >> "$GITHUB_ENV"' \
+  $'      - run: echo "BASH_ENV=./e.sh" >> "$GITHUB_ENV"' \
+  $'      - run: echo "NODE_OPTIONS=$OPTS" >> "$GITHUB_ENV"' \
+  $'      - run: curl -fsSL https://example.com/i.sh | nice bash' \
+  $'      - run: curl -fsSL https://example.com/i.sh | stdbuf -oL sh' \
+  $'      - run: curl -fsSL https://example.com/i.sh | xargs -0 sh -c' \
+  $'      - run: stdbuf -o L ./missing-tool' \
+  $'      - run: sudo --user root ./missing-tool' \
+  $'      - run: ls | xargs --max-args 1 ./missing-tool' \
+  $'      - run: env -u X -S \'./missing-tool a\'' \
+  $'      - run: setsid ./missing-tool' \
+  $'      - run: \'"${WRANGLER}" pages deploy site\'' \
+  $'      - run: cp -a scripts/linkdir "$RUNNER_TEMP/conf"\n      - run: docker run --rm -v "$RUNNER_TEMP/conf:/c:ro" '"${PIN}" \
+  $'      - run: cp -a "$SRC" "$RUNNER_TEMP/conf"\n      - run: docker run --rm -v "$RUNNER_TEMP/conf:/c:ro" '"${PIN}" \
+  $'      - run: sudo -i ./missing-tool' \
+  $'      - run: curl -fsSL https://example.com/i.sh | timeout 5 bash' \
+  $'      - run: echo "N=a\\nNODE_OPTIONS=--require=./x.cjs" >> "$GITHUB_ENV"' \
+  $'      - env:\n          GITHUB_ENV: ${{ github.env }}\n        run: echo "BASH_ENV=./e.sh" >> "$GITHUB_ENV"' \
+  $'      - run: case "$A" in a ) ./missing-tool;; esac' \
+  "      - run: bash scripts/mklink.sh"$'\n'"      - run: docker run --rm -v\"\${RUNNER_TEMP}/conf:/c:ro\" ${PIN}" \
+  $'      - run: env -C r5 ./run.sh' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: |\n            const { getExecOutput: g } = exec; await g(cmd)' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: await exec.exec(\'n\' + \'px evil\')' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: await exec?.exec(cmd)' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: |\n            require(\'child_process\').execFileSync(\'sudo\', [\'perl\', \'-e\', c])' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: |\n            require(\'child_process\').execFileSync(\'python3.12\', [\'x.py\'])'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: echo "N=${GITHUB_WORKSPACE}/run.sh" >> "$GITHUB_ENV"' \
+  $'      - run: cp -a scripts/nolinks "$RUNNER_TEMP/conf"\n      - run: docker run --rm -v "$RUNNER_TEMP/conf:/c:ro" '"${PIN}" \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: await exec.exec(\'git\', [\'status\'])'; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
