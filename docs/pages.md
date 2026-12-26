@@ -340,8 +340,9 @@ jobs:
     uses: singleton-sd/.github/.github/workflows/pages-deploy-production.yml@v1
 ```
 
-No repository variable is needed: the App ID and vault come from App
-Configuration (.github#275, see
+No repository variable is needed here: the App ID and vault come from App
+Configuration (.github#275; `pages-deploy.yml` previews still read
+`vars.RELEASE_APP_ID`, see
 [release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)).
 The release app needs a federated credential for the repository
 (`repo:singleton-sd@275041854/<repo>@<repo id>:ref:refs/heads/main`).

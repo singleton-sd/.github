@@ -17,8 +17,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `assets-publish.yml`, `pages-deploy-production.yml` and `self-release.yml`
   pass no release variable and no `private-key` any more, and
   `check-release-app-token-policy.sh` refuses them. A releasing repository
-  now needs only its federated credential. Needs the role and keys from
-  engineering#578 before it ships.
+  now needs only its federated credential, except that `pages-deploy.yml`
+  (previews) still reads `vars.RELEASE_APP_ID` with its repository secret,
+  and `lib-publish.yml`'s `storybook-deploy` still reads
+  `vars.AZURE_RELEASE_CLIENT_ID` and `vars.AZURE_TENANT_ID`. Needs the role
+  and keys from engineering#578 before it ships.
 
 - **id-token-jobs: indirect forms** (.github#224). `scripts/id-token-jobs.py`
   now reads each call to a local composite action with that call's `with:`
