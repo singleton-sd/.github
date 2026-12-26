@@ -226,6 +226,9 @@ QUOTED_START = CMD_START + r"\""
 # A quoted ("./x", '/tmp/x', "${GITHUB_WORKSPACE}/x") or backslash-escaped (\./x) path as the command word.
 QUOTED_PATH = re.compile(CMD_START + r"""(["'])((?:\.{0,2}/|~/|\$\{?\w+\}?/|[\w.-]+/)[^"'`]*)\1(?=[\s;&|)<>]|$)""")
 ODD_PATH = re.compile(CMD_START + r"""(\\\.{0,2}/\S*|[\w.~/-]*/[\w.-]*(?:\\|["'][^\s"']*["'])\S*|["']_*["']/\S*)""")
+# What may come before a case pattern on its line: nothing, `in`, or the ;; ;& ;;& that ends an arm,
+# then other patterns of the same arm (a | b).
+CASE_BEFORE = r"(?:.*(?:;;&?|;&|\bin)\s*)?\s*\(?(?:\s*[^\s|;&()]+\s*\|)*\s*"
 # Interpreters the check does not model, given a file or code.
 OTHER_INTERP = re.compile(CMD_START + r"(?:/\S*/)?(python\d+\.\d+|python2|nodejs|perl|ruby|php|pwsh|powershell|java|bun|lua|Rscript)(?=\s|$)")
 # Not a case pattern ("$x" | "$y") ...): a quoted word followed by | or ) is not the command.
@@ -332,12 +335,18 @@ def join_lines(text, sep="", balance=False):
     neither continues nor is continued: `cmd \\` then `# note` ends cmd there, as `cmd # note` would."""
     out, buf = [], None
     stack = []  # open quotes and $( contexts carried across lines: "'", '"', "$'" (ANSI-C) or "("
-    heredoc = None  # a here-doc body is data: passed through, its quotes not tracked
+    heredoc, hbuf = None, None  # a here-doc body is data: its quotes are not tracked (a shell fed it joins its lines)
     for line in text.split("\n"):
         if heredoc is not None:
-            out.append(line)
-            if line.strip() == heredoc:
+            if hbuf is None and line.strip() == heredoc:
+                out.append(line)
                 heredoc = None
+                continue
+            cont = re.search(r"(?<!\\)(?:\\\\)*\\$", line) and not re.search(r"(?:^|\s)#", line)  # a comment continues nothing
+            hbuf = (line[:-1] if cont else line) if hbuf is None else hbuf + sep + (line[:-1] if cont else line)
+            if not cont:
+                out.append(hbuf)
+                hbuf = None
             continue
         top = stack[-1] if stack else None
         opened = {"'": "'", '"': '"', "$'": "'"}.get(top)  # balance: a line inside a string gets that quote at both ends
@@ -376,8 +385,8 @@ def join_lines(text, sep="", balance=False):
                 comment = True  # a trailing comment: its backslash continues nothing
                 break
             elif c == "<" and top in (None, "(") and not heredoc:
-                h = re.match(r"<<-?\s*(['\"]?)(\w+)\1", line[i:])
-                if h and line[i + 2:i + 3] != "<":
+                h = re.match(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1", line[i:])
+                if h and line[i + 2:i + 3] != "<" and line[:i].count("((") <= line[:i].count("))"):  # not $(( n << s ))
                     heredoc = h.group(2)
                     i += len(h.group(0)) - 1
             i += 1
@@ -391,8 +400,9 @@ def join_lines(text, sep="", balance=False):
         if not cont:
             out.append((start or "") + buf + (quote or "") if balance else buf)
             buf = None
-    if buf is not None:
-        out.append(buf)
+    for rest in (buf, hbuf):
+        if rest is not None:
+            out.append(rest)
     return out
 
 
@@ -807,7 +817,7 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
         opened = len(re.findall(r"(?:^|[;&|(]|\bthen|\bdo|\belse|!)\s*(?:if|while|until|for|case|select)\b|\{(?=\s|$)|\($", masked))
         closed = len(re.findall(r"(?:^|[;&|])\s*(?:fi|done|esac)\b|(?:^|[\s;])\}|^\s*\)\s*$", masked))
         for q in QUOTED_PATH.finditer(raw):
-            case_arm = re.match(r"\s*[)|]", raw[q.end():]) and re.fullmatch(r"\s*\(?(?:\s*[^\s|;&()]+\s*\|)*\s*", masked[:q.start(1)])
+            case_arm = re.match(r"\s*(?:\)|\|(?!\|)[^;&]*\))", raw[q.end():]) and re.fullmatch(CASE_BEFORE, masked[:q.start(1)])
             if case_arm or re.search(r"[\w\]]\+?=\(\s*$", raw[:q.start(1)]):
                 continue  # "linux/amd64") …;; or args=("./x" …): not a command
             if masked[q.start(1)] == raw[q.start(1)] and (len(q.group(2)) < 1 or masked[q.start(2)] == "_"):
@@ -816,7 +826,7 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
                 else:
                     findings.append(f"{where}: runs {q.group(0).strip()!r}, a path the check cannot read")
         for q in ODD_PATH.finditer(masked):
-            if re.search(r"[)|]$", q.group(1)) and re.fullmatch(r"\s*\(?(?:\s*[^\s|;&()]+\s*\|)*\s*", masked[:q.start(1)]):
+            if re.search(r"[)|]$", q.group(1)) and re.fullmatch(CASE_BEFORE, masked[:q.start(1)]):
                 continue  # a case pattern: "${base%/}"/*)
             findings.append(f"{where}: runs {raw[q.start(1):q.end(1)]!r}, a quoted or escaped path the check does not read")
         events = [(m.start(1), "cd", m) for m in CD.finditer(masked)]
