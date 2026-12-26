@@ -165,8 +165,9 @@ GIT = r"git(?:\s+-[Cc]\s*\S+|\s+--[\w-]+(?:=\S+)?)*\s+"  # git -C dir / -c k=v /
 # Commands that change files in place or unpack them: a step running a repo path after one of these fails.
 IN_PLACE = re.compile(
     CMD_START + r"(?:/(?:usr/(?:local/)?)?s?bin/)?(?:sed\b[^;&|\n]*?\s(?:-[A-Za-z]*i\S*|--in-place)(?=[\s=]|$)|tar\s+x\w*(?=\s|$)|tar\b[^;&|\n]*?\s(?:-[A-Za-z]*x[A-Za-z]*|--extract|--get)(?=\s|$)"
-    r"|" + GIT + r"(?:switch|reset|rebase|submodule|worktree)\b|gh\s+(?:pr\s+checkout|release\s+download|run\s+download)\b|perl\s+(?:-\S+\s+)*-\w*i|patch(?=\s|$)|" + GIT + r"(?:apply|am|checkout|restore|pull|merge|cherry-pick|stash)\b"
-    r"|tar\s+-?\w*x|unzip\b|curl\b[^;&|\n]*(?:\s-\w*O|--remote-name)\b|wget\b(?![^;&|\n]*\s-\w*O))"
+    r"|" + GIT + r"(?:switch|reset|rebase|submodule|worktree)\b|gh\s+(?:pr\s+checkout|release\s+download|run\s+download)\b|perl\s+(?:-\S+\s+)*-\w*i|patch(?=\s|$)|" + GIT + r"(?:apply|am|restore|pull|merge|cherry-pick)\b"
+    r"|" + GIT + r"checkout\b(?!\s+-[bB]\s+[^\s;&|]+\s*(?:$|[;&|)]))|" + GIT + r"stash\b(?!\s+(?:list|show)\b)"  # not checkout -b NAME, stash list"
+    r"|tar\s+-?\w*x|unzip\b(?!\s+-[lZt]\b)|curl\b[^;&|\n]*(?:\s-\w*O|--remote-name)\b|wget\b(?![^;&|\n]*\s-\w*O))"
 )
 SYSTEM_BIN = re.compile(r"/(?:usr/(?:local/)?)?s?bin/[\w.-]+")
 # A <prefix>/node_modules/.bin/<name> (npm ci --prefix tools); a bare node_modules/.bin/x must resolve.
@@ -561,7 +562,7 @@ def land(path, at, root):
     return path, os.path.normpath(path if os.path.isabs(path) else os.path.join(at if at is not None else root, path))
 
 
-def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
+def scan_text(root, text, env, where, cwd, script_dir, seen, findings, prior=None):
     # bash never continues a comment line, so drop those first; then remove each backslash-newline
     # (not an escaped \\ at a line end), as bash does before it reads the line.
     text = "\n".join(join_lines(text))
@@ -688,7 +689,10 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
     func_depth = None  # inside a function body: it runs when called, so every write in the text counts for it
     in_case = re.search(r"(?:^|[\s;&|(])case\s", commands)  # a quoted word before ) is a case pattern only in a case
     depth = 0  # if/while/for/case/{ }/( ) blocks open across lines: a cd inside one may not run, or not last
-    before = set(seen)  # what earlier steps (and texts) of the job wrote: before every line here
+    start = set(seen)
+    # what ran before this text: earlier steps, or for a called file, what its caller did up to the call (not
+    # the caller's later lines, which seen already holds)
+    before = start if prior is None else set(prior)
     local = []  # ((line, column), mark) for this text, so a write only counts for what runs after it
 
     def where_to(path, at):
@@ -808,7 +812,7 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
         bare, full = where_to(target, at)
         # earlier steps and files this text ran before (seen, less this text's own marks), then this text's
         # marks that come before the run (an npm ci on the same line counts: npm ci --prefix t && t/.bin/x)
-        marks = (seen - mine) | before | inner_writes | {m for k, m in local if k < key or (m[0] == "npm-ci" and k[0] == key[0])}
+        marks = (seen - start - mine) | before | inner_writes | {m for k, m in local if k < key or (m[0] == "npm-ci" and k[0] == key[0])}
         hit = [w for w in marks if w[0] == "written" and (w[1] == full or w[2] and full.startswith(w[1] + os.sep))]
         if hit or (("in-place",) in marks and not SYSTEM_BIN.fullmatch(bare)):
             findings.append(f"{where}: runs {target}, which this job may have written or changed")
@@ -825,7 +829,7 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
         elif path is None:
             findings.append(f"{where}: runs {runner} {target}, which the check cannot resolve to a file in this repository")
         else:
-            scan_file(root, path, env, at, seen, findings, runner)
+            scan_file(root, path, env, at, seen, findings, runner, marks)
     return mine | inner_writes
 
 
@@ -849,7 +853,7 @@ def shebang(first):
     return os.path.basename(words[0]), words[1:]
 
 
-def scan_file(root, path, env, cwd, seen, findings, runner="bash"):
+def scan_file(root, path, env, cwd, seen, findings, runner="bash", prior=None):
     """Read a file as the command that runs it would: bash/sh/source as shell, node and python as
     code, and a file run directly by its #! line (shell when it has none)."""
     rel = os.path.relpath(path, root)
@@ -889,7 +893,7 @@ def scan_file(root, path, env, cwd, seen, findings, runner="bash"):
     if lang != "shell":
         findings.extend(f"{rel}: {p}" for p in code_problems(lang, text))
     else:
-        scan_text(root, text, env, rel, cwd, os.path.dirname(path), seen, findings)
+        scan_text(root, text, env, rel, cwd, os.path.dirname(path), seen, findings, prior)
 
 
 def with_inputs(steps, given, action, where, findings):
