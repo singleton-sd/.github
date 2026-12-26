@@ -180,11 +180,11 @@ XARGS_OPTS = opts("ILPnsdEa", "max-args|arg-file|delimiter|max-lines|max-procs|e
 # Wrappers that run the command in another directory: the check does not follow them.
 # env's and sudo's own options, up to the first word that is neither an option nor NAME=value (the command).
 ENV_OPTS = (
-    r"(?:^|[\s;&|(])(?:/(?:usr/(?:local/)?)?bin/)?env"
-    r"(?:\s+-u\s*\S+|\s+--unset(?:=|\s+)\S+|\s+-[A-BD-RT-Za-z0-9]+|\s+--(?!chdir|split-string)[\w-]+(?:=\S*)?|\s+\w+=\S*)*?\s+"
+    r"(?:^|[\s;&|(`])(?:/(?:usr/(?:local/)?)?bin/)?env"
+    r"(?:\s+-[A-Za-z]*u\s*(?!-)\S+|\s+(?:\"[^\"]*\"|'[^']*')|\s+--unset(?:=|\s+)\S+|\s+-[A-BD-RT-Za-z0-9]+|\s+--(?!chdir|split-string)[\w-]+(?:=\S*)?|\s+\w+=\S*)*?\s+"
 )
 SUDO_OPTS = (
-    r"(?:^|[\s;&|(])(?:/(?:usr/(?:local/)?)?bin/)?sudo"
+    r"(?:^|[\s;&|(`])(?:/(?:usr/(?:local/)?)?bin/)?sudo"
     r"(?:\s+-[A-Za-z]*[ugChprtTR]\s*(?!-)\S+|\s+-[A-CE-Za-z]+|\s+--(?!chdir)[\w-]+(?:=\S*)?)*?\s+"
 )
 CHDIR = re.compile(ENV_OPTS + r"(?:-\w*C|--chdir)|" + SUDO_OPTS + r"(?:-\w*D|--chdir)|\s-(?:execdir|okdir)\b")
@@ -279,7 +279,7 @@ SYMLINK = re.compile(
 )
 # Copies and moves that keep a symlink as a symlink: fine only from a literal repo path that holds none.
 KEEP_LINKS = re.compile(
-    r"(?:^|[\s;&|(])(?:sudo\s+)?(?:cp\s+(?:-\S+\s+)*-\w*[aPdRr]\w*|cp\s+(?:-\S+\s+)*--(?:archive|no-dereference|recursive)|rsync\s+(?:-\S+\s+)*-\w*[al]\w*"
+    CMD_START + r"(?:cp\s+(?:-\S+\s+)*-\w*[aPdRr]\w*|cp\s+(?:-\S+\s+)*--(?:archive|no-dereference|recursive)|rsync\s+(?:-\S+\s+)*-\w*[al]\w*"
     r"|rsync\s+(?:-\S+\s+)*--(?:archive|links)|mv)((?:[ \t]+-\S+)*)((?:[ \t]+[^\s;&|<>]+)+)"
 )
 TEMP_MOUNT = re.compile(r"(?:-v|--volume|--mount)[\s=]*[\"']?[^\s\"']*\$\{?RUNNER_TEMP")
@@ -788,7 +788,8 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
     run_arrays = set(re.findall(r"\$\{(\w+)\[[@*]\]\}", text))  # arrays expanded somewhere: their words may be a command
     marked = [no_arrays(re.sub(r"(^|\s)#(\s.*)?$", "", QUOTED.sub(keep_var, line)), run_arrays) for line in lines(commands)]
     for line in marked:
-        if re.search(CMD_START + r"\\[A-Za-z_]", line):
+        b = re.search(CMD_START + r"[\w./-]*\\[A-Za-z_]", line)
+        if b and "=~" not in line[: b.end()]:  # n\px, \npx run npx; [[ $r =~ ^(\S+)$ ]] is a regex
             findings.append(f"{where}: runs a backslash-escaped command word ({line.strip()!r}), which the check does not read")
         if SUBST_CMD.search(line):
             findings.append(f"{where}: runs the output of a command substitution ({line.strip()!r}), which the check cannot read")
@@ -811,14 +812,22 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
                 run_var(q.group(1) or q.group(2), q.group(0), True)
             else:
                 findings.append(f"{where}: runs {q.group(0).strip()!r}…, which the check cannot read")
+    for raw_line in lines(commands):  # quoted text masked: 'bash|zsh' is a word, not a pipe
+        line = QUOTED.sub(lambda m: m.group(0) if m.group(0).startswith("\\") else "_q_", raw_line)
+        for p in PIPE_SHELL.finditer(line):
+            arm = line[p.end():].lstrip().startswith(")") and re.fullmatch(CASE_BEFORE, line[: p.start()] + "|")
+            if arm or "=~" in line[: p.start()] or re.search(r"(?<!<)<<(?!<)-?\s*['\"]?\w", line):
+                continue  # bash|sh) …;;  [[ $s =~ (bash|zsh) ]]  a here-doc fed to a shell is read above
+            findings.append(f"{where}: pipes text into a shell ({raw_line.strip()!r}), which runs what the check cannot read")
+        for x in XARGS_SHELL.finditer(raw_line):
+            if re.search(r"(?:^|\s)(?:-\w*[Ii]|--replace)", x.group(1)) or "{}" in x.group(2):
+                findings.append(f"{where}: pipes text into a shell through xargs ({raw_line.strip()!r}), which runs what the check cannot read")
     for line in clean(commands):
         o = OTHER_INTERP.search(line)
         if o:
             findings.append(f"{where}: runs {o.group(1)}, an interpreter the check does not model")
         if re.search(CMD_START + r"(?:/(?:usr/(?:local/)?)?bin/(?:env\s+)?)?deno\b", line):
             findings.append(f"{where}: runs deno, whose tasks, imports and eval the check does not model")
-        if PIPE_SHELL.search(line) and "<<" not in line:
-            findings.append(f"{where}: pipes text into a shell ({line.strip()!r}), which runs what the check cannot read")
         if CHDIR.search(line):
             findings.append(f"{where}: runs a command in another directory (env -C, sudo -D, find -execdir), which the check does not follow")
         if re.search(ENV_OPTS + r"(?:-\w*S|--split-string)\b", line):
@@ -1066,8 +1075,12 @@ def with_inputs(steps, given, action, where, findings):
 
 # A command piped into a shell (echo "npx x" | bash, printf … | sh -s): the shell runs text the check does not read.
 PIPE_SHELL = re.compile(
-    r"\|\s*(?:(?:/\S*/)?(?:sudo|env|exec|nice|command|stdbuf|nohup|timeout)(?:\s+-\S+|\s+\w+=\S*|\s+\d\S*)*\s+)*"
-    r"(?:/\S*/)?(?:bash|sh|zsh|dash|ksh|ash)(?:\s+-\w+)*\s*(?=$|[;&|)])"
+    r"(?<!\|)\|(?!\|)\s*(?:(?:/\S*/)?(?:" + WRAP + r"|exec|nohup|timeout(?:\s+-\S+)*\s+\S+|xargs" + XARGS_OPTS + r"|\w+=\S*)\s+)*"
+    r"(?:/\S*/)?(?:bash|sh|zsh|dash|ksh|ash)(?:\s+-[\w-]*)*(?:\s+-s\b[^;&|)]*|\s+--[^;&|)]*)?\s*(?=$|[;&|)])"
+)
+# xargs into sh -c with the input put in the code (-I/-i/--replace, {}): read on unmasked lines (no code: PIPE_SHELL).
+XARGS_SHELL = re.compile(
+    r"\|\s*xargs\b([^;&|]*?)\b(?:bash|sh|zsh|dash|ksh|ash)(?:\s+-\w+)*\s+-\w*c\w*(\s*(?=$|[;&|)])|[^;&|]*)"
 )
 # echo "NAME=value" >> "$GITHUB_ENV": later steps of the job get NAME.
 # The one $GITHUB_ENV write the check reads: a whole line, echo "NAME=value" >> "$GITHUB_ENV", the value with
@@ -1113,7 +1126,8 @@ def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0, written=No
             # branch of an if, a called file) leaves a value the check cannot pick, so "$N" fails
             ours = [m for m in (ENV_WRITE.match(line) for line in lines(str(step.get("run") or ""))) if m]  # in order
             for m in ours:
-                written[m.group(1)] = m.group(2) if m.group(1) not in written else UNREAD
+                first = m.group(1) not in written and m.group(1) not in env  # job env: N stays if the write is skipped
+                written[m.group(1)] = m.group(2) if first else UNREAD
         for mark_ in [m for m in seen if m and m[0] == "env-write"]:
             written[mark_[1]] = UNREAD
         if re.search(r"\b(?:exportVariable|addPath)\s*\(", str((step.get("with") or {}).get("script") or "")):

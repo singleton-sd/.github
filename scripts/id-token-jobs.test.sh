@@ -1119,4 +1119,40 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+
+# .github#272 round 1, pre-push review.
+printf 'on: push\nenv:\n  N: /tmp/t\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    steps:\n      - run: |\n          if [ -n "$X" ]; then\n            echo "N=${GITHUB_WORKSPACE}/r9/ok.sh" >> "$GITHUB_ENV"\n          fi\n      - run: %s\n' "'\"\$N\"'" >"$T/u.yml"
+if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: a conditional GITHUB_ENV write over a workflow env: value"; fi
+echo "OK refused: a conditional GITHUB_ENV write over a workflow env: value"
+for steps in \
+  $'      - run: echo "npx x" | bash -' \
+  $'      - run: echo "npx x" | bash -s -- r9/ok.sh' \
+  "      - run: printf 'npx x' | sudo -u root bash" \
+  $'      - run: base64 -d <<< "$P" | bash' \
+  $'      - run: (echo "npx x" | bash)' \
+  $'      - run: echo "npx x" | xargs sh -c' \
+  $'      - run: echo "npx x" | xargs -I{} bash -c \'{}\'' \
+  $'      - run: echo "npx x" | xargs -I % sh -c \'run %\'' \
+  $'      - run: out=`env -S \'npx --yes evil\'`' \
+  $'      - run: env "MSG=a b" -C /tmp ./r9/ok.sh' \
+  $'      - run: env -iu HOME -C /tmp ./r9/ok.sh' \
+  $'      - run: n\\px --yes evil'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: if [[ $GITHUB_REF =~ ^refs/tags/(\\S+)$ ]]; then echo ok; fi' \
+  $'      - run: cat /etc/shells | grep -E \'bash|zsh\'' \
+  $'      - run: if [[ $s =~ ^(x|sh)$ ]]; then echo ok; fi' \
+  $'      - run: echo "pipe to | sh; done"' \
+  $'      - run: |\n          case "$s" in\n            bash|sh) echo a ;;\n          esac' \
+  $'      - run: printf "a\\n" | xargs -n1 sh -c \'echo "$0"\'' \
+  "      - run: aws s3 cp --recursive s3://b/conf \"\$RUNNER_TEMP/conf\"
+      - run: docker run --rm -v \"\$RUNNER_TEMP/conf:/c:ro\" ${PIN}"; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"
