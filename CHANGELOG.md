@@ -14,12 +14,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   command position, fail too. Any path in command position (`./x`,
   `dir/file`, `/tmp/x`, `~/x`, `$VAR/x`, also after `elif`, `time -p` and
   `timeout -k`) must resolve to a file here, from the directory a `cd`
-  before it left; only `/bin`, `/usr/bin`, `/usr/local/bin` tools and
+  before it left (a `cd` inside `( )`, to a variable or `~`, or `popd`
+  leaves none); only `/bin`, `/usr/bin`, `/usr/local/bin` tools and
   `<dir>/node_modules/.bin/<name>` are exempt. Files are read as the command
-  that runs them reads them (`bash x` as shell, `node`/`tsx`/`ts-node`/`deno
-  run x` as node, a direct run by the interpreter its `#!` names after `env
-  -S`). A `#!` naming another interpreter (`npx`, bun, deno, ruby, ...),
-  loading code (`--require`) or passing `--rcfile` fails; `.ts`/`.mts`/`.cts`
+  that runs them reads them (`bash x` as shell, `node`/`tsx`/`ts-node x` as
+  node, a direct run by the interpreter its `#!` names after `env -S`);
+  `deno run` fails. A `#!` naming another interpreter (`npx`, bun, deno,
+  ruby, ...) or one outside `/bin` and `/usr/bin`, loading code
+  (`--require`) or passing `--rcfile` fails. A `run:` that is not a string,
+  and `"${cmd[@]}"` unless `cmd` is a one-line literal array, fail; `.ts`/`.mts`/`.cts`
   are node code. `getExecOutput`, `execa`, `fork`, `execaNode` and execa
   templates join the JS exec checks, and a `$RUNNER_TEMP` mount fails in a
   step that runs `ln -s` or `ln --symbolic`. Here-doc bodies (unless piped

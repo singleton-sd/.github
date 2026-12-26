@@ -467,6 +467,7 @@ for steps in \
   $'      - run: x=$(./scripts/setup)' \
   $'      - run: echo `./scripts/setup`' \
   $'      - run: { ./scripts/setup; }' \
+  $'      - run: \'{ ./scripts/setup; }\'' \
   $'      - uses: actions/github-script@v7\n        with:\n          script: require(\'child_process\').fork(\'x.cjs\')' \
   $'      - uses: actions/github-script@v7\n        with:\n          script: await exec.getExecOutput(\'node\', [\'x.cjs\'])' \
   $'      - uses: actions/github-script@v7\n        with:\n          script: const { $ } = await import(\'execa\'); await $`npx tool`' \
@@ -618,6 +619,57 @@ for steps in \
   $'      - run: ./setup.sh && cd sub && echo ok' \
   $'      - run: |\n          cmd=(echo hi)\n          "${cmd[@]}"' \
   $'      - run: \'(( ${#X} > 0 )) || echo empty\''; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+
+# .github#266 round 1 pre-push review.
+mkdir -p "$T/sub2"
+printf './setup.sh\n' >"$T/scripts/run.sh"
+printf 'npx --yes tool\n' >"$T/x.sh"
+printf 'echo safe\n' >"$T/sub/x.sh"
+printf '#!/usr/bin/env --split-string=bash -e\necho hi\n' >"$T/scripts/splitbash"
+printf '#!/usr/bin/env --split-string=npx tsx\nconsole.log(1)\n' >"$T/scripts/splittool"
+printf '#!/tmp/bash\necho hi\n' >"$T/scripts/tmpbash"
+printf '#!/usr/bin/env -S PATH=/tmp:/usr/bin bash\necho hi\n' >"$T/scripts/pathbash"
+for steps in \
+  $'      - run: echo "hello world this is long" && cd sub && ./setup.sh' \
+  $'      - env:\n          CMD: npx --yes tool\n        run: \'"$CMD" || exit 1\'' \
+  $'      - env:\n          CMD: npx --yes tool\n        run: \'"$CMD" | tee out\'' \
+  $'      - run: ../x/node_modules/.bin/t' \
+  $'      - run: ./node_modules/.bin/evil' \
+  $'      - run: ./scripts/splittool' \
+  $'      - run: ./scripts/tmpbash' \
+  $'      - run: ./scripts/pathbash' \
+  $'      - run: (cd sub && true); ./x.sh' \
+  $'      - run: echo "long text here" && cd sub && bash setup.sh' \
+  $'      - run: echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; bash x.sh; cd sub' \
+  $'      - run: |\n          cd\n          ./setup.sh' \
+  $'      - run: |\n          pushd sub\n          popd\n          ./setup.sh' \
+  $'      - run: ./scripts/run.sh && cd sub && ../scripts/run.sh' \
+  $'      - run: |\n          cmd=(\n            /tmp/x\n          )\n          "${cmd[@]}"' \
+  $'      - run: |\n          read -ra cmd <<< "$X"\n          "${cmd[@]}"' \
+  $'      - run: tsx -e \'require("child_process").execSync("npx --yes tool")\'' \
+  $'      - run: deno run -A scripts/spawn.ts' \
+  $'      - run: /usr/local/bin/x.sh' \
+  $'      - run: timeout -s KILL 10 /tmp/fetched' \
+  $'      - run: |\n          echo done \\\\\n          /tmp/fetched' \
+  $'      - run: for c in /tmp/fetched; do "$c"; done'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: |\n          case "$P" in\n            linux/amd64) echo x64 ;;\n          esac' \
+  $'      - run: cd sub; echo ok' \
+  $'      - run: cd sub; bash x.sh; cd ..' \
+  $'      - run: echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; cd sub; bash x.sh' \
+  $'      - run: ./scripts/splitbash' \
+  $'      - run: cd "sub" && echo ok' \
+  $'      - run: |\n          cmd=(echo hi)\n          cmd+=(--there)\n          "${cmd[@]}"' \
+  $'      - run: echo "it ends here" && cd sub && echo ok # cd elsewhere'; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
