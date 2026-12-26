@@ -66,9 +66,10 @@ function checkCommon(env) {
   for (const { artifact } of projects) {
     if (artifact.startsWith('.')) throw new Error(`Artifact name ${artifact} must not start with '.'.`);
   }
-  const vault = `${(env.KEY_VAULT_NAME ?? '').trim()}/${(env.TOKEN_SECRET_NAME ?? '').trim()}`;
+  // Exact, untrimmed: these are the values the login step reads.
+  const vault = `${env.KEY_VAULT_NAME ?? ''}/${env.TOKEN_SECRET_NAME ?? ''}`;
   if (!ALLOWED_TOKEN_SECRETS.has(vault)) {
-    throw new Error(`key_vault_name/token_secret_name ${vault} is not the Cloudflare Pages token: use ${[...ALLOWED_TOKEN_SECRETS].join(' or ')}.`);
+    throw new Error(`key_vault_name/token_secret_name ${JSON.stringify(vault)} is not the Cloudflare Pages token: use ${[...ALLOWED_TOKEN_SECRETS].join(' or ')}.`);
   }
   const clientId = (env.CLIENT_ID ?? '').trim();
   if (dryRun === 'false') {
@@ -205,7 +206,7 @@ export async function planPreview(env, event, api) {
 export async function recheck(env, event, api) {
   const mode = env.MODE;
   if (mode !== 'deploy' && mode !== 'cleanup') throw new Error(`recheck: unexpected mode ${mode}.`);
-  const { dryRun } = checkCommon(env);
+  const { dryRun, projects } = checkCommon(env);
   const repo = env.GITHUB_REPOSITORY ?? '';
   const state = env.SELF_TEST_STATE ?? '';
   let pr;
@@ -233,13 +234,19 @@ export async function recheck(env, event, api) {
       throw new Error(`recheck: pull request ${env.PR_NUMBER} is not a same-repository pull request.`);
     }
   }
+  // What the deploy downloads, built here from the inputs and the checked
+  // run id, never from plan outputs.
+  const download = { runId: String(env.RUN_ID), artifacts: artifactPattern(projects), single: new Set(projects.map((p) => p.artifact)).size === 1 };
+  // The head ties the pull request number (and so the queue it ran in) to
+  // the triggering run's commit, in both modes.
   if (mode === 'deploy') {
-    if (pr?.state !== 'open') return { go: false, reason: 'the pull request was closed: no preview' };
-    if (pr?.head?.sha !== env.HEAD_SHA) return { go: false, reason: 'the pull request has a newer head: its own run deploys' };
-    return { go: true, reason: 'open at the same head' };
+    if (pr?.state !== 'open') return { go: false, reason: 'the pull request was closed: no preview', download };
+    if (pr?.head?.sha !== env.HEAD_SHA) return { go: false, reason: 'the pull request has a newer head: its own run deploys', download };
+    return { go: true, reason: 'open at the same head', download };
   }
-  if (pr?.state !== 'closed') return { go: false, reason: 'the pull request was reopened: the preview is kept (#99)' };
-  return { go: true, reason: 'closed' };
+  if (pr?.state !== 'closed') return { go: false, reason: 'the pull request was reopened: the preview is kept (#99)', download };
+  if (pr?.head?.sha !== env.HEAD_SHA) return { go: false, reason: 'the pull request has another head: the run of that commit cleans up', download };
+  return { go: true, reason: 'closed', download };
 }
 
 const CF_API = 'https://api.cloudflare.com/client/v4';
@@ -335,10 +342,6 @@ async function main(command, env) {
     setOutput('branch', plan.branch);
     setOutput('head_sha', plan.headSha);
     setOutput('run_id', plan.runId);
-    // download-artifact pattern: only the listed artifacts, each in its own
-    // folder (a pattern always extracts to <path>/<name>).
-    setOutput('artifacts', artifactPattern(plan.projects));
-    setOutput('single', new Set(plan.projects.map((p) => p.artifact)).size === 1 ? 'true' : 'false');
     return;
   }
   if (command === 'recheck') {
@@ -347,6 +350,9 @@ async function main(command, env) {
     console.log(printable(`${r.go ? 'Going on' : 'Stopping'}: ${r.reason}`));
     if (!r.go) console.log(`::notice::${escapeData(r.reason)}`);
     setOutput('go', r.go ? 'true' : 'false');
+    setOutput('run_id', r.download.runId);
+    setOutput('artifacts', r.download.artifacts);
+    setOutput('single', r.download.single ? 'true' : 'false');
     return;
   }
   if (command === 'cleanup') {

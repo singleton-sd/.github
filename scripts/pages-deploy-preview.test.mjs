@@ -165,6 +165,9 @@ test('the token is read only from the Cloudflare Pages token secret, never the r
     { TOKEN_SECRET_NAME: 'github-singleton-release-app-private-key' },
     { KEY_VAULT_NAME: '' },
     { TOKEN_SECRET_NAME: undefined },
+    // Exactly what the login step reads: no trimming.
+    { TOKEN_SECRET_NAME: 'cloudflare-pages-api-token\n' },
+    { KEY_VAULT_NAME: ' ssd-global-kv-prod-ae' },
   ]) {
     await assert.rejects(planPreview({ ...env, ...over }, runEvent(), api), /not the Cloudflare Pages token/, JSON.stringify(over));
     // On a dry run too, so a caller learns it while it is still wired dry.
@@ -194,7 +197,12 @@ test('recheck: cleanup keeps a reopened pull request, deploy stops when closed o
   const base = { ...env, PR_NUMBER: '7', HEAD_SHA: SHA, RUN_ID: '99' };
   const ev = runEvent();
   assert.equal((await recheck({ ...base, MODE: 'cleanup' }, ev, api(pull({ state: 'open' })))).go, false);
-  assert.equal((await recheck({ ...base, MODE: 'cleanup' }, ev, api(pull({ state: 'closed' })))).go, true);
+  const closed = await recheck({ ...base, MODE: 'cleanup' }, ev, api(pull({ state: 'closed' })));
+  assert.equal(closed.go, true);
+  // The download is built from the inputs and the checked run id.
+  assert.deepEqual(closed.download, { runId: '99', artifacts: '{dist-a,dist-b}', single: false });
+  // A closed pull request with another head is not this run's: kept here.
+  assert.equal((await recheck({ ...base, MODE: 'cleanup' }, ev, api(pull({ state: 'closed', head: { sha: OTHER, repo: { full_name: REPO } } })))).go, false);
   assert.equal((await recheck({ ...base, MODE: 'deploy' }, ev, api(pull()))).go, true);
   assert.equal((await recheck({ ...base, MODE: 'deploy' }, ev, api(pull({ state: 'closed' })))).go, false);
   assert.equal((await recheck({ ...base, MODE: 'deploy' }, ev, api(pull({ head: { sha: OTHER, repo: { full_name: REPO } } })))).go, false);
@@ -328,13 +336,17 @@ test('workflow: called only, plan has no id-token, deploy and cleanup share the 
   assert.doesNotMatch(wf, /4764ad98-0805-485d-8167-123cb7e90f63/);
   assert.match(all.plan, /RELEASE_CLIENT_ID: \$\{\{ vars\.AZURE_RELEASE_CLIENT_ID \}\}/);
   assert.match(wf, /client_id:\n(?:\s+.*\n)*?\s+default: ""\n/);
-  // The artifact comes from the planned run, never from an input.
-  assert.match(all.deploy, /run-id: \$\{\{ needs\.plan\.outputs\.run_id \}\}/);
+  // The artifact comes from the triggering run as the re-read checked it,
+  // never from an input or a plan output, and only after the re-read.
+  assert.match(all.deploy, /run-id: \$\{\{ steps\.recheck\.outputs\.run_id \}\}/);
+  assert.match(all.deploy, /pattern: \$\{\{ steps\.recheck\.outputs\.artifacts \}\}/);
+  assert.ok(all.deploy.indexOf('Re-read the pull request') < all.deploy.indexOf('Download the build outputs'));
+  assert.doesNotMatch(all.deploy, /needs\.plan\.outputs\.(artifacts|single|run_id \}\}\n\s+github-token)/);
   assert.match(all.cleanup, /pr: \$\{\{ fromJSON\(needs\.plan\.outputs\.prs\) \}\}/);
   assert.match(all.cleanup, /BRANCH: pr-\$\{\{ matrix\.pr \}\}/);
   // One matched artifact is extracted straight into path (download-artifact),
   // so its path must already end in the artifact name.
-  assert.match(all.deploy, /path: \$\{\{ needs\.plan\.outputs\.single == 'true' && format\('\{0\}\/outputs\/\{1\}', runner\.temp, needs\.plan\.outputs\.artifacts\)/);
+  assert.match(all.deploy, /path: \$\{\{ steps\.recheck\.outputs\.single == 'true' && format\('\{0\}\/outputs\/\{1\}', runner\.temp, steps\.recheck\.outputs\.artifacts\)/);
   assert.doesNotMatch(wf, /secrets:\s*inherit/);
 });
 
