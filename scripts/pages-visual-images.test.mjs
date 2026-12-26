@@ -131,12 +131,21 @@ test("only regular PNG files inside the report are read", () => {
   writeFileSync(join(outside, "x.png"), PNG);
   writeFileSync(join(dir, "page.png"), "<svg onload=alert(1)>");
   writeFileSync(join(dir, "big.png"), Buffer.concat([PNG, Buffer.alloc(MAX_FILE_BYTES)]));
+  for (const [name, at] of [["wide", 16], ["high", 20]]) {
+    const huge = Buffer.from(PNG);
+    huge.writeUInt32BE(60_000, at);
+    writeFileSync(join(dir, `${name}.png`), huge);
+  }
+  writeFileSync(join(dir, "short.png"), PNG.subarray(0, 18));
   symlinkSync(join(outside, "x.png"), join(dir, "link.png"));
   symlinkSync(outside, join(dir, "folder"));
   const reason = (file) => readPng(dir, file).reason;
   assert.equal(reason("pr/desktop.png"), null);
   assert.equal(reason("page.png"), "not a PNG");
   assert.equal(reason("big.png"), "too large");
+  assert.equal(reason("wide.png"), "too many pixels");
+  assert.equal(reason("high.png"), "too many pixels");
+  assert.equal(reason("short.png"), "not a PNG");
   assert.equal(reason("link.png"), "not a regular file");
   assert.equal(reason("folder/x.png"), "outside the report");
   assert.equal(reason(`../${outside.split("/").at(-1)}/x.png`), "outside the report");
@@ -150,6 +159,16 @@ test("images over the total size are left out", () => {
   const { pages } = selectPages({ manifest, reportDir: dir, maxPages: 10, maxBytes: 3 * PNG.length });
   const shown = pages.flatMap(({ images }) => images.map(({ name, reason }) => name ?? reason));
   assert.deepEqual(shown, ["1-desktop.png", "1-mobile.png", "2-desktop.png", "the images are too large together"]);
+});
+
+test("pictures with too many pixels together are left out", () => {
+  const { dir, manifest } = report([1, 2, 3].flatMap((n) => page(`/${n}/`, "new")));
+  const big = Buffer.from(PNG);
+  big.writeUInt32BE(4000, 16);
+  big.writeUInt32BE(20_000, 20);
+  for (const name of ["desktop", "mobile"]) writeFileSync(join(dir, "pr", `${name}.png`), big);
+  const { pages } = selectPages({ manifest, reportDir: dir, maxPages: 10 });
+  assert.equal(pages.flatMap(({ images }) => images.filter(({ name }) => name)).length, 5);
 });
 
 test("a change that has no column is named", async () => {

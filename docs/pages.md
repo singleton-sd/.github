@@ -279,10 +279,11 @@ jobs:
     uses: singleton-sd/.github/.github/workflows/pages-visual-images.yml@v1
 ```
 
-`dry_run: true` on `pages-visual.yml` only reports; leave it out to keep the
-`visual-accepted` gate, and then use `types` and `concurrency` as above and
-give `screenshots` `if: ${{ !cancelled() }}`, because the gate fails until the
-label is added.
+`dry_run: true` on `pages-visual.yml` only reports. To keep the
+`visual-accepted` gate, start from the caller in
+[Visual review](#visual-review-pages-visualyml) instead, with its `types`,
+`concurrency` and no `if` on `visual`, and add `screenshots` with
+`if: ${{ !cancelled() }}`: the gate fails until the label is added.
 
 - **Report:** `manifest.json` also needs `routes`, a list with one entry for
   each screenshot: `route`, `viewport` (`desktop` and `mobile` are shown),
@@ -293,17 +294,20 @@ label is added.
   `refs/visual/<report_name>/pr-<number>` in the caller's repository, which
   is why the job needs `contents: write`. It is not a branch: a clone does
   not fetch it and it starts no workflow. Each push replaces it and `closed`
-  removes it, with the images in the comment. GitHub may serve an old image
-  by its address for a while after that. GitHub starts no workflow for a pull
-  request with a merge conflict, so closing one keeps its images. Remove them
-  with `gh api -X DELETE
+  removes it, with the images in the comment. The edit history of the
+  comment keeps the old addresses, and GitHub may go on serving them to
+  whoever can read the repository. An image that must be gone needs GitHub
+  Support.
+- **Merge conflicts:** GitHub starts no workflow for a pull request with a
+  merge conflict, so closing one keeps its images. Remove them with
+  `gh api -X DELETE
   repos/<owner>/<repo>/git/refs/visual/<report_name>/pr-<number>`.
 - **Who sees them:** whoever can read the repository. In a private one they
   load on github.com for a signed-in reader, not in notification emails.
 - **Untrusted report:** the job never checks out or runs the pull request.
-  It stores regular PNG files inside the report only, up to 10 MB each and
-  50 MB together, and makes page addresses safe for markdown. The comment
-  says which screenshot it left out and why.
+  It stores regular PNG files inside the report only, up to 10 MB and
+  4000 by 20000 pixels each, and 50 MB and 400 million pixels together. It
+  makes page addresses safe for markdown. The comment says which screenshot it left out and why.
 - **`max_pages`** (default 10, at most 30): the comment names the other
   pages. Before, after and difference stay in the report artifact.
 - A pull request from a fork gets no comment: its token is read-only.

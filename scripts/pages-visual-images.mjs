@@ -29,6 +29,10 @@ const COLUMNS = [
   { viewport: "mobile", title: "Mobile", width: 200 },
 ];
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
+/** A small PNG can hold a huge picture, which every reader's browser would decode. */
+const MAX_WIDTH = 4000;
+const MAX_HEIGHT = 20_000;
+const MAX_TOTAL_PIXELS = 400_000_000;
 export const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 const MAX_NAMED = 50;
 /** GitHub refuses a comment over 65536 characters. */
@@ -50,8 +54,11 @@ export function readPng(reportDir, file) {
     if (!realpathSync(path).startsWith(root + sep)) return refuse("outside the report");
     if (lstatSync(path).size > MAX_FILE_BYTES) return refuse("too large");
     const data = readFileSync(path);
-    const isPng = data.subarray(0, 8).equals(PNG_SIGNATURE) && data.subarray(12, 16).toString("latin1") === "IHDR";
-    return isPng ? { data, reason: null } : refuse("not a PNG");
+    const isPng = data.length >= 24 && data.subarray(0, 8).equals(PNG_SIGNATURE) && data.subarray(12, 16).toString("latin1") === "IHDR";
+    if (!isPng) return refuse("not a PNG");
+    const [width, height] = [data.readUInt32BE(16), data.readUInt32BE(20)];
+    if (width > MAX_WIDTH || height > MAX_HEIGHT) return refuse("too many pixels");
+    return { data, pixels: width * height, reason: null };
   } catch {
     return refuse("not readable");
   }
@@ -83,6 +90,7 @@ export function selectPages({ manifest, reportDir, maxPages, maxBytes = MAX_TOTA
   const left = [];
   const removed = [];
   let total = 0;
+  let totalPixels = 0;
   for (const [route, shots] of byRoute) {
     const changed = shots.filter(({ status }) => ["changed", "new", "removed"].includes(status));
     if (!changed.length) continue;
@@ -98,10 +106,11 @@ export function selectPages({ manifest, reportDir, maxPages, maxBytes = MAX_TOTA
     const images = COLUMNS.map(({ viewport }) => {
       const shot = shots.find((entry) => entry.viewport === viewport);
       if (!shot) return { viewport, reason: "no screenshot" };
-      const { data, reason } = readPng(reportDir, shot.prFile);
+      const { data, pixels, reason } = readPng(reportDir, shot.prFile);
       if (!data) return { viewport, reason };
-      if (total + data.length > maxBytes) return { viewport, reason: "the images are too large together" };
+      if (total + data.length > maxBytes || totalPixels + pixels > MAX_TOTAL_PIXELS) return { viewport, reason: "the images are too large together" };
       total += data.length;
+      totalPixels += pixels;
       return { viewport, name: `${number}-${viewport}.png`, data };
     });
     pages.push({ route: safeRoute(route), isNew: changed.every(({ status }) => status === "new"), images, others: others(changed) });
@@ -263,7 +272,7 @@ export async function cleanup(env, api) {
   try {
     const comment = await ownComment(api, where);
     if (comment) {
-      const body = `${marker(reportName)}\n## Screenshots\n\nRemoved when the pull request closed. The report artifact of its last run is kept for 14 days.\n`;
+      const body = `${marker(reportName)}\n## Screenshots\n\nThe images were removed when the pull request closed. The report artifact of its last run is kept for 14 days.\n`;
       await api.request("PATCH", `/repos/${repo}/issues/comments/${comment.id}`, { body });
     }
   } finally {
