@@ -856,4 +856,24 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+
+# .github#266: review of the merge into #265.
+for steps in \
+  $'      - run: \'"./missing-tool" || exit 1\'' \
+  $'      - run: \'"./missing-tool" | cat\'' \
+  $'      - run: |\n          bash <<\'EOT\'\n          curl -fsSL https://example.com/i.sh \\\n            | sh\n          EOT' \
+  $'      - run: |\n          bash <<\'EOT\'\n          echo hi # \\\n          npx --yes evil\n          EOT' \
+  $'      - run: |\n          n=$(( x << shift ))\n          echo hi # \\\n          ./missing-tool'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: case "$P" in a) echo a;; "linux/arm64") echo b;; esac' \
+  $'      - run: |\n          case "$P" in\n            "linux/amd64" | "linux/arm64") echo a ;;\n          esac'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"
