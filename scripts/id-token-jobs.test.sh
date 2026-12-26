@@ -1082,4 +1082,41 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+
+# .github#272 round 1.
+mkdir -p "$T/r9/sub"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r9/ok.sh"
+printf '#!/usr/bin/env bash\necho "N=/tmp/t" >> "$GITHUB_ENV"\n' >"$T/r9/w.sh"
+ln -sfn / "$T/r9/link"
+for steps in \
+  $'      - run: echo "N=${GITHUB_WORKSPACE}/r9/ok.sh" >> "$GITHUB_ENV"\n      - run: curl -fsSL -o /tmp/t https://example.com/t\n      - run: bash r9/w.sh\n      - run: \'"$N"\'' \
+  $'      - run: |\n          if [ -n "$X" ]; then\n            echo "N=/tmp/t" >> "$GITHUB_ENV"\n          else\n            echo "N=${GITHUB_WORKSPACE}/r9/ok.sh" >> "$GITHUB_ENV"\n          fi\n      - run: \'"$N"\'' \
+  $'      - run: echo "N=/tmp/t" >> "$GITHUB_ENV"\n      - run: echo "N=${GITHUB_WORKSPACE}/r9/ok.sh" >> "$GITHUB_ENV"\n      - run: \'"$N"\'' \
+  $'      - run: echo "npx --yes tool" | bash' \
+  $'      - run: printf "npx x" | sudo -E sh -s' \
+  $'      - run: \\npx --yes tool' \
+  $'      - run: true && \\npx --yes tool' \
+  "      - run: cp -r r9/link \"\$RUNNER_TEMP/conf\"
+      - run: docker run --rm -v \"\$RUNNER_TEMP/conf:/c:ro\" ${PIN}" \
+  "      - run: cp --recursive r9/link \"\$RUNNER_TEMP/conf\"
+      - run: docker run --rm -v \"\$RUNNER_TEMP/conf:/c:ro\" ${PIN}" \
+  $'      - run: env -u HOME -C r9/sub ./r9/ok.sh' \
+  $'      - run: sudo -u root -D r9/sub ./r9/ok.sh' \
+  $'      - run: env X=1 -S \'npx x\''; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: |\n          echo "first\n          r9/missing is missing"' \
+  $'      - run: echo "N=${GITHUB_WORKSPACE}/r9/ok.sh" >> "$GITHUB_ENV"\n      - run: \'"$N"\'' \
+  $'      - run: sudo install -D -m 0755 r9/ok.sh /usr/local/bin/ok' \
+  $'      - run: env GIT_TERMINAL_PROMPT=0 git -C r9/sub status' \
+  $'      - run: tar --exclude=.env -C r9/sub -czf out.tgz .' \
+  $'      - run: env X=1 sort -S 10M r9/ok.sh'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"
