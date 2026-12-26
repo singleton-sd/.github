@@ -674,4 +674,54 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+
+# .github#266 round 2.
+mkdir -p "$T/r2/sub"
+printf '#!/usr/bin/env -S NODE_OPTIONS=--require=./e.js node\nconsole.log(1)\n' >"$T/scripts/envtool"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r2/sub/run.sh"
+printf '#!/usr/bin/env bash\ncd sub\n' >"$T/r2/goes.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r2/stays.sh"
+mkdir -p "$T/r3"
+printf '#!/usr/bin/env bash\ncd sub\n' >"$T/r3/goes.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r3/run.sh"
+printf '#!/usr/bin/env bash\nnpx --yes tool\n' >"$T/r2/run.sh"
+for steps in \
+  $'      - run: /bin/bash scripts/missing.sh' \
+  $'      - run: /usr/bin/env node scripts/missing.js' \
+  $'      - run: |\n          # a note \\\n          npx --yes tool' \
+  $'      - run: ./scripts/envtool' \
+  $'      - run: CMD=./missing-tool; eval "\\$CMD"' \
+  $'      - run: eval ./missing-tool' \
+  $'      - run: bash -c ./missing-tool' \
+  $'      - run: ./missing-tool>out.log' \
+  $'      - run: |\n          curl -sSLo tools/node_modules/.bin/t https://example.com/x\n          tools/node_modules/.bin/t' \
+  $'      - run: |\n          cat > r2/stays.sh <<EOT\n          npx --yes tool\n          EOT\n          ./r2/stays.sh' \
+  $'      - run: |\n          cp /tmp/x r2/stays.sh\n          bash r2/stays.sh' \
+  $'      - run: \'cmd=(); "${cmd[@]}"\'' \
+  $'      - run: \'cmd=(ls); cmd[0]="$X"; "${cmd[@]}"\'' \
+  $'      - run: \'cmd=(ls); read -ra cmd; "${cmd[@]}"\'' \
+  $'      - run: |\n          cd r2\n          (\n          cd sub\n          )\n          ./run.sh' \
+  $'      - run: |\n          cd r2\n          if false; then\n          cd sub\n          fi\n          ./run.sh' \
+  $'      - run: |\n          cd r3\n          . ./goes.sh\n          ./run.sh' \
+  $'      - run: |\n          cd r2\n          if true; then cd sub; fi\n          ./run.sh' \
+  $'      - run: deno task build' \
+  $'      - run: deno eval "1"' \
+  $'      - run: |\n          cat <<\'EOT\' | node\n          require(\'child_process\').execSync(\'npx --yes tool\')\n          EOT' \
+  $'      - run: |\n          cat <<\'EOT\' | ruby\n          x\n          EOT' \
+  $'      - run: |\n          tsx <<\'EOT\'\n          require(\'child_process\').execSync(\'./missing-tool\')\n          EOT'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: |\n          cd r2\n          . ./stays.sh\n          ./sub/run.sh' \
+  $'      - run: \'X=("${A[@]}")\'' \
+  $'      - run: /bin/bash scripts/safe.sh' \
+  $'      - run: |\n          node <<\'EOT\'\n          console.log(1)\n          EOT' \
+  $'      - run: |\n          # one \\\n          echo two'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"
