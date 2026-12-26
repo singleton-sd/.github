@@ -75,7 +75,9 @@ const REF = "refs/visual/visual-report/pr-12";
 test("a changed page is stored and shown for desktop and mobile", async () => {
   const { dir } = report([...page("/", "unchanged"), ...page("/pricing/", "changed")]);
   const api = fakeApi();
-  assert.equal(await main(["post"], env(dir), api), 0);
+  const output = join(dir, "output");
+  assert.equal(await main(["post"], env(dir, { GITHUB_OUTPUT: output }), api), 0);
+  assert.equal(readFileSync(output, "utf8"), "images=2\n");
   assert.deepEqual([...api.known], [REF]);
   const tree = api.calls.find(([, path]) => path.endsWith("/git/trees"))[2].tree;
   assert.deepEqual(tree.map(({ path, mode }) => [path, mode]), [["1-desktop.png", "100644"], ["1-mobile.png", "100644"]]);
@@ -172,9 +174,10 @@ test("pictures with too many pixels together are left out", () => {
 });
 
 test("a change that has no column is named", async () => {
-  const { dir } = report([...page("/", "unchanged"), shot("/", "mobile, menu open", "changed"), shot("/", "<b>|x", "changed")]);
+  const { dir } = report([...page("/", "unchanged"), shot("/", "mobile, menu open", "new"), shot("/", "<b>|x", "new")]);
   const api = fakeApi();
   await main(["post"], env(dir), api);
+  assert.match(api.calls.at(-1)[2].body, /<code>\/<\/code>: changed/);
   assert.match(api.calls.at(-1)[2].body, /Also changed, only in the report: `mobile, menu open`, `\?b\?\?x`\n/);
 });
 
@@ -287,6 +290,18 @@ test("another API error fails", async () => {
     return request(method, ...rest);
   };
   assert.equal(await main(["cleanup"], env("."), api), 1);
+});
+
+test("a refused ref update fails, and does not create the ref", async () => {
+  const { dir } = report(page("/", "changed"));
+  const api = fakeApi({ refs: [REF] });
+  const { request } = api;
+  api.request = async (method, ...rest) => {
+    if (method === "PATCH") throw Object.assign(new Error("HTTP 403"), { status: 403 });
+    return request(method, ...rest);
+  };
+  assert.equal(await main(["post"], env(dir), api), 1);
+  assert.ok(!api.calls.some(([method, path]) => method === "POST" && path.endsWith("/git/refs")));
 });
 
 test("inputs that go into the ref are checked", async () => {

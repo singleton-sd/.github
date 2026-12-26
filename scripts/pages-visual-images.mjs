@@ -113,7 +113,7 @@ export function selectPages({ manifest, reportDir, maxPages, maxBytes = MAX_TOTA
       totalPixels += pixels;
       return { viewport, name: `${number}-${viewport}.png`, data };
     });
-    pages.push({ route: safeRoute(route), isNew: changed.every(({ status }) => status === "new"), images, others: others(changed) });
+    pages.push({ route: safeRoute(route), isNew: shots.every(({ status }) => status === "new"), images, others: others(changed) });
   }
   return { pages, left, removed };
 }
