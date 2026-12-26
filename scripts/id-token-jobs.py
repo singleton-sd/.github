@@ -166,7 +166,7 @@ GIT = r"git(?:\s+-[Cc]\s*\S+|\s+--[\w-]+(?:=\S+)?)*\s+"  # git -C dir / -c k=v /
 IN_PLACE = re.compile(
     CMD_START + r"(?:/(?:usr/(?:local/)?)?s?bin/)?(?:sed\b[^;&|\n]*?\s(?:-[A-Za-z]*i\S*|--in-place)(?=[\s=]|$)|tar\s+x\w*(?=\s|$)|tar\b[^;&|\n]*?\s(?:-[A-Za-z]*x[A-Za-z]*|--extract|--get)(?=\s|$)"
     r"|" + GIT + r"(?:switch|reset|rebase|submodule|worktree)\b|gh\s+(?:pr\s+checkout|release\s+download|run\s+download)\b|perl\s+(?:-\S+\s+)*-\w*i|patch(?=\s|$)|" + GIT + r"(?:apply|am|restore|pull|merge|cherry-pick)\b"
-    r"|" + GIT + r"checkout\b(?!\s+-[bB]\s+[^\s;&|]+\s*(?:$|[;&|)]))|" + GIT + r"stash\b(?!\s+(?:list|show)\b)"  # not checkout -b NAME, stash list"
+    r"|" + GIT + r"checkout\b(?!\s+-[bB]\s+(?:[\w./-]+|\x22_*\x22)\s*(?:$|[;&|)]))|" + GIT + r"stash\b(?!\s+(?:list|show)\b)"  # not checkout -b NAME (literal or quoted: one word), stash list
     r"|tar\s+-?\w*x|unzip\b(?!\s+-[lZt]\b)|curl\b[^;&|\n]*(?:\s-\w*O|--remote-name)\b|wget\b(?![^;&|\n]*\s-\w*O))"
 )
 SYSTEM_BIN = re.compile(r"/(?:usr/(?:local/)?)?s?bin/[\w.-]+")
@@ -805,6 +805,7 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings, prior=Non
         if func_depth is not None and depth <= func_depth:
             func_depth = None
     mine = {mark for _, mark in local}
+    cmd_lines = lines(commands)
     inner_writes = set()  # what code run through sh -c, eval or $VAR wrote: counts for every run in the text
     for code, inner_env, label, at in deferred:
         inner_writes |= scan_text(root, code, inner_env, label, at, script_dir, seen, findings)
@@ -829,7 +830,16 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings, prior=Non
         elif path is None:
             findings.append(f"{where}: runs {runner} {target}, which the check cannot resolve to a file in this repository")
         else:
-            scan_file(root, path, env, at, seen, findings, runner, marks)
+            # the called file sees its caller's marks up to the end of the call's line (a later line's sed -i
+            # has not run yet). Not for a sourced file (its functions run later) or a call that runs beside
+            # later commands (cmd &, a pipeline): those see every mark.
+            line = QUOTED.sub("_", cmd_lines[key[0]]) if key[0] != float("inf") else ""
+            beside = re.search(r"(?<![|&>])&(?![&>])|(?<!\|)\|(?!\|)", line)
+            if runner in ("source", ".") or beside or key[0] == float("inf"):
+                prior = None
+            else:
+                prior = (seen - start - mine) | before | inner_writes | {m for k, m in local if k[0] <= key[0]}
+            scan_file(root, path, env, at, seen, findings, runner, prior)
     return mine | inner_writes
 
 
@@ -886,7 +896,8 @@ def scan_file(root, path, env, cwd, seen, findings, runner="bash", prior=None):
             return
     # A shell file reads env: (eval "$CMD", $VAR), so each env is read again.
     writes = tuple(sorted(str(m) for m in seen if m and m[0] in ("written", "in-place", "npm-ci")))  # a write since: read again
-    key = (path, lang, (cwd, tuple(sorted((str(k), str(v)) for k, v in env.items()))) if lang == "shell" else (), writes)
+    seen_by = None if prior is None else tuple(sorted(str(m) for m in prior))  # what its caller had done by then
+    key = (path, lang, (cwd, tuple(sorted((str(k), str(v)) for k, v in env.items()))) if lang == "shell" else (), writes, seen_by)
     if key in seen:
         return
     seen.add(key)

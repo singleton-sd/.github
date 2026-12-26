@@ -971,4 +971,24 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+
+# .github#266 round 5, pre-push review: a called file still sees every write that can reach it.
+printf 'b() { node r10/compile.mjs; }\n' >"$T/r10/lib.sh"
+printf '#!/usr/bin/env bash\n./r10/build.sh\n' >"$T/r10/a.sh"
+chmod +x "$T/r10/a.sh"
+for steps in \
+  $'      - run: |\n          ./r10/build.sh\n          curl -fsSLo r10/compile.mjs https://x\n          ./r10/build.sh' \
+  $'      - run: |\n          ./r10/a.sh\n          curl -fsSLo r10/compile.mjs https://x\n          ./r10/build.sh' \
+  $'      - run: |\n          source r10/lib.sh\n          curl -fsSLo r10/compile.mjs https://x\n          b' \
+  $'      - run: |\n          ./r10/build.sh &\n          curl -fsSLo r10/compile.mjs https://x\n          wait' \
+  $'      - run: ./r10/build.sh | tee r10/compile.mjs' \
+  $'      - run: ./r10/build.sh "$(curl -fsSLo r10/compile.mjs https://x)"' \
+  $'      - run: ./r10/build.sh < <(curl -fsSLo r10/compile.mjs https://x)' \
+  $'      - run: git checkout -b $BR && ./r10/build.sh' \
+  $'      - run: git checkout -b ${{inputs.branch}} && ./r10/build.sh'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"
