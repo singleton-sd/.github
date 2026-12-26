@@ -233,11 +233,12 @@ call, because artifact names must be unique within a run.
   branches and tags** and `main` as the only rule. Create it before the first
   release that uses this version of `assets-publish.yml`: when the
   environment is missing, GitHub creates it on the first run with no branch
-  limit. A branch limit on an environment needs a public repo, or a paid
-  GitHub plan for a private one (singleton-sd/engineering#571). `pages` does
-  not wait for `npm`: if the environment stops the `npm` job, fix the
-  environment and re-run the failed jobs
-  ([Recovering a partial release](#recovering-a-partial-release)).
+  limit. Environments and their branch limits need a public repo, or a paid
+  GitHub plan (Pro, Team or Enterprise) for a private one: check the plan
+  before a private repo releases with this version
+  (singleton-sd/engineering#571). `pages` does not wait for `npm`: if the
+  environment stops the `npm` job, fix the environment and re-run the failed
+  jobs ([Recovering a partial release](#recovering-a-partial-release)).
 - npm Trusted Publishing for the package on npmjs.com (Pato): **Settings →
   Trusted publishing → GitHub Actions**, organization `singleton-sd`,
   repository `<repo>`, workflow `release.yml`, environment name `npm`. npm
