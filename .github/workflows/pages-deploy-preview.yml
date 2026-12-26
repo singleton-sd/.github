@@ -364,6 +364,10 @@ jobs:
           URLS: ${{ steps.deploy.outputs.urls }}
         run: |
           set -euo pipefail
+          # Plan outputs are unchecked if the re-read failed: print only
+          # well-formed values.
+          [[ "${BRANCH}" =~ ^pr-[1-9][0-9]{0,11}$ ]] || BRANCH="(invalid)"
+          [[ "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || HEAD_SHA="(invalid)"
           {
             echo "## pages-deploy-preview deploy: ${BRANCH}"
             echo
@@ -485,6 +489,10 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
+          # Plan outputs are unchecked if the re-read failed: print only
+          # well-formed values.
+          [[ "${BRANCH}" =~ ^pr-[1-9][0-9]{0,11}$ ]] || BRANCH="(invalid)"
+          [[ "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || HEAD_SHA="(invalid)"
           {
             echo "## pages-deploy-preview cleanup: ${BRANCH}"
             echo

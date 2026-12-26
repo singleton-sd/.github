@@ -39,7 +39,7 @@ const runEvent = (over = {}) => ({
     ...over,
   },
 });
-const pull = (over = {}) => ({ number: 7, state: 'open', user: { login: 'someone' }, head: { sha: SHA, repo: { full_name: REPO } }, ...over });
+const pull = (over = {}) => ({ number: 7, state: 'open', user: { login: 'someone' }, head: { sha: SHA, ref: 'feat/x', repo: { full_name: REPO } }, ...over });
 
 function fakeApi({ pulls = [pull()], artifacts = ['dist-a', 'dist-b'], expired = [] } = {}) {
   const calls = [];
@@ -202,10 +202,10 @@ test('recheck: cleanup keeps a reopened pull request, deploy stops when closed o
   // The download is built from the inputs and the checked run id.
   assert.deepEqual(closed.download, { runId: '99', artifacts: '{dist-a,dist-b}', single: false });
   // A closed pull request with another head is not this run's: kept here.
-  assert.equal((await recheck({ ...base, MODE: 'cleanup' }, ev, api(pull({ state: 'closed', head: { sha: OTHER, repo: { full_name: REPO } } })))).go, false);
+  assert.equal((await recheck({ ...base, MODE: 'cleanup' }, ev, api(pull({ state: 'closed', head: { sha: OTHER, ref: 'feat/x', repo: { full_name: REPO } } })))).go, false);
   assert.equal((await recheck({ ...base, MODE: 'deploy' }, ev, api(pull()))).go, true);
   assert.equal((await recheck({ ...base, MODE: 'deploy' }, ev, api(pull({ state: 'closed' })))).go, false);
-  assert.equal((await recheck({ ...base, MODE: 'deploy' }, ev, api(pull({ head: { sha: OTHER, repo: { full_name: REPO } } })))).go, false);
+  assert.equal((await recheck({ ...base, MODE: 'deploy' }, ev, api(pull({ head: { sha: OTHER, ref: 'feat/x', repo: { full_name: REPO } } })))).go, false);
   const none = async () => assert.fail('no API call in self-test');
   const st = { ...base, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ID: '51765577288', GITHUB_SHA: SHA, WORKFLOW_REPOSITORY: REPO, PR_NUMBER: '51765577288', RUN_ID: '51765577288' };
   assert.equal((await recheck({ ...st, MODE: 'cleanup', SELF_TEST_STATE: 'reopened' }, {}, none)).go, false);
@@ -238,13 +238,18 @@ test('recheck: the token-holding jobs trust nothing from plan, which may run on 
   ]) {
     await assert.rejects(recheck({ ...base, ...over }, runEvent(evOver), api(pull())), /does not match the triggering/, JSON.stringify([over, evOver]));
   }
+  // Only a successful run deploys (cleanup runs whatever it concluded).
+  await assert.rejects(recheck(base, runEvent({ conclusion: 'failure' }), api(pull())), /not success/);
+  assert.equal((await recheck({ ...base, MODE: 'cleanup' }, runEvent({ conclusion: 'skipped' }), api(pull({ state: 'closed' })))).go, true);
+  // The pull request must be on the run's branch, not another one at the same commit.
+  await assert.rejects(recheck(base, ev, api(pull({ head: { sha: SHA, ref: 'other', repo: { full_name: REPO } } }))), /triggering run's branch/);
   // The pull request itself must be a same-repository one.
   await assert.rejects(recheck(base, ev, api(pull({ head: { sha: SHA, repo: { full_name: 'evil/x' } } }))), /not a same-repository/);
   await assert.rejects(recheck({ ...base, MODE: 'cleanup' }, ev, api(pull({ state: 'closed', user: { login: 'dependabot[bot]' } }))), /not a same-repository/);
   // A dry run from any caller still re-reads, with no client_id.
   const site = { ...base, GITHUB_REPOSITORY: 'singleton-sd/site', CLIENT_ID: '', DRY_RUN: 'true' };
   const siteEv = runEvent({ head_repository: { id: 1, full_name: 'singleton-sd/site' } });
-  assert.equal((await recheck(site, siteEv, api(pull({ head: { sha: SHA, repo: { full_name: 'singleton-sd/site' } } })))).go, true);
+  assert.equal((await recheck(site, siteEv, api(pull({ head: { sha: SHA, ref: 'feat/x', repo: { full_name: 'singleton-sd/site' } } })))).go, true);
 });
 
 test('cleanup deletes only this branch\'s preview deployments, across pages, with force', async () => {

@@ -229,10 +229,13 @@ export async function recheck(env, event, api) {
       throw new Error('recheck: the plan does not match the triggering pull request run.');
     }
     if (!PR_RE.test(env.PR_NUMBER ?? '')) throw new Error('recheck: PR_NUMBER is invalid.');
+    // As plan: only a successful run deploys.
+    if (mode === 'deploy' && run.conclusion !== 'success') throw new Error(`recheck: the triggering run finished ${run.conclusion || '(empty)'}, not success.`);
     pr = await api(`/repos/${repo}/pulls/${env.PR_NUMBER}`);
     if (pr?.head?.repo?.full_name !== repo || pr?.user?.login === DEPENDABOT) {
       throw new Error(`recheck: pull request ${env.PR_NUMBER} is not a same-repository pull request.`);
     }
+    if (pr?.head?.ref !== String(run.head_branch ?? '')) throw new Error(`recheck: pull request ${env.PR_NUMBER} is not on the triggering run's branch.`);
   }
   // What the deploy downloads, built here from the inputs and the checked
   // run id, never from plan outputs.
