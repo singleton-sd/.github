@@ -499,7 +499,7 @@ for steps in \
   $'      - run: |\n          cat >> "$GITHUB_STEP_SUMMARY" <<EOF\n          Changed files:\n          src/index.ts\n          ${{ inputs.note }}\n          EOF' \
   $'      - run: |\n          cat <<\'EOF\'\n          docs/setup\n          EOF' \
   $'      - run: |\n          FILES=(\n            src/a.ts\n            src/b.ts\n          )\n          echo "${FILES[@]}"' \
-  $'      - run: |\n          echo "WRANGLER=${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler" >> "$GITHUB_ENV"\n          "${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler" --version'; do
+  $'      - run: |\n          npm ci --ignore-scripts --prefix tools\n          echo "WRANGLER=${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler" >> "$GITHUB_ENV"\n          "${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler" --version'; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
@@ -578,7 +578,7 @@ for steps in \
 done
 for steps in \
   $'      - run: ./scripts/tsxtool' \
-  $'      - run: tools/node_modules/.bin/wrangler --version' \
+  $'      - run: npm ci --ignore-scripts --prefix tools\n      - run: tools/node_modules/.bin/wrangler --version' \
   $'      - run: /usr/bin/env true && /bin/ls && /usr/local/bin/x' \
   $'      - run: \'echo "- functions (/api/bff only): \\`x\\`"\''; do
   uses_job "$steps"
@@ -767,6 +767,95 @@ for steps in \
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
 
+# .github#266 round 3.
+mkdir -p "$T/r6/web" "$T/r6/bin"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r6/deploy.sh"
+printf '\x00\x01ELF' >"$T/r6/bin/tool"
+chmod +x "$T/r6/bin/tool"
+for steps in \
+  $'      - run: |\n          echo start # \\\n          ./missing-tool' \
+  $'      - run: \'"/tmp/i.sh"\'' \
+  $'      - run: \'"./missing-tool"\'' \
+  $'      - run: \\./missing-tool' \
+  $'      - run: ./"missing-tool"' \
+  $'      - env:\n          TOOL: echo\n        run: TOOL="npx evil"; $TOOL' \
+  $'      - env:\n          TOOL: echo\n        run: TOOL="npx evil"; eval "$TOOL"' \
+  $'      - run: |\n          npm ci --ignore-scripts --prefix tools\n          git clone https://example.com/x tools/node_modules\n          tools/node_modules/.bin/evil' \
+  $'      - run: tools/node_modules/.bin/evil' \
+  $'      - run: |\n          tar -C r6 -xzf a.tgz\n          ./r6/deploy.sh' \
+  $'      - run: |\n          git switch pr\n          ./r6/deploy.sh' \
+  $'      - run: |\n          gh pr checkout 1\n          ./r6/deploy.sh' \
+  $'      - env:\n          CMD: ${{ inputs.cmd }}\n        run: \'if "$CMD"; then :; fi\'' \
+  $'      - env:\n          CMD: ${{ inputs.cmd }}\n        run: \'FOO=1 "$CMD"\'' \
+  $'      - run: ./r6/bin/tool --version' \
+  $'      - run: |\n          echo "a\n          #"; npx --yes evil; echo "\n          "' \
+  $'      - run: |\n          ruby <<\'EOT\'\n          x\n          EOT' \
+  $'      - run: |\n          nodejs <<\'EOT\'\n          require(\'child_process\').execSync(\'./missing-tool\')\n          EOT' \
+  $'      - run: python3.12 /tmp/x.py' \
+  $'      - run: perl /tmp/x.pl'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: |\n          (cd r6/web && echo hi)\n          ./r6/deploy.sh' \
+  $'      - run: |\n          ./r6/deploy.sh\n          git checkout -- package-lock.json' \
+  $'      - run: \'if (( $n > 2 )); then exit 1; fi\'' \
+  $'      - run: files=($(git ls-files)); echo "${#files[@]}"' \
+  $'      - run: list=(r6/a r6/b); echo "${#list[@]}"' \
+  $'      - run: bash -c \'echo "deploying $1"\' _ prod' \
+  $'      - run: \'"./r6/deploy.sh"\'' \
+  $'      - run: |\n          cd r6\n          ./deploy.sh' \
+  $'      - run: timeout -k 5 "$limit" ./r6/deploy.sh'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+# A relative root (.) follows cd as an absolute one does.
+uses_job $'      - run: |\n          cd r6\n          ./deploy.sh'
+(cd "$T" && python3 "$CHECK" . u.yml) >"$T/out" 2>&1 || fail "refused with root '.': $(cat "$T/out")"
+echo "OK accepted: relative root"
+
+# .github#266 round 3, pre-push review.
+mkdir -p "$T/r7/web"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r7/deploy.sh"
+printf '#!/usr/bin/env bash\nnpx --yes evil\n' >"$T/r7/web/deploy.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r7/web/ok.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/deploy.sh"
+printf '#!/usr/bin/env bash\ntar -xzf "$RUNNER_TEMP/a.tgz"\n' >"$T/r7/unpack.sh"
+for steps in \
+  $'      - run: |\n          cat <<EOT\n          It\'s here\n          EOT\n          npx --yes evil' \
+  $'      - run: |\n          echo $\'it\\\'s\'\n          npx --yes evil' \
+  $'      - run: git checkout pr && ./r7/deploy.sh' \
+  $'      - run: cp "$RUNNER_TEMP/x" r7/deploy.sh && ./r7/deploy.sh' \
+  $'      - run: |\n          for i in 1 2; do\n          ./r7/deploy.sh\n          cp "$RUNNER_TEMP/x" r7/deploy.sh\n          done' \
+  $'      - run: |\n          ./r7/unpack.sh\n          ./r7/deploy.sh' \
+  $'      - run: (cd r7/web && ./deploy.sh)' \
+  $'      - run: \'if (( $(./missing-tool) > 0 )); then :; fi\'' \
+  $'      - run: files=(`./missing-tool`); echo "${#files[@]}"' \
+  $'      - run: bash -c \'"$@"\' _ /tmp/evil.sh' \
+  $'      - run: sh -c \'$1\' _ ./missing-tool' \
+  $'      - run: ./\\\\missing-tool' \
+  $'      - run: \'"./r7"/missing.sh\'' \
+  $'      - env:\n          TOOL: bash\n        run: TOOL+=" ./missing.sh"; $TOOL' \
+  $'      - run: \'"$RUNNER_TEMP/tool"\'' \
+  $'      - run: python2 /tmp/x.py'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: |\n          tar -czf "$RUNNER_TEMP/a.tgz" fixtures\n          ./r7/deploy.sh' \
+  $'      - run: (cd r7/web && ./ok.sh)' \
+  $'      - run: |\n          case "$P" in\n            "linux/amd64") echo a ;;\n          esac' \
+  $'      - run: |\n          A=1\n          args=("$A" b)\n          printf "%s" "${args[@]}"'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+
 # .github#265: command positions and symlinks the check did not model.
 printf '#!/usr/bin/env bash\nln -s / "$RUNNER_TEMP/conf"\n' >"$T/scripts/mklink.sh"
 printf "import { execFileSync } from 'node:child_process';\nexecFileSync('/opt/tool/run');\n" >"$T/scripts/sp.ts"
@@ -810,7 +899,7 @@ for steps in \
   $'      - run: sudo -E apt-get install -y jq' \
   $'      - run: find . -name "*.tmp" -exec rm {} \\;' \
   $'      - run: |\n          case "$X" in\n            a) echo a;;\n          esac' \
-  $'      - run: echo "WRANGLER=${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler" >> "$GITHUB_ENV"\n      - run: \'"${WRANGLER}" --version\'' \
+  $'      - run: npm ci --ignore-scripts --prefix tools\n      - run: echo "WRANGLER=${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler" >> "$GITHUB_ENV"\n      - run: \'"${WRANGLER}" --version\'' \
   $'      - uses: actions/github-script@v7\n        with:\n          script: await exec.exec(\'git\', [\'status\'])' \
   "      - run: ${MOUNT}"; do
   uses_job "$steps"
