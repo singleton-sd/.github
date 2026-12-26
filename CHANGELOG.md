@@ -19,8 +19,10 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   that changes directory leaves none). A path the job writes (`>`,
   `curl -o`, `tee`, `cp`, in any step) and then runs fails, and so does a
   repo path run after `sed -i`, `patch`, `git apply`/`checkout`, `tar x`,
-  `unzip` or `curl -O`; only `/bin`, `/usr/bin`, `/usr/local/bin` tools and
-  `<dir>/node_modules/.bin/<name>` are exempt. Files are read as the command
+  `unzip`, `curl -O`, `git switch` or `gh pr checkout`; perl, ruby, php,
+  pwsh, java, bun, `nodejs` and `pythonX.Y` fail; a quoted literal path as
+  the command is resolved and an escaped one fails; only `/bin`, `/usr/bin`, `/usr/local/bin` tools and
+  `<dir>/node_modules/.bin/<name>` after `npm ci --prefix <dir>` are exempt. Files are read as the command
   that runs them reads them (`bash x` as shell, `node`/`tsx`/`ts-node x` as
   node, a direct run by the interpreter its `#!` names after `env -S`);
   `deno` fails in any form. A `#!` naming another interpreter (`npx`, bun, deno,
