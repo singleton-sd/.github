@@ -785,7 +785,7 @@ When it deploys ([`scripts/pages-deploy-app-plan.mjs`](../scripts/pages-deploy-a
 | Trigger | Result |
 | --- | --- |
 | `push` or `workflow_dispatch` on `production_branch` | Production deploy |
-| `pull_request` from the same repository | Preview on branch `pr-<number>`. **Do not call it there:** no `pull_request` or `pull_request_target` run may get the deploy token. Callers only build on pull requests; [`pages-deploy-preview.yml`](../.github/workflows/pages-deploy-preview.yml) deploys the preview from a `workflow_run` run on `main` (.github#129). The login would fail anyway: the deploy app trusts `main` only |
+| `pull_request` from the same repository | Preview on branch `pr-<number>`. **Do not call it there:** no `pull_request` or `pull_request_target` run logs in to the cloud or gets a deploy token. Callers only build on pull requests; [`pages-deploy-preview.yml`](../.github/workflows/pages-deploy-preview.yml) deploys the preview from a `workflow_run` run on `main` (.github#129). The login would fail anyway: the deploy app trusts `main` only |
 | `pull_request` from a fork | Skipped (no token reaches fork code paths) |
 | Anything else | Fails, unless `dry_run` (preview plan on branch `dry-run`) |
 
