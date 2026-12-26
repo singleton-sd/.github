@@ -1,8 +1,10 @@
 # Mint a singleton-release GitHub App token (.github#110).
 # The App private key comes from Key Vault over GitHub OIDC: the release app's
 # federated credentials accept refs/heads/main only, so a run from any other
-# branch cannot read it. While callers move over, a passed private-key is the
-# fallback, used only when none of the Azure inputs is set.
+# branch cannot read it. In that same session, before the Key Vault read, the
+# App ID and the vault name are read from App Configuration (.github#275), so
+# a caller needs no variable. While direct callers move over, a passed
+# private-key with app-id is the fallback, used only when no Azure input is set.
 # The key travels as a step output inside this action only (never GITHUB_ENV),
 # and the az session is logged out before the token is minted. The token is
 # scoped to the caller's own repository only (.github#164).
@@ -15,14 +17,18 @@ description: >-
   value.
 inputs:
   app-id:
-    description: string (required). singleton-release App ID (vars.RELEASE_APP_ID). Not a secret.
-    required: true
+    description: >-
+      string (optional, deprecated). Ignored, with a warning, on the Key Vault
+      path: the App ID is platform:GHA_RELEASE_APP_ID in App Configuration
+      (.github#275). Used only by the repo-secret fallback.
+    required: false
+    default: ""
   azure-client-id:
-    description: string (optional). vars.AZURE_RELEASE_CLIENT_ID. Set all four Azure inputs or none.
+    description: string (optional). Release app client ID. Empty uses ssd-gha-release-oidc. Not a secret.
     required: false
     default: ""
   azure-tenant-id:
-    description: string (optional). vars.AZURE_TENANT_ID.
+    description: string (optional). Entra tenant ID. Empty uses the org tenant. Not a secret.
     required: false
     default: ""
   azure-subscription-id:
@@ -30,7 +36,7 @@ inputs:
     required: false
     default: ""
   key-vault-name:
-    description: string (optional). vars.AZURE_RELEASE_KEY_VAULT_NAME.
+    description: string (optional, deprecated, ignored with a warning). The vault is platform:GHA_RELEASE_KEY_VAULT_NAME in App Configuration (.github#275).
     required: false
     default: ""
   key-vault-secret-name:
@@ -40,8 +46,8 @@ inputs:
   private-key:
     description: >-
       string (optional, secret). Transition fallback: secrets.RELEASE_APP_PRIVATE_KEY.
-      Used only when no Azure input is set. Removed once every caller reads
-      Key Vault (.github#110).
+      Used only with app-id and when no Azure input is set. Removed once every
+      caller reads Key Vault (.github#110).
     required: false
     default: ""
   repositories:
@@ -104,17 +110,27 @@ runs:
       if: ${{ steps.source.outputs.source == 'oidc' }}
       uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
       with:
-        client-id: ${{ inputs.azure-client-id }}
-        tenant-id: ${{ inputs.azure-tenant-id }}
-        # No subscription: the step only reads one Key Vault secret (.github#122).
+        client-id: ${{ steps.source.outputs.client_id }}
+        tenant-id: ${{ steps.source.outputs.tenant_id }}
+        # No subscription: the steps read the store by endpoint and one Key
+        # Vault secret (.github#122).
         allow-no-subscriptions: true
+
+    - name: Read the release settings from App Configuration
+      id: appconfig
+      if: ${{ steps.source.outputs.source == 'oidc' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
+        bash "${REPO_ROOT}/scripts/release-app-config-read.sh"
 
     - name: Read the App key from Key Vault
       id: kv
       if: ${{ steps.source.outputs.source == 'oidc' }}
       shell: bash
       env:
-        KEY_VAULT_NAME: ${{ inputs.key-vault-name }}
+        KEY_VAULT_NAME: ${{ steps.appconfig.outputs.key_vault_name }}
         AZURE_OIDC_SECRETS: RELEASE_APP_PRIVATE_KEY=${{ inputs.key-vault-secret-name }}
         AZURE_KV_WRITE_TO: output
       run: |
@@ -136,7 +152,7 @@ runs:
       id: app-token
       uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       with:
-        app-id: ${{ inputs.app-id }}
+        app-id: ${{ steps.source.outputs.source == 'oidc' && steps.appconfig.outputs.app_id || inputs.app-id }}
         private-key: ${{ steps.source.outputs.source == 'oidc' && steps.kv.outputs.RELEASE_APP_PRIVATE_KEY || inputs.private-key }}
         owner: ${{ github.repository_owner }}
         repositories: ${{ steps.repo.outputs.name }}
@@ -147,6 +163,7 @@ runs:
       shell: bash
       env:
         KEY_SOURCE: ${{ steps.source.outputs.source }}
+        CONFIG_READ: ${{ steps.appconfig.outcome }}
         MINTED: ${{ steps.app-token.outputs.token != '' }}
         TOKEN_REPO: ${{ steps.repo.outputs.name }}
         WORKFLOW_REF: ${{ github.workflow_ref }}
@@ -157,6 +174,9 @@ runs:
           echo "## singleton-release App token"
           echo
           echo "- key source: \`${KEY_SOURCE}\`"
+          if [ "${KEY_SOURCE}" = oidc ]; then
+            echo "- config source: \`app-config\` (platform:GHA_RELEASE_APP_ID, platform:GHA_RELEASE_KEY_VAULT_NAME), read: \`${CONFIG_READ}\`"
+          fi
           echo "- token minted: \`${MINTED}\`"
           echo "- repository: \`${TOKEN_REPO}\`"
           echo "- workflow_ref: \`${WORKFLOW_REF}\`"

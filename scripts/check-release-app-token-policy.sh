@@ -15,6 +15,11 @@
 #     `bash|node .github-workflows-src/scripts/<file>`. The whole job is
 #     pinned by sha256 (DEPLOY_JOB_SHA256), and its workflow has no
 #     workflow-level env: or defaults:.
+#   - no release-app-token step passes app-id, key-vault-name or
+#     azure-subscription-id, or any of vars.RELEASE_APP_ID,
+#     vars.AZURE_RELEASE_KEY_VAULT_NAME, vars.AZURE_RELEASE_CLIENT_ID and
+#     vars.AZURE_TENANT_ID: the action reads its settings from App
+#     Configuration and has the IDs built in (.github#275).
 # Usage: check-release-app-token-policy.sh [repo-root]
 set -euo pipefail
 
@@ -58,6 +63,9 @@ DEPLOY_RUN_IDS = {"clear-helper", "install-wrangler", "check-output", "logout", 
 HELPER_RUN = re.compile(r"^(bash \.github-workflows-src/scripts/[A-Za-z0-9_-]+\.sh|node \.github-workflows-src/scripts/[A-Za-z0-9_-]+\.mjs)$")
 TOKEN_ACTION = re.compile(r"(^|/)actions/release-app-token(@|$)")
 SECRET = re.compile(r"secrets\.RELEASE_APP_PRIVATE_KEY")
+# Settings the action reads itself since .github#275.
+RETIRED_INPUTS = ("app-id", "key-vault-name", "azure-subscription-id")
+RETIRED_VARS = re.compile(r"(vars|secrets)\.(RELEASE_APP_ID|AZURE_RELEASE_KEY_VAULT_NAME|AZURE_RELEASE_CLIENT_ID|AZURE_TENANT_ID)\b")
 errors = []
 
 
@@ -115,6 +123,10 @@ for path in sorted(WORKFLOWS.glob("*.yml")):
                     errors.append(f"{where}: secrets.RELEASE_APP_PRIVATE_KEY in {key}; pass it only as release-app-token's private-key")
             with_block = step.get("with") if isinstance(step.get("with"), dict) else {}
             for key, value in with_block.items():
+                if is_token_action and key in RETIRED_INPUTS:
+                    errors.append(f"{where}: release-app-token's {key} input is retired; the action reads it from App Configuration (.github#275)")
+                if is_token_action and RETIRED_VARS.search(str(value)):
+                    errors.append(f"{where}: with.{key} passes a retired release variable; the action has its settings built in or reads them from App Configuration (.github#275)")
                 if mentions_secret(value) and not (is_token_action and key == "private-key"):
                     errors.append(f"{where}: secrets.RELEASE_APP_PRIVATE_KEY in with.{key}; pass it only as release-app-token's private-key")
         if mentions_secret(job.get("env")):

@@ -70,8 +70,11 @@ jobs:
       release_type: ${{ inputs.release_type || '' }}
 ```
 
-Set the repository variable `RELEASE_APP_ID` and the four `AZURE_RELEASE_*`
-variables (below); the App key comes from Key Vault. `id-token: write` is
+No repository variable is needed for releases: the repository needs only
+its `main`-only federated credential on the release app (below), and the App
+key comes from Key Vault. Keep `RELEASE_APP_ID` where `pages-deploy.yml`
+still mints (with the repository secret, in production and preview mode), and `AZURE_RELEASE_CLIENT_ID` and `AZURE_TENANT_ID`
+where `lib-publish.yml`'s `storybook-deploy` runs. `id-token: write` is
 required even though only the push job uses it: GitHub checks a reusable
 workflow's job permissions against the caller's grant when the run starts,
 so a caller without it fails before any job runs. Outputs `released`,
@@ -149,13 +152,28 @@ A new releasing repository needs its own credential with its repository ID
 [`actions/release-app-token`](../actions/release-app-token/action.yml) mints
 the App token:
 
-- With all four Azure inputs set, it logs in over GitHub OIDC, reads the key
-  as a step output (never `GITHUB_ENV`), logs out of Azure, then mints the
-  token. A passed `private-key` is ignored.
-- With no Azure input set, it uses the passed `private-key` and warns
-  (transition fallback). A partial Azure set fails.
-- The job summary names the key source (`oidc` or `repo-secret`), never a
-  value.
+- By default it logs in over GitHub OIDC as `ssd-gha-release-oidc` (client
+  and tenant IDs built in; a non-empty `azure-client-id` or `azure-tenant-id`
+  input wins). In that session it reads `platform:GHA_RELEASE_APP_ID` and
+  `platform:GHA_RELEASE_KEY_VAULT_NAME` (unlabeled) from the prod store
+  `https://ssd-global-appcs-runtime-prod-ae.azconfig.io` in one list call
+  (.github#275), then the key from that vault as a step output (never
+  `GITHUB_ENV`), logs out of Azure, then mints the token. A passed
+  `private-key` is ignored.
+- A missing value, a Key Vault reference, two unlabeled items, an App ID
+  that is not `^[1-9][0-9]{0,9}$` or a vault name outside the Azure rule or
+  `ssd-<name>-kv-prod-ae` fails the run. The error names the key and the
+  rule, never the value. There is no fallback to variables.
+- `app-id` and `key-vault-name` are deprecated: on this path they are
+  ignored with a warning that names the input.
+- With no Azure input set, a passed `private-key` and `app-id`, it uses them
+  and warns (transition fallback for direct callers).
+- The job summary names the key source (`oidc` or `repo-secret`) and, on
+  `oidc`, the config source and key names, never a value.
+
+The release identity reads the store with **App Configuration Data
+Reader** on that one store; the role and both keys come from
+engineering#578.
 
 ```yaml
 permissions:
@@ -164,19 +182,15 @@ permissions:
 steps:
   - id: app-token
     uses: singleton-sd/.github/actions/release-app-token@v1
-    with:
-      app-id: ${{ vars.RELEASE_APP_ID }}
-      azure-client-id: ${{ vars.AZURE_RELEASE_CLIENT_ID }}
-      azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
-      key-vault-name: ${{ vars.AZURE_RELEASE_KEY_VAULT_NAME }}
 ```
 
 Rollout (Pato, 20 Dec 2026, two PRs): `self-release` read Key Vault first
 (PR 1). In PR 2, `release-version.yml` (push job) and `lib-publish.yml` (tag
 job) mint with `actions/release-app-token` too, so their callers grant
-`id-token: write`. `RELEASE_APP_PRIVATE_KEY` stays accepted as the fallback
-for a caller without the `AZURE_RELEASE_*` variables until every releasing
-repository reads Key Vault; then the input and the repository secrets go.
+`id-token: write`. Since .github#275 the shared workflows pass no variable
+and no `private-key` (their `RELEASE_APP_PRIVATE_KEY` secret is accepted and
+ignored); the action's `private-key` input stays for direct callers until
+every releasing repository reads Key Vault.
 `pages-deploy.yml` keeps the repository secret for now: its previews run on
 pull requests, which a main-only credential never serves, and its marketing
 callers move with their preview issues. Production deploys use
@@ -185,7 +199,9 @@ instead (.github#126): Key Vault only, no repository secret
 ([pages.md](pages.md#production-deploys-pages-deploy-productionyml)).
 [`scripts/check-release-app-token-policy.sh`](../scripts/check-release-app-token-policy.sh)
 (`self-ci`) keeps it that way: only `actions/release-app-token` mints the
-token, the key reaches nothing but its `private-key` input, and in the
+token, the key reaches nothing but its `private-key` input, no step passes
+it `app-id`, `key-vault-name` or the retired `RELEASE_APP_ID`,
+`AZURE_RELEASE_*` and `AZURE_TENANT_ID` variables (.github#275), and in the
 release workflows only the token job holds `id-token: write`. The one other
 job allowed it is `lib-publish.yml`'s optional `storybook-deploy`
 (.github#125, [lib.md](lib.md#storybook-on-cloudflare-pages-github125)): it

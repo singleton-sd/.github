@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Pick where actions/release-app-token gets the singleton-release App key
-# (.github#110):
-#   oidc        all three Azure inputs set (client, tenant, vault; no
-#               subscription, .github#122): read it from Key Vault over GitHub
-#               OIDC (main-only federated credential). A passed private key is
-#               ignored.
-#   repo-secret no Azure input set and a private key passed: use that key
-#               (transition fallback until callers grant id-token: write).
-# Anything else fails: a partial Azure set is a misconfiguration, not a
-# reason to fall back. Writes source=<oidc|repo-secret> to GITHUB_OUTPUT.
-# Logs which path it took, never a value.
+# (.github#110, .github#275):
+#   oidc        the default: read it from Key Vault over GitHub OIDC
+#               (main-only federated credential). The App ID and the vault
+#               come from App Configuration (release-app-config-read.sh). The
+#               client and tenant IDs are the constants below unless an input
+#               is set. A passed private key is ignored.
+#   repo-secret no Azure input set, a private key passed and app-id passed:
+#               use that key and that App ID (transition fallback for direct
+#               callers, unchanged from .github#110).
+# app-id and key-vault-name are deprecated: on the oidc path they are ignored
+# with a warning. Writes source, client_id and tenant_id to GITHUB_OUTPUT.
+# Logs which path it took and input names, never a value.
 set -euo pipefail
 
 fail() {
@@ -29,41 +31,40 @@ trim() {
   printf '%s' "$s"
 }
 
+# ssd-gha-release-oidc (.github#110) and the org tenant (as app-config-read).
+DEFAULT_CLIENT_ID="72b3e9de-7266-4b35-9ed9-06cbfb527f67"
+DEFAULT_TENANT_ID="9a0e57d7-e58e-4e8b-814d-037cd7d9015c"
+uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+
 [ -n "${GITHUB_OUTPUT:-}" ] || fail "GITHUB_OUTPUT is not set."
-[ -n "$(trim "${APP_ID:-}")" ] || fail "app-id is empty. Set vars.RELEASE_APP_ID for the singleton-release GitHub App."
 
-set_names=()
-unset_names=()
-for pair in \
-  "azure-client-id=${AZURE_CLIENT_ID_IN:-}" \
-  "azure-tenant-id=${AZURE_TENANT_ID_IN:-}" \
-  "key-vault-name=${KEY_VAULT_NAME_IN:-}"; do
-  name="${pair%%=*}"
-  value="$(trim "${pair#*=}")"
-  if [ -n "$value" ]; then
-    set_names+=("$name")
-  else
-    unset_names+=("$name")
-  fi
-done
+app_id="$(trim "${APP_ID:-}")"
+client_id="$(trim "${AZURE_CLIENT_ID_IN:-}")"
+tenant_id="$(trim "${AZURE_TENANT_ID_IN:-}")"
+key_vault_name="$(trim "${KEY_VAULT_NAME_IN:-}")"
 
-if [ "${#set_names[@]}" -eq 3 ]; then
-  if [ -n "${HAS_PRIVATE_KEY:-}" ] && [ "${HAS_PRIVATE_KEY}" = true ]; then
-    echo "Azure OIDC inputs are set; ignoring the passed private key."
-  fi
-  echo "Key source: Key Vault over GitHub OIDC."
-  echo "source=oidc" >>"$GITHUB_OUTPUT"
-  exit 0
-fi
-
-if [ "${#set_names[@]}" -gt 0 ]; then
-  fail "Azure OIDC inputs are partly set (missing: ${unset_names[*]}). Set all of AZURE_RELEASE_CLIENT_ID, AZURE_TENANT_ID and AZURE_RELEASE_KEY_VAULT_NAME, or none."
-fi
-
-if [ "${HAS_PRIVATE_KEY:-}" = true ]; then
-  echo "::warning::Key source: the RELEASE_APP_PRIVATE_KEY repo secret (transition fallback). Set the AZURE_RELEASE_* variables and grant id-token: write to move to Key Vault (.github#110)."
+if [ -z "${client_id}${tenant_id}${key_vault_name}" ] && [ "${HAS_PRIVATE_KEY:-}" = true ] && [ -n "$app_id" ]; then
+  echo "::warning::Key source: the RELEASE_APP_PRIVATE_KEY repo secret (transition fallback). Drop private-key and app-id and grant id-token: write to move to Key Vault (.github#110, .github#275)."
   echo "source=repo-secret" >>"$GITHUB_OUTPUT"
   exit 0
 fi
 
-fail "No key source: set the AZURE_RELEASE_* variables and grant id-token: write (Key Vault over OIDC), or pass private-key."
+deprecated() {
+  echo "::warning::The $1 input is deprecated and ignored: the value comes from App Configuration (.github#275). Stop passing it."
+}
+[ -z "$app_id" ] || deprecated app-id
+[ -z "$key_vault_name" ] || deprecated key-vault-name
+if [ "${HAS_PRIVATE_KEY:-}" = true ]; then
+  echo "Key Vault over OIDC is used; ignoring the passed private key."
+fi
+[ -n "$client_id" ] || client_id="$DEFAULT_CLIENT_ID"
+[ -n "$tenant_id" ] || tenant_id="$DEFAULT_TENANT_ID"
+[[ "$client_id" =~ $uuid_re ]] || fail "azure-client-id must be a GUID or empty."
+[[ "$tenant_id" =~ $uuid_re ]] || fail "azure-tenant-id must be a GUID or empty."
+
+echo "Key source: Key Vault over GitHub OIDC."
+{
+  echo "source=oidc"
+  echo "client_id=${client_id}"
+  echo "tenant_id=${tenant_id}"
+} >>"$GITHUB_OUTPUT"

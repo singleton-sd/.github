@@ -162,10 +162,6 @@ jobs:
         if: ${{ !inputs.dry_run }}
         uses: ./.github-workflows-src/actions/release-app-token # zizmor: ignore[self-repository]
         with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
-          azure-client-id: ${{ vars.AZURE_RELEASE_CLIENT_ID }}
-          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          key-vault-name: ${{ vars.AZURE_RELEASE_KEY_VAULT_NAME }}
           repositories: ${{ steps.event.outputs.repo_name }}
 
       - name: Require the Key Vault key
