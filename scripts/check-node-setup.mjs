@@ -94,6 +94,7 @@ import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { loadYaml } from "./check-caller-contract.mjs";
+import { escapeData, escapeProperty, printable } from "./workflow-command.mjs";
 
 // A command word, not part of a path or name (node_modules, .node, --node).
 const NODE_COMMAND = /(?:^|[\s;&|(`"'])(node|npm|npx|pnpm|corepack)(?=[\s"']|$)/;
@@ -865,7 +866,7 @@ export function main(argv) {
     try {
       workflow = loadYaml(readFileSync(file, "utf8"));
     } catch (error) {
-      console.error(`${rel}: ${error.message}`);
+      console.error(printable(`check-node-setup: ${rel}: ${error.message}`));
       return 2;
     }
     if (!isShared(rel, workflow)) continue;
@@ -876,10 +877,10 @@ export function main(argv) {
         // Found by following a script or action ref: a warning, never a
         // failure, since the follower can be wrong (.github#137).
         warned += 1;
-        console.log(`::warning file=${rel}::${message} (followed; .github#137)`);
+        console.log(`::warning file=${escapeProperty(rel)}::${escapeData(message)} (followed; .github#137)`);
       } else {
         bad += 1;
-        console.log(`FAIL ${message} (.github#133)`);
+        console.log(`FAIL ${printable(message)} (.github#133)`);
       }
     }
   }

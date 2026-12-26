@@ -12,6 +12,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { escapeData, printable } from "./workflow-command.mjs";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_BANNED = join(THIS_DIR, "banned-steps.json");
@@ -362,12 +363,12 @@ export function main(argv = process.argv.slice(2)) {
     enforceBannedSteps: args.enforceBannedSteps,
   });
   for (const warning of result.warnings) {
-    process.stderr.write(`::warning::${warning.message}\n`);
-    process.stderr.write(`${warning.message}\n`);
+    process.stderr.write(`::warning::${escapeData(warning.message)}\n`);
+    process.stderr.write(`${printable(warning.message)}\n`);
   }
   for (const error of result.errors) {
-    process.stderr.write(`::error::${error.message}\n`);
-    process.stderr.write(`${error.message}\n`);
+    process.stderr.write(`::error::${escapeData(error.message)}\n`);
+    process.stderr.write(`${printable(error.message)}\n`);
   }
   const payload = {
     fileCount: result.files.length,

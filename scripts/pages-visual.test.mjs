@@ -870,3 +870,43 @@ test("#99: cleanup hides the comment and removes the block, unless reopened", as
 test("unknown command is a usage error", async () => {
   assert.equal(await quiet(() => main(["nope"], baseEnv({}), fakeApi({}))), 2);
 });
+
+// .github#246: env values and API text in ::error:: lines are encoded.
+test("::error:: lines encode the artifact name, the label and API errors; plain lines are printable", async (t) => {
+  const BAD = "x\r\n::stop-commands::y%";
+  const ENCODED = "x%0D%0A::stop-commands::y%25";
+  const lines = [];
+  const logged = [];
+  t.mock.method(console, "error", (line) => lines.push(String(line)));
+  t.mock.method(console, "log", (line) => logged.push(String(line)));
+  const none = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [] } });
+  assert.equal(await main(["find-report"], baseEnv({ VISUAL_ARTIFACT_NAME: BAD, VISUAL_EVENT_ACTION: "labeled", VISUAL_EVENT_LABEL: "visual-accepted" }), none, noWait), 1);
+  const labels = fakeApi({ "GET /repos/o/r/issues/7/labels": [], "GET /repos/o/r/issues/7/events": [] });
+  const env = baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()), VISUAL_ACCEPT_LABEL: BAD });
+  assert.equal(await main(["gate"], env, labels, noWait), 1);
+  const failing = { request: async () => { throw new Error(`HTTP 500: ${BAD}`); } };
+  assert.equal(await main(["cleanup"], baseEnv({}), failing), 1);
+  assert.equal(lines.length, 3, lines.join("\n"));
+  for (const line of lines) {
+    assert.match(line, /^::error::/);
+    assert.doesNotMatch(line, /[\r\n]/);
+    assert.ok(line.includes(ENCODED), line);
+  }
+  // No report, and no accept-label event: the keep_last line names the artifact.
+  assert.equal(await main(["find-report"], baseEnv({ VISUAL_ARTIFACT_NAME: BAD }), none, noWait), 0);
+  // The label is on but no labeled event is listed: the settle loop names it.
+  const stale = fakeApi({ "GET /repos/o/r/issues/7/labels": [{ name: BAD }], "GET /repos/o/r/issues/7/events": [] });
+  assert.equal(await main(["gate"], env, stale, noWait), 1);
+  for (const text of ["No live x\\u000d\\u000a::stop-commands::y% report", "Label x\\u000d\\u000a::stop-commands::y% is on the pull request"]) {
+    assert.ok(logged.some((l) => l.startsWith(text)), `${text} not in:\n${logged.join("\n")}`);
+  }
+  // A label that starts with :: never opens a plain line.
+  const colon = fakeApi({ "GET /repos/o/r/issues/7/labels": [{ name: "::stop-commands::t" }], "GET /repos/o/r/issues/7/events": [] });
+  assert.equal(await main(["gate"], baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()), VISUAL_ACCEPT_LABEL: "::stop-commands::t" }), colon, noWait), 1);
+  assert.ok(logged.some((l) => l.startsWith("Label ::stop-commands::t is on")), logged.join("\n"));
+  assert.ok(logged.some((l) => l.startsWith("Verdict: ::stop-commands::t ")), logged.join("\n"));
+  for (const line of logged) assert.ok(!line.startsWith("::"), line);
+  // The plain verdict line before the gate's ::error:: is printable.
+  for (const line of logged) assert.doesNotMatch(line, /[\r\n]/);
+  assert.ok(logged.some((l) => l.includes("x\\u000d\\u000a::stop-commands::y%")), logged.join("\n"));
+});

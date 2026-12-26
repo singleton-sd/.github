@@ -297,9 +297,10 @@ jobs:
           # moves back (npm 11 also refuses to move it implicitly). Only E404
           # (no package yet) means "no latest"; any other error fails.
           # --prefer-online: a cached or stale latest must not hide a backport.
+          # npm's error text goes through fail(), encoded, never as raw lines (.github#251).
           view_err="${RUNNER_TEMP}/npm-view-latest.err"
           if ! latest="$(npm view "${NAME}" dist-tags.latest --prefer-online 2>"${view_err}")"; then
-            grep -q E404 "${view_err}" || { cat "${view_err}" >&2; fail "npm view ${NAME} dist-tags.latest failed."; }
+            grep -q E404 "${view_err}" || fail "npm view ${NAME} dist-tags.latest failed. Its error output: $(cat "${view_err}")"
             latest=""
           fi
           tag_args=()

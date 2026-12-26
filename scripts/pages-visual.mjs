@@ -19,6 +19,7 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 /** Markers per report_name, so two sites in one repository keep their own. */
 export function markers(reportName = "visual-report") {
@@ -352,7 +353,7 @@ export async function findReport(env, api, wait = sleep) {
     const found = ready ? live.find((a) => !own || Date.parse(a.created_at) >= Date.parse(own.created_at)) ?? null : null;
     if (found) return { found, expired: false };
     if (i + 1 < tries) {
-      console.log(`No ${name} report for ${head} yet; waiting.`);
+      console.log(printable(`No ${name} report for ${head} yet; waiting.`));
       await wait(5000);
     }
   }
@@ -547,7 +548,7 @@ async function settledVerdict(env, api, wait) {
     // case a remove and re-add is not listed yet either.
     const likely = !facts.labelAddedAt || facts.removedSince || startedByLabel;
     if (i >= (likely ? 5 : 2)) break;
-    console.log(`${facts.label} is on the pull request but no labeled event after the report is listed yet; checking again.`);
+    console.log(printable(`Label ${facts.label} is on the pull request but no labeled event after the report is listed yet; checking again.`));
     await wait(5000);
   }
   return { facts, verdict };
@@ -639,16 +640,16 @@ export async function main(argv = process.argv.slice(2), env = process.env, api 
         // Expired, or no longer listed once expired (or deleted): the same case.
         if (!found && keepsLastVerdict(env)) {
           out(env, "keep_last", "true");
-          console.log(`No live ${env.VISUAL_ARTIFACT_NAME} report for ${env.VISUAL_HEAD_SHA} (expired or no longer listed); the gate keeps the last verdict.`);
+          console.log(printable(`No live ${env.VISUAL_ARTIFACT_NAME} report for ${env.VISUAL_HEAD_SHA} (expired or no longer listed); the gate keeps the last verdict.`));
           return 0;
         }
         if (!found) {
           console.error(
             ownMissing
-              ? `::error::This run's ${env.VISUAL_ARTIFACT_NAME} upload is not listed by the artifacts API. Re-run the whole workflow run.`
+              ? `::error::This run's ${escapeData(env.VISUAL_ARTIFACT_NAME)} upload is not listed by the artifacts API. Re-run the whole workflow run.`
               : expired
-              ? `::error::The ${env.VISUAL_ARTIFACT_NAME} report for ${env.VISUAL_HEAD_SHA} has expired. Re-run the capture job (or push), review the new report, then add the label.`
-              : `::error::No ${env.VISUAL_ARTIFACT_NAME} report for ${env.VISUAL_HEAD_SHA} from this workflow. The capture job must pass on this commit first.`,
+              ? `::error::The ${escapeData(env.VISUAL_ARTIFACT_NAME)} report for ${escapeData(env.VISUAL_HEAD_SHA)} has expired. Re-run the capture job (or push), review the new report, then add the label.`
+              : `::error::No ${escapeData(env.VISUAL_ARTIFACT_NAME)} report for ${escapeData(env.VISUAL_HEAD_SHA)} from this workflow. The capture job must pass on this commit first.`,
           );
           return 1;
         }
@@ -660,13 +661,14 @@ export async function main(argv = process.argv.slice(2), env = process.env, api 
       }
       case "gate": {
         const verdict = await gate(env, client, wait);
-        console.log(verdict.reason);
+        // A fixed lead word: the reason can start with the caller's label.
+        console.log(`Verdict: ${printable(verdict.reason)}`);
         if (verdict.pass) return 0;
         if (env.VISUAL_DRY_RUN === "true") {
           console.log("dry_run: the verdict is an output, not a failure.");
           return 0;
         }
-        console.error(`::error::${verdict.reason}`);
+        console.error(`::error::${escapeData(verdict.reason)}`);
         return 1;
       }
       case "comment":
@@ -680,7 +682,7 @@ export async function main(argv = process.argv.slice(2), env = process.env, api 
         return 2;
     }
   } catch (err) {
-    console.error(`::error::pages-visual ${argv[0]}: ${err.message}`);
+    console.error(`::error::pages-visual ${escapeData(argv[0])}: ${escapeData(errorText(err))}`);
     return 1;
   }
 }
