@@ -52,7 +52,8 @@ One workflow run per merge to `main`:
    completed.
 3. When it released, `assets-publish.yml` builds that tag once and publishes it:
    - **npm**: the tarball, with Trusted Publishing (`--provenance`, no token),
-     from a job in the repo's `npm` environment (limited to `main`), one
+     from a job in the repo's `npm` environment (limited to `main`, see
+     [setup](#one-time-setup-per-repo)), one
      publish per repository at a time (`queue: max`); a version older
      than `latest` goes out under the `backport` dist-tag. A `latest` that
      is not a plain X.Y.Z (a pre-release such as `1.0.0-rc.1`, or a version
@@ -234,9 +235,11 @@ call, because artifact names must be unique within a run.
   release that uses this version of `assets-publish.yml`: when the
   environment is missing, GitHub creates it on the first run with no branch
   limit. Environments and their branch limits need a public repo, or a paid
-  organization plan (GitHub Team or Enterprise) for a private one: check
-  the plan before a private repo releases with this version
-  (singleton-sd/engineering#571). `pages` does not wait for `npm`: if the
+  organization plan (GitHub Team or Enterprise) for a private one. GitHub
+  ignores the protection rules of a private repo's environments on a plan
+  without them, so the job runs with no branch limit there. A private repo
+  on such a plan moves to Team or Enterprise, or goes public, before it
+  releases with this version (singleton-sd/engineering#571). `pages` does not wait for `npm`: if the
   environment stops the `npm` job, fix the environment and re-run the failed
   jobs ([Recovering a partial release](#recovering-a-partial-release)).
 - npm Trusted Publishing for the package on npmjs.com (Pato): **Settings →
