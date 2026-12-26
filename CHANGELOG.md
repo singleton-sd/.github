@@ -8,22 +8,25 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   now reads each call to a local composite action with that call's `with:`
   values (or the input defaults) in place of `${{ inputs.X }}`, and reads a
   shell file again for each `env:` it runs with. `eval` and `sh -c` read what
-  an `env:` value holds, quoted or not, and fail on a `$VAR`, `$(` or
-  backtick in what they evaluate; a `$VAR` (quoted when `env:` names it), `$(`
-  or backtick as the command word, and a `${{ }}` in command position, fail
-  too. A `./`, `../`, `node_modules/` or absolute script path in command
-  position (also inside `( )`, backticks, `{ }` and `$( )`), or a bare
-  `dir/file.sh` (`.js`, `.ts`, `.py`, ...), must resolve to a file here.
-  Files are read as the command that runs them reads them (`bash x` as
-  shell, `node x` as node, a direct run by its `#!`). A `#!` naming another
-  interpreter (bun, deno, ruby, ...), loading code (`--require`) or passing
-  `--rcfile` fails; `.ts`/`.mts`/`.cts` are node code. `getExecOutput`,
-  `execa`, `fork`, `execaNode` and execa templates join the JS exec checks,
-  and a `$RUNNER_TEMP` mount fails in a step that runs `ln -s` or
-  `ln --symbolic`. Here-doc bodies (unless piped to a shell) and multi-line
-  arrays are data. Not modelled yet: options after `sudo`/`env`, `command`,
-  `nice`, `xargs`, `find -exec`, and symlinks made by a called script
-  (.github#265). Cases in `scripts/id-token-jobs.test.sh`.
+  an `env:` value holds, quoted or not, also with options or `--` before the
+  string, and fail on a `$VAR`, `$(` or backtick in what they evaluate. A
+  `$VAR`, `${VAR:-}`, `$(` or backtick as the command word, and a `${{ }}` in
+  command position, fail too. Any path in command position (`./x`,
+  `dir/file`, `/tmp/x`, `~/x`, `$VAR/x`, also after `elif`, `time -p` and
+  `timeout -k`) must resolve to a file here, from the directory a `cd`
+  before it left; only `/bin`, `/usr/bin`, `/usr/local/bin` tools and
+  `<dir>/node_modules/.bin/<name>` are exempt. Files are read as the command
+  that runs them reads them (`bash x` as shell, `node`/`tsx`/`ts-node`/`deno
+  run x` as node, a direct run by the interpreter its `#!` names after `env
+  -S`). A `#!` naming another interpreter (`npx`, bun, deno, ruby, ...),
+  loading code (`--require`) or passing `--rcfile` fails; `.ts`/`.mts`/`.cts`
+  are node code. `getExecOutput`, `execa`, `fork`, `execaNode` and execa
+  templates join the JS exec checks, and a `$RUNNER_TEMP` mount fails in a
+  step that runs `ln -s` or `ln --symbolic`. Here-doc bodies (unless piped
+  to a shell) and multi-line arrays are data. Not modelled yet: options
+  after `sudo`/`env`, `command`, `nice`, `xargs`, `find -exec`, and symlinks
+  made by a called script (.github#265). Cases in
+  `scripts/id-token-jobs.test.sh`.
 
 - **id-token-jobs: four edge cases** (.github#226). `scripts/id-token-jobs.py`
   now reports an `env:` that is an expression (`env: ${{ fromJSON(inputs.env) }}`,

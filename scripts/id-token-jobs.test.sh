@@ -552,4 +552,74 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+
+# .github#266 round 1: package managers in #!, and paths that resolve to nothing.
+mkdir -p "$T/actions/outer"
+printf '#!/usr/bin/env -S npx tsx\nconsole.log(1)\n' >"$T/scripts/npxtool"
+printf '#!/usr/bin/env -S pnpm dlx tsx\nconsole.log(1)\n' >"$T/scripts/pnpmtool"
+printf '#!/usr/bin/env -S npx --yes node-gyp-build\n' >"$T/scripts/gyptool"
+printf '#!/usr/bin/env tsx\nconsole.log(1)\n' >"$T/scripts/tsxtool"
+printf 'name: outer\ninputs:\n  cmd:\n    required: true\nruns:\n  using: composite\n  steps:\n    - uses: ./actions/runcmd\n      with:\n        cmd: ${{ inputs.cmd }}\n' >"$T/actions/outer/action.yml"
+for steps in \
+  $'      - run: ./scripts/npxtool' \
+  $'      - run: ./scripts/pnpmtool' \
+  $'      - run: ./scripts/gyptool' \
+  $'      - uses: ./actions/outer\n        with:\n          cmd: ./scripts/npxtool' \
+  $'      - run: |\n          curl -sSLo tools/fetched https://example.com/x\n          chmod +x tools/fetched\n          tools/fetched' \
+  $'      - run: /tmp/fetched' \
+  $'      - run: ~/t' \
+  $'      - run: $RUNNER_TEMP/t' \
+  $'      - run: \'T=/tmp/t; "$T"\'' \
+  $'      - working-directory: ${{ inputs.dir }}\n        run: tools/fetched'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: ./scripts/tsxtool' \
+  $'      - run: tools/node_modules/.bin/wrangler --version' \
+  $'      - run: /usr/bin/env true && /bin/ls && /usr/local/bin/x' \
+  $'      - run: \'echo "- functions (/api/bff only): \\`x\\`"\''; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+
+# .github#266 round 1: options before sh -c/eval strings, ${X:-}, tsx, cd, elif, time -p.
+mkdir -p "$T/sub"
+printf 'echo safe\n' >"$T/setup.sh"
+printf 'npx --yes tool\n' >"$T/sub/setup.sh"
+for steps in \
+  $'      - run: sh -c -- \'npx --yes tool\'' \
+  $'      - run: bash -c -e \'npx --yes tool\'' \
+  $'      - env:\n          CMD: npx --yes tool\n        run: eval -- "$CMD"' \
+  $'      - run: |\n          bash \\\n            -c "npx --yes tool"' \
+  $'      - run: |\n          n\\\n          px --yes tool' \
+  $'      - env:\n          CMD: npx --yes tool\n        run: ${CMD:-}' \
+  $'      - env:\n          CMD: npx --yes tool\n        run: ${CMD%x}' \
+  $'      - run: tsx scripts/spawn.ts' \
+  $'      - run: ts-node scripts/spawn.ts' \
+  $'      - run: cd sub && ./setup.sh' \
+  $'      - run: |\n          cd sub\n          bash setup.sh' \
+  $'      - run: cd "$X" && ./setup.sh' \
+  $'      - run: if false; then :; elif ./scripts/setup; then :; fi' \
+  $'      - run: time -p ./scripts/setup' \
+  $'      - run: timeout -k 5 10 ./scripts/setup' \
+  $'      - env:\n          CMD: npx --yes tool\n        run: eval -- $CMD' \
+  $'      - run: tsx scripts/data.json' \
+  $'      - env:\n          CMD: npx --yes tool\n        run: |\n          if false; then :\n          elif "$CMD"; then :; fi'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: ./setup.sh && cd sub && echo ok' \
+  $'      - run: |\n          cmd=(echo hi)\n          "${cmd[@]}"' \
+  $'      - run: \'(( ${#X} > 0 )) || echo empty\''; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"
