@@ -33,8 +33,9 @@ az appconfig kv list --endpoint "$ENDPOINT" --auth-mode login \
 rc=$?
 set -e
 if [ "$rc" -ne 0 ]; then
-  # Prefixed so no az line can start a workflow command.
-  sed 's/^/az: /' "$WORKDIR/az.err" >&2
+  # Prefixed so no az line can start a workflow command. The runner also
+  # ends a line at a lone CR, so CR becomes LF first.
+  tr '\r' '\n' <"$WORKDIR/az.err" | sed 's/^/az: /' >&2
   fail "Cannot read the release settings from ${ENDPOINT} (az exit ${rc}). The release identity needs App Configuration Data Reader on that store (engineering#578)."
 fi
 

@@ -18,7 +18,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   pass no release variable and no `private-key` any more, and
   `check-release-app-token-policy.sh` refuses them. A releasing repository
   now needs only its federated credential, except that `pages-deploy.yml`
-  (previews) still reads `vars.RELEASE_APP_ID` with its repository secret,
+  still mints with `vars.RELEASE_APP_ID` and its repository secret in
+  either mode (production and preview),
   and `lib-publish.yml`'s `storybook-deploy` still reads
   `vars.AZURE_RELEASE_CLIENT_ID` and `vars.AZURE_TENANT_ID`. Needs the role
   and keys from engineering#578 before it ships.

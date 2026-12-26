@@ -73,7 +73,7 @@ jobs:
 No repository variable is needed for releases: the repository needs only
 its `main`-only federated credential on the release app (below), and the App
 key comes from Key Vault. Keep `RELEASE_APP_ID` where `pages-deploy.yml`
-(previews) still mints, and `AZURE_RELEASE_CLIENT_ID` and `AZURE_TENANT_ID`
+still mints (with the repository secret, in production and preview mode), and `AZURE_RELEASE_CLIENT_ID` and `AZURE_TENANT_ID`
 where `lib-publish.yml`'s `storybook-deploy` runs. `id-token: write` is
 required even though only the push job uses it: GitHub checks a reusable
 workflow's job permissions against the caller's grant when the run starts,

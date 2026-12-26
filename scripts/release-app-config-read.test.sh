@@ -16,7 +16,7 @@ mkdir -p "$WORKDIR/bin" "$WORKDIR/failbin"
 ln -s "$ROOT/tests/fixtures/app-config/az-stub.sh" "$WORKDIR/bin/az"
 cat >"$WORKDIR/failbin/az" <<'EOF'
 #!/usr/bin/env bash
-echo "ERROR: Operation returned an invalid status 'Forbidden'" >&2
+printf "ERROR: Operation returned an invalid status 'Forbidden'\r::warning::forged\n" >&2
 exit 1
 EOF
 chmod +x "$WORKDIR/failbin/az"
@@ -113,12 +113,13 @@ echo "OK a missing vault name fails, naming the key"
 
 items "$APP" "$VAULT"
 run 1 "Cannot read the release settings" "$WORKDIR/failbin"
-if ! grep -F -q "az: ERROR" "$OUT" || grep -q '^ERROR' "$OUT"; then
+if ! grep -F -q "az: ERROR" "$OUT" || ! grep -F -x -q "az: ::warning::forged" "$OUT" \
+  || grep -q -e '^ERROR' -e '^::warning' <<<"$(tr '\r' '\n' <"$OUT")"; then
   echo "FAIL az error is prefixed"
   cat "$OUT"
   exit 1
 fi
-echo "OK an az failure (403, 429) fails the run, no fallback"
+echo "OK an az failure (403, 429) fails the run, no fallback; az lines (also after a CR) are prefixed"
 
 for bad in "" 0 012 12a 12345678901 "1 2" "-1" "12
 3"; do
@@ -170,6 +171,8 @@ read = find(lambda s: "release-app-config-read.sh" in str(s.get("run", "")), "Ap
 kv = find(lambda s: "azure-kv-read.sh" in str(s.get("run", "")), "Key Vault read")
 logout = find(lambda s: "az logout" in str(s.get("run", "")), "logout")
 mint = find(lambda s: str(s.get("uses", "")).startswith("actions/create-github-app-token@"), "mint")
+if logout >= 0 and steps[logout].get("if") != "${{ always() && steps.source.outputs.source == 'oidc' }}":
+    errors.append("the logout step keeps if: always() && source == 'oidc', so a failed read or Key Vault step still logs out")
 if -1 not in (login, read, kv, logout, mint) and not login < read < kv < logout < mint:
     errors.append("order must be: azure/login, App Configuration read, Key Vault read, logout, mint")
 if read >= 0:
