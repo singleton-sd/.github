@@ -4,6 +4,18 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **id-token-jobs: more command positions and job-wide symlinks**
+  (.github#265). Command position now follows `sudo`/`env` with options
+  (`sudo -E`, `sudo -u root`, `env -i`), `command`, `nice`, `stdbuf`,
+  `xargs`, `find -exec` and a `case` arm. A `$RUNNER_TEMP` mount fails when
+  anything the job runs makes a symlink (a called script, `python3 -c`,
+  `node -e`, `cp -s`). `echo "NAME=value" >> "$GITHUB_ENV"` gives later steps
+  `NAME`, so `"$NAME"` as a command and `NODE_OPTIONS=--require` are read.
+  `exec.exec`/`getExecOutput` with a non-literal command, JS code spawning
+  perl, ruby, php or pwsh, and `npm:`/`jsr:`/URL imports fail; `tsx`,
+  `ts-node` and `deno run` read their file as node code. Cases in
+  `scripts/id-token-jobs.test.sh`.
+
 - **id-token-jobs: indirect forms** (.github#224). `scripts/id-token-jobs.py`
   now reads each call to a local composite action with that call's `with:`
   values (or the input defaults) in place of `${{ inputs.X }}`, and reads a

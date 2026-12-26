@@ -26,9 +26,9 @@ eval strings. It fails closed:
    -v SRC:DST:ro where SRC is literally ${RUNNER_TEMP}/path with no ..
    (no other variable) or a named volume. RUNNER_TEMP set in env:, or
    named in an id-token job other than as $RUNNER_TEMP, fails, and so does a
-   $RUNNER_TEMP mount in a step whose own text runs ln -s or ln --symbolic.
-   It reads paths, not the filesystem: a symlink made by another step, or by
-   a script or inline code the step calls, is not seen.
+   $RUNNER_TEMP mount in a job where any step, script or code the check reads
+   makes a symlink (ln -s, cp -s, os.symlink, fs.symlink*). It reads text,
+   not the filesystem: a symlink made by code it does not read is not seen.
    Other docker subcommands fail unless they only read or stop containers
    (pull, logs, rm, stop, kill, ps, inspect, wait, version, info, images);
    podman, nerdctl, docker-compose and buildah fail. A container action fails (docker://, or a local
@@ -54,8 +54,11 @@ eval strings. It fails closed:
    $VAR, $( or backtick the check cannot read. A $VAR (quoted when env:
    names it), $( or backtick as the command word fails, and so does a ${{ }}
    in command position. Here-doc bodies (unless piped to or read by a shell)
-   and multi-line arrays are data. Not modelled: options after sudo or env,
-   command, nice, xargs and find -exec (.github#265). So are a node/python call with an
+   and multi-line arrays are data. Command position also follows sudo and
+   env with their options, command, nice, stdbuf, xargs, find -exec and a
+   case arm; tsx, ts-node and deno run read their file as node code, and an
+   npm:, jsr: or URL import in node code fails. echo "NAME=value" >>
+   "$GITHUB_ENV" gives later steps NAME (other writes are not read). So are a node/python call with an
    option that loads other code (-r, --require, --import, --loader, -m,
    or NODE_OPTIONS/PYTHONPATH/PYTHONSTARTUP in env:), code github-script
    loads from anything but a package name, a step shell other than bash or sh
@@ -111,9 +114,15 @@ DOCKER_READ = {"pull", "logs", "rm", "stop", "kill", "ps", "ls", "inspect", "wai
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 # Words that may come before a command: if/while, !, env, time, sudo, exec,
 # timeout N, nohup and VAR=value assignments.
-PREFIX = r"(?:(?:if|while|until|!|env|time|sudo|exec|nohup|timeout\s+\S+|[A-Za-z_][A-Za-z0-9_]*=\S*)\s+)*"
-CMD_START = r"(?:^|[;&|(`]|(?<!\$)\{|\bthen|\bdo|\belse)\s*" + PREFIX
-CALL = re.compile(CMD_START + r"(bash|sh|source|\.|node|python3?)((?:\s+-\S+)*)\s+(\"(?:\$\([^)]*\)|[^\"])*\"|\S+)")
+# Also sudo/env options (sudo -u root, env -i), command, nice, stdbuf, xargs and their options.
+OPTS = r"(?:\s+-\w*[ugCDhpUrtn](?:\s+[^\s-]\S*)|\s+--?[\w-]+(?:=\S*)?)*"
+PREFIX = (
+    r"(?:(?:if|while|until|!|time|exec|nohup|timeout\s+\S+|[A-Za-z_][A-Za-z0-9_]*=\S*"
+    r"|(?:sudo|env|command|nice|stdbuf|xargs)" + OPTS + r")\s+)*"
+)
+# A case arm (x) ./run;;) and find -exec/-execdir/-ok also start a command.
+CMD_START = r"(?:^|[;&|(`]|(?<!\$)\{|\bthen|\bdo|\belse|^\s*[^\s()]+\)|\s-(?:exec|execdir|ok|okdir))\s*" + PREFIX
+CALL = re.compile(CMD_START + r"(bash|sh|source|\.|node|python3?|tsx|ts-node|deno\s+run)((?:\s+-\S+)*)\s+(\"(?:\$\([^)]*\)|[^\"])*\"|\S+)")
 LOADS = re.compile(r"(?:^|\s)(?:-r|--require|--import|--loader|--experimental-loader|-m)(?:[\s=]|$)")
 # Any relative path in command position (`./scripts/setup`, `node_modules/.bin/tool`, `x/y.cjs`).
 # A path in command position. ./x, ../x and node_modules/x must resolve; a bare dir/file or a
@@ -143,11 +152,18 @@ JS_EXEC = re.compile(
     r"\s*\(\s*\[?\s*['\"`]([^'\"`\s]+)['\"`\s]*(?:,\s*\[?\s*['\"`]([\w-]+))?"
 )
 SHELLS = {"sh", "bash", "zsh", "env", "dash"}
-INTERPRETERS = {"node", "python", "python3", "bun", "deno", "tsx", "ts-node"}  # run a file the call names
+INTERPRETERS = RUNS_STDIN | {"tsx", "ts-node", "pwsh", "powershell"}  # run a file or inline code the call names
 SEGMENT_END = re.compile(r"[;&|)`]")
 NPM_CI_OK = {"--ignore-scripts", "--no-audit", "--no-fund"}
 LOCAL_LOAD = re.compile(r"\b(?:require|import)\s*\(\s*(?![`'\"][\w@][\w@/.:-]*[`'\"]\s*\))")  # anything but a package name
 # A backslash-escaped character outside quotes comes first, so `It\'s` opens no quote.
+# Making a symlink, in shell or code; with a $RUNNER_TEMP mount anywhere in the job it fails (read job-wide).
+SYMLINK = re.compile(
+    r"(?:^|[\s;&|(`'\"/])(?:ln\s+(?:[^;&|\n]*\s)?(?:-\w*s\w*|--symbolic)|cp\s+(?:[^;&|\n]*\s)?(?:-\w*s\w*|--symbolic-link))(?=\s|$)"
+    r"|\bsymlink(?:Sync)?\s*\(|\bos\.symlink\s*\(|\.symlink_to\s*\(",
+    re.M,
+)
+TEMP_MOUNT = re.compile(r"(?:-v|--volume|--mount)[\s=]+[\"']?[^\s\"']*\$\{?RUNNER_TEMP")
 QUOTED = re.compile(r"\\.|\"(?:[^\"\\]|\\.)*\"|'[^']*'")
 
 
@@ -196,6 +212,10 @@ def code_problems(lang, code):
                 out.append(f"{lang} code runs {cmd} {sub or ''} outside the allowlist".rstrip())
     if lang == "node" and re.search(r"\b(?:fork|execaNode)\s*\(|(?:^|[\s=(,;])\$\s*(?:\([^)]*\))?\s*`|\bexeca\s*\([^)]*\)\s*`", code, re.M):
         out.append(f"{lang} code runs a script or command through fork, execaNode or an execa template; review and allowlist")
+    if lang == "node" and re.search(r"""(?:\bfrom|\bimport\s*\(?|\brequire\s*\()\s*["'`](?:npm:|jsr:|https?:)""", code):
+        out.append(f"{lang} code imports a module from npm:, jsr: or a URL at run time")
+    if lang == "node" and re.search(r"\bexec\.(?:exec|getExecOutput)\s*\(\s*(?![\[\s]*['\"][^'\"`$]*['\"])", code):
+        out.append(f"{lang} code runs exec.exec or getExecOutput with a command the check cannot read")
     if OTHER_FETCH.search(code) or (lang.startswith("python") and re.search(r"\bos\.(?:system|exec\w*|spawn\w*|popen)\b", code)):
         out.append(f"{lang} code may fetch or run code; review and allowlist")
     return out
@@ -325,9 +345,7 @@ def docker_problems(seg, env, text):
                     bad.append(f"{name} {nxt} (not :ro)")
                 if not MOUNT_SRC.fullmatch(src) or ".." in src.split("/") or "RUNNER_TEMP" in env:
                     bad.append(f"{name} {nxt} (source is not under the runner's temp dir)")
-                elif "RUNNER_TEMP" in src and re.search(
-                    r"(?:^|[\s;&|(`'\"/])ln\s+(?:[^;&|\n]*\s)?(?:-\w*s\w*|--symbolic)(?=\s|$)", text, re.M
-                ):
+                elif "RUNNER_TEMP" in src and SYMLINK.search(text):
                     bad.append(f"{name} {nxt} (the step makes a symlink under $RUNNER_TEMP)")
             i += 2 if (not eq and name in RUN_VALUES) else 1
             continue
@@ -378,7 +396,16 @@ def resolve(root, raw, cwd, script_dir, dir_vars=()):
     return full
 
 
+def mark(text, seen):
+    """Note, job-wide, that something makes a symlink or mounts $RUNNER_TEMP."""
+    if SYMLINK.search(text):
+        seen.add(("symlink",))
+    if TEMP_MOUNT.search(text):
+        seen.add(("mount",))
+
+
 def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
+    mark(text, seen)
     for m in INLINE.finditer(text):
         code = m.group(3) if m.group(3) is not None else m.group(4).replace('\\"', '"')
         for problem in code_problems(m.group(1), code):
@@ -417,7 +444,7 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
             findings.append(f"{where}: runs an expression the check cannot read ({line.strip()!r})")
     def run_var(name, word, quoted):
         value = env.get(name)
-        if value is not None and "${{" not in str(value) and "$" not in str(value):
+        if value is not None and "${{" not in str(value) and "$" not in re.sub(WORKSPACE, "", str(value)):
             scan_text(root, str(value), env, f"{where} (${name})", cwd, script_dir, seen, findings)
         elif not quoted or value is not None:
             # unquoted: word-split into a command; quoted: env: names it but the check cannot read it
@@ -447,6 +474,8 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
     for line in lines(text):
         for m in CALL.finditer(line):
             runner, opts, target = m.group(1), m.group(2), m.group(3)
+            if runner in ("tsx", "ts-node") or runner.startswith("deno"):
+                runner = "node"  # runs a JS/TS file; deno's npm:/jsr:/URL imports are refused in code_problems
             inline = r"(^|\s)(-[cep]|--eval|--print)(\s|$)" if runner == "node" else r"(^|\s)-[a-z]*c[a-z]*(\s|$)"
             if target in ("-", "-c", "-e", "-p") or re.search(inline, opts) or target.startswith(("'", "-")):
                 continue  # inline code: read above
@@ -507,6 +536,7 @@ def scan_file(root, path, env, cwd, seen, findings, runner="bash"):
         return
     seen.add(key)
     if lang != "shell":
+        mark(text, seen)
         findings.extend(f"{rel}: {p}" for p in code_problems(lang, text))
     else:
         scan_text(root, text, env, rel, cwd, os.path.dirname(path), seen, findings)
@@ -535,14 +565,19 @@ def with_inputs(steps, given, action, where, findings):
     return sub(steps or [])
 
 
-def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0):
+# echo "NAME=value" >> "$GITHUB_ENV": later steps of the job get NAME.
+ENV_WRITE = re.compile(r"""\becho\s+(["']?)([A-Za-z_]\w*)=(.*?)\1\s*>>\s*["']?\$\{?GITHUB_ENV\}?["']?""")
+
+
+def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0, written=None):
+    written = {} if written is None else written  # shared with composites: what earlier steps wrote to $GITHUB_ENV
     for index, step in enumerate(steps or []):
         label = step.get("name") or step.get("uses") or f"step {index + 1}"
         swhere = f"{where} step '{label}'"
         own = env_of(step, swhere, findings)
-        senv = {**env, **own}
+        senv = {**env, **written, **own}
         for var in ("NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH"):
-            if var in own and (var != "NODE_OPTIONS" or LOADS.search(" " + str(own[var]))):
+            if var in {**written, **own} and (var != "NODE_OPTIONS" or LOADS.search(" " + str({**written, **own}[var]))):
                 findings.append(f"{swhere}: env {var} loads code the check does not follow")
         scwd = os.path.join(root, str(step["working-directory"])) if step.get("working-directory") else cwd
         if scwd and "$" in scwd:
@@ -552,6 +587,7 @@ def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0):
             findings.append(f"{swhere}: uses a container action ({uses}), which gets the OIDC request variables")
         if re.match(r"^actions/github-script@", uses):
             script = str((step.get("with") or {}).get("script") or "")
+            mark(script, seen)
             for problem in code_problems("node", script):
                 findings.append(f"{swhere}: {problem}")
             if LOCAL_LOAD.search(script):
@@ -561,6 +597,8 @@ def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0):
         for key in ("run", "shell"):
             if step.get(key) and not (key == "shell" and plain_shell(step[key])):
                 scan_text(root, str(step[key]), senv, f"{swhere} ({key})", scwd, None, seen, findings)
+        for m in ENV_WRITE.finditer(str(step.get("run") or "")):
+            written[m.group(2)] = m.group(3)
         if uses.startswith("./"):
             m = re.match(r"^\./(?:\.github-workflows-src/)?(actions/[A-Za-z0-9_-]+)/?$", uses)
             action = None
@@ -580,7 +618,7 @@ def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0):
             if runs.get("using") != "composite":
                 findings.append(f"{swhere}: local action {uses} is not composite ({runs.get('using')})")
                 continue
-            scan_steps(root, with_inputs(runs.get("steps"), step.get("with"), action, swhere, findings), senv, f"{os.path.relpath(action, root)} (from {where})", root, seen, findings, depth + 1)
+            scan_steps(root, with_inputs(runs.get("steps"), step.get("with"), action, swhere, findings), senv, f"{os.path.relpath(action, root)} (from {where})", root, seen, findings, depth + 1, written)
 
 
 def scan_job(root, path, doc, name, job, findings):
@@ -605,6 +643,8 @@ def scan_job(root, path, doc, name, job, findings):
             wd = str(run["working-directory"])
             cwd = None if "$" in wd else os.path.join(root, wd)  # the job's value replaces the workflow's
     scan_steps(root, job.get("steps"), env, where, cwd, seen, findings)
+    if ("symlink",) in seen and ("mount",) in seen:
+        findings.append(f"{where}: mounts $RUNNER_TEMP into a container and makes a symlink (in a step, script or code it runs)")
 
 
 def main(root, paths):

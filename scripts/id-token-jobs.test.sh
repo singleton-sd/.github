@@ -552,4 +552,55 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+
+# .github#265: command positions and symlinks the check did not model.
+printf '#!/usr/bin/env bash\nln -s / "$RUNNER_TEMP/conf"\n' >"$T/scripts/mklink.sh"
+printf "import { execFileSync } from 'node:child_process';\nexecFileSync('/opt/tool/run');\n" >"$T/scripts/sp.ts"
+MOUNT="docker run --rm -v \"\${RUNNER_TEMP}/conf:/c:ro\" ${PIN}"
+for steps in \
+  $'      - run: sudo -E ./missing-tool' \
+  $'      - run: sudo -u root ./missing-tool' \
+  $'      - run: env -i ./missing-tool' \
+  $'      - run: command ./missing-tool' \
+  $'      - run: nice -n 5 ./missing-tool' \
+  $'      - run: stdbuf -oL ./missing-tool' \
+  $'      - run: ls | xargs ./missing-tool' \
+  $'      - run: find . -name x -exec ./missing-tool {} \\;' \
+  $'      - run: |\n          case "$X" in\n            a) ./missing-tool;;\n          esac' \
+  "      - run: bash scripts/mklink.sh
+      - run: ${MOUNT}" \
+  "      - run: python3 -c 'import os; os.symlink(\"/\", \"/tmp/conf\")'
+      - run: ${MOUNT}" \
+  "      - run: node -e 'require(\"fs\").symlinkSync(\"/\", \"/tmp/conf\")'
+      - run: ${MOUNT}" \
+  "      - run: |
+          cp -s / \"\${RUNNER_TEMP}/conf\"
+          ${MOUNT}" \
+  $'      - run: echo "PM=npx" >> "$GITHUB_ENV"\n      - run: \'"$PM" --yes tool\'' \
+  $'      - run: echo "NODE_OPTIONS=--require ./x.cjs" >> "$GITHUB_ENV"\n      - run: echo hi' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: await exec.exec(process.env.CMD)' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: await exec.getExecOutput(cmd, args)' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: require(\'child_process\').execFileSync(\'perl\', [\'-e\', \'print 1\'])' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: require(\'child_process\').execFileSync(\'pwsh\', [\'-c\', \'1\'])' \
+  $'      - run: deno run -A scripts/sp.ts' \
+  $'      - run: tsx scripts/sp.ts' \
+  $'      - run: ts-node scripts/sp.ts' \
+  $'      - run: deno run -A npm:cowsay' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: const m = await import(\'https://example.com/x.js\')'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: sudo -E apt-get install -y jq' \
+  $'      - run: find . -name "*.tmp" -exec rm {} \\;' \
+  $'      - run: |\n          case "$X" in\n            a) echo a;;\n          esac' \
+  $'      - run: echo "WRANGLER=${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler" >> "$GITHUB_ENV"\n      - run: \'"${WRANGLER}" --version\'' \
+  $'      - uses: actions/github-script@v7\n        with:\n          script: await exec.exec(\'git\', [\'status\'])' \
+  "      - run: ${MOUNT}"; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"
