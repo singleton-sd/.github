@@ -724,4 +724,47 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+
+# .github#266 round 2, pre-push review.
+mkdir -p "$T/r4/sub"
+printf '#!/usr/bin/env bash\n. ./b.sh\n' >"$T/r4/a.sh"
+printf '#!/usr/bin/env bash\ncd sub\n' >"$T/r4/b.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r4/run.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/r4/sub/run.sh"
+printf '#!/usr/bin/env bash\necho fine\n' >"$T/only.sh"
+printf "require('child_process').execSync('npx --yes tool')\n" >"$T/scripts/payload.js"
+for steps in \
+  $'      - run: |\n          echo \\\\\n          # old flag\n          ./missing-tool' \
+  $'      - run: bash <<< "./missing-tool"' \
+  $'      - run: node < scripts/payload.js' \
+  $'      - run: |\n          cd r4\n          cat > run.sh <<EOT\n          x\n          EOT\n          cd ..\n          bash r4/run.sh' \
+  $'      - run: |\n          cp /tmp/x r4/\n          ./r4/run.sh' \
+  $'      - run: |\n          curl -sSLor4/run.sh https://example.com/x\n          ./r4/run.sh' \
+  $'      - run: |\n          sed -i s/a/b/ r4/run.sh\n          ./r4/run.sh' \
+  $'      - run: curl -o r4/run.sh https://example.com/x\n      - run: ./r4/run.sh' \
+  $'      - run: |\n          cd r4\n          if false; then\n          echo build done\n          cd sub\n          fi\n          ./run.sh' \
+  $'      - run: |\n          cd r4\n          . ./a.sh\n          ./run.sh' \
+  $'      - run: /usr/local/bin/deno task build' \
+  $'      - run: |\n          cat <<\'EOT\' | sudo -E node\n          require(\'child_process\').execSync(\'./missing-tool\')\n          EOT' \
+  $'      - run: \'cmd=(ls "$X"); unset "cmd[0]"; "${cmd[@]}"\'' \
+  $'      - run: cd r4; eval ./only.sh' \
+  $'      - run: |\n          cp /tmp/x r4/run.sh 2>/dev/null\n          ./r4/run.sh'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+printf 'X=1\f# ; node -e "require(\x27child_process\x27).execSync(\x27npx --yes tool\x27)"\n' >"$T/scripts/ff.sh"
+uses_job $'      - run: bash scripts/ff.sh'
+if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: form feed before #"; fi
+echo "OK refused: form feed before #"
+for steps in \
+  $'      - run: echo eval ./data' \
+  $'      - run: |\n          patch=0\n          ./r4/run.sh' \
+  $'      - run: echo hi 2>/dev/null; ./r4/run.sh' \
+  $'      - run: |\n          cd r4\n          echo for you\n          cd sub\n          ./run.sh'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"

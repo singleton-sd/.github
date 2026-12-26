@@ -61,9 +61,11 @@ eval strings. It fails closed:
    the check cannot read. A $VAR (quoted when env: or the text sets it),
    ${VAR:-} and other expansions, $( or backtick as the command word fails,
    and so does a ${{ }} in command position. Comment lines are dropped, then a
-   backslash-newline is removed, as bash does. A path the step itself writes
-   (>, curl -o, tee, cp/mv/install) and then runs fails, and so does deno in
-   any form. Here-doc bodies (unless piped to or read by a shell)
+   backslash-newline is removed, as bash does. A path the job writes (>,
+   curl -o, tee, cp/mv/install/rsync, also into a directory or in an earlier
+   step) and then runs fails, and so does any repo path run after an in-place
+   edit or unpack (sed -i, patch, git apply/checkout, tar x, unzip, curl -O).
+   deno fails in any form, and so do node < file and bash <<< "…". Here-doc bodies (unless piped to or read by a shell)
    and multi-line arrays are data; one piped to node, tsx or python is read
    as code, and one piped to another interpreter fails. Not modelled: options after sudo or env,
    command, nice, xargs and find -exec (.github#265). So are a node/python call with an
@@ -142,8 +144,15 @@ DIRECT = re.compile(
 # cd/pushd and their operand (read on quote-masked lines; the operand is taken from the raw line).
 CD = re.compile(CMD_START + r"(cd|pushd|popd)\b(?:\s+-[LPe]+)*\s*([^\s;&|)]*)")
 # Where a step writes a file: > and >>, curl -o / wget -O / --output, tee, and the last word of cp/mv/install/ln.
-WRITE_TO = re.compile(r"""(?:>{1,2}\|?|(?:^|\s)(?:-[A-Za-z]*[oO]|--output(?:-document)?)(?:=|\s+)|\btee(?:\s+-a)?\s+)\s*["']?([^\s"';&|<>()]+)""")
-COPY_TO = re.compile(r"(?:^|[;&|(]\s*|\s)(?:sudo\s+)?(?:cp|mv|install|ln)\b((?:\s+[^\s;&|]+)+)")
+WRITE_TO = re.compile(
+    r"""(?:>{1,2}\|?|(?:^|\s)(?:-[A-Za-z]*[oO]|--output(?:-document)?)(?:=|\s*)|\btee(?:\s+-a)?\s+)\s*["']?([^\s"';&|<>()]+)"""
+)
+COPY_TO = re.compile(r"(?:^|[;&|(]\s*|\s)(?:sudo\s+)?(?:cp|mv|install|ln|rsync)\b((?:\s+(?![0-9]*>)[^\s;&|<>]+)+)")
+# Commands that change files in place or unpack them: a step running a repo path after one of these fails.
+IN_PLACE = re.compile(
+    CMD_START + r"(?:sed\s+(?:-\S+\s+)*-\w*i|perl\s+(?:-\S+\s+)*-\w*i|patch(?=\s|$)|git\s+(?:apply|am|checkout|restore|pull|merge|cherry-pick|stash)\b"
+    r"|tar\s+-?\w*x|unzip\b|curl\b[^;&|\n]*(?:\s-\w*O|--remote-name)\b|wget\b(?![^;&|\n]*\s-\w*O))"
+)
 SYSTEM_BIN = re.compile(r"/(?:usr/(?:local/)?)?s?bin/[\w.-]+")
 # A <prefix>/node_modules/.bin/<name> (npm ci --prefix tools); a bare node_modules/.bin/x must resolve.
 INSTALLED_BIN = re.compile(r"(?:(?:\$\{?GITHUB_WORKSPACE\}?|\$\{\{\s*github\.workspace\s*\}\}|(?!\.{1,2}/)[\w.-]+)/)+node_modules/\.bin/[\w.-]+")
@@ -162,7 +171,7 @@ QUOTED_START = r"(?:^|[;&|]|\bthen|\bdo|\belse|\belif)\s*(?:(?:sudo|exec|env|tim
 # Not a case pattern ("$x" | "$y") ...): a quoted word followed by | or ) is not the command.
 QUOTED_CMD = re.compile(QUOTED_START + r"(?:\$\{\{|\$\(|(?:" + VAR_WORD + r"|" + EXPANSION + r")\"(?=[\s;&|]|$)(?!\s*(?:\|[^;&|][^;&]*)?\)))")
 SH_BARE = re.compile(
-    r"(?:\beval|\b(?:bash|sh)\b(?:\s+-[^\sc]\S*)*\s+-[a-z]*c[a-z]*)(?:\s+-\S*)*\s+"
+    r"(?:(?:^|[;&|(`]|\bthen|\bdo|\belse)\s*(?:[A-Za-z_]\w*=\S*\s+)*eval|\b(?:bash|sh)\b(?:\s+-[^\sc]\S*)*\s+-[a-z]*c[a-z]*)(?:\s+-\S*)*\s+"
     r"(\$\(|`|\$\{?([A-Za-z_]\w*|[0-9@*])\}?|([^\s'\"$`;&|\\-][^;&|\n]*))"  # $VAR, $(, `, or a bare word and its args
 )
 HEREDOC_ANY = re.compile(r"^([^\n]*?)<<-?\s*['\"]?(\w+)['\"]?([^\n]*)\n(.*?)\n\s*\2\s*$", re.S | re.M)
@@ -233,10 +242,31 @@ def code_problems(lang, code):
     return out
 
 
+def join_lines(text, sep=""):
+    """Join backslash-newlines as bash does (not an escaped \\), splitting on \n only. A comment line
+    neither continues nor is continued: `cmd \\` then `# note` ends cmd there, as `cmd # note` would."""
+    out, buf = [], None
+    for line in text.split("\n"):
+        if line.lstrip().startswith("#") and (buf is None or buf.count('"') % 2 == 0 and buf.count("'") % 2 == 0):
+            if buf is not None:
+                out.append(buf)
+                buf = None
+            continue
+        buf = line if buf is None else buf + sep + line
+        cont = re.search(r"(?<!\\)(?:\\\\)*\\$", buf)
+        if cont:
+            buf = buf[:-1]
+        else:
+            out.append(buf)
+            buf = None
+    if buf is not None:
+        out.append(buf)
+    return out
+
+
 def lines(text):
     """Comment lines dropped, continuations joined; quotes kept."""
-    text = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
-    return re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1 ", text).splitlines()  # an escaped \\ ends the line
+    return join_lines(text, " ")
 
 
 def unquote(m):
@@ -413,8 +443,7 @@ def resolve(root, raw, cwd, script_dir, dir_vars=()):
 def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
     # bash never continues a comment line, so drop those first; then remove each backslash-newline
     # (not an escaped \\ at a line end), as bash does before it reads the line.
-    text = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
-    text = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", text)
+    text = "\n".join(join_lines(text))
     for m in INLINE.finditer(text):
         code = m.group(3) if m.group(3) is not None else m.group(4).replace('\\"', '"')
         for problem in code_problems("node" if m.group(1) in ("tsx", "ts-node") else m.group(1), code):
@@ -433,7 +462,8 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
         if "${{" in code or "`" in code or "$(" in code or re.search(r"(?:^|[\s;&|(])\"?\$\{?(?:[A-Za-z_]|[0-9@*])", code):
             findings.append(f"{where}: evaluates {code.strip()!r}, which the check cannot read")
             continue
-        scan_text(root, code, env, f"{where} (sh -c)", cwd, script_dir, seen, findings)
+        # read from the step's directory; after a cd the check cannot tell where it runs
+        scan_text(root, code, env, f"{where} (sh -c)", None if CD.search(text) else cwd, script_dir, seen, findings)
 
     def cut(m):
         for problem in code_problems("node" if m.group(1) in ("tsx", "ts-node") else m.group(1), m.group(3)):
@@ -446,10 +476,13 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
     text_arrays = re.sub(r"^(\s*[A-Za-z_]\w*\+?=\()[^()]*\n[^()]*\)", r"\1)", text, flags=re.M)
     to_shell = r"(?:^|[\s;&|(])(?:bash|sh|zsh|dash|source|\.)\s*(?:-\S+\s*)*"
     def body(m):
-        piped = re.search(r"\|\s*(?:sudo\s+)?(node|tsx|ts-node|python3?|perl|ruby|php|bun|deno)\b", m.group(3))
+        piped = re.search(
+            r"\|\s*(?:(?:sudo|env|exec|nice|xargs|command)(?:\s+-\S+)*\s+)*(?:/\S*/)?(nodejs|node|tsx|ts-node|python3?|perl|ruby|php|bun|deno)\b",
+            m.group(3),
+        )
         if piped:  # cat <<EOF | node: the body is code
             lang = "python" if piped.group(1).startswith("python") else "node"
-            if lang == "node" and piped.group(1) in ("node", "tsx", "ts-node") or lang == "python":
+            if lang == "python" or piped.group(1) in ("node", "nodejs", "tsx", "ts-node"):
                 findings.extend(f"{where}: {p}" for p in code_problems(lang, m.group(4)))
             else:
                 findings.append(f"{where}: pipes a here-doc to {piped.group(1)}, which the check does not model")
@@ -484,7 +517,7 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
             # line starting with a literal word (its words then sit in command position after the "(").
             name = a.group(1)
             sets = re.findall(rf"(?:^|[\s;&|(]){name}=(.*)$", text, re.M)
-            other = re.search(rf"(?:^|[\s;&|(]){name}\[|\b(?:read\b[^;&|\n]*-\w*a\w*\s+|mapfile\b[^;&|\n]*\s|readarray\b[^;&|\n]*\s){name}\b", text, re.M)
+            other = re.search(rf"(?:^|[\s;&|(\"']){name}\[|\b(?:read\b[^;&|\n]*-\w*a\w*\s+|mapfile\b[^;&|\n]*\s|readarray\b[^;&|\n]*\s){name}\b", text, re.M)
             if other or not sets or not all(re.match(r"""\((?!\s*\))(?!\s*["']?\$)[^)\n]*\)""", v) for v in sets):
                 findings.append(f"{where}: runs {a.group(0).strip()!r}, an array the check cannot read")
     for line in marked + [x for x in lines(commands) if "${{" in x]:
@@ -494,7 +527,7 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
             else:
                 findings.append(f"{where}: runs {q.group(0).strip()!r}…, which the check cannot read")
     for line in clean(commands):
-        if re.search(CMD_START + r"deno\b", line):
+        if re.search(CMD_START + r"(?:/(?:usr/(?:local/)?)?bin/(?:env\s+)?)?deno\b", line):
             findings.append(f"{where}: runs deno, whose tasks, imports and eval the check does not model")
     dir_vars = SCRIPT_DIR_VAR.findall(text) if script_dir else []
     for problem in shell_problems(text, env):
@@ -506,16 +539,22 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
     targets = []
     here = cwd
     depth = 0  # if/while/for/case/{ }/( ) blocks open across lines: a cd inside one may not run, or not last
-    written = set()
+    def wrote(path, at):  # record a written path by where it lands, job-wide (seen is shared by the job's steps)
+        path = re.sub(r"^(?:\$\{?(?:GITHUB_WORKSPACE|PWD)\}?|\$\{\{\s*github\.workspace\s*\}\})/", "", path.strip("\"'"))
+        full = os.path.normpath(path if os.path.isabs(path) else os.path.join(at if at is not None else root, path))
+        seen.add(("written", full, path.endswith("/") or os.path.isdir(full)))
+
     for raw in lines(commands):
         masked = QUOTED.sub(lambda m: m.group(0) if m.group(0).startswith('"$(') else m.group(0)[0] + "_" * (len(m.group(0)) - 2) + m.group(0)[-1], raw)
         masked = re.sub(r"(^|\s)#\s.*$", lambda m: m.group(1) + " " * (len(m.group(0)) - len(m.group(1))), masked)
         for w in WRITE_TO.finditer(masked):
-            written.add(raw[w.start(1):w.end(1)])
+            wrote(raw[w.start(1):w.end(1)], here)
         for c in COPY_TO.finditer(masked):
-            written.add(raw[c.start(1):c.end(1)].split()[-1])
-        opened = len(re.findall(r"(?:^|[\s;&|(])(?:if|while|until|for|case|select)\b|\{(?=\s|$)|\($", masked))
-        closed = len(re.findall(r"(?:^|[\s;&|])(?:fi|done|esac)\b|(?:^|[\s;])\}|^\s*\)\s*$", masked))
+            wrote(raw[c.start(1):c.end(1)].split()[-1], here)
+        if IN_PLACE.search(masked):
+            seen.add(("in-place",))
+        opened = len(re.findall(r"(?:^|[;&|(]|\bthen|\bdo|\belse|!)\s*(?:if|while|until|for|case|select)\b|\{(?=\s|$)|\($", masked))
+        closed = len(re.findall(r"(?:^|[;&|])\s*(?:fi|done|esac)\b|(?:^|[\s;])\}|^\s*\)\s*$", masked))
         events = [(m.start(1), "cd", m) for m in CD.finditer(masked)]
         events += [(m.start(1), "run", m) for m in DIRECT.finditer(masked)]
         events += [(m.start(1), "call", m) for m in CALL.finditer(raw)]
@@ -540,8 +579,8 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
                 if runner in ("tsx", "ts-node"):
                     runner = "node"  # runs a JS/TS file
                 inline = r"(^|\s)(-[cep]|--eval|--print)(\s|$)" if runner == "node" else r"(^|\s)-[a-z]*c[a-z]*(\s|$)"
-                if target in ("-", "-c", "-e", "-p") or re.search(inline, opts) or target.startswith(("'", "-", "<")):
-                    continue  # inline code or stdin (node <<EOF): read above
+                if target in ("-", "-c", "-e", "-p") or re.search(inline, opts) or target.startswith(("'", "-")) or re.match(r"<<-?(?!<)", target):
+                    continue  # inline code, or a here-doc on stdin: read above (node < file resolves nothing: fails)
                 if runner.startswith(("node", "python")) and LOADS.search(opts + " " + target):
                     findings.append(f"{where}: runs {runner}{opts} {target}, which loads code the check does not follow")
                     continue
@@ -551,13 +590,15 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings):
                 if runner in ("source", ".") and here is not None:
                     # a sourced file runs in this shell: a cd there moves us (one the check cannot read: no directory)
                     src = resolve(root, target, here, script_dir, dir_vars)
-                    if src is None or re.search(r"(?:^|[\s;&|(])(?:cd|pushd|popd)\b", open(src, errors="replace").read()):
+                    if src is None or re.search(r"(?:^|[\s;&|(\"'])(?:cd|pushd|popd|eval|source|\.)(?:\s|$)", "\n".join(lines(open(src, errors="replace").read())), re.M):
                         here = None
         depth = max(0, depth + opened - closed)
-    norm = {os.path.normpath(re.sub(r"^(?:\$\{?GITHUB_WORKSPACE\}?|\$\{\{\s*github\.workspace\s*\}\})/", "", w.strip("\"'"))) for w in written}
     for runner, target, at in targets:
-        if os.path.normpath(re.sub(r"^(?:\$\{?GITHUB_WORKSPACE\}?|\$\{\{\s*github\.workspace\s*\}\})/", "", target.strip("\"'"))) in norm:
-            findings.append(f"{where}: runs {target}, which the step itself writes")
+        bare = re.sub(r"^(?:\$\{?(?:GITHUB_WORKSPACE|PWD)\}?|\$\{\{\s*github\.workspace\s*\}\})/", "", target.strip("\"'"))
+        full = os.path.normpath(bare if os.path.isabs(bare) else os.path.join(at if at is not None else root, bare))
+        hit = [w for w in seen if w[0] == "written" and (w[1] == full or w[2] and full.startswith(w[1] + os.sep))]
+        if hit or (("in-place",) in seen and not SYSTEM_BIN.fullmatch(bare)):
+            findings.append(f"{where}: runs {target}, which this job may have written or changed")
             continue
         path = resolve(root, target, at, script_dir, dir_vars) if at is not None or not re.match(r"\.{0,2}/|[\w.-]+/", target) else None
         if path is not None and runner == "node" and not path.endswith(NODE_EXT):

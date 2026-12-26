@@ -16,8 +16,10 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `timeout -k`, or an interpreter called by its absolute path) must resolve
   to a file here, from the directory a `cd` before it left (a `cd` inside a
   block, `( )` or `if`, to a variable or `~`, `popd`, or a sourced file
-  that changes directory leaves none). A path the step writes (`>`,
-  `curl -o`, `tee`, `cp`) and then runs fails; only `/bin`, `/usr/bin`, `/usr/local/bin` tools and
+  that changes directory leaves none). A path the job writes (`>`,
+  `curl -o`, `tee`, `cp`, in any step) and then runs fails, and so does a
+  repo path run after `sed -i`, `patch`, `git apply`/`checkout`, `tar x`,
+  `unzip` or `curl -O`; only `/bin`, `/usr/bin`, `/usr/local/bin` tools and
   `<dir>/node_modules/.bin/<name>` are exempt. Files are read as the command
   that runs them reads them (`bash x` as shell, `node`/`tsx`/`ts-node x` as
   node, a direct run by the interpreter its `#!` names after `env -S`);
