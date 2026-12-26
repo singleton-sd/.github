@@ -3,6 +3,7 @@
 // pull request's preview (#99) and never logs in as the App Configuration or
 // release identities.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -356,4 +357,19 @@ test('workflow: the token-holding jobs run on GitHub-hosted ubuntu-latest, runs_
     const entry = allow.find((e) => e.repo === 'singleton-sd/.github' && e.workflow === 'pages-deploy-preview.yml' && e.job === job);
     assert.ok(entry && /pull request code/.test(entry.reason), job);
   }
+});
+
+test('input-derived text in workflow commands and log lines is encoded (#246)', () => {
+  const BAD = 'x\r\n::stop-commands::y%';
+  const script = path.join(here, 'pages-deploy-preview.mjs');
+  const base = { PATH: process.env.PATH, PROJECTS: 'site-a=dist-a', KEY_VAULT_NAME: env.KEY_VAULT_NAME, TOKEN_SECRET_NAME: env.TOKEN_SECRET_NAME, DRY_RUN: 'true' };
+  const plan = spawnSync(process.execPath, [script, 'plan'], { env: { ...base, GITHUB_EVENT_NAME: BAD }, encoding: 'utf8' });
+  assert.equal(plan.status, 1);
+  assert.match(plan.stderr, /::error::Call pages-deploy-preview from a workflow_run caller \(event x%0D%0A::stop-commands::y%25\)/);
+  const clean = spawnSync(process.execPath, [script, 'cleanup'], { env: { ...base, BRANCH: BAD }, encoding: 'utf8' });
+  assert.equal(clean.status, 0);
+  for (const out of [plan.stdout, plan.stderr, clean.stdout, clean.stderr]) {
+    assert.doesNotMatch(out, /^::stop-commands::/m);
+  }
+  assert.match(clean.stdout, /would delete the x\\u000d\\u000a::stop-commands::y% deployments/);
 });

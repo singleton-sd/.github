@@ -27,6 +27,7 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseProjects } from './pages-deploy-app-plan.mjs';
+import { errorText, escapeData, printable } from './workflow-command.mjs';
 
 // Until Pato approves a caller credential (.github#129 decision card), only
 // this repository's self-test may log in. Add a repository here only with
@@ -326,8 +327,8 @@ async function main(command, env) {
   if (command === 'plan') {
     const event = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')) : {};
     const plan = await planPreview(env, event, githubApi(env));
-    console.log(`Mode ${plan.mode}${plan.branch ? ` on branch ${plan.branch}` : ''}: ${plan.reason}`);
-    if (plan.warning) console.log(`::warning::${plan.warning}`);
+    console.log(printable(`Mode ${plan.mode}${plan.branch ? ` on branch ${plan.branch}` : ''}: ${plan.reason}`));
+    if (plan.warning) console.log(`::warning::${escapeData(plan.warning)}`);
     setOutput('mode', plan.mode);
     setOutput('pr', plan.pr);
     setOutput('prs', JSON.stringify(plan.prs));
@@ -343,8 +344,8 @@ async function main(command, env) {
   if (command === 'recheck') {
     const event = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')) : {};
     const r = await recheck(env, event, githubApi(env));
-    console.log(`${r.go ? 'Going on' : 'Stopping'}: ${r.reason}`);
-    if (!r.go) console.log(`::notice::${r.reason}`);
+    console.log(printable(`${r.go ? 'Going on' : 'Stopping'}: ${r.reason}`));
+    if (!r.go) console.log(`::notice::${escapeData(r.reason)}`);
     setOutput('go', r.go ? 'true' : 'false');
     return;
   }
@@ -352,7 +353,7 @@ async function main(command, env) {
     const projects = parseProjects(env.PROJECTS);
     for (const { project } of projects) {
       if (env.DRY_RUN === 'true') {
-        console.log(`dry_run: would delete the ${env.BRANCH} deployments of ${project}`);
+        console.log(printable(`dry_run: would delete the ${env.BRANCH} deployments of ${project}`));
         continue;
       }
       if (!env.CLOUDFLARE_API_TOKEN) throw new Error('The Cloudflare token was not read from Key Vault.');
@@ -360,7 +361,7 @@ async function main(command, env) {
         { accountId: env.CLOUDFLARE_ACCOUNT_ID ?? '', project, branch: env.BRANCH ?? '' },
         cloudflareApi(env.CLOUDFLARE_API_TOKEN),
       );
-      console.log(`Deleted ${n} ${env.BRANCH} deployment(s) of ${project}.`);
+      console.log(printable(`Deleted ${n} ${env.BRANCH} deployment(s) of ${project}.`));
     }
     return;
   }
@@ -369,9 +370,8 @@ async function main(command, env) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   main(process.argv[2], process.env).catch((error) => {
-    // Workflow command data: encode %, CR and LF (.github#197).
-    const msg = (error instanceof Error ? error.message : String(error)).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
-    console.error(`::error::${msg}`);
+    // Workflow command data: encode %, CR and LF (.github#197, #246).
+    console.error(`::error::${escapeData(errorText(error))}`);
     process.exit(1);
   });
 }
