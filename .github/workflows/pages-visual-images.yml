@@ -1,0 +1,165 @@
+# Reusable: the desktop and mobile screenshots of pages-visual.yml's report,
+# shown on the pull request (.github#273). Callers pin @v1, never @main. No
+# secrets. Call it in the same run, after pages-visual.yml.
+#
+# A separate file because it needs contents: write to store the images:
+# adding that to pages-visual.yml would stop every @v1 caller that does not
+# grant it. The jobs that hold the write token run only this repository's
+# script on Node's standard library. They install nothing, never check out
+# the pull request, and read its report as untrusted data.
+# Naming: ADR-011 (Singleton SD reusable workflow naming).
+name: Pages visual images
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: >-
+          JSON list of runner labels for every job, for example
+          '["ubuntu-latest"]'. Empty (the default) picks the singleton-home-1 amd64 runners
+          ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
+          repo is private, and ubuntu-latest otherwise (.github#70).
+        type: string
+        default: ""
+      node_version:
+        description: Node.js version for setup-node
+        type: string
+        default: "24"
+      report_name:
+        description: >-
+          The report_name given to pages-visual.yml. It also names the ref
+          that keeps the images, refs/visual/<report_name>/pr-<number>.
+        type: string
+        default: visual-report
+      artifact_name:
+        description: >-
+          Name of the report artifact in this run, the artifact_name output
+          of pages-visual.yml. Empty (the default) is
+          <report_name>-pr-<number>.
+        type: string
+        default: ""
+      max_pages:
+        description: Most pages to show, 1 to 30. The comment names the others.
+        type: number
+        default: 10
+      dry_run:
+        description: >-
+          Read the report and write the comment to the job summary, but store
+          and post nothing. Works on any event; self-test uses it.
+        type: boolean
+        default: false
+    outputs:
+      images:
+        description: Number of screenshots shown (dry_run, that would be shown)
+        value: ${{ jobs.post.outputs.images }}
+
+permissions: {}
+
+jobs:
+  post:
+    # A fork's token is read-only, so its pull requests keep the artifact only.
+    # !cancelled(): without it GitHub adds success(), which a failed gate or a
+    # skipped job before this workflow can turn off.
+    if: >-
+      !cancelled() && (inputs.dry_run ||
+      (github.event_name == 'pull_request' &&
+      contains(fromJSON('["opened","reopened","synchronize"]'), github.event.action) &&
+      github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 10
+    # One writer per pull request at a time; each one checks the pull request
+    # first, so a push or a close cannot leave older images behind.
+    concurrency:
+      group: pages-visual-images-${{ github.repository }}-${{ inputs.report_name }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      images: ${{ steps.post.outputs.images }}
+    steps:
+      - name: Check out shared helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      # Under runner.temp, which the runner empties for each job: a reused
+      # runner must not mix in files of another pull request.
+      - name: Download the report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact_name || format('{0}-pr-{1}', inputs.report_name, github.event.pull_request.number) }}
+          path: ${{ runner.temp }}/visual-images-report
+
+      - name: Show the screenshots on the pull request
+        id: post
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VISUAL_REPORT_DIR: ${{ runner.temp }}/visual-images-report
+          VISUAL_REPORT_NAME: ${{ inputs.report_name }}
+          VISUAL_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          VISUAL_PR_NUMBER: ${{ github.event.pull_request.number }}
+          VISUAL_MAX_PAGES: ${{ inputs.max_pages }}
+          VISUAL_DRY_RUN: ${{ inputs.dry_run }}
+        run: node .github-workflows-src/scripts/pages-visual-images.mjs post
+
+      - name: Write job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          IMAGES: ${{ steps.post.outputs.images }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Pages visual images"
+            echo "- workflow_ref: \`${WORKFLOW_REF}\`"
+            echo "- sha: \`${HEAD_SHA}\`"
+            echo "- workflow_sha: \`${WORKFLOW_SHA}\`"
+            echo "- images: \`${IMAGES:-none}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    if: >-
+      !cancelled() && !inputs.dry_run &&
+      github.event_name == 'pull_request' && github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 5
+    concurrency:
+      group: pages-visual-images-${{ github.repository }}-${{ inputs.report_name }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out shared helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Remove the images
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VISUAL_REPORT_NAME: ${{ inputs.report_name }}
+          VISUAL_PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node .github-workflows-src/scripts/pages-visual-images.mjs cleanup

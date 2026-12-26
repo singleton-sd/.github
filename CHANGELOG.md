@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Add `pages-visual-images.yml`** (.github#273): the desktop and mobile
+  screenshots of each changed page in one pull request comment, from the
+  report of `pages-visual.yml`. The images are stored on
+  `refs/visual/<report_name>/pr-<number>`, not on a branch, and removed when
+  the pull request closes (not when it has a merge conflict: `docs/pages.md`
+  has the command). A separate workflow, because it needs
+  `contents: write`; `pages-visual.yml` and its callers do not change.
+
 - **Encode inputs in workflow commands printed by `scripts/*.mjs`**
   (.github#246, .github#247, .github#251, .github#264). `::error::`, `::warning::` and
   `::notice::` lines from the Node scripts now encode `%` as `%25`, CR as
