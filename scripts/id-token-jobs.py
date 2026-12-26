@@ -92,7 +92,9 @@ eval strings. It fails closed:
    followed, and a write from node or python code is not read (.github#271).
    A quoted "$VAR" as the command fails unless env: or such a write gives it
    a value the check reads, and the job writes that name only once (not
-   twice, not from a called file). A command piped into a shell
+   twice, not from a called file) and runs no node/python code that names
+   $GITHUB_ENV after it. $GITHUB_WORKSPACE in a value counts as expanded
+   only when the shell wrote it (never in env:). A command piped into a shell
    (echo … | bash) and a backslash-escaped command word (\npx) fail.
    cp -a/-P/-R/-r, rsync -a and mv count as making a symlink unless they copy a
    literal repo path with none in it.
@@ -147,7 +149,7 @@ def piped_fetch(line):
                              or (wrapped == "timeout" and re.fullmatch(r"[\d.]+[smhd]?", words[0]))):
                 if words[0] in WRAPPERS:
                     wrapped = words[0]
-                short = {"xargs": "ILPnsdEa", "timeout": "sk", "stdbuf": "oei", "nice": "n", "ionice": "cnp"}.get(wrapped, "ugCDhpUrtn")
+                short = {"xargs": "ILPnsdEa", "timeout": "sk", "stdbuf": "oei", "nice": "n", "ionice": "cnp"}.get(wrapped, "ugCDhpUrt")
                 takes = re.fullmatch(rf"-[{short}]|--(?:user|group|chdir|unset|adjustment|arg-file|max-args|max-lines|max-procs|delimiter|signal|kill-after)", words[0])
                 words = words[2:] if takes else words[1:]
             if not words:
@@ -174,7 +176,7 @@ def opts(short, long):
 WRAP = (
     r"sudo" + opts("ugCDhpUrtTR", "user|group|chdir|close-from|host|prompt|role|type|other-user|chroot|command-timeout")
     + r"|env" + opts("uC", "unset|chdir") + r"|nice" + opts("n", "adjustment") + r"|stdbuf" + opts("oei", "input|output|error")
-    + r"|ionice" + opts("cnp", "class|classdata|pid") + r"|doas" + opts("uC", "user") + r"|(?:command|setsid)(?:\s+-\S+)*"
+    + r"|ionice" + opts("cnp", "class|classdata|pid") + r"|doas" + opts("uC", "user") + r"|command(?:\s+(?:-p|--))*|setsid(?:\s+-\S+)*"
 )
 XARGS_OPTS = opts("ILPnsdEa", "max-args|arg-file|delimiter|max-lines|max-procs|eof|replace|max-chars|process-slot-var")
 # Wrappers that run the command in another directory: the check does not follow them.
@@ -776,7 +778,8 @@ def scan_text(root, text, env, where, cwd, script_dir, seen, findings, prior=Non
             findings.append(f"{where}: runs an expression the check cannot read ({line.strip()!r})")
     def run_var(name, word, quoted):
         value = None if assigns(name, text) else env.get(name)  # the text's own value wins over env:
-        if value is not None and "${{" not in str(value) and "$" not in re.sub(WORKSPACE, "", str(value)):
+        shown = re.sub(WORKSPACE, "", str(value)) if isinstance(value, Written) else str(value)
+        if value is not None and "${{" not in str(value) and "$" not in shown:
             inner(str(value), env, f"{where} (${name})", None if CD.search(text) else cwd)
         else:
             # set by nothing the check reads (env:, a parsed $GITHUB_ENV write), or set to something it cannot read
@@ -1059,6 +1062,8 @@ def scan_file(root, path, env, cwd, seen, findings, runner="bash", prior=None):
         return
     seen.add(key)
     if lang != "shell":
+        if NAMES_ENV.search(text):  # code that names $GITHUB_ENV may write it, and the check does not read how
+            seen.add(("code-ran",))
         mark(text, seen, root, cwd)
         findings.extend(f"{rel}: {p}" for p in code_problems(lang, text))
     else:
@@ -1101,8 +1106,14 @@ XARGS_SHELL = re.compile(
 # The one $GITHUB_ENV write the check reads: a whole line, echo "NAME=value" >> "$GITHUB_ENV", the value with
 # no quote, backslash, backtick or $( (so the stored text is what the shell writes).
 ENV_WRITE = re.compile(r"""^\s*echo\s+"([A-Za-z_]\w*)=([^"\\`]*)"\s*>>\s*"?\$\{?GITHUB_ENV\}?"?\s*$""")
-UNREAD = "$(written more than once or by a called file)"  # a $GITHUB_ENV value the check cannot read
+UNREAD = "$(written more than once, by a called file, or before code that may rewrite it)"
+
+
+class Written(str):
+    """A value read from an echo "NAME=value" >> "$GITHUB_ENV" line: the shell expanded $GITHUB_WORKSPACE in it."""  # a $GITHUB_ENV value the check cannot read
 # Names whose value changes what later steps run or load, whatever it holds.
+NAMES_ENV = re.compile(r"GITHUB_ENV|exportVariable")
+CODE_RUN = re.compile(r"(?:^|[\s;&|(`/])(?:node|nodejs|python[\d.]*|deno|bun|tsx|ts-node|ruby|perl|php)(?=\s|$|[;&|)])", re.M)
 ENV_DANGER = re.compile(r"^(?:PATH|BASH_ENV|ENV|LD_\w+|NODE_PATH|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|PERL5OPT|PERL5LIB|RUBYOPT|GIT_\w+)$")
 
 
@@ -1136,16 +1147,31 @@ def scan_steps(root, steps, env, where, cwd, seen, findings, depth=0, written=No
         for key in ("run", "shell"):
             if step.get(key) and not (key == "shell" and plain_shell(step[key])):
                 scan_text(root, str(step[key]), senv, f"{swhere} ({key})", scwd, None, seen, findings)
+        # node/python code run here that names $GITHUB_ENV (its writes are not read, .github#271) may rewrite
+        # any name, so a value an earlier step wrote is no longer the one later steps get. A SHA-pinned
+        # action is reviewed code that already holds the token, so it does not count.
+        run_lines = lines(str(step.get("run") or ""))
+        # inline code (python3 -c "…", node <<EOF) can name $GITHUB_ENV on another line: look at the whole step
+        names_env = any(NAMES_ENV.search(line) and not ENV_WRITE.match(line) for line in run_lines)
+        writes_code = names_env and [line for line in run_lines if CODE_RUN.search(line)]
+        if ("code-ran",) in seen or writes_code:
+            for name in written:
+                written[name] = UNREAD
         if not env_redirected(senv):
             # trusted only when the job writes the name once: a second write (another step, the other
             # branch of an if, a called file) leaves a value the check cannot pick, so "$N" fails
-            ours = [m for m in (ENV_WRITE.match(line) for line in lines(str(step.get("run") or ""))) if m]  # in order
-            for m in ours:
+            for i, line in enumerate(run_lines):  # in order
+                m = ENV_WRITE.match(line)
+                if not m:
+                    continue
                 first = m.group(1) not in written and m.group(1) not in env  # job env: N stays if the write is skipped
-                written[m.group(1)] = m.group(2) if first else UNREAD
+                later_code = ("code-ran",) in seen or (names_env and any(CODE_RUN.search(after) for after in run_lines[i + 1:]))
+                written[m.group(1)] = Written(m.group(2)) if first and not later_code else UNREAD
+        seen.discard(("code-ran",))
         for mark_ in [m for m in seen if m and m[0] == "env-write"]:
             written[mark_[1]] = UNREAD
-        if re.search(r"\b(?:exportVariable|addPath)\s*\(", str((step.get("with") or {}).get("script") or "")):
+        given = step.get("with") if isinstance(step.get("with"), dict) else {}
+        if re.search(r"\b(?:exportVariable|addPath)\s*\(", str(given.get("script") or "")):
             findings.append(f"{swhere}: github-script sets env or PATH for later steps (core.exportVariable/addPath), which the check cannot read")
         if uses.startswith("./"):
             m = re.match(r"^\./(?:\.github-workflows-src/)?(actions/[A-Za-z0-9_-]+)/?$", uses)

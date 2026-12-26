@@ -17,7 +17,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `$GITHUB_PATH` and github-script's `core.exportVariable`/`addPath` (a write
   from node or python code is not read yet: .github#271). A quoted `"$VAR"`
   as a command fails unless it has a value the check reads, written once in
-  the job (not twice, not by a called file). `echo … | bash` and a
+  the job (not twice, not by a called file, not before node or python code
+  that names `$GITHUB_ENV`). `command -v NAME` is a lookup, not a run. `echo … | bash` and a
   backslash-escaped `\npx` fail. `cp -a`, `cp -r`, `rsync -a` and `mv`
   count as making a symlink unless they copy a literal repo path holding none. `deno` in any form, `env -S`,
   `@actions/exec` loaded or called with a non-literal command, JS code
