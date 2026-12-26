@@ -234,8 +234,8 @@ call, because artifact names must be unique within a run.
   release that uses this version of `assets-publish.yml`: when the
   environment is missing, GitHub creates it on the first run with no branch
   limit. Environments and their branch limits need a public repo, or a paid
-  GitHub plan (Pro, Team or Enterprise) for a private one: check the plan
-  before a private repo releases with this version
+  organization plan (GitHub Team or Enterprise) for a private one: check
+  the plan before a private repo releases with this version
   (singleton-sd/engineering#571). `pages` does not wait for `npm`: if the
   environment stops the `npm` job, fix the environment and re-run the failed
   jobs ([Recovering a partial release](#recovering-a-partial-release)).
@@ -243,7 +243,14 @@ call, because artifact names must be unique within a run.
   Trusted publishing → GitHub Actions**, organization `singleton-sd`,
   repository `<repo>`, workflow `release.yml`, environment name `npm`. npm
   matches the calling workflow file, not `assets-publish.yml`. Set the
-  environment name once the `npm` environment exists.
+  environment name only after the repo's releases run a version of
+  `assets-publish.yml` that has `environment: npm` (the first `v1` release
+  after this change; a repo pinned to an older `@v1.x.y` updates its pin
+  first); set earlier, npm refuses the publish. A Release run that started
+  before then keeps its old revision when re-run, so finish such re-runs
+  first or recover with a new release. A new repo that starts on that
+  version can set it straight away. Order: the `npm` environment, then that
+  release, then the npm setting (singleton-sd/engineering#571).
 - gh-pages served from the `gh-pages` branch root (Settings → Pages).
 
 ### Moving a repo that released with bare `X.Y.Z` tags
