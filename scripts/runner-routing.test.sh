@@ -7,7 +7,26 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SKIP_RE='^\.github/workflows/self-[a-z-]+\.yml$'
+# Token-holding jobs pinned to GitHub-hosted ubuntu-latest whatever runs_on
+# says (.github#129): <workflow>:<job>. Each must say exactly
+# `runs-on: ubuntu-latest` and have a scripts/runner-allowlist.json entry.
+HOSTED_PINNED=" pages-deploy-preview.yml:deploy pages-deploy-preview.yml:cleanup "
+# The runs-on lines of a workflow's jobs, without the pinned ones.
+routed_lines() {
+  awk -v base="$(basename "$1")" -v pinned="$HOSTED_PINNED" '
+    /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { job = $1; sub(/:$/, "", job) }
+    /^    runs-on:/ { if (index(pinned, " " base ":" job " ") == 0) print }
+  ' "$1"
+}
 bad=0
+for pair in $HOSTED_PINNED; do
+  wf="${pair%%:*}"
+  job="${pair#*:}"
+  line="$(awk -v job="$job" '/^  [A-Za-z0-9_-]+:[[:space:]]*$/ { cur = $1; sub(/:$/, "", cur) } cur == job && /^    runs-on:/ { print; exit }' ".github/workflows/$wf")"
+  [ "$line" = '    runs-on: ubuntu-latest' ] || { echo "FAIL $wf $job must be pinned to ubuntu-latest: $line"; bad=1; }
+  python3 -I -c 'import json, sys; sys.exit(0 if any(e["repo"] == "singleton-sd/.github" and e["workflow"] == sys.argv[1] and e["job"] == sys.argv[2] for e in json.load(open("scripts/runner-allowlist.json"))["jobs"]) else 1)' "$wf" "$job" \
+    || { echo "FAIL $wf $job is pinned to a hosted runner without a scripts/runner-allowlist.json entry"; bad=1; }
+done
 checked=0
 for f in .github/workflows/*.yml; do
   if [[ "$f" =~ $SKIP_RE ]]; then continue; fi
@@ -18,7 +37,7 @@ for f in .github/workflows/*.yml; do
       *"inputs.runs_on"*|*"inputs.docker_runs_on"*) ;;
       *) echo "FAIL $f: $line"; bad=1 ;;
     esac
-  done < <(grep -E '^    runs-on:' "$f")
+  done < <(routed_lines "$f")
 done
 if [ "$checked" -lt 10 ]; then
   echo "FAIL only $checked runs-on lines found"
@@ -101,7 +120,7 @@ for f in .github/workflows/*.yml; do
           *) echo "FAIL $f must default private callers to singleton-home-1: $line"; bad=1 ;;
         esac ;;
     esac
-  done < <(grep -E '^    runs-on:' "$f")
+  done < <(routed_lines "$f")
 done
 if [ "$(grep -c -F "$SMOKE_DOCKER" .github/workflows/app-verify.yml)" -ne 4 ]; then
   echo "FAIL app-verify: all 4 jobs must keep image_smoke runs on singleton-ci-docker"

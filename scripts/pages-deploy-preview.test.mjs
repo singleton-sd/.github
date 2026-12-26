@@ -3,19 +3,23 @@
 // pull request's preview (#99) and never logs in as the App Configuration or
 // release identities.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { APPROVED_CALLERS, artifactPattern, cleanupPreview, planPreview, recheck } from './pages-deploy-preview.mjs';
+import { ALLOWED_TOKEN_SECRETS, APPROVED_CALLERS, REFUSED_CLIENT_IDS, artifactPattern, cleanupPreview, planPreview, recheck } from './pages-deploy-preview.mjs';
 
 const SHA = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
 const REPO = 'singleton-sd/.github';
 const CLIENT = '12e5d608-a6c7-4a4a-8aaf-c068e14daa48';
+const RELEASE = '72b3e9de-7266-4b35-9ed9-06cbfb527f67';
 const env = {
   PROJECTS: 'site-a=dist-a\nsite-b=dist-b',
   CLIENT_ID: CLIENT,
+  KEY_VAULT_NAME: 'ssd-global-kv-prod-ae',
+  TOKEN_SECRET_NAME: 'cloudflare-pages-api-token',
   DRY_RUN: 'false',
   GITHUB_REPOSITORY: REPO,
   GITHUB_EVENT_NAME: 'workflow_run',
@@ -35,7 +39,7 @@ const runEvent = (over = {}) => ({
     ...over,
   },
 });
-const pull = (over = {}) => ({ number: 7, state: 'open', user: { login: 'someone' }, head: { sha: SHA, repo: { full_name: REPO } }, ...over });
+const pull = (over = {}) => ({ number: 7, state: 'open', user: { login: 'someone' }, head: { sha: SHA, ref: 'feat/x', repo: { full_name: REPO } }, ...over });
 
 function fakeApi({ pulls = [pull()], artifacts = ['dist-a', 'dist-b'], expired = [] } = {}) {
   const calls = [];
@@ -137,6 +141,10 @@ test('no live run outside an approved caller, off main, or as the App Configurat
   await assert.rejects(planPreview({ ...env, CLIENT_ID: '4764ad98-0805-485d-8167-123cb7e90f63' }, runEvent(), api), /App Configuration/);
   await assert.rejects(planPreview({ ...env, CLIENT_ID: '' }, runEvent(), api), /client_id/);
   await assert.rejects(planPreview({ ...env, RELEASE_CLIENT_ID: CLIENT.toUpperCase() }, runEvent(), api), /release identity/);
+  // The release app is refused by its literal client ID too, with no
+  // AZURE_RELEASE_CLIENT_ID variable set (missing or environment-scoped).
+  assert.equal(REFUSED_CLIENT_IDS.has(RELEASE), true);
+  await assert.rejects(planPreview({ ...env, CLIENT_ID: RELEASE, RELEASE_CLIENT_ID: undefined }, runEvent(), api), /release identity/);
   await assert.rejects(planPreview({ ...env, PROJECTS: 'site-a=..' }, runEvent(), api), /must not start with/);
   await assert.rejects(planPreview({ ...env, GITHUB_REF: 'refs/heads/feature' }, runEvent(), api), /refs\/heads\/main/);
   await assert.rejects(planPreview({ ...env, GITHUB_EVENT_NAME: 'pull_request' }, runEvent(), api), /workflow_run/);
@@ -145,6 +153,26 @@ test('no live run outside an approved caller, off main, or as the App Configurat
   const ev = runEvent({ head_repository: { id: 1, full_name: 'singleton-sd/site' } });
   const pulls = [pull({ head: { sha: SHA, repo: { full_name: 'singleton-sd/site' } } })];
   assert.equal((await planPreview(site, ev, fakeApi({ pulls }).api)).mode, 'deploy');
+});
+
+test('the token is read only from the Cloudflare Pages token secret, never the release vault', async () => {
+  const { api } = fakeApi();
+  assert.deepEqual([...ALLOWED_TOKEN_SECRETS], ['ssd-global-kv-prod-ae/cloudflare-pages-api-token']);
+  const release = { KEY_VAULT_NAME: 'ssd-devtools-kv-prod-ae', TOKEN_SECRET_NAME: 'github-singleton-release-app-private-key' };
+  for (const over of [
+    release,
+    { KEY_VAULT_NAME: 'ssd-devtools-kv-prod-ae' },
+    { TOKEN_SECRET_NAME: 'github-singleton-release-app-private-key' },
+    { KEY_VAULT_NAME: '' },
+    { TOKEN_SECRET_NAME: undefined },
+    // Exactly what the login step reads: no trimming.
+    { TOKEN_SECRET_NAME: 'cloudflare-pages-api-token\n' },
+    { KEY_VAULT_NAME: ' ssd-global-kv-prod-ae' },
+  ]) {
+    await assert.rejects(planPreview({ ...env, ...over }, runEvent(), api), /not the Cloudflare Pages token/, JSON.stringify(over));
+    // On a dry run too, so a caller learns it while it is still wired dry.
+    await assert.rejects(planPreview({ ...env, ...over, DRY_RUN: 'true' }, runEvent(), api), /not the Cloudflare Pages token/);
+  }
 });
 
 test('self_test_state works only in this repository, live only on a push to main', async () => {
@@ -166,16 +194,62 @@ test('recheck: cleanup keeps a reopened pull request, deploy stops when closed o
     assert.equal(p, `/repos/${REPO}/pulls/7`);
     return pr;
   };
-  const base = { GITHUB_REPOSITORY: REPO, PR_NUMBER: '7', HEAD_SHA: SHA };
-  assert.equal((await recheck({ ...base, MODE: 'cleanup' }, api(pull({ state: 'open' })))).go, false);
-  assert.equal((await recheck({ ...base, MODE: 'cleanup' }, api(pull({ state: 'closed' })))).go, true);
-  assert.equal((await recheck({ ...base, MODE: 'deploy' }, api(pull()))).go, true);
-  assert.equal((await recheck({ ...base, MODE: 'deploy' }, api(pull({ state: 'closed' })))).go, false);
-  assert.equal((await recheck({ ...base, MODE: 'deploy' }, api(pull({ head: { sha: OTHER } })))).go, false);
+  const base = { ...env, PR_NUMBER: '7', HEAD_SHA: SHA, RUN_ID: '99' };
+  const ev = runEvent();
+  assert.equal((await recheck({ ...base, MODE: 'cleanup' }, ev, api(pull({ state: 'open' })))).go, false);
+  const closed = await recheck({ ...base, MODE: 'cleanup' }, ev, api(pull({ state: 'closed' })));
+  assert.equal(closed.go, true);
+  // The download is built from the inputs and the checked run id.
+  assert.deepEqual(closed.download, { runId: '99', artifacts: '{dist-a,dist-b}', single: false });
+  // A closed pull request with another head is not this run's: kept here.
+  assert.equal((await recheck({ ...base, MODE: 'cleanup' }, ev, api(pull({ state: 'closed', head: { sha: OTHER, ref: 'feat/x', repo: { full_name: REPO } } })))).go, false);
+  assert.equal((await recheck({ ...base, MODE: 'deploy' }, ev, api(pull()))).go, true);
+  assert.equal((await recheck({ ...base, MODE: 'deploy' }, ev, api(pull({ state: 'closed' })))).go, false);
+  assert.equal((await recheck({ ...base, MODE: 'deploy' }, ev, api(pull({ head: { sha: OTHER, ref: 'feat/x', repo: { full_name: REPO } } })))).go, false);
   const none = async () => assert.fail('no API call in self-test');
-  assert.equal((await recheck({ ...base, MODE: 'cleanup', SELF_TEST_STATE: 'reopened' }, none)).go, false);
-  assert.equal((await recheck({ ...base, MODE: 'cleanup', SELF_TEST_STATE: 'closed' }, none)).go, true);
-  await assert.rejects(recheck({ ...base, MODE: 'other' }, none), /unexpected mode/);
+  const st = { ...base, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ID: '51765577288', GITHUB_SHA: SHA, WORKFLOW_REPOSITORY: REPO, PR_NUMBER: '51765577288', RUN_ID: '51765577288' };
+  assert.equal((await recheck({ ...st, MODE: 'cleanup', SELF_TEST_STATE: 'reopened' }, {}, none)).go, false);
+  assert.equal((await recheck({ ...st, MODE: 'cleanup', SELF_TEST_STATE: 'closed' }, {}, none)).go, true);
+  await assert.rejects(recheck({ ...st, MODE: 'deploy', SELF_TEST_STATE: 'open', RUN_ID: '99' }, {}, none), /self-test run/);
+  await assert.rejects(recheck({ ...st, MODE: 'deploy', SELF_TEST_STATE: 'open', GITHUB_REPOSITORY: 'singleton-sd/site' }, {}, none), /no approved preview credential/);
+  await assert.rejects(recheck({ ...st, MODE: 'deploy', SELF_TEST_STATE: 'open', WORKFLOW_REPOSITORY: 'x/y' }, {}, none), /only for this repository/);
+  await assert.rejects(recheck({ ...st, MODE: 'cleanup', SELF_TEST_STATE: 'closed', GITHUB_EVENT_NAME: 'workflow_dispatch' }, {}, none), /push to main/);
+  await assert.rejects(recheck({ ...base, MODE: 'other' }, ev, none), /unexpected mode/);
+});
+
+test('recheck: the token-holding jobs trust nothing from plan, which may run on a caller-picked runner', async () => {
+  const api = (pr) => async () => pr;
+  const base = { ...env, PR_NUMBER: '7', HEAD_SHA: SHA, RUN_ID: '99', MODE: 'deploy' };
+  const ev = runEvent();
+  // The caller gate runs again on the hosted runner, whatever plan said.
+  await assert.rejects(recheck({ ...base, GITHUB_REPOSITORY: 'singleton-sd/site' }, ev, api(pull())), /no approved preview credential/);
+  await assert.rejects(recheck({ ...base, CLIENT_ID: RELEASE }, ev, api(pull())), /release identity/);
+  await assert.rejects(recheck({ ...base, KEY_VAULT_NAME: 'ssd-devtools-kv-prod-ae' }, ev, api(pull())), /not the Cloudflare Pages token/);
+  await assert.rejects(recheck({ ...base, GITHUB_REF: 'refs/heads/x' }, ev, api(pull())), /refs\/heads\/main/);
+  await assert.rejects(recheck({ ...base, GITHUB_EVENT_NAME: 'push' }, ev, api(pull())), /not workflow_run/);
+  // Run id and head commit must be the triggering run's, from the event file.
+  for (const [over, evOver] of [
+    [{ RUN_ID: '100' }, {}],
+    [{ HEAD_SHA: OTHER }, {}],
+    [{}, { event: 'push' }],
+    [{}, { head_repository: { id: 2, full_name: 'evil/.github' } }],
+    [{}, { head_repository: { id: 2, full_name: REPO } }],
+    [{}, { actor: { login: 'dependabot[bot]' } }],
+  ]) {
+    await assert.rejects(recheck({ ...base, ...over }, runEvent(evOver), api(pull())), /does not match the triggering/, JSON.stringify([over, evOver]));
+  }
+  // Only a successful run deploys (cleanup runs whatever it concluded).
+  await assert.rejects(recheck(base, runEvent({ conclusion: 'failure' }), api(pull())), /not success/);
+  assert.equal((await recheck({ ...base, MODE: 'cleanup' }, runEvent({ conclusion: 'skipped' }), api(pull({ state: 'closed' })))).go, true);
+  // The pull request must be on the run's branch, not another one at the same commit.
+  await assert.rejects(recheck(base, ev, api(pull({ head: { sha: SHA, ref: 'other', repo: { full_name: REPO } } }))), /triggering run's branch/);
+  // The pull request itself must be a same-repository one.
+  await assert.rejects(recheck(base, ev, api(pull({ head: { sha: SHA, repo: { full_name: 'evil/x' } } }))), /not a same-repository/);
+  await assert.rejects(recheck({ ...base, MODE: 'cleanup' }, ev, api(pull({ state: 'closed', user: { login: 'dependabot[bot]' } }))), /not a same-repository/);
+  // A dry run from any caller still re-reads, with no client_id.
+  const site = { ...base, GITHUB_REPOSITORY: 'singleton-sd/site', CLIENT_ID: '', DRY_RUN: 'true' };
+  const siteEv = runEvent({ head_repository: { id: 1, full_name: 'singleton-sd/site' } });
+  assert.equal((await recheck(site, siteEv, api(pull({ head: { sha: SHA, ref: 'feat/x', repo: { full_name: 'singleton-sd/site' } } })))).go, true);
 });
 
 test('cleanup deletes only this branch\'s preview deployments, across pages, with force', async () => {
@@ -267,12 +341,52 @@ test('workflow: called only, plan has no id-token, deploy and cleanup share the 
   assert.doesNotMatch(wf, /4764ad98-0805-485d-8167-123cb7e90f63/);
   assert.match(all.plan, /RELEASE_CLIENT_ID: \$\{\{ vars\.AZURE_RELEASE_CLIENT_ID \}\}/);
   assert.match(wf, /client_id:\n(?:\s+.*\n)*?\s+default: ""\n/);
-  // The artifact comes from the planned run, never from an input.
-  assert.match(all.deploy, /run-id: \$\{\{ needs\.plan\.outputs\.run_id \}\}/);
+  // The artifact comes from the triggering run as the re-read checked it,
+  // never from an input or a plan output, and only after the re-read.
+  assert.match(all.deploy, /run-id: \$\{\{ steps\.recheck\.outputs\.run_id \}\}/);
+  assert.match(all.deploy, /pattern: \$\{\{ steps\.recheck\.outputs\.artifacts \}\}/);
+  assert.ok(all.deploy.indexOf('Re-read the pull request') < all.deploy.indexOf('Download the build outputs'));
+  assert.doesNotMatch(all.deploy, /needs\.plan\.outputs\.(artifacts|single|run_id \}\}\n\s+github-token)/);
   assert.match(all.cleanup, /pr: \$\{\{ fromJSON\(needs\.plan\.outputs\.prs\) \}\}/);
   assert.match(all.cleanup, /BRANCH: pr-\$\{\{ matrix\.pr \}\}/);
   // One matched artifact is extracted straight into path (download-artifact),
   // so its path must already end in the artifact name.
-  assert.match(all.deploy, /path: \$\{\{ needs\.plan\.outputs\.single == 'true' && format\('\{0\}\/outputs\/\{1\}', runner\.temp, needs\.plan\.outputs\.artifacts\)/);
+  assert.match(all.deploy, /path: \$\{\{ steps\.recheck\.outputs\.single == 'true' && format\('\{0\}\/outputs\/\{1\}', runner\.temp, steps\.recheck\.outputs\.artifacts\)/);
   assert.doesNotMatch(wf, /secrets:\s*inherit/);
+});
+
+test('workflow: the token-holding jobs run on GitHub-hosted ubuntu-latest, runs_on picks the plan runner only', () => {
+  assert.match(all.plan, /runs-on: \$\{\{ fromJSON\(inputs\.runs_on != '' && inputs\.runs_on \|\|/);
+  for (const job of ['deploy', 'cleanup']) {
+    assert.match(all[job], /^ {4}runs-on: ubuntu-latest$/m, job);
+    assert.doesNotMatch(all[job], /inputs\.runs_on|"self-hosted"/, job);
+    // The re-read on the hosted runner gets everything the gate checks.
+    const re = all[job].slice(all[job].indexOf('Re-read the pull request'));
+    for (const key of ['RUN_ID', 'PROJECTS', 'CLIENT_ID', 'RELEASE_CLIENT_ID', 'KEY_VAULT_NAME', 'TOKEN_SECRET_NAME', 'DRY_RUN', 'WORKFLOW_REPOSITORY']) {
+      assert.match(re.slice(0, re.indexOf('run: node')), new RegExp(`\\n\\s+${key}: `), `${job} ${key}`);
+    }
+  }
+  // The deploy branch comes from the number the re-read checked.
+  assert.match(all.deploy, /BRANCH: pr-\$\{\{ needs\.plan\.outputs\.pr \}\}/);
+  assert.doesNotMatch(all.deploy, /needs\.plan\.outputs\.branch/);
+  const allow = JSON.parse(readFileSync(path.join(here, 'runner-allowlist.json'), 'utf8')).jobs;
+  for (const job of ['deploy', 'cleanup']) {
+    const entry = allow.find((e) => e.repo === 'singleton-sd/.github' && e.workflow === 'pages-deploy-preview.yml' && e.job === job);
+    assert.ok(entry && /pull request code/.test(entry.reason), job);
+  }
+});
+
+test('input-derived text in workflow commands and log lines is encoded (#246)', () => {
+  const BAD = 'x\r\n::stop-commands::y%';
+  const script = path.join(here, 'pages-deploy-preview.mjs');
+  const base = { PATH: process.env.PATH, PROJECTS: 'site-a=dist-a', KEY_VAULT_NAME: env.KEY_VAULT_NAME, TOKEN_SECRET_NAME: env.TOKEN_SECRET_NAME, DRY_RUN: 'true' };
+  const plan = spawnSync(process.execPath, [script, 'plan'], { env: { ...base, GITHUB_EVENT_NAME: BAD }, encoding: 'utf8' });
+  assert.equal(plan.status, 1);
+  assert.match(plan.stderr, /::error::Call pages-deploy-preview from a workflow_run caller \(event x%0D%0A::stop-commands::y%25\)/);
+  const clean = spawnSync(process.execPath, [script, 'cleanup'], { env: { ...base, BRANCH: BAD }, encoding: 'utf8' });
+  assert.equal(clean.status, 0);
+  for (const out of [plan.stdout, plan.stderr, clean.stdout, clean.stderr]) {
+    assert.doesNotMatch(out, /^::stop-commands::/m);
+  }
+  assert.match(clean.stdout, /would delete the x\\u000d\\u000a::stop-commands::y% deployments/);
 });

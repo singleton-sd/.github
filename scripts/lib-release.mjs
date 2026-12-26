@@ -30,6 +30,7 @@ import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { errorText, escapeData, printable } from './workflow-command.mjs';
 
 export const DEFAULT_REGISTRY = 'https://npm.pkg.github.com';
 const VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)$/;
@@ -540,7 +541,7 @@ function commandPlan(env) {
     } catch (error) {
       // dry_run must not need registry access (self-test, pull requests).
       if (!dryRun) throw error;
-      console.log(`::warning::dry_run: could not look up ${name}@${version}; treating it as unpublished.`);
+      console.log(`::warning::dry_run: could not look up ${escapeData(`${name}@${version}`)}; treating it as unpublished.`);
       return null;
     }
   };
@@ -621,14 +622,18 @@ function writePlan(plan, packages, set, dryRun) {
   const toPack = [...set.publish, ...Object.keys(set.verify)];
   const selected = packages.filter((pkg) => toPack.includes(pkg.name));
   const dirs = selected.map((pkg) => pkg.dir);
-  for (const name of set.skipped) console.log(`${name}@${plan.version} is on the registry as recorded: skipped.`);
+  // Package names come from the caller's package.json: printable, so a
+  // newline in one cannot start a workflow command (.github#246).
+  for (const name of set.skipped) console.log(printable(`Package ${name}@${plan.version} is on the registry as recorded: skipped.`));
   for (const name of Object.keys(set.verify)) {
-    console.log(`${name}@${plan.version} is already on the registry with no record: packing it to compare.`);
+    console.log(printable(`Package ${name}@${plan.version} is already on the registry with no record: packing it to compare.`));
   }
   console.log(
-    `${dryRun ? 'Dry-run' : 'Planned'} ${plan.tag} for ${packages.map((p) => p.name).join(', ')}` +
-      `${plan.first ? ' [first release]' : ''}${plan.retry ? ' [retry]' : ''}; ` +
-      `to publish: ${plan.publish.join(', ') || 'none'}`,
+    printable(
+      `${dryRun ? 'Dry-run' : 'Planned'} ${plan.tag} for ${packages.map((p) => p.name).join(', ')}` +
+        `${plan.first ? ' [first release]' : ''}${plan.retry ? ' [retry]' : ''}; ` +
+        `to publish: ${plan.publish.join(', ') || 'none'}`,
+    ),
   );
   if (plan.pendingRequest) {
     console.log(
@@ -827,7 +832,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   try {
     main();
   } catch (error) {
-    console.error(`::error::${error instanceof Error ? error.message : String(error)}`);
+    console.error(`::error::${escapeData(errorText(error))}`);
     process.exit(1);
   }
 }

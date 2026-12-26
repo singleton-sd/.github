@@ -17,6 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { errorText, escapeData, printable } from './workflow-command.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -158,13 +159,6 @@ export function parseNameStatusZ(out) {
   return changes;
 }
 
-/**
- * A path for log and error lines: control characters escaped, so a newline
- * in a path cannot start a line the runner reads as a workflow command.
- */
-export const printable = (file) =>
-  file.replace(/[\u0000-\u001f\u007f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
-
 const RELEASE_REF = 'refs/release-version/branch';
 const RELEASE_TAG_REF = 'refs/release-version/tag';
 
@@ -295,7 +289,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   try {
     main();
   } catch (error) {
-    console.error(`::error::${error instanceof Error ? error.message : String(error)}`);
+    console.error(`::error::${escapeData(errorText(error))}`);
     process.exit(1);
   }
 }

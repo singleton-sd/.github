@@ -2413,16 +2413,21 @@ jobs:
             echo "OK dry run: cleanup planned, nothing deleted"
             exit 0
           fi
+          # Removed means a 404, or a 200 without this run's marker (a
+          # fallback to production). A curl failure (000), a 5xx or the
+          # marker still served: try again.
           for _ in $(seq 1 30); do
-            code="$(curl -sS -o page.html -w '%{http_code}' "${URL}/" || true)"
-            if [ "${code}" != 200 ] || ! grep -qF "preview ${GITHUB_RUN_ID} ${GITHUB_SHA}" page.html; then
+            rm -f page.html
+            code="$(curl -sSL -o page.html -w '%{http_code}' "${URL}/" || true)"
+            if [ "${code}" = 404 ] || { [ "${code}" = 200 ] && ! grep -qF "preview ${GITHUB_RUN_ID} ${GITHUB_SHA}" page.html; }; then
               echo "OK ${URL} no longer serves ${GITHUB_SHA} (HTTP ${code})"
               echo "- preview ${URL} removed by the cleanup (HTTP ${code})" >> "${GITHUB_STEP_SUMMARY}"
               exit 0
             fi
+            echo "HTTP ${code}: not removed yet"
             sleep 10
           done
-          echo "::error::${URL} still serves the preview after the cleanup"
+          echo "::error::${URL} was not seen removed (a 404, or a 200 without the marker) after the cleanup"
           exit 1
 
   # db-template-sync (engineering#162): only the paths that need no App.
