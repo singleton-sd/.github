@@ -12,6 +12,17 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `normalizeWorkingDirectory()` in `scripts/release-version-push.mjs`;
   absolute paths and `..` are still refused. No caller sets the input today.
 
+- **release-version: the committer identity is pinned by a test**
+  (.github#244). A new test in `scripts/release-version-push.test.mjs`
+  fails when the `GIT_COMMITTER_EMAIL` that `release-version.yml` exports
+  for semantic-release differs from `RELEASE_COMMITTER_EMAIL`, the address
+  the `source_sha` gate checks. The `source_sha` input description now says
+  what docs/release.md says: only this package's own App-committed release
+  commits (this `tag_prefix`, this `working_directory`) keep a moved tip
+  releasable. The gate fixtures in `release/semantic/test/release.test.mjs`
+  set author and committer through the environment, so the suite passes
+  with `GIT_COMMITTER_EMAIL` exported. No behaviour change.
+
 - **docs/assets.md: commitlint has a workflow file of its own** (.github#254).
   The asset repo shape lists `.github/workflows/commitlint.yml`, which calls
   `commitlint.yml` on `pull_request` with `edited` in its types, so a retitle
