@@ -4,6 +4,17 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **release-version: the committer identity is pinned by a test**
+  (.github#244). A new test in `scripts/release-version-push.test.mjs`
+  fails when the `GIT_COMMITTER_EMAIL` that `release-version.yml` exports
+  for semantic-release differs from `RELEASE_COMMITTER_EMAIL`, the address
+  the `source_sha` gate checks. The `source_sha` input description now says
+  what docs/release.md says: only this package's own App-committed release
+  commits (this `tag_prefix`, this `working_directory`) keep a moved tip
+  releasable. The gate fixtures in `release/semantic/test/release.test.mjs`
+  set author and committer through the environment, so the suite passes
+  with `GIT_COMMITTER_EMAIL` exported. No behaviour change.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and
