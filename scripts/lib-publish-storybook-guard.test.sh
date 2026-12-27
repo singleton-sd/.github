@@ -24,7 +24,7 @@ bad() {
   fi
 }
 
-MAIN=(PROJECT=ssd-kit-ui-storybook ACCOUNT_ID="${ACC}" EVENT_NAME=push GITHUB_REF=refs/heads/main DEFAULT_BRANCH=main AZURE_CLIENT_ID=c AZURE_TENANT_ID=t)
+MAIN=(PROJECT=ssd-kit-ui-storybook ACCOUNT_ID="${ACC}" EVENT_NAME=push GITHUB_REF=refs/heads/main DEFAULT_BRANCH=main)
 
 ok "push on the default branch" "${MAIN[@]}"
 ok "dispatch on the default branch" "${MAIN[@]}" EVENT_NAME=workflow_dispatch
@@ -41,8 +41,6 @@ bad "tag push" "ref is refs/tags/v1.2.3" "${MAIN[@]}" GITHUB_REF=refs/tags/v1.2.
 bad "main when the default branch is trunk" "refs/heads/trunk (ref is refs/heads/main)" "${MAIN[@]}" DEFAULT_BRANCH=trunk
 bad "branch named like main/x" "ref is refs/heads/main/x" "${MAIN[@]}" GITHUB_REF=refs/heads/main/x
 bad "no default branch in the event" "has no default branch" "${MAIN[@]}" DEFAULT_BRANCH=
-bad "no client id" "AZURE_RELEASE_CLIENT_ID" "${MAIN[@]}" AZURE_CLIENT_ID=
-bad "no tenant id" "AZURE_TENANT_ID" "${MAIN[@]}" AZURE_TENANT_ID=
 bad "bad project name" "storybook_pages_project" "${MAIN[@]}" PROJECT=Bad_Name
 bad "project with a trailing dash" "storybook_pages_project" "${MAIN[@]}" PROJECT=kit-
 bad "empty project" "storybook_pages_project" "${MAIN[@]}" PROJECT=

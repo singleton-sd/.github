@@ -5,8 +5,12 @@
 # One run deploys one or more Pages projects (a matrix; one failure fails
 # the run). Production only from a push or dispatch on production_branch; a
 # same-repo pull request would get previews on branch pr-<number>; a fork
-# pull request is skipped. Callers only build on pull requests and skip this
-# workflow there until #129: no pull request run may get the token.
+# pull request is skipped. Callers only build on pull requests and never
+# call this workflow there: no pull request run may get the token, and
+# deployed pull request previews are retired (.github#277).
+#
+# lib-publish.yml calls it nested for its Storybook (.github#173), with
+# newest_release_tag so an older release never replaces a newer one.
 #
 # A real deploy logs in as ssd-gha-pages-deploy-prod (pass its client_id),
 # whose credentials are for refs/heads/main only, never pull_request
@@ -99,6 +103,25 @@ on:
           Allowed on any ref.
         type: boolean
         default: false
+      newest_release_tag:
+        description: >-
+          Optional release tag (<tag_prefix>X.Y.Z) this deploy is for. Set,
+          each project deploys only while it is still the repository's
+          highest release tag, checked before any token exists; an older one
+          deploys nothing and passes with a notice (lib-publish's Storybook,
+          .github#173). Empty (the default): no check.
+        type: string
+        default: ""
+      tag_prefix:
+        description: Prefix of the release tags compared with newest_release_tag
+        type: string
+        default: v
+      commit_hash:
+        description: >-
+          Optional full commit SHA passed to wrangler --commit-hash (for
+          example the release commit). Empty (the default) uses github.sha.
+        type: string
+        default: ""
       functions:
         description: >-
           Accept the ADR-033 /api/bff proxy Function in every listed output
@@ -107,6 +130,13 @@ on:
           any _worker.js is refused (static files only).
         type: boolean
         default: false
+    outputs:
+      url:
+        description: >-
+          The *.pages.dev URL of the deployment (empty on dry_run, or when
+          newest_release_tag is no longer the newest). With several projects,
+          the URL of the last one to finish.
+        value: ${{ jobs.deploy.outputs.url }}
 
 permissions: {}
 
@@ -160,12 +190,14 @@ jobs:
     # finishing last would otherwise become production again. GitHub keeps
     # only the newest pending run per group.
     concurrency:
-      group: pages-deploy-app-${{ github.repository }}-${{ matrix.project }}-${{ needs.plan.outputs.branch }}
+      group: pages-deploy-app-${{ github.repository }}-${{ matrix.project }}-${{ needs.plan.outputs.branch }}-${{ inputs.dry_run && format('dry-run-{0}', github.run_id) || 'live' }}
       cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
     steps:
       - name: Check out shared actions and tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -180,9 +212,22 @@ jobs:
         with:
           node-version: 24
 
+      # Re-running an older release's run must not put its site back in
+      # production (.github#173, .github#125). Before wrangler and any token.
+      # A dry run deploys nothing, so a tag API error must not fail it.
+      - name: Check this is the newest release
+        id: newest
+        if: ${{ inputs.newest_release_tag != '' && !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.newest_release_tag }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+        run: node .github-workflows-src/scripts/lib-publish-storybook-latest.mjs
+
       # Before any token exists: exact versions and integrity from the
       # lockfile, no install scripts.
       - name: Install pinned wrangler
+        if: ${{ steps.newest.outputs.newest != 'false' }}
         run: |
           set -euo pipefail
           bash .github-workflows-src/scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund --prefix .github-workflows-src/tools/wrangler
@@ -190,12 +235,14 @@ jobs:
           "${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" --version
 
       - name: Download the build output
+        if: ${{ steps.newest.outputs.newest != 'false' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/site
 
       - name: Check the build output
+        if: ${{ steps.newest.outputs.newest != 'false' }}
         env:
           SITE: ${{ runner.temp }}/site
           FUNCTIONS: ${{ inputs.functions }}
@@ -223,7 +270,7 @@ jobs:
       # END generated-nested-pins
 
       - name: Read the Cloudflare token (OIDC, Key Vault)
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && steps.newest.outputs.newest != 'false' }}
         uses: ./.github-workflows-src/actions/azure-oidc-login # zizmor: ignore[self-repository]
         with:
           client-id: ${{ inputs.client_id }}
@@ -234,7 +281,7 @@ jobs:
 
       # Only the Cloudflare token goes on: wrangler gets no Azure session.
       - name: Log out of Azure
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && steps.newest.outputs.newest != 'false' }}
         run: |
           set -euo pipefail
           az logout || true
@@ -243,7 +290,9 @@ jobs:
 
       - name: Deploy to Cloudflare Pages
         id: deploy
+        if: ${{ steps.newest.outputs.newest != 'false' }}
         env:
+          COMMIT_HASH: ${{ inputs.commit_hash || github.sha }}
           SITE: ${{ runner.temp }}/site
           PROJECT: ${{ matrix.project }}
           BRANCH: ${{ needs.plan.outputs.branch }}
@@ -267,13 +316,17 @@ jobs:
             echo "::error::account_id must be 32 lower-case hex characters."
             exit 1
           fi
+          if [[ ! "${COMMIT_HASH}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_hash must be a full 40-character commit SHA."
+            exit 1
+          fi
           # An empty working directory: no wrangler.toml, .env or package.json
           # from anywhere else is read. --force (hidden flag) stops wrangler
           # from turning a deploy to a missing Pages project into a Workers
           # deploy; a missing project then fails non-interactively.
           work="$(mktemp -d)"
           cd "${work}"
-          args=(pages deploy "${SITE}" --project-name "${PROJECT}" --branch "${BRANCH}" --commit-hash "${GITHUB_SHA}" --commit-dirty=false --force)
+          args=(pages deploy "${SITE}" --project-name "${PROJECT}" --branch "${BRANCH}" --commit-hash "${COMMIT_HASH}" --commit-dirty=false --force)
           if [ "${DRY_RUN}" = "true" ]; then
             echo "dry_run (${MODE}): wrangler ${args[*]}"
             echo "url=" >> "${GITHUB_OUTPUT}"
@@ -304,6 +357,9 @@ jobs:
           URL: ${{ steps.deploy.outputs.url }}
           DRY_RUN: ${{ inputs.dry_run }}
           FUNCTIONS: ${{ inputs.functions }}
+          NEWEST_TAG: ${{ inputs.newest_release_tag }}
+          NEWEST: ${{ steps.newest.outputs.newest }}
+          LATEST: ${{ steps.newest.outputs.latest }}
         run: |
           set -euo pipefail
           {
@@ -316,4 +372,7 @@ jobs:
             echo "- dry_run: \`${DRY_RUN}\`"
             echo "- functions (/api/bff only): \`${FUNCTIONS}\`"
             echo "- Deployment URL: ${URL:-none}"
+            if [ -n "${NEWEST_TAG}" ]; then
+              echo "- Release ${NEWEST_TAG}: newest=${NEWEST:-unknown} (highest tag ${LATEST:-unknown})"
+            fi
           } >> "${GITHUB_STEP_SUMMARY}"
