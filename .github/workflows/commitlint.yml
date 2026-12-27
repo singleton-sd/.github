@@ -7,7 +7,9 @@
 # (pull_request, pull_request_target), the PR title is linted too, with
 # release/commitlint/commitlint.title.config.mjs (.github#192): a squash
 # merge lands a multi-commit PR on main under its title, and
-# release-version.yml reads that line. Other events (push, merge_group,
+# release-version.yml reads that line. A one-commit PR lands under its
+# commit's header plus " (#N)", which must fit the 100-character limit
+# (.github#257). Other events (push, merge_group,
 # workflow_dispatch) have no title and skip that step. The caller's own
 # commitlint config is never used, so a
 # local edit cannot loosen CI. Callers also add the husky commit-msg hook
@@ -109,6 +111,67 @@ jobs:
             git log -1 --format=%B "${TO}" |
               node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" --verbose
           fi
+
+      # .github#257: a squash merge lands a one-commit PR under its commit's
+      # header plus " (#N)" (COMMIT_OR_PR_TITLE), and the push lint holds
+      # that to 100 characters. The commit lint allows 100 before the
+      # suffix, so a 96-100 character header passed here and failed on main.
+      # Multi-commit PRs land under the title, which the title step checks.
+      # A message the shared config ignores (GitHub's Revert "...", fixup!,
+      # Merge ...) is not linted on main either, so it is not checked here.
+      - name: Check one-commit squash header
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event.pull_request.commits == 1 }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          tool="${GITHUB_WORKSPACE}/.github-workflows-src/release/commitlint"
+          if [ -z "${PR_NUMBER:-}" ] || [ "${PR_COMMITS:-0}" != "1" ]; then
+            echo "Not a one-commit pull request; the title step covers the squash header."
+            exit 0
+          fi
+          if [[ ! "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Pull request head is not a commit SHA."
+            exit 1
+          fi
+          message="$(git log -1 --format=%B "${HEAD_SHA}")"
+          # commitlint's header is the first line, without the CR of a CRLF.
+          header="${message%%$'\n'*}"; header="${header%$'\r'}"
+          suffix=" (#${PR_NUMBER})"
+          max=$((100 - ${#suffix}))
+          # Prints "ignored" when the shared config's ignores skip the message
+          # as it lands on main (header plus suffix, then the rest), else the
+          # header length in UTF-16 units, as commitlint counts (an emoji is
+          # 2). A semver header such as "chore: 1.2.3" is ignored here but
+          # not with " (#N)" after it, so the landed form is what counts.
+          # The message goes on stdin: a long body could pass the argv limit.
+          length="$(cd "${tool}" && printf '%s' "${message}" | node --input-type=module -e '
+            const { default: load } = await import("@commitlint/load");
+            const { default: isIgnored } = await import("@commitlint/is-ignored");
+            const [file, header, suffix] = process.argv.slice(1);
+            const chunks = [];
+            for await (const chunk of process.stdin) chunks.push(chunk);
+            const message = Buffer.concat(chunks).toString("utf8");
+            const config = await load({}, { file });
+            const rest = message.includes("\n") ? message.slice(message.indexOf("\n")) : "";
+            const landed = header + suffix + rest;
+            const ignored = isIgnored(landed, { defaults: config.defaultIgnores, ignores: config.ignores });
+            process.stdout.write(ignored ? "ignored" : String(header.length));
+          ' -- "${tool}/commitlint.config.mjs" "${header}" "${suffix}")"
+          if [ "${length}" = "ignored" ]; then
+            echo "The shared commitlint config ignores this commit message as it lands on main; header length not checked."
+            exit 0
+          fi
+          if [ "${length}" -gt "${max}" ]; then
+            # Encode %, CR and LF for the workflow command (.github#197).
+            shown="${header//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
+            echo "::error::The commit header is ${length} characters; a squash merge lands this one-commit PR under it plus '${suffix}', and the push lint on main allows 100, so it must be at most ${max} (got '${shown}'). Shorten the header and force-push, or add a commit so the PR title lands instead (docs/release.md#commit-types)."
+            exit 1
+          fi
+          echo "One-commit squash header is ${length} characters; at most ${max} fits with '${suffix}'."
 
       # .github#192: runs even when the commit lint failed, so both results
       # show in one run. The title reaches the shell only through env: and

@@ -4,6 +4,25 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **commitlint: a one-commit PR's header must leave room for ` (#N)`**
+  (.github#257). A squash merge lands a one-commit PR under its commit
+  header plus ` (#N)`, and the push lint on main holds that to 100
+  characters. The commit lint allowed 100 before the suffix, so a header of
+  96–100 characters passed every PR check and then failed on main. A new
+  "Check one-commit squash header" step, on PRs with exactly one commit,
+  fails when the header plus ` (#N)` would pass 100 (UTF-16 units, as
+  commitlint counts). A message the shared config ignores (GitHub's
+  `Revert "…"`, `fixup!`, `Merge …`) is skipped, because main skips it too;
+  the step asks commitlint's own `isIgnored`, so `@commitlint/load` and
+  `@commitlint/is-ignored` (21.3.0, already in the lockfile) are now direct
+  dependencies of release/commitlint. Multi-commit PRs are unchanged (the
+  title check, #252). **Caller impact:** a one-commit PR with a 96–100 character header
+  now fails; shorten the header. Like the title check (#252), this assumes
+  squash merges with `COMMIT_OR_PR_TITLE` (as leasemate-assets has). A
+  repo that rebase-merges would see this failure for a header that lands
+  unchanged; there is no opt-out input yet.
+  `scripts/commitlint-pr-title.test.sh` runs the step on a temp repo.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and

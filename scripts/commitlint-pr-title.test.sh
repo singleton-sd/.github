@@ -12,7 +12,9 @@
 #   apply (GitHub's Revert "..." title is allowed on a one-commit PR), and a multi-commit PR's title leaves room for " (#N)" under the
 #   100-character header limit;
 # - a title with CR, LF or % fails with the value encoded, and no raw CR or
-#   second workflow command reaches the log.
+#   second workflow command reaches the log;
+# - a one-commit PR's commit header must leave room for the " (#N)" its
+#   squash merge adds (.github#257).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
@@ -137,6 +139,85 @@ run "title starting with ::" 1 "::error::Pull request title '::stop-commands::x'
 run "title with \$(...)" 1 "Pull request title 'fix \$(touch pwned)' does not follow" \
   pull_request PR_NUMBER=5 PR_TITLE='fix $(touch pwned)'
 [ ! -e "$T/work/pwned" ] || bad "the title was run as shell"
+
+# --- "Check one-commit squash header" (.github#257) ---
+python3 -I - "$ROOT/.github/workflows/commitlint.yml" "$T/squash.sh" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+steps = [s for s in doc["jobs"]["commitlint"]["steps"] if s.get("name") == "Check one-commit squash header"]
+if len(steps) != 1:
+    sys.exit(f"expected one 'Check one-commit squash header' step, found {len(steps)}")
+step = steps[0]
+if step.get("if") != "${{ !cancelled() && steps.install.outcome == 'success' && github.event.pull_request.commits == 1 }}":
+    sys.exit(f"the squash header step must run on one-commit PRs only, got if: {step.get('if')!r}")
+if "${{" in step["run"]:
+    sys.exit("the squash header step's run: must not use ${{ }} expressions")
+open(sys.argv[2], "w", encoding="utf-8").write("set -euo pipefail\n" + step["run"])
+PY
+
+squash_repo="$T/squash-repo"
+git init -q "$squash_repo"
+git -C "$squash_repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "chore: base"
+squash_base="$(git -C "$squash_repo" rev-parse HEAD)"
+
+# run_squash <name> <want-exit> <want-substring> <header> [VAR=value ...]
+# Commits <header> plus a body to a temp repo and runs the step on it as a
+# one-commit PR #5 (" (#5)" is 5 characters, so 95 fits).
+run_squash() {
+  local name="$1" want_code="$2" want_sub="$3" header="$4" code head
+  shift 4
+  printf '%s\n\n%s\n' "$header" "Body line long enough to show that only the header counts, not this paragraph at all." >"$T/msg"
+  git -C "$squash_repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty --cleanup=verbatim -F "$T/msg"
+  head="$(git -C "$squash_repo" rev-parse HEAD)"
+  set +e
+  (cd "$squash_repo" && env LC_ALL=C.UTF-8 GITHUB_WORKSPACE="$T/work" PR_NUMBER=5 PR_COMMITS=1 HEAD_SHA="$head" "$@" \
+    bash "$T/squash.sh") >"$T/out" 2>&1
+  code=$?
+  set -e
+  if [ "$code" -ne "$want_code" ]; then
+    bad "${name}: exited ${code}, want ${want_code}: $(cat -A "$T/out")"
+  elif ! grep -qF -- "$want_sub" "$T/out"; then
+    bad "${name}: want '${want_sub}', got: $(cat -A "$T/out")"
+  else
+    echo "OK ${name}"
+  fi
+  git -C "$squash_repo" reset -q --hard "$squash_base"
+}
+
+h95="fix: $(printf 'x%.0s' $(seq 90))"
+h96="fix: $(printf 'x%.0s' $(seq 91))"
+h100="fix: $(printf 'x%.0s' $(seq 95))"
+run_squash "95-character one-commit header passes" 0 "One-commit squash header is 95 characters; at most 95" "$h95"
+run_squash "96-character one-commit header fails" 1 \
+  "::error::The commit header is 96 characters; a squash merge lands this one-commit PR under it plus ' (#5)'" "$h96"
+run_squash "95-character header with CRLF passes" 0 "One-commit squash header is 95 characters" "$h95"$'\r'
+run_squash "100-character one-commit header fails" 1 "::error::The commit header is 100 characters" "$h100"
+# PR #1234: " (#1234)" is 8 characters, so 92 is the limit.
+run_squash "93-character header on PR #1234 fails" 1 "must be at most 92" \
+  "fix: $(printf 'x%.0s' $(seq 88))" PR_NUMBER=1234
+# UTF-16 units: the emoji counts 2, so this 95-code-point header is 96.
+run_squash "emoji header counted in UTF-16 units" 1 "The commit header is 96 characters" \
+  "fix: 🚀$(printf 'x%.0s' $(seq 89))"
+# The header is encoded in the error, so "%" cannot decode to a CR or LF.
+run_squash "long header with % is encoded" 1 "(got 'fix: 100%25 $(printf 'x%.0s' $(seq 87))')" \
+  "fix: 100% $(printf 'x%.0s' $(seq 87))"
+# Messages the shared config ignores are not linted on main either.
+# GitHub's Revert button writes 'Revert "<header>"' and a "This reverts
+# commit <sha>." line.
+run_squash "long GitHub Revert header is ignored" 0 "ignores this commit message" \
+  "Revert \"fix: $(printf 'x%.0s' $(seq 88))\""$'\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567.'
+run_squash "long fixup! header is ignored" 0 "ignores this commit message" "fixup! $h96"
+# commitlint ignores a semver header such as "chore(x): 1.2.3", but not once
+# " (#5)" follows it on main, so a long one still fails.
+run_squash "long semver header is checked as it lands" 1 "The commit header is 96 characters" \
+  "chore($(printf 'x%.0s' $(seq 82))): 1.2.3"
+# The message reaches node on stdin, so a body over the 128 KiB argv limit
+# still works.
+run_squash "short header with a 200 KiB body passes" 0 "One-commit squash header is 6 characters" \
+  "fix: x"$'\n\n'"$(head -c 204800 /dev/zero | tr '\0' 'y')"
+run_squash "two commits: title step covers it" 0 "Not a one-commit pull request" "$h96" PR_COMMITS=2
+run_squash "no pull request: skipped" 0 "Not a one-commit pull request" "$h96" PR_NUMBER=
+run_squash "head that is not a SHA fails" 1 "::error::Pull request head is not a commit SHA." "$h95" HEAD_SHA=--output=x
 
 if [ "$failures" -ne 0 ]; then
   echo "${failures} check(s) failed" >&2
