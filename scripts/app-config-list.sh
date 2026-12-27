@@ -44,7 +44,7 @@ case "${APP_CONFIG_ENDPOINT}" in
     ;;
 esac
 
-az config set extension.use_dynamic_install=yes_without_prompt >/dev/null
+az config set extension.use_dynamic_install=no >/dev/null
 
 # A private folder, removed on exit: the app prefix and snapshot reads
 # list keys that are not public (internal settings, Key Vault reference

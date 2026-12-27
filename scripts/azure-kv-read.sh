@@ -48,6 +48,10 @@ validate_env_name() {
   if [[ ! "$n" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
     fail "Invalid ENV_NAME '${n}'. Expected ^[A-Z][A-Z0-9_]*$."
   fi
+  # Names that change what later steps load or run (.github#276; scripts/id-token-jobs.py DANGER).
+  if [[ "$n" =~ ^(PATH|BASH_ENV|ENV|BASHOPTS|SHELLOPTS|PS4|PROMPT_COMMAND|CDPATH|GLOBIGNORE|LD_[A-Z0-9_]*|DYLD_[A-Z0-9_]*|NODE_OPTIONS|NODE_PATH|PYTHON[A-Z0-9_]*|PERL5[A-Z0-9_]*|PERLLIB|RUBYOPT|RUBYLIB|GCONV_PATH|GIT_[A-Z0-9_]*|SSH_ASKPASS|EDITOR|VISUAL|PAGER|BROWSER|NPM_CONFIG_[A-Z0-9_]*|COREPACK_[A-Z0-9_]*|JAVA_TOOL_OPTIONS|CLASSPATH|DOTNET_[A-Z0-9_]*|AZURE_EXTENSION_[A-Z0-9_]*|GITHUB_[A-Z0-9_]*|RUNNER_[A-Z0-9_]*|ACTIONS_[A-Z0-9_]*)$ ]]; then
+    fail "ENV_NAME '${n}' changes what later steps load or run; pick another name."
+  fi
 }
 
 validate_secret_name() {

@@ -4,6 +4,37 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **id-token-jobs: an allowlist, read by a strict shell parser** (.github#276).
+  `scripts/id-token-jobs.py` no longer models bash with regular expressions.
+  In a job that holds `id-token: write` it reads every `run:`, called
+  script, sourced file, here-doc, `$( )` and local composite with a strict
+  parser, and fails what it cannot read exactly (backticks, `${!name}`,
+  `time`/`coproc`/`select`, unclosed quotes). Every command must then be on
+  the allowlist: a builtin or data tool, a function the same text defines, or
+  a literal repo path. A variable, `$( )`, glob or `${{ }}` in command
+  position fails, as do `eval`, `exec CMD`, `xargs`, `sudo`, `su`, `chroot`,
+  `flock`, `dash`/`zsh`/`ksh`, and any interpreter but `bash`/`sh` (a repo
+  file, a quoted here-doc or `-c` with literal code), `node` and `python3`
+  (a repo file, a quoted here-doc or literal `-e`/`-c` code). Writes are
+  compared job-wide with no ordering: a repo file the job runs fails when
+  any step may write it, its folder or the workspace. Download-artifact,
+  cache and a checkout of another ref count as writes. A write the check
+  cannot place, and writes to PATH folders, shell rc files or other absolute
+  paths, fail. `$GITHUB_ENV` is read only as `echo "NAME=value" >>
+  "$GITHUB_ENV"`; `printf`, `tee`, a variable holding the path, and
+  `$GITHUB_PATH` fail. Now refused: `sed` scripts other than stream edits
+  (`e`, `w`, `r` and non-literal scripts), `awk -f` and `@load`, `git`
+  settings that run commands unless set to off, `git worktree`/`submodule`,
+  `curl -K`, docker global options, `az config set` other than turning
+  dynamic install off, unpinned remote actions (40-hex SHA only), node/python
+  code that builds code (`eval`, `Function`, `vm`, `exec`, `compile`), starts
+  a process with a non-literal command (`scripts/lib-release.mjs` is
+  reviewed), or reads an env name built at run time. This repo's
+  `pages-deploy-app.yml` and `lib-publish.yml` now run wrangler by its literal
+  path, `scripts/azure-kv-read.sh` refuses loader names, and
+  `scripts/app-config-list.sh` sets `extension.use_dynamic_install=no`.
+  Tests in `scripts/id-token-jobs.test.sh`, one per hole listed on #276.
+
 - **assets-publish: the npm job runs in the `npm` GitHub environment**
   (singleton-sd/engineering#571). The `npm` job of `assets-publish.yml` now
   has `environment: npm`; `build` and `pages` have none, so the `pages`

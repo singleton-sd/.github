@@ -1157,7 +1157,6 @@ jobs:
         run: |
           set -euo pipefail
           bash .github-workflows-src/scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund --prefix .github-workflows-src/tools/wrangler
-          echo "WRANGLER=${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" >> "${GITHUB_ENV}"
           "${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" --version
 
       - name: Download the Storybook
@@ -1243,7 +1242,7 @@ jobs:
           work="$(mktemp -d)"
           cd "${work}"
           log="${RUNNER_TEMP}/wrangler-storybook.log"
-          "${WRANGLER}" pages deploy "${SITE}" --project-name "${PROJECT}" --branch "${BRANCH}" \
+          "${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" pages deploy "${SITE}" --project-name "${PROJECT}" --branch "${BRANCH}" \
             --commit-hash "${COMMIT}" --commit-dirty=false --force 2>&1 | tee "${log}"
           url="$(grep -oE 'https://[a-z0-9.-]+\.pages\.dev' "${log}" | tail -n 1 || true)"
           if [ -z "${url}" ]; then
