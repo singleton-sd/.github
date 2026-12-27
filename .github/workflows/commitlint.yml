@@ -124,7 +124,7 @@ jobs:
           set -e
           echo "::${token}::"
           if [ "${code}" -ne 0 ]; then
-            echo "::error::A commit message does not follow the shared commit types (see the report above). The commit type picks the release in release-version.yml: reword it as type(scope): summary, for example 'fix: update lockup' (docs/release.md#commit-types)."
+            echo "::error::commitlint failed (exit ${code}; see the report above). If it lists problems, a commit message does not follow the shared commit types, which pick the release in release-version.yml: reword it as type(scope): summary, for example 'fix: update lockup' (docs/release.md#commit-types)."
           fi
           exit "${code}"
 
@@ -185,15 +185,18 @@ jobs:
             exit 0
           fi
           echo "Linting the title of pull request #${PR_NUMBER}."
+          # commitlint echoes the title, and the runner reads the legacy
+          # "##[cmd]" form anywhere in a line, so a prefix is not enough:
+          # workflow commands stay off while it prints, as in the commit
+          # step, under a random per-run token (.github#256).
+          token="$(node -e 'process.stdout.write(require("crypto").randomBytes(16).toString("hex"))')"
+          echo "::stop-commands::${token}"
           set +e
-          report="$(printf '%s\n' "${title}" |
-            node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.title.config.mjs" --verbose 2>&1)"
+          printf '%s\n' "${title}" |
+            node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.title.config.mjs" --verbose 2>&1
           code=$?
           set -e
-          # commitlint echoes the title on a line of its own; the "> "
-          # prefix keeps a title such as "::stop-commands::x" from being
-          # read as a workflow command.
-          printf '%s\n' "${report}" | sed 's/^/> /'
+          echo "::${token}::"
           if [ "${code}" -ne 0 ]; then
             echo "::error::Pull request title '${shown}' does not follow the shared commit types. A squash merge uses it as the commit on main and release-version.yml picks the release from it: retitle it as type(scope): summary, for example 'fix: update lockup'. ${rerun}"
             exit 1

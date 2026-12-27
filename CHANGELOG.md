@@ -4,15 +4,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
-- **commitlint: commit messages are printed with workflow commands stopped**
-  (.github#256). `commitlint --verbose` in the "Lint commits" step echoes
-  every commit message, body included, so a body line such as
+- **commitlint: commit messages and the PR title are printed with workflow
+  commands stopped** (.github#256). `commitlint --verbose` echoes every
+  commit message, body included, so a body line such as
   `::stop-commands::x` or `::add-mask::x` (also after a lone CR) ran as a
-  workflow command. The step now wraps commitlint in
-  `::stop-commands::<random token>` … `::<token>::` and prints one
-  `::error::` after it when a commit fails.
-  `scripts/commitlint-pr-title.test.sh` runs the step on such commits and
-  reads the log as the runner does.
+  workflow command. The title step's `> ` prefix did not help either: the
+  runner reads the legacy `##[cmd]` form anywhere in a line. Both steps now
+  wrap commitlint in `::stop-commands::<random token>` … `::<token>::` and
+  print one `::error::` after it when the lint fails.
+  `scripts/commitlint-pr-title.test.sh` runs both steps on such input and
+  reads the log as the runner does, `##[cmd]` included.
 
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before

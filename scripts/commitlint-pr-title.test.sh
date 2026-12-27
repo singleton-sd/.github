@@ -11,11 +11,13 @@
 # - commitlint's default ignores ("Merge branch ...", "fixup! ...") do not
 #   apply (GitHub's Revert "..." title is allowed on a one-commit PR), and a multi-commit PR's title leaves room for " (#N)" under the
 #   100-character header limit;
-# - a title with CR, LF or % fails with the value encoded, and no raw CR or
-#   second workflow command reaches the log;
+# - a title with CR, LF or % fails with the value encoded, and no raw CR
+#   reaches the log; commitlint's echo of the title prints with workflow
+#   commands stopped, so "::cmd::" or "##[cmd]" in it is not run;
 # - the "Lint commits" step prints commit messages only while workflow
-#   commands are stopped, so a body line such as "::stop-commands::x" or a
-#   CR followed by "::add-mask::x" is not run (.github#256).
+#   commands are stopped, so a body line such as "::stop-commands::x",
+#   "##[add-mask]x" or a CR followed by "::add-mask::x" is not run
+#   (.github#256).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
@@ -53,6 +55,37 @@ else
     { cat "$T/npm.log" >&2; echo "FAIL: could not install commitlint" >&2; exit 1; }
 fi
 
+# commands <log>: the workflow commands the runner would run, one per line,
+# reading the log as it does (actions/runner ActionCommandManager): a line
+# ends at LF, CR LF or a lone CR; "::cmd props::data" counts when the trimmed
+# line starts with it (props may hold single colons), and otherwise the
+# legacy "##[cmd props]data" counts anywhere in the line; after
+# ::stop-commands::<token> only the <token> command (either form) is read.
+commands() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+V2 = re.compile(r"::([^\s:]+)(?: (?:(?!::).)*)?::(.*)$")
+V1 = re.compile(r"##\[([^\]\s]+)(?: [^\]]*)?\](.*)$")
+stopped = None
+for line in re.split(r"\r\n|\r|\n", text):
+    m = V2.match(line.strip()) or V1.search(line)
+    if not m:
+        continue
+    name, data = m.group(1), m.group(2)
+    if stopped is not None:
+        if name == stopped:
+            print("resume")
+            stopped = None
+        continue
+    print(name)
+    if name == "stop-commands":
+        stopped = data
+if stopped is not None:
+    print("never-resumed")
+PY
+}
+
 # run <name> <want-exit> <want-substring> <event> [VAR=value ...]
 run() {
   local name="$1" want_code="$2" want_sub="$3" event="$4" code
@@ -64,8 +97,12 @@ run() {
   set -e
   if [ "$code" -ne "$want_code" ]; then
     bad "${name}: exited ${code}, want ${want_code}: $(cat -A "$T/out")"
-  elif LC_ALL=C grep -q $'\r' "$T/out" || grep -qE '^[[:space:]]*::stop-commands::' "$T/out"; then
-    bad "${name}: a raw CR or a second command reached the log: $(cat -A "$T/out")"
+  elif LC_ALL=C grep -q $'\r' "$T/out"; then
+    bad "${name}: a raw CR reached the log: $(cat -A "$T/out")"
+  elif got="$(commands "$T/out" | paste -sd ' ' -)"; [ -n "${WANT_CMDS+x}" ] && [ "$got" != "${WANT_CMDS}" ]; then
+    bad "${name}: the runner would run '${got}', want '${WANT_CMDS}': $(cat -A "$T/out")"
+  elif ! [[ "${got}" =~ ^(stop-commands\ resume)?(\ ?error)?$ ]]; then
+    bad "${name}: the runner would run '${got}', want at most 'stop-commands resume error': $(cat -A "$T/out")"
   elif ! grep -qF -- "$want_sub" "$T/out"; then
     bad "${name}: want '${want_sub}', got: $(cat -A "$T/out")"
   else
@@ -140,6 +177,16 @@ run "title starting with ::" 1 "::error::Pull request title '::stop-commands::x'
 run "title with \$(...)" 1 "Pull request title 'fix \$(touch pwned)' does not follow" \
   pull_request PR_NUMBER=5 PR_TITLE='fix $(touch pwned)'
 [ ! -e "$T/work/pwned" ] || bad "the title was run as shell"
+# The runner reads "##[cmd]" anywhere in a line, so commitlint's echo of the
+# title must print with commands stopped; the error still runs after the
+# resume.
+WANT_CMDS="stop-commands resume error" run "title with '##[add-mask]' and '##[stop-commands]'" 1 \
+  "::error::Pull request title 'Update ##[add-mask]x ##[stop-commands]y' does not follow" \
+  pull_request PR_NUMBER=5 PR_TITLE="Update ##[add-mask]x ##[stop-commands]y"
+WANT_CMDS="stop-commands resume" run "good title with '##[set-output name=a;]b'" 0 "found 0 problems" \
+  pull_request PR_NUMBER=5 PR_TITLE="fix: x ##[set-output name=a;]b"
+WANT_CMDS="stop-commands resume error" run "title '::set-output name=a::b'" 1 "subject may not be empty" \
+  pull_request PR_NUMBER=5 PR_TITLE="::set-output name=a::b"
 
 # --- "Lint commits" (.github#256) ---
 python3 -I - "$ROOT/.github/workflows/commitlint.yml" "$T/commits.sh" <<'PY'
@@ -152,32 +199,6 @@ if "${{" in steps[0]["run"]:
     sys.exit("the commit step's run: must not use ${{ }} expressions")
 open(sys.argv[2], "w", encoding="utf-8").write("set -euo pipefail\n" + steps[0]["run"])
 PY
-
-# commands <log>: the workflow commands the runner would run, one per line,
-# reading the log as it does: a line ends at LF, CR LF or a lone CR, and
-# after ::stop-commands::<token> only "::<token>::" is read until it comes.
-commands() {
-  python3 -I - "$1" <<'PY'
-import re, sys
-text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
-stopped = None
-for line in re.split(r"\r\n|\r|\n", text):
-    line = line.strip()
-    if stopped is not None:
-        if line == f"::{stopped}::":
-            print("resume")
-            stopped = None
-        continue
-    m = re.match(r"::([A-Za-z-]+)(?: [^:]*)?::(.*)$", line)
-    if not m:
-        continue
-    print(m.group(1))
-    if m.group(1) == "stop-commands":
-        stopped = m.group(2)
-if stopped is not None:
-    print("never-resumed")
-PY
-}
 
 git_repo="$T/repo"
 git init -q "$git_repo"
@@ -212,10 +233,14 @@ run_commits "commit body '::stop-commands::x' line, good header" 0 "stop-command
 run_commits "commit body with CR then '::add-mask::y', good header" 0 "stop-commands resume" \
   "found 0 problems, 0 warnings" $'fix: x\n\nsee\r::add-mask::y\r::stop-commands::z'
 run_commits "bad header with a '::' body line" 1 "stop-commands resume error" \
-  "::error::A commit message does not follow the shared commit types" \
+  "::error::commitlint failed (exit 1; see the report above). If it lists problems" \
   $'Update lockup\n\n::stop-commands::x\n::warning::y'
 run_commits "header '::stop-commands::x'" 1 "stop-commands resume error" \
   "subject may not be empty" "::stop-commands::x"
+run_commits "commit body with '##[' and '::set-output' lines, good header" 0 "stop-commands resume" \
+  "found 0 problems, 0 warnings" $'fix: x\n\nsee ##[add-mask]y and ##[stop-commands]z\n::set-output name=a::b\n::warning file=a:b,line=1::c'
+run_commits "bad header with '##[stop-commands]x'" 1 "stop-commands resume error" \
+  "subject may not be empty" "##[stop-commands]x"
 
 if [ "$failures" -ne 0 ]; then
   echo "${failures} check(s) failed" >&2
