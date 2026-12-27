@@ -191,7 +191,7 @@ if [ ! -f "$tarball" ]; then
   fail "packed tarball ${filename} was not written to ${tmp}."
 fi
 
-integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+integrity="sha512-$(openssl dgst -sha512 -binary < "$tarball" | openssl base64 -A)"
 echo "Packed ${filename} (${integrity})"
 echo "Tarball file list:"
 tar -tzf "$tarball"

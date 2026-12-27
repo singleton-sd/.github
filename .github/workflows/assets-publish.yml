@@ -282,13 +282,13 @@ jobs:
             fail "npm ${npm_version} is older than 11.5.1, which Trusted Publishing needs."
           fi
           for npmrc in "$(npm config get userconfig)" "$(npm config get globalconfig)"; do
-            if [ -f "${npmrc}" ] && grep -qE 'always-auth|_authToken' "${npmrc}"; then
+            if [ -f "${npmrc}" ] && grep -qE -- 'always-auth|_authToken' "${npmrc}"; then
               fail "Refusing to publish with an auth .npmrc (${npmrc}); Trusted Publishing uses OIDC only."
             fi
           done
           [ "$(npm config get registry)" = "https://registry.npmjs.org/" ] || fail "registry is not registry.npmjs.org."
           # The tarball's sha512 integrity, as npm reports it.
-          local_integrity="sha512-$(openssl dgst -sha512 -binary "${TARBALL}" | base64 -w0)"
+          local_integrity="sha512-$(openssl dgst -sha512 -binary < "${TARBALL}" | base64 -w0)"
           existing="$(npm view "${NAME}@${VERSION}" dist.integrity 2>/dev/null || true)"
           if [ -n "${existing}" ]; then
             [ "${existing}" = "${local_integrity}" ] \
@@ -435,12 +435,12 @@ jobs:
           set -euo pipefail
           # Encode %, CR and LF for the workflow command (.github#197).
           fail() { local m="$*"; m="${m//'%'/%25}"; m="${m//$'\r'/%0D}"; m="${m//$'\n'/%0A}"; echo "::error::${m}" >&2; exit 1; }
-          existing="$(gh release view "${TAG}" --json assets --jq '.assets[].name')"
+          existing="$(gh release view --json assets --jq '.assets[].name' -- "${TAG}")"
           upload=()
           for name in "${ARCHIVE}" "${ARCHIVE}.sha256"; do
             if grep -Fxq -- "${name}" <<< "${existing}"; then
               tmp="$(mktemp)"
-              gh release download "${TAG}" -p "${name}" -O "${tmp}" --clobber
+              gh release download -p "${name}" -O "${tmp}" --clobber -- "${TAG}"
               cmp -s "${tmp}" "${FILES}/${name}" || fail "Release asset ${name} differs from this build."
               echo "${name} already attached."
             else
@@ -448,5 +448,5 @@ jobs:
             fi
           done
           if [ "${#upload[@]}" -gt 0 ]; then
-            gh release upload "${TAG}" "${upload[@]}"
+            gh release upload -- "${TAG}" "${upload[@]}"
           fi

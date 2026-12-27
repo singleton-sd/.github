@@ -371,11 +371,11 @@ jobs:
           NOTES: ${{ runner.temp }}/release-version-plan/notes.md
         run: |
           set -euo pipefail
-          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+          if gh release view --repo "${GITHUB_REPOSITORY}" -- "${TAG}" >/dev/null 2>&1; then
             echo "GitHub Release ${TAG} already exists."
             exit 0
           fi
-          gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --verify-tag --title "${TAG}" --notes-file "${NOTES}"
+          gh release create --repo "${GITHUB_REPOSITORY}" --verify-tag --title "${TAG}" --notes-file "${NOTES}" -- "${TAG}"
 
       - name: Job summary
         if: ${{ always() }}
