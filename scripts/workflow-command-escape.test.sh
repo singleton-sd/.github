@@ -118,7 +118,10 @@ run_step() {
 }
 
 # The isolation itself: the job's runner files and tokens stay out.
-printf '%s\n' 'set -u' 'printf "%s|%s|%s|%s|%s|%s\n" "$GITHUB_ENV" "$GITHUB_PATH" "$GITHUB_STATE" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-unset}"' >"$T/probe.sh"
+cat >"$T/probe.sh" <<'PROBE'
+set -u
+printf '%s|%s|%s|%s|%s|%s\n' "$GITHUB_ENV" "$GITHUB_PATH" "$GITHUB_STATE" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-unset}"
+PROBE
 got="$(GITHUB_ENV=/real/env GITHUB_PATH=/real/path GITHUB_STATE=/real/state GH_TOKEN=secret-gh \
   GITHUB_TOKEN=secret-github ACTIONS_ID_TOKEN_REQUEST_TOKEN=secret-oidc run_step "$T/probe.sh" 2>&1)" || true
 if [ "$got" = "$T/gh-env|$T/gh-path|$T/gh-state|unset|unset|unset" ]; then
@@ -204,6 +207,7 @@ inline_fail=0
 while IFS=$'\t' read -r file def; do
   inline_fail=$((inline_fail + 1))
   set +e
+  # shellcheck disable=SC2016 # $1 expands in the child bash, not here.
   clean bash -c "${def}"$'\n''fail "$1"' _ "$msg" >"$T/out" 2>&1
   code=$?
   set -e
