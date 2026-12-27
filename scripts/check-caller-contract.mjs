@@ -12,7 +12,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { escapeData, printable } from "./workflow-command.mjs";
+import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_BANNED = join(THIS_DIR, "banned-steps.json");
@@ -393,5 +393,14 @@ export function main(argv = process.argv.slice(2)) {
 }
 
 if (isMain()) {
-  process.exit(main());
+  // A thrown error is one encoded ::error:: line, not Node's raw report with
+  // the message and stack (a path from the caller can hold a CR or LF,
+  // .github#261).
+  let code = 1;
+  try {
+    code = main();
+  } catch (err) {
+    process.stderr.write(`::error::${escapeData(errorText(err))}\n`);
+  }
+  process.exit(code);
 }

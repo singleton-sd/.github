@@ -167,11 +167,14 @@ test('lib-publish-storybook-latest: TAG in the error and in the OK line', async 
     let r = await storybook({ TAG: BAD });
     assert.equal(r.status, 1);
     assertEncoded(r.log, "::error::TAG '");
-    // TAG_PREFIX is not validated here: a matching TAG can hold a newline.
+    // TAG_PREFIX gets lib-release's check (.github#261), so a matching TAG
+    // with a newline never gets this far; the refusal is encoded.
     r = await storybook({ TAG_PREFIX: BAD, TAG: `${BAD}1.0.0` });
+    assert.equal(r.status, 1, r.log);
+    assertEncoded(r.log, "::error::Invalid tag_prefix '");
+    r = await storybook({ TAG: 'v1.0.0' });
     assert.equal(r.status, 0, r.log);
-    assertNoRaw(r.log);
-    assert.match(r.log, /^OK x\\u000d\\u000a::stop-commands::y%1\.0\.0 is the newest release/m);
+    assert.match(r.log, /^OK v1\.0\.0 is the newest release/m);
   } finally {
     server.close();
   }

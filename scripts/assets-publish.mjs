@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { escapeData } from './workflow-command.mjs';
+import { errorText, escapeData } from './workflow-command.mjs';
 
 export const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 // Kept at the gh-pages root when the latest catalog is replaced.
@@ -199,8 +199,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     main(process.argv.slice(2));
   } catch (err) {
-    if (!(err instanceof PublishError)) throw err;
-    console.error(`::error::${escapeData(err.message)}`);
+    // Every error, not only PublishError, is one encoded line: Node's own
+    // report would print the raw message and stack, which can hold a
+    // caller's path (.github#261).
+    console.error(`::error::${escapeData(errorText(err))}`);
     process.exit(1);
   }
 }

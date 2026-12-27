@@ -430,3 +430,25 @@ test('assets-build.yml never runs a fork pull request on a self-hosted runner', 
   const action = readFileSync(new URL('../actions/assets-build/action.yml', import.meta.url), 'utf8');
   assert.match(action, /name: \$\{\{ inputs\.artifact \}\}\n/);
 });
+
+// .github#261: a thrown error is one encoded ::error:: line. Reads the log
+// as the runner does (a line ends at LF, CR LF or a lone CR) and lists the
+// commands it would run.
+const runnerCommands = (log) =>
+  log
+    .split(/\r\n|\r|\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('::'))
+    .map((line) => /^::([A-Za-z-]+)/.exec(line)?.[1]);
+
+test('a thrown error that is not a PublishError prints one encoded ::error:: line', () => {
+  const dir = join(tmp(), 'x\r\n::stop-commands::y%');
+  const cli = spawnSync(process.execPath, [new URL('./assets-publish.mjs', import.meta.url).pathname, 'verify'], {
+    encoding: 'utf8',
+    env: { ...process.env, ARTIFACT_DIR: dir, NAME: 'a', VERSION: '1.0.0', TARBALL: 'a-1.0.0.tgz', ARCHIVE: 'site.tgz' },
+  });
+  assert.equal(cli.status, 1);
+  const log = cli.stdout + cli.stderr;
+  assert.deepEqual(runnerCommands(log), ['error'], log);
+  assert.match(log, /^::error::ENOENT.*x%0D%0A::stop-commands::y%25/m);
+});

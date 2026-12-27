@@ -4,6 +4,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Thrown errors and the storybook `TAG_PREFIX` are encoded or checked**
+  (.github#261). `assets-publish.mjs` prints every thrown error, not only a
+  `PublishError`, as one encoded `::error::` line. `check-caller-contract.mjs`
+  and `lint-contract.mjs` get a top-level catch that does the same, so
+  Node's raw report (message and stack, which can hold a caller's path)
+  is not printed. `lib-publish-storybook-latest.mjs` checks `TAG_PREFIX`
+  with lib-release's `checkTagPrefix` before it reads any tag, so a prefix
+  with a newline cannot let `TAG` reach `GITHUB_OUTPUT`.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and

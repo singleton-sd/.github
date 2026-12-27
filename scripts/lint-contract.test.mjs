@@ -898,3 +898,24 @@ dependencies: {}
     result.errors.join("\n"),
   );
 });
+
+// .github#261: a thrown error is one encoded ::error:: line. Reads the log
+// as the runner does (a line ends at LF, CR LF or a lone CR) and lists the
+// commands it would run.
+const runnerCommands = (log) =>
+  log
+    .split(/\r\n|\r|\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("::"))
+    .map((line) => /^::([A-Za-z-]+)/.exec(line)?.[1]);
+
+test("a thrown error prints one encoded ::error:: line, not a raw report", () => {
+  const root = join(mkdtempSync(join(tmpdir(), "lint-contract-")), "x\r\n::stop-commands::y%");
+  mkdirSync(join(root, ".github"), { recursive: true });
+  writeFileSync(join(root, ".github/workflows"), ""); // a file, so reading the folder throws
+  const cli = spawnSync(process.execPath, [script, root], { encoding: "utf8" });
+  assert.equal(cli.status, 1);
+  const log = cli.stdout + cli.stderr;
+  assert.deepEqual(runnerCommands(log), ["error"], log);
+  assert.match(log, /^::error::.*x%0D%0A::stop-commands::y%25/m);
+});

@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { escapeData, printable } from "./workflow-command.mjs";
+import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(THIS_DIR, "..");
@@ -1126,5 +1126,14 @@ function main(argv = process.argv.slice(2)) {
 }
 
 if (isMain()) {
-  process.exit(main());
+  // A thrown error is one encoded ::error:: line, not Node's raw report with
+  // the message and stack (a path from the caller can hold a CR or LF,
+  // .github#261).
+  let code = 1;
+  try {
+    code = main();
+  } catch (err) {
+    process.stderr.write(`::error::${escapeData(errorText(err))}\n`);
+  }
+  process.exit(code);
 }
