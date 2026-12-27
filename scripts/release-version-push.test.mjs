@@ -1,11 +1,12 @@
 // Tests for scripts/release-version-push.mjs (release-version.yml push job, .github#110).
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  RELEASE_COMMITTER_EMAIL,
   allowedFiles,
   checkLockfile,
   checkPackageJson,
@@ -240,4 +241,17 @@ test('allowed files and JSON checks', () => {
   const env = hardenedEnv({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'a.b', GIT_CONFIG_VALUE_0: 'c' });
   assert.equal(env.GIT_CONFIG_COUNT, '3');
   assert.equal(env.GIT_CONFIG_KEY_1, 'core.hooksPath');
+});
+
+test('release-version.yml commits as RELEASE_COMMITTER_EMAIL, the identity the source_sha gate checks (.github#244)', () => {
+  // The plan job's "Release into a local copy" step exports the App identity
+  // that semantic-release commits with; run.mjs accepts a moved tip only if
+  // each release commit's %ce equals RELEASE_COMMITTER_EMAIL. If the two
+  // literals drift apart, every moved tip fails the gate.
+  const workflow = readFileSync(new URL('../.github/workflows/release-version.yml', import.meta.url), 'utf8');
+  const exported = [...workflow.matchAll(/^\s*export\b.*\bGIT_COMMITTER_EMAIL=("[^"]*"|'[^']*'|\S+)/gm)].map((m) =>
+    m[1].replace(/^(["'])(.*)\1$/, '$2'),
+  );
+  assert.ok(exported.length > 0, 'release-version.yml exports no GIT_COMMITTER_EMAIL');
+  for (const email of exported) assert.equal(email, RELEASE_COMMITTER_EMAIL);
 });
