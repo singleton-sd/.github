@@ -4,6 +4,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **docs/assets.md: three more one-time setup steps** (.github#267). The
+  npm Trusted Publisher must allow `npm publish` (configurations made after
+  3 Sep 2026 allow only `npm stage publish`) and must publish within 2 days
+  or expire; the release app's federated credential uses the immutable
+  subject (`repo:<owner>@<owner id>/<repo>@<repo id>:...`); and a custom
+  domain goes on GitHub Pages before its DNS record. Docs only.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and
