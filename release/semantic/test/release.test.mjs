@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { decide, milestoneVersion, typeForTarget } from '../plugins/analyze.mjs';
 import { notesLastRelease } from '../plugins/notes.mjs';
 import {
+  buildOptions,
   checkInputs,
   hardenGitEnv,
   isReleaseMilestone,
@@ -17,7 +18,7 @@ import {
   onlyReleaseCommitsSince,
   refuseCallerConfig,
 } from '../run.mjs';
-import { RELEASE_COMMITTER_EMAIL } from '../../../scripts/release-version-push.mjs';
+import { RELEASE_COMMITTER_EMAIL, allowedFiles } from '../../../scripts/release-version-push.mjs';
 
 const CHILD = new URL('./run-child.mjs', import.meta.url).pathname;
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -235,6 +236,23 @@ test('source_sha gate: only singleton-release commits count (.github#217)', () =
   assert.equal(onlyReleaseCommitsSince(merged.dir, merged.built), false);
   const person = gateFixture({ committer: ['-c', 'user.name=someone', '-c', 'user.email=someone@example.invalid'] });
   assert.equal(onlyReleaseCommitsSince(person.dir, person.built), false);
+});
+
+test('source_sha gate and buildOptions: a non-normalised working_directory (.github#245)', () => {
+  const { dir, built } = gateFixture({ wd: 'packages/web', tag: 'web-v1.0.1' });
+  for (const workingDirectory of ['packages//web', 'packages/./web', './packages/web/', 'packages/web//']) {
+    assert.equal(onlyReleaseCommitsSince(dir, built, { tagPrefix: 'web-v', workingDirectory }), true, workingDirectory);
+    for (const bumpPackageJson of [true, false]) {
+      const opts = buildOptions({ branch: 'main', tagPrefix: 'web-v', workingDirectory, bumpPackageJson, repositoryUrl: 'file:///x', github: false });
+      const plugin = (name) => opts.plugins.find(([p]) => p === name)?.[1];
+      // semantic-release commits exactly the files push-job verify and the gate allow.
+      assert.deepEqual(plugin('@semantic-release/git').assets, allowedFiles({ workingDirectory: 'packages/web', bumpPackageJson }));
+      assert.equal(plugin('@semantic-release/changelog').changelogFile, 'packages/web/CHANGELOG.md');
+      if (bumpPackageJson) assert.equal(plugin('@semantic-release/npm').pkgRoot, 'packages/web');
+    }
+  }
+  const root = buildOptions({ branch: 'main', tagPrefix: 'v', workingDirectory: './', bumpPackageJson: true, repositoryUrl: 'file:///x', github: false });
+  assert.deepEqual(root.plugins.find(([p]) => p === '@semantic-release/git')[1].assets, allowedFiles({ workingDirectory: '.', bumpPackageJson: true }));
 });
 
 test('source_sha gate: another package or tag prefix does not count (.github#217)', () => {

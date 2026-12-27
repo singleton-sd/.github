@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **release-version: `working_directory` is normalised** (.github#245).
+  `packages//web`, `packages/./web` and `./packages/web/` now all mean
+  `packages/web` in the semantic-release config, the push job's `verify`
+  and the `source_sha` gate, so a caller's own release commit is no longer
+  refused because git prints the path in its normal form. New
+  `normalizeWorkingDirectory()` in `scripts/release-version-push.mjs`;
+  absolute paths and `..` are still refused. No caller sets the input today.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and

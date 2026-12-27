@@ -11,6 +11,7 @@ import {
   checkPackageJson,
   hardenedEnv,
   makeGit,
+  normalizeWorkingDirectory,
   parseNameStatusZ,
   push,
   readInputs,
@@ -99,6 +100,27 @@ test('push lands the release commit and tag atomically; a re-run is a no-op', ()
 test('a working_directory release verifies paths under it', () => {
   const f = fixture({ wd: 'packages/app' });
   quietly(() => verify(readInputs(f.env), f.git));
+});
+
+test('a non-normalised working_directory verifies as git prints it (.github#245)', () => {
+  for (const wd of ['packages//web', 'packages/./web', './packages/web/', 'packages/web//']) {
+    const f = fixture({ wd });
+    quietly(() => verify(readInputs(f.env), f.git));
+  }
+  for (const [given, want] of [
+    ['packages//web', 'packages/web'],
+    ['packages/./web', 'packages/web'],
+    ['./packages/web/', 'packages/web'],
+    ['.//packages///web', 'packages/web'],
+    ['.', '.'],
+    ['./', '.'],
+    ['.//', '.'],
+    ['', '.'],
+  ]) {
+    assert.equal(normalizeWorkingDirectory(given), want, JSON.stringify(given));
+  }
+  assert.deepEqual(allowedFiles({ workingDirectory: 'packages//web', bumpPackageJson: false }), ['packages/web/CHANGELOG.md']);
+  assert.deepEqual(allowedFiles({ workingDirectory: './', bumpPackageJson: false }), ['CHANGELOG.md']);
 });
 
 test('a working_directory with non-ASCII characters verifies (.github#215)', () => {
