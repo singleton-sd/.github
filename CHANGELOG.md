@@ -11,6 +11,12 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   (which would make that version `latest`). Hardening only: the script
   prints nothing else today.
 
+- **docs/assets.md: commitlint has a workflow file of its own** (.github#254).
+  The asset repo shape lists `.github/workflows/commitlint.yml`, which calls
+  `commitlint.yml` on `pull_request` with `edited` in its types, so a retitle
+  re-runs the title check; `ci.yml` keeps the build. The caller changes are
+  in kit-ui, leasemate-assets, poc-inkads-assets and assets-template.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and
