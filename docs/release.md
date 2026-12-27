@@ -40,30 +40,46 @@ from cloud sessions, so the workflow does it.
 
 ### Backing out a breaking change
 
-A merged `feat!` (or `BREAKING CHANGE:` footer) makes every later run fail
-with `EMAJORNOTFORCED` until a major is asked for. To back it out instead,
-the default branch needs a revert commit whose message names **the SHA of
-the commit that carries the `feat!`, as it is on the default branch**:
-semantic-release drops a commit only when a later commit says
-`This reverts commit <that sha>.` (.github#268).
+A merged breaking commit (`feat!:`, `<type>(<scope>)!:` or a
+`BREAKING CHANGE:` footer) makes every later run fail with
+`EMAJORNOTFORCED` until a major is asked for. To back it out instead, the
+default branch needs a revert commit that matches the breaking commit **on
+both** (.github#268):
+
+- header exactly `Revert "<the breaking commit's header>"`, and
+- body line `This reverts commit <its SHA, as it is on the default branch>.`
+
+The conventionalcommits parser compares a revert on header and hash
+together; either one off and nothing is dropped.
 
 ```bash
-git revert <feat! sha>   # keep git's message: Revert "…" + This reverts commit <sha>.
+# Find the breaking commit (all three forms):
+git log --format='%H %s' -E --grep='^[a-z]+(\(.*\))?!:' --grep='BREAKING[ -]CHANGE:'
+git revert <sha>   # keep git's message: Revert "<header>" + This reverts commit <sha>.
 ```
 
-Land it as a one-commit pull request, so the commit reaches the default
-branch with that line (a squash merge keeps it with the default
-`squash_merge_commit_message: COMMIT_MESSAGES`, and so does a merge commit).
-Do not edit the line out or merge the revert together with other commits
-under a new title.
+Land it as a one-commit pull request with **Rebase and merge** or **Create
+a merge commit**, so the commit reaches the default branch unchanged. A
+**squash merge** appends ` (#N)` to the title, so the header no longer
+matches and the release stays blocked; if you squash, delete the ` (#N)`
+from the squash title first. Do not retype the header or edit out the
+`This reverts commit` line.
 
-GitHub's **Revert** button is not enough on its own: its commit names the
-commit it reverts on the default branch, which is a merge commit when the
-pull request was merged with one, not the `feat!` commit, so the release
-stays blocked. Check the revert commit's `This reverts commit` SHA against
-`git log --format='%H %s' | grep 'feat!'` before you merge it. Tested in
-`release/semantic/test/release.test.mjs` (a kept message releases; a revert
-that does not name the SHA still fails).
+GitHub's **Revert** button writes the same git message, so its commit works
+when the breaking pull request was squash-merged (its squash commit is the
+breaking commit) and the revert pull request is landed as above. It does
+not work when the breaking pull request was merged with a merge commit: the
+button reverts the merge commit (`This reverts commit <merge sha>,
+reversing changes made to …`), which does not name the breaking commit.
+Then run `git revert <breaking sha>` yourself instead.
+
+Once the major is tagged, the breaking commit is behind the tag: a revert
+of it ships as a patch on that major (2.0.0, then 2.0.1); it does not take
+the major back.
+
+Tested in `release/semantic/test/release.test.mjs`: a kept git message
+releases; a squash-titled revert, a retyped header and a reverted merge
+commit still fail; a revert after the major is a patch.
 
 ### Caller
 
