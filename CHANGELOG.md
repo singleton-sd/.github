@@ -4,6 +4,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **assets-publish: the npm job runs in the `npm` GitHub environment**
+  (singleton-sd/engineering#571). The `npm` job of `assets-publish.yml` now
+  has `environment: npm`; `build` and `pages` have none, so the `pages`
+  job's OIDC subject is unchanged. Each caller repo creates an `npm`
+  environment limited to `main` before its first release on this version
+  (GitHub otherwise creates it on first use with no branch limit). Only
+  after its releases run this version does it set the npm Trusted
+  Publisher's environment name to `npm` (set earlier, npm refuses the
+  publish; a new repo that starts on this version can set it straight
+  away); see singleton-sd/engineering#571 for the per-repo setting and
+  [docs/assets.md](docs/assets.md#one-time-setup-per-repo). Test in
+  `scripts/assets-publish.test.mjs`.
+
 - **id-token-jobs: more command positions and job-wide symlinks**
   (.github#265). Command position now follows `sudo`/`env` with options
   (`sudo -E`, `sudo -u root`, `env -i`), `command`, `nice`, `stdbuf`,
