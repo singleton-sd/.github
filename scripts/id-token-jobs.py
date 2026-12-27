@@ -27,7 +27,8 @@ and python files and local composite actions it runs) with a strict bash reader,
    local file that is not here, or name $GITHUB_ENV/$GITHUB_PATH (scripts/app-config-apply.mjs is
    reviewed); nor run a string through a shell (exec, execSync, os.system, getoutput), load a module
    named at run time or change where modules load from (sys.path, module.paths). Code that writes files
-   counts as a write to the whole workspace unless CODE_WRITE_REVIEWED says where it writes. trap takes
+   counts as a write to the whole workspace unless CODE_WRITE_REVIEWED says where it writes (a here-doc
+   whose writes name only sys.argv[N]/process.argv[N] is placed by those argument words). trap takes
    a literal string, read as commands. sed scripts with e/w/r commands, awk programs with system(),
    getline or pipes, find -exec, git settings outside GIT_SAFE_KEY (by -c, GIT_CONFIG_KEY_n or git
    config), git --upload-pack/--receive-pack/--exec/--template/clone -u, git -C on a folder that is not
@@ -311,6 +312,10 @@ CODE_WRITE = re.compile(
 # reads of the OIDC request token, or of the whole environment (which holds it)
 TOKEN_READ = re.compile(r"ACTIONS_ID_TOKEN_REQUEST_TOKEN|/environ\b|\bgetIDToken\b|\bprocess\.env\b(?!\s*(?:\.\s*\w|\[\s*['\"]))"
                         r"|\bos\.environ\b(?!\s*(?:\[\s*['\"]|\.get\s*\(\s*['\"]))")
+# a write whose path is one of the code's own arguments: the argument word is recorded as the write
+ARGV_WRITE = re.compile(
+    r"""\bopen\s*\(\s*sys\.argv\[(\d+)\]\s*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+][^'"]*['"]"""
+    r"""|\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream)\s*\(\s*process\.argv\[(\d+)\]\s*,""")
 LOCAL_IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)["'](\.{1,2}/[^"']+)["']""", re.M)
 
 class Unreadable(Exception):
@@ -1960,7 +1965,16 @@ class State:
         if i >= len(words) or words[i].lit == "-":
             body = next((r[3] for r in c.redirs if r[0] in ("<<", "<<-") and r[3] is not None), None)
             if body is not None and not body[1]:
-                scan_code(self.ctx, lang, body[0], f"{self.where} (here-doc)")
+                # python3 - A B: sys.argv[1] is A; node - A B: process.argv[2] is A
+                args = words[i + 1:] if i < len(words) else []
+                first = 1 if lang.startswith("python") else 2
+
+                def argv_write(k, args=args, first=first):
+                    if not first <= k < first + len(args):
+                        return False
+                    self.record_write(args[k - first], cwd, f"{words[0].lit} code writes it")
+                    return True
+                scan_code(self.ctx, lang, body[0], f"{self.where} (here-doc)", argv_write=argv_write)
                 return
             self.fail(f"runs {words[0].lit} on its input, which the check cannot read")
             return
@@ -2473,7 +2487,7 @@ class State:
         return False
 
 
-def scan_code(ctx, lang, code, where, path=None, github_script=False):
+def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write=None):
     """node or python code: no package manager, shell or path subprocess; no $GITHUB_ENV/$GITHUB_PATH write
     unless the file is reviewed; local imports are read too."""
     rel = os.path.relpath(path, os.path.realpath(ctx.root)) if path else None
@@ -2483,7 +2497,14 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False):
         ctx.symlink = True
     if TOKEN_READ.search(code):
         ctx.token.append(f"{where} ({lang} code)")
-    if CODE_WRITE.search(code) and rel not in CODE_WRITE_REVIEWED:
+    rest = code
+    if argv_write is not None:
+        # inline code: a write to its own argument is placed by that word; any other write is not
+        for m in ARGV_WRITE.finditer(code):
+            if not argv_write(int(m.group(1) or m.group(2))):
+                ctx.writes.append((None, f"{where} ({lang} code that writes an argument the check cannot place)", "write"))
+        rest = ARGV_WRITE.sub("", code)
+    if CODE_WRITE.search(rest) and rel not in CODE_WRITE_REVIEWED:
         ctx.writes.append((None, f"{where} ({lang} code that writes files)", "write"))
     if CODE_ENV.search(code) and rel not in CODE_ENV_REVIEWED:
         ctx.fail(where, "code writes or names $GITHUB_ENV/$GITHUB_PATH (or exportVariable/addPath), which the check does not read")

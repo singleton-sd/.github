@@ -1482,7 +1482,10 @@ for steps in \
   $'      - run: |\n          f() { f "$@"; }\n          f git status' \
   $'      - run: |\n          cat <<EOF\n          $(npx --yes tool)\n          EOF' \
   $'      - run: sort "$X" r12/ok.sh' \
-  $'      - run: git clone "$URL" "$RUNNER_TEMP/c"'; do
+  $'      - run: git clone "$URL" "$RUNNER_TEMP/c"' \
+  $'      - run: |\n          python3 - r12/ok.sh <<\'PY\'\n          import sys\n          open(sys.argv[1], "w").write("id")\n          PY\n          ./r12/ok.sh' \
+  $'      - run: |\n          python3 - "$RUNNER_TEMP/v" <<\'PY\'\n          import sys\n          open(sys.argv[2], "w").write("id")\n          PY\n          ./r12/ok.sh' \
+  $'      - run: |\n          node - r12/ok.sh <<\'JS\'\n          require("fs").writeFileSync(process.argv[2], "id");\n          JS\n          ./r12/ok.sh'; do
   uses_job "$steps"
   if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
   grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
@@ -1514,7 +1517,8 @@ for steps in \
   $'      - run: for ((i = 0; i < 3; i++)); do echo "$i"; done' \
   $'      - run: gh release view --json assets -- "$TAG" && ./r12/ok.sh' \
   $'      - run: gh release download -O "$RUNNER_TEMP/a" -- "$TAG" && ./r12/ok.sh' \
-  $'      - run: node r13/ok.mjs > "$RUNNER_TEMP/o"'; do
+  $'      - run: node r13/ok.mjs > "$RUNNER_TEMP/o"' \
+  $'      - run: |\n          python3 - "$RUNNER_TEMP/v" <<\'PY\'\n          import sys\n          open(sys.argv[1], "w").write("x")\n          PY\n          ./r12/ok.sh'; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"

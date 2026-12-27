@@ -24,7 +24,9 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
 - Do not store secrets in this repository. Callers pass secrets through the
   `secrets:` map on `workflow_call` (currently `RELEASE_APP_PRIVATE_KEY`,
   which goes away once callers read the key from Key Vault, .github#110).
-- The singleton-release App ID is read from the caller's `vars.RELEASE_APP_ID`.
+- The singleton-release App ID and vault name are read from App Configuration
+  (`platform:GHA_RELEASE_*` in the prod store) by `actions/release-app-token`
+  (.github#275). Callers pass no release variable; the policy check refuses one.
 - Do not add consumer-repo changes unless that is the PR's stated goal.
   App Configuration reads go through `actions/app-config-read`.
 - Any workflow or action that reads Key Vault uses `actions/azure-oidc-login`

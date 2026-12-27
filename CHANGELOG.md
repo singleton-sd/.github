@@ -22,7 +22,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   compared job-wide with no ordering: a repo file the job runs fails when
   any step may write it, its folder or the workspace. Download-artifact,
   cache and a checkout of another ref count as writes, and so does node or
-  python code that writes files (unless reviewed). Paths are compared after
+  python code that writes files (unless reviewed; a here-doc that writes
+  only to its own arguments is placed by those words). Paths are compared after
   symlinks are resolved, and node code also reads `node_modules` and
   `package.json` above it. A write the check cannot place, and writes to PATH folders, shell rc files or other absolute
   paths, fail. `$GITHUB_ENV` is read only as `echo "NAME=value" >>
@@ -53,6 +54,43 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   npm fixture steps write through shell redirects instead of python file
   writes. Tests in `scripts/id-token-jobs.test.sh`: one per hole listed on
   #276 and one per hole the first review reproduced.
+
+- **release-version: the committer identity is pinned by a test**
+  (.github#244). A new test in `scripts/release-version-push.test.mjs`
+  fails when the `GIT_COMMITTER_EMAIL` that `release-version.yml` exports
+  for semantic-release differs from `RELEASE_COMMITTER_EMAIL`, the address
+  the `source_sha` gate checks. The `source_sha` input description now says
+  what docs/release.md says: only this package's own App-committed release
+  commits (this `tag_prefix`, this `working_directory`) keep a moved tip
+  releasable. The gate fixtures in `release/semantic/test/release.test.mjs`
+  set author and committer through the environment, so the suite passes
+  with `GIT_COMMITTER_EMAIL` exported. No behaviour change.
+
+- **docs/assets.md: commitlint has a workflow file of its own** (.github#254).
+  The asset repo shape lists `.github/workflows/commitlint.yml`, which calls
+  `commitlint.yml` on `pull_request` with `edited` in its types, so a retitle
+  re-runs the title check; `ci.yml` keeps the build. The caller changes are
+  in kit-ui, leasemate-assets, poc-inkads-assets and assets-template.
+
+- **release-app-token reads its settings from App Configuration**
+  (.github#275, hard cut). On the OIDC path, after `azure/login` and before
+  the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and
+  `platform:GHA_RELEASE_KEY_VAULT_NAME` (unlabeled) from
+  `https://ssd-global-appcs-runtime-prod-ae.azconfig.io` and checks both;
+  a missing or bad value fails the run, naming the key and the rule. The
+  client and tenant IDs are built in (a non-empty input wins). `app-id` and
+  `key-vault-name` are deprecated and ignored with a warning; the
+  repo-secret path for direct callers (`private-key` with `app-id`, no Azure
+  input) is unchanged. `release-version.yml`, `lib-publish.yml`,
+  `assets-publish.yml`, `pages-deploy-production.yml` and `self-release.yml`
+  pass no release variable and no `private-key` any more, and
+  `check-release-app-token-policy.sh` refuses them. A releasing repository
+  now needs only its federated credential, except that `pages-deploy.yml`
+  still mints with `vars.RELEASE_APP_ID` and its repository secret in
+  either mode (production and preview),
+  and `lib-publish.yml`'s `storybook-deploy` still reads
+  `vars.AZURE_RELEASE_CLIENT_ID` and `vars.AZURE_TENANT_ID`. Needs the role
+  and keys from engineering#578 before it ships.
 
 - **assets-publish: the npm job runs in the `npm` GitHub environment**
   (singleton-sd/engineering#571). The `npm` job of `assets-publish.yml` now

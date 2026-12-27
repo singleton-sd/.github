@@ -198,11 +198,6 @@ jobs:
           steps.verify.outputs.ready == 'true' &&
           (steps.plan.outputs.need_version == 'true' || steps.plan.outputs.need_v1 == 'true')
         uses: ./actions/release-app-token
-        with:
-          app-id: ${{ vars.RELEASE_APP_ID || secrets.RELEASE_APP_ID }}
-          azure-client-id: ${{ vars.AZURE_RELEASE_CLIENT_ID }}
-          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          key-vault-name: ${{ vars.AZURE_RELEASE_KEY_VAULT_NAME }}
 
       - name: Cut version tag and move v1
         id: cut
