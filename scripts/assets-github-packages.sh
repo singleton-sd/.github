@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Publish step of assets-publish-github-packages.yml (.github#270). Runs in
+# the github-packages job, after `assets-publish.mjs verify`, with setup-node's
+# GitHub Packages .npmrc (NODE_AUTH_TOKEN) in place.
+#
+# Env: NAME, VERSION (from the build job), ARTIFACT_DIR (the downloaded
+# artifact, one .tgz in it), REPO_PRIVATE (github.event.repository.private as
+# text: 'true', 'false' or empty), GITHUB_OUTPUT.
+#
+# 1. lib-publish-verify.mjs checks the tarball: an @singleton-sd/ name, this
+#    version, plain package/ entries, and no publishConfig that could send it
+#    anywhere but GitHub Packages.
+# 2. Public repo: the tarball must be byte for byte the one on npmjs.com when
+#    npm has this version, so both registries serve the same package. Not on
+#    npmjs yet (npm_publish: false) is a notice, not a failure.
+# 3. Already on GitHub Packages with the same integrity: nothing to do
+#    (a re-run). With other contents: fail; release a new version.
+# 4. A version older than GitHub Packages' latest goes out under the backport
+#    dist-tag, as on npmjs (.github#188), so latest never moves back.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GH_REGISTRY=https://npm.pkg.github.com
+NPMJS_REGISTRY=https://registry.npmjs.org/
+
+# Encode %, CR and LF for the workflow command (.github#197).
+encode() {
+  local s="${1//'%'/%25}"
+  s="${s//$'\r'/%0D}"
+  printf '%s' "${s//$'\n'/%0A}"
+}
+fail() {
+  echo "::error::$(encode "$*")" >&2
+  exit 1
+}
+
+: "${NAME:?}" "${VERSION:?}" "${ARTIFACT_DIR:?}" "${GITHUB_OUTPUT:?}"
+spec="${NAME}@${VERSION}"
+scope="${NAME%%/*}"
+err="$(mktemp)"
+trap 'rm -f "${err}"' EXIT
+
+checked="$(EXPECTED_NAMES="${NAME}" VERSION="${VERSION}" node "${here}/lib-publish-verify.mjs" "${ARTIFACT_DIR}")" \
+  || fail "The tarball for ${spec} failed the GitHub Packages checks (see the error above)."
+[ "$(printf '%s\n' "${checked}" | wc -l)" -eq 1 ] || fail "Expected one tarball in the artifact."
+IFS=$'\t' read -r tarball checked_spec integrity <<<"${checked}"
+[ "${checked_spec}" = "${spec}" ] || fail "The tarball holds ${checked_spec}, not ${spec}."
+
+# view REGISTRY WHAT...: npm view against one registry for this package's
+# scope too (setup-node maps the scope to GitHub Packages, which would win
+# over --registry). Prints the value; exit 3 for E404 (no such package);
+# any other npm failure fails the step with npm's error, encoded.
+view() {
+  local registry="$1"; shift
+  local out
+  if out="$(npm view "$@" --registry "${registry}" "--${scope}:registry=${registry}" --prefer-online 2>"${err}")"; then
+    printf '%s' "${out}"
+    return 0
+  fi
+  if grep -q E404 "${err}"; then return 3; fi
+  fail "npm view $* on ${registry} failed. Its error output: $(cat "${err}")"
+}
+
+if [ "${REPO_PRIVATE}" = false ]; then
+  rc=0
+  npmjs="$(view "${NPMJS_REGISTRY}" "${spec}" dist.integrity)" || rc=$?
+  if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 3 ]; then exit "${rc}"; fi
+  if [ -z "${npmjs}" ]; then
+    echo "::notice::${spec} is not on npmjs.com; nothing to compare. GitHub Packages gets this build."
+  elif [ "${npmjs}" != "${integrity}" ]; then
+    fail "${spec} on npmjs.com has integrity ${npmjs}, this build packed ${integrity}. The two registries would serve different contents: make the build reproducible, then release a new version."
+  else
+    echo "${spec} matches npmjs.com (${integrity})."
+  fi
+fi
+
+rc=0
+existing="$(view "${GH_REGISTRY}" "${spec}" dist.integrity)" || rc=$?
+if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 3 ]; then exit "${rc}"; fi
+if [ -n "${existing}" ]; then
+  [ "${existing}" = "${integrity}" ] \
+    || fail "${spec} is already on GitHub Packages with other contents (${existing}, this run packed ${integrity}). Release a new version."
+  echo "${spec} is already on GitHub Packages with these contents; nothing to do."
+  echo "published=false" >> "${GITHUB_OUTPUT}"
+  exit 0
+fi
+
+rc=0
+latest="$(view "${GH_REGISTRY}" "${NAME}" dist-tags.latest)" || rc=$?
+if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 3 ]; then exit "${rc}"; fi
+tag_rc=0
+tag="$(bash "${here}/npm-backport-tag.sh" "${VERSION}" "${latest}")" || tag_rc=$?
+tag_args=()
+if [ "${tag_rc}" -eq 2 ] && [ "${tag}" = latest-not-semver ]; then
+  echo "::warning::GitHub Packages latest for ${NAME} is '$(encode "${latest}")', not X.Y.Z; publishing ${VERSION} with no backport tag, so it becomes latest."
+elif [ "${tag_rc}" -ne 0 ]; then
+  fail "npm-backport-tag.sh failed (exit ${tag_rc}) for ${VERSION} against GitHub Packages latest."
+elif [ "${tag}" = backport ]; then
+  echo "::notice::GitHub Packages latest is ${latest}; publishing ${VERSION} under the backport dist-tag."
+  tag_args=(--tag backport)
+elif [ -n "${tag}" ]; then
+  fail "npm-backport-tag.sh printed an unexpected decision for ${VERSION}."
+fi
+
+# GitHub Packages has no Trusted Publishing; GITHUB_TOKEN (packages: write)
+# is the only option (D-ST-3), and there is no provenance.
+npm publish "${tarball}" --ignore-scripts --registry "${GH_REGISTRY}" "--${scope}:registry=${GH_REGISTRY}" "${tag_args[@]}"
+echo "published=true" >> "${GITHUB_OUTPUT}"

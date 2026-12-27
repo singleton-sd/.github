@@ -52,7 +52,8 @@ One workflow run per merge to `main`:
    only when no Release run is waiting, and check that the re-run attempt
    completed.
 3. When it released, `assets-publish.yml` builds that tag once and publishes it:
-   - **npm**: the tarball, with Trusted Publishing (`--provenance`, no token),
+   - **npm** (public repos only, on `ubuntu-latest`; .github#270): the
+     tarball, with Trusted Publishing (`--provenance`, no token),
      from a job in the repo's `npm` environment (limited to `main`, see
      [setup](#one-time-setup-per-repo)), one
      publish per repository at a time (`queue: max`); a version older
@@ -73,6 +74,15 @@ One workflow run per merge to `main`:
      version older than the newest snapshot (a re-run after a newer release
      published) adds its snapshot and leaves the root alone (.github#188);
    - **GitHub Release**: `<repo>-<version>.tar.gz` and its `.sha256`.
+4. Opt-in, private repos and any public one that also wants it:
+   `assets-publish-github-packages.yml` builds the same tag in its own run
+   and publishes the tarball to GitHub Packages (`npm.pkg.github.com`) with
+   the job's `GITHUB_TOKEN` (.github#270). A private repo never reaches
+   npmjs, so this is its only npm registry. For a public repo it checks the
+   tarball against the one on npmjs first: both registries must serve the
+   same bytes. Same rules as npm: already there with the same integrity is
+   a no-op, other contents fail, an older version goes out under `backport`.
+   See [GitHub Packages](#github-packages).
 
 The publish build after the tag runs the same steps on the release commit
 (the built commit plus the version bump and CHANGELOG entry), so it normally
@@ -156,6 +166,30 @@ jobs:
       tag: ${{ needs.release.outputs.tag }}
 ```
 
+#### GitHub Packages
+
+Add this job to the caller for GitHub Packages (.github#270). A separate
+workflow, so callers that don't want it never grant `packages: write`:
+
+```yaml
+  github-packages:
+    needs: [release, publish]
+    if: needs.release.outputs.released == 'true'
+    permissions:
+      contents: read
+      packages: write # publish to npm.pkg.github.com with GITHUB_TOKEN
+    uses: singleton-sd/.github/.github/workflows/assets-publish-github-packages.yml@v1
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+```
+
+It runs after `publish`, so a public repo's npmjs copy is there to compare
+against, and a failed `publish` skips it. It takes `tag`,
+`working_directory`, `dist_path`, `runs_on` (the same defaults as
+`assets-publish.yml`; GitHub Packages needs no GitHub-hosted runner) and
+`dry_run`, and outputs `version` and `published`. Re-running its failed jobs
+is safe: a version already there with the same contents is a no-op.
+
 Pull requests run the same build with `assets-build.yml` (the build job
 alone: no token, nothing published). No job in it asks for `id-token`, so
 `contents: read` is enough and fork and Dependabot pull requests start
@@ -182,10 +216,10 @@ workflow.
 | `tag` | `""` | `vX.Y.Z` from release-version; must be its release commit on the default branch and match `package.json` |
 | `working_directory` | `.` | package directory |
 | `dist_path` | `dist` | built catalog, relative to `working_directory` |
-| `npm_publish` | `true` | publish to npmjs.com |
+| `npm_publish` | `true` | publish to npmjs.com; public repos only: a private repo never reaches npmjs, whatever this says (.github#270) |
 | `pages` | `true` | publish to gh-pages and attach the archive |
 | `dry_run` | `false` | build, pack and verify only, on any ref |
-| `runs_on` | `""` | runner labels; empty: `[self-hosted, linux, amd64, singleton-home-1]` for private repos, `ubuntu-latest` for public ones (.github#70, .github#120) |
+| `runs_on` | `""` | runner labels; empty: `[self-hosted, linux, amd64, singleton-home-1]` for private repos, `ubuntu-latest` for public ones (.github#70, .github#120). Not the `npm` job: it always runs on `ubuntu-latest`, because npm Trusted Publishing needs a GitHub-hosted runner (.github#270) |
 
 `assets-build.yml` takes `working_directory`, `dist_path` and `runs_on` with
 the same defaults, and outputs `version` and `source_sha` (the commit it
@@ -216,6 +250,21 @@ call, because artifact names must be unique within a run.
 - `npm` publishes with `--ignore-scripts` and refuses an auth `.npmrc`. A
   version already on npm with the same integrity is a no-op; with other
   contents it fails.
+- `npm` runs only when the event says the caller repo is public
+  (`github.event.repository.private` is `false`), never by an input: a
+  private repo, or an event with no visibility, never reaches npmjs (Pato,
+  27 Dec 2026, .github#270). It always runs on `ubuntu-latest`: npm Trusted
+  Publishing and `--provenance` support only cloud-hosted runners
+  ([npm docs](https://docs.npmjs.com/trusted-publishers)).
+- `assets-publish-github-packages.yml` follows the same split: its `build`
+  (`contents: read`) runs the caller's code and refuses a tag that is not
+  release-version's commit on the default branch; `github-packages`
+  (`contents: read`, `packages: write`, no `id-token`) installs nothing,
+  verifies the artifact, refuses a name outside `@singleton-sd/` or a
+  `publishConfig` that points anywhere but GitHub Packages, and publishes
+  with `--ignore-scripts`. A public repo's tarball must match npmjs's
+  `dist.integrity` when npmjs has the version; a build that isn't
+  reproducible fails there and ships as a new version once it is.
 - `pages` mints the singleton-release App token with `actions/release-app-token`
   (Key Vault over main-only OIDC). `releases/<version>/` is immutable: an
   identical rebuild is a no-op, different contents fail. The catalog may not
@@ -232,20 +281,16 @@ call, because artifact names must be unique within a run.
 - A `main`-only federated credential for the repo on the release app
   (Server, .github#110). No repository variable: the App ID and vault come
   from App Configuration (.github#275, [release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)).
-- A GitHub environment named `npm` (**Settings → Environments → New
+- **Public repos only** (a private repo never publishes to npmjs,
+  .github#270): a GitHub environment named `npm` (**Settings → Environments → New
   environment**), with **Deployment branches and tags** set to **Selected
   branches and tags** and `main` as the only rule. Create it before the first
   release that uses this version of `assets-publish.yml`: when the
   environment is missing, GitHub creates it on the first run with no branch
-  limit. Environments and their branch limits need a public repo, or a paid
-  organization plan (GitHub Team or Enterprise) for a private one. GitHub
-  ignores the protection rules of a private repo's environments on a plan
-  without them, so the job runs with no branch limit there. A private repo
-  on such a plan moves to Team or Enterprise, or goes public, before it
-  releases with this version (singleton-sd/engineering#571). `pages` does not wait for `npm`: if the
+  limit. `pages` does not wait for `npm`: if the
   environment stops the `npm` job, fix the environment and re-run the failed
   jobs ([Recovering a partial release](#recovering-a-partial-release)).
-- npm Trusted Publishing for the package on npmjs.com (Pato): **Settings →
+- **Public repos only:** npm Trusted Publishing for the package on npmjs.com (Pato): **Settings →
   Trusted publishing → GitHub Actions**, organization `singleton-sd`,
   repository `<repo>`, workflow `release.yml`, environment name `npm`. npm
   matches the calling workflow file, not `assets-publish.yml`. Set the
@@ -258,6 +303,13 @@ call, because artifact names must be unique within a run.
   version can set it straight away. Order: the `npm` environment, then that
   release, then the npm setting (singleton-sd/engineering#571).
 - gh-pages served from the `gh-pages` branch root (Settings → Pages).
+- **With the GitHub Packages job:** nothing before the first release; the
+  first publish creates the package, linked to the repo through
+  `package.json`'s `repository` and with the repo's visibility. Repos that
+  install it from their own workflows need read access on the package
+  (**Package settings → Manage Actions access**), and local installs need
+  `@singleton-sd:registry=https://npm.pkg.github.com` with a token that has
+  `read:packages`.
 
 ### Moving a repo that released with bare `X.Y.Z` tags
 
