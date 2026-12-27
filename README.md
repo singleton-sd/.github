@@ -45,6 +45,7 @@ Releases are cut by [`.github/workflows/self-release.yml`](.github/workflows/sel
 | pages | [`pages-deploy.yml`](.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production or preview (`dry_run` skips the push) | `contents: read`, `actions: read` | `RELEASE_APP_PRIVATE_KEY` (not required when `dry_run: true`) | active | org starters `pages-production.yml`, `pages-preview.yml` |
 | pages | [`pages-deploy-production.yml`](.github/workflows/pages-deploy-production.yml) | Production deploy to the `gh-pages` root with the App key from Key Vault over main-only OIDC; keeps the preview folder (empty fails before any push, #94); deploys queue per repository (`queue: max`) ([docs](docs/pages.md#production-deploys-pages-deploy-productionyml)) | `contents: read`, `id-token: write` | none (OIDC, Key Vault) | active (dry-run self-test; live deploy waits for a caller) | none yet |
 | pages | [`pages-smoke.yml`](.github/workflows/pages-smoke.yml) | Live Pages smoke: HTTP 200, title/root needle, CSS/JS content-types | `contents: read` | none | active | org starters `pages-production.yml`, `pages-preview.yml` |
+| pages | [`pages-visual-images.yml`](.github/workflows/pages-visual-images.yml) | Desktop and mobile screenshots of the changed pages in a pull request comment, from the report of `pages-visual.yml` ([docs](docs/pages.md#screenshots-pages-visual-imagesyml)) | `contents: write`, `pull-requests: write` (one job, no pull request code) | none | active | none yet (marketing-template#23 planned) |
 | self | [`self-ci.yml`](.github/workflows/self-ci.yml) | Required check `self-ci`: actionlint, shellcheck, policy tests, contract lint, zizmor | n/a (this repo) | none | active | this repository |
 | self | [`self-test.yml`](.github/workflows/self-test.yml) | Required check `self-test`: local Pages fixture build, deploy `dry_run`, live smoke | n/a (this repo) | none | active | this repository |
 | self | [`self-release.yml`](.github/workflows/self-release.yml) | After those checks pass on `main`, cut annotated `v1.x.y` and move floating `v1` | n/a (this repo) | none: App key from Key Vault over OIDC (`AZURE_RELEASE_*` variables) | active | this repository |
@@ -74,7 +75,9 @@ Org starters (copied into a new repo from the workflow template picker):
 - [`workflow-templates/pages-preview.yml`](workflow-templates/pages-preview.yml) — PR preview + cleanup
 
 Visual review and the sticky preview comment: `pages-visual.yml`
-([docs/pages.md](docs/pages.md#visual-review-pages-visualyml)). Extra
+([docs/pages.md](docs/pages.md#visual-review-pages-visualyml)). Desktop and
+mobile screenshots on the pull request: `pages-visual-images.yml`
+([docs/pages.md](docs/pages.md#screenshots-pages-visual-imagesyml)). Extra
 Playwright jobs stay in the caller.
 
 ## Key Vault access (ADR-012)
