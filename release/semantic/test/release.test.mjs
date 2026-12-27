@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide, milestoneVersion, typeForTarget } from '../plugins/analyze.mjs';
-import { notesLastRelease } from '../plugins/notes.mjs';
+import { notesConfig, notesLastRelease } from '../plugins/notes.mjs';
 import {
   checkInputs,
   hardenGitEnv,
@@ -106,6 +106,38 @@ test('first release after bare tags links the compare page to the real bare tag 
   const notes = readFileSync(join(exportDir, 'notes.md'), 'utf8');
   assert.match(notes, /https:\/\/github\.com\/singleton-sd\/demo-app\/compare\/0\.2\.1\.\.\.v0\.2\.2\)/);
   assert.doesNotMatch(notes, /compare\/v0\.2\.1/);
+});
+
+test('first release with no tags links to the commit list, not compare/v0.0.0 (.github#268)', async () => {
+  const f = fixture();
+  commit(f.work, 'feat: first feature');
+  const exportDir = mkdtempSync(join(tmpdir(), 'rv-export-'));
+  const out = await runChild({
+    cwd: f.work,
+    mode: 'local',
+    exportDir,
+    repositoryUrl: 'https://github.com/singleton-sd/demo-app',
+  });
+  assert.equal(out.tag, 'v0.1.0');
+  const notes = readFileSync(join(exportDir, 'notes.md'), 'utf8');
+  assert.match(notes, /\[0\.1\.0\]\(https:\/\/github\.com\/singleton-sd\/demo-app\/commits\/v0\.1\.0\)/);
+  assert.doesNotMatch(notes, /v0\.0\.0/);
+  assert.doesNotMatch(notes, /\/compare\//);
+});
+
+test('notesConfig changes the link only for the root seed', () => {
+  const root = { gitTag: 'v0.0.0', version: '0.0.0' };
+  const rootEnv = { RELEASE_SEED_TAG: 'v0.0.0', RELEASE_NOTES_PREVIOUS_TAG: '' };
+  const base = { preset: 'conventionalcommits' };
+  assert.equal(
+    notesConfig(base, root, rootEnv).presetConfig.compareUrlFormat,
+    '{{host}}/{{owner}}/{{repository}}/commits/{{currentTag}}',
+  );
+  assert.equal(notesConfig(base, root, rootEnv).preset, 'conventionalcommits');
+  // A bare-tag seed keeps its compare link (.github#191), a real tag too.
+  assert.equal(notesConfig(base, { gitTag: 'v0.2.1' }, { RELEASE_SEED_TAG: 'v0.2.1', RELEASE_NOTES_PREVIOUS_TAG: '0.2.1' }), base);
+  assert.equal(notesConfig(base, { gitTag: 'v1.0.0' }, rootEnv), base);
+  assert.equal(notesConfig(base, root, {}), base);
 });
 
 test('notesLastRelease swaps only the local seed tag', () => {
@@ -347,6 +379,26 @@ test('a breaking commit fails without a milestone or release_type major', async 
   commit(f.work, 'feat!: drop the old API');
   await assert.rejects(release(f), /Majors are never automatic/);
   assert.equal(git(f.origin, 'tag', '--list'), 'v1.0.0');
+});
+
+// .github#268: backing out a merged feat! (docs/release.md).
+test('git revert of a feat! (message kept) unblocks the release', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: drop the old API');
+  const breaking = git(f.work, 'rev-parse', 'HEAD');
+  git(f.work, 'revert', '--no-edit', breaking);
+  git(f.work, 'push', '--quiet', 'origin', 'HEAD:main');
+  assert.match(git(f.work, 'log', '-1', '--format=%B'), new RegExp(`This reverts commit ${breaking}\\.`));
+  commit(f.work, 'fix: a bug');
+  assert.equal((await release(f)).version, '1.0.1');
+});
+
+test('a revert that does not name the feat! SHA (GitHub Revert button) still fails', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: drop the old API');
+  commit(f.work, 'Revert "feat!: drop the old API"\n\nReverts singleton-sd/demo#12');
+  commit(f.work, 'fix: a bug');
+  await assert.rejects(release(f), /breaking change/);
 });
 
 test('release_type major forces the major', async () => {

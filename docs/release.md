@@ -24,7 +24,9 @@ branch (the generated `CHANGELOG.md` section, and `package.json` /
 it, and a GitHub Release with the same notes. The singleton-release App
 pushes; it must be on the default branch ruleset bypass list. The first
 release of a repository with no `vX.Y.Z` tag is `0.0.1` or `0.1.0`, never
-`1.0.0`: name a milestone `v1.0.0 ...` for that. A repository that released
+`1.0.0`: name a milestone `v1.0.0 ...` for that. Its notes heading links to the
+commit list of the new tag (`commits/v0.1.0`), since there is no earlier tag
+to compare with (.github#268). A repository that released
 before with bare `X.Y.Z` tags (release-it) continues from the highest one
 on the branch instead ([assets.md](assets.md#moving-a-repo-that-released-with-bare-xyz-tags)).
 
@@ -35,6 +37,33 @@ caller's `dependabot.yml`.
 
 Agents create and close milestones; they cannot push tags or create Releases
 from cloud sessions, so the workflow does it.
+
+### Backing out a breaking change
+
+A merged `feat!` (or `BREAKING CHANGE:` footer) makes every later run fail
+with `EMAJORNOTFORCED` until a major is asked for. To back it out instead,
+the default branch needs a revert commit whose message names **the SHA of
+the commit that carries the `feat!`, as it is on the default branch**:
+semantic-release drops a commit only when a later commit says
+`This reverts commit <that sha>.` (.github#268).
+
+```bash
+git revert <feat! sha>   # keep git's message: Revert "…" + This reverts commit <sha>.
+```
+
+Land it as a one-commit pull request, so the commit reaches the default
+branch with that line (a squash merge keeps it with the default
+`squash_merge_commit_message: COMMIT_MESSAGES`, and so does a merge commit).
+Do not edit the line out or merge the revert together with other commits
+under a new title.
+
+GitHub's **Revert** button is not enough on its own: its commit names the
+commit it reverts on the default branch, which is a merge commit when the
+pull request was merged with one, not the `feat!` commit, so the release
+stays blocked. Check the revert commit's `This reverts commit` SHA against
+`git log --format='%H %s' | grep 'feat!'` before you merge it. Tested in
+`release/semantic/test/release.test.mjs` (a kept message releases; a revert
+that does not name the SHA still fails).
 
 ### Caller
 

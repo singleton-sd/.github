@@ -4,6 +4,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **release-version: first-release link; backing out a `feat!`**
+  (.github#268). The first release of a repository with no tags no longer
+  links its notes and CHANGELOG heading to `compare/v0.0.0...v0.1.0` (that
+  tag never exists); it links to `commits/<tag>`. docs/release.md gets a
+  "Backing out a breaking change" section: the revert must say
+  `This reverts commit <feat! sha>.` (`git revert` with git's message), or
+  releases stay blocked with `EMAJORNOTFORCED`. Tests in
+  `release/semantic/test/release.test.mjs`.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and
