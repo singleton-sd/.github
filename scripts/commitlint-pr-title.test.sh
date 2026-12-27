@@ -12,7 +12,10 @@
 #   apply (GitHub's Revert "..." title is allowed on a one-commit PR), and a multi-commit PR's title leaves room for " (#N)" under the
 #   100-character header limit;
 # - a title with CR, LF or % fails with the value encoded, and no raw CR or
-#   second workflow command reaches the log.
+#   second workflow command reaches the log;
+# - the "Lint commits" step prints commit messages only while workflow
+#   commands are stopped, so a body line such as "::stop-commands::x" or a
+#   CR followed by "::add-mask::x" is not run (.github#256).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
@@ -138,8 +141,84 @@ run "title with \$(...)" 1 "Pull request title 'fix \$(touch pwned)' does not fo
   pull_request PR_NUMBER=5 PR_TITLE='fix $(touch pwned)'
 [ ! -e "$T/work/pwned" ] || bad "the title was run as shell"
 
+# --- "Lint commits" (.github#256) ---
+python3 -I - "$ROOT/.github/workflows/commitlint.yml" "$T/commits.sh" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+steps = [s for s in doc["jobs"]["commitlint"]["steps"] if s.get("name") == "Lint commits"]
+if len(steps) != 1:
+    sys.exit(f"expected one 'Lint commits' step, found {len(steps)}")
+if "${{" in steps[0]["run"]:
+    sys.exit("the commit step's run: must not use ${{ }} expressions")
+open(sys.argv[2], "w", encoding="utf-8").write("set -euo pipefail\n" + steps[0]["run"])
+PY
+
+# commands <log>: the workflow commands the runner would run, one per line,
+# reading the log as it does: a line ends at LF, CR LF or a lone CR, and
+# after ::stop-commands::<token> only "::<token>::" is read until it comes.
+commands() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+stopped = None
+for line in re.split(r"\r\n|\r|\n", text):
+    line = line.strip()
+    if stopped is not None:
+        if line == f"::{stopped}::":
+            print("resume")
+            stopped = None
+        continue
+    m = re.match(r"::([A-Za-z-]+)(?: [^:]*)?::(.*)$", line)
+    if not m:
+        continue
+    print(m.group(1))
+    if m.group(1) == "stop-commands":
+        stopped = m.group(2)
+if stopped is not None:
+    print("never-resumed")
+PY
+}
+
+git_repo="$T/repo"
+git init -q "$git_repo"
+git -C "$git_repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "chore: base"
+base="$(git -C "$git_repo" rev-parse HEAD)"
+
+# run_commits <name> <want-exit> <want-commands> <want-substring> <message>
+run_commits() {
+  local name="$1" want_code="$2" want_cmds="$3" want_sub="$4" msg="$5" code head got
+  git -C "$git_repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty --cleanup=verbatim -m "$msg"
+  head="$(git -C "$git_repo" rev-parse HEAD)"
+  set +e
+  (cd "$git_repo" && env LC_ALL=C.UTF-8 GITHUB_WORKSPACE="$T/work" FROM="$base" TO="$head" \
+    bash "$T/commits.sh") >"$T/out" 2>&1
+  code=$?
+  set -e
+  got="$(commands "$T/out" | paste -sd ' ' -)"
+  if [ "$code" -ne "$want_code" ]; then
+    bad "${name}: exited ${code}, want ${want_code}: $(cat -A "$T/out")"
+  elif [ "$got" != "$want_cmds" ]; then
+    bad "${name}: the runner would run '${got}', want '${want_cmds}': $(cat -A "$T/out")"
+  elif ! grep -qF -- "$want_sub" "$T/out"; then
+    bad "${name}: want '${want_sub}', got: $(cat -A "$T/out")"
+  else
+    echo "OK ${name}"
+  fi
+  git -C "$git_repo" reset -q --hard "$base"
+}
+
+run_commits "commit body '::stop-commands::x' line, good header" 0 "stop-commands resume" \
+  "found 0 problems, 0 warnings" $'fix: x\n\n::stop-commands::x\n::add-mask::y'
+run_commits "commit body with CR then '::add-mask::y', good header" 0 "stop-commands resume" \
+  "found 0 problems, 0 warnings" $'fix: x\n\nsee\r::add-mask::y\r::stop-commands::z'
+run_commits "bad header with a '::' body line" 1 "stop-commands resume error" \
+  "::error::A commit message does not follow the shared commit types" \
+  $'Update lockup\n\n::stop-commands::x\n::warning::y'
+run_commits "header '::stop-commands::x'" 1 "stop-commands resume error" \
+  "subject may not be empty" "::stop-commands::x"
+
 if [ "$failures" -ne 0 ]; then
   echo "${failures} check(s) failed" >&2
   exit 1
 fi
-echo "All commitlint PR title checks passed."
+echo "All commitlint PR title and commit checks passed."

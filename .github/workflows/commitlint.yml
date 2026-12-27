@@ -102,13 +102,31 @@ jobs:
             echo "No base commit (new branch or manual run without from:); linting ${TO} only."
             FROM="$(git rev-parse "${TO}^" 2>/dev/null || true)"
           fi
-          if [ -n "${FROM}" ]; then
-            node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" \
-              --from "${FROM}" --to "${TO}" --verbose
-          else
-            git log -1 --format=%B "${TO}" |
-              node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" --verbose
+          lint() {
+            if [ -n "${FROM}" ]; then
+              node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" \
+                --from "${FROM}" --to "${TO}" --verbose
+            else
+              git log -1 --format=%B "${TO}" |
+                node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" --verbose
+            fi
+          }
+          # --verbose echoes every commit message, body included, and the
+          # runner also ends a line at a lone CR. Workflow commands stay off
+          # while it prints, so a body line such as "::stop-commands::x" or
+          # "::add-mask::x" is text (.github#256, #261). The token is random
+          # per run, so a commit cannot hold the line that turns them back on.
+          token="$(node -e 'process.stdout.write(require("crypto").randomBytes(16).toString("hex"))')"
+          echo "::stop-commands::${token}"
+          set +e
+          lint 2>&1
+          code=$?
+          set -e
+          echo "::${token}::"
+          if [ "${code}" -ne 0 ]; then
+            echo "::error::A commit message does not follow the shared commit types (see the report above). The commit type picks the release in release-version.yml: reword it as type(scope): summary, for example 'fix: update lockup' (docs/release.md#commit-types)."
           fi
+          exit "${code}"
 
       # .github#192: runs even when the commit lint failed, so both results
       # show in one run. The title reaches the shell only through env: and

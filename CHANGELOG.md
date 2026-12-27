@@ -4,6 +4,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **commitlint: commit messages are printed with workflow commands stopped**
+  (.github#256). `commitlint --verbose` in the "Lint commits" step echoes
+  every commit message, body included, so a body line such as
+  `::stop-commands::x` or `::add-mask::x` (also after a lone CR) ran as a
+  workflow command. The step now wraps commitlint in
+  `::stop-commands::<random token>` … `::<token>::` and prints one
+  `::error::` after it when a commit fails.
+  `scripts/commitlint-pr-title.test.sh` runs the step on such commits and
+  reads the log as the runner does.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and
