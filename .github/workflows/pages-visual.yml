@@ -1,5 +1,6 @@
-# Reusable visual review for marketing sites (.github#127). Callers pin @v1,
-# never @main. No secrets.
+# Reusable visual review for marketing sites (.github#127) and React app
+# frontends (.github#277). Callers pin @v1, never @main. One optional secret,
+# node_auth_token, for app frontends with private @singleton-sd packages.
 #
 # On opened, reopened and synchronize it builds the pull request (its merge
 # commit) and its base, runs the caller's screenshot script, uploads the report as an
@@ -35,6 +36,13 @@ on:
         description: Site package directory relative to the repository root
         type: string
         default: "."
+      build_script:
+        description: >-
+          package.json script that builds the site, run in the pull request
+          and in the base. App frontends pass the same build_script as
+          pages-build-app.yml. Letters, digits, ':', '.', '_' and '-'.
+        type: string
+        default: build
       visual_script:
         description: >-
           package.json script that captures the screenshots and writes the
@@ -74,14 +82,15 @@ on:
         type: boolean
         default: true
       preview_url:
-        description: Optional https URL of the hosted pull request preview, linked in the comment
+        description: >-
+          Deprecated: deployed pull request previews are retired
+          (.github#277). Optional https URL, linked in the comment when set.
         type: string
         default: ""
       report_url:
         description: >-
-          Optional https URL where the caller hosts the report (for example
-          the preview's /visual/ folder), linked in the comment. The report
-          is always an artifact too.
+          Optional https URL where the caller hosts the report, linked in the
+          comment. The report is always an artifact too.
         type: string
         default: ""
       report_wait_seconds:
@@ -100,6 +109,17 @@ on:
           event; self-test uses it.
         type: boolean
         default: false
+    secrets:
+      node_auth_token:
+        description: >-
+          Optional token for private @singleton-sd packages (packages: read).
+          No GITHUB_TOKEN fallback. Given, dependencies are fetched with it,
+          --ignore-scripts and --ignore-pnpmfile (a project with a
+          .pnpmfile.cjs fails), then installed offline without it, so no
+          install script, pnpmfile, build or visual_script sees it. Never on
+          a fork's pull request. Callers pass it through the secrets: map;
+          secrets: inherit is forbidden.
+        required: false
     outputs:
       verdict:
         description: pass or fail, the visual-review decision for the head commit
@@ -128,6 +148,9 @@ jobs:
     env:
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       BASE_INPUT: ${{ inputs.base_sha }}
+      # true or false only, never the token. No token on a fork's pull
+      # request (#61): its .npmrc could send it to another registry host.
+      USE_PACKAGE_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token != '' }}
     steps:
       # The pull request's merge commit (github.sha), so only this pull
       # request's changes differ from the base; the report is still tied to
@@ -173,6 +196,7 @@ jobs:
           REPORT_PATH: ${{ inputs.report_path }}
           DIST_PATH: ${{ inputs.dist_path }}
           VISUAL_SCRIPT: ${{ inputs.visual_script }}
+          BUILD_SCRIPT: ${{ inputs.build_script }}
           REPORT_NAME: ${{ inputs.report_name }}
           PREVIEW_URL: ${{ inputs.preview_url }}
           REPORT_URL: ${{ inputs.report_url }}
@@ -190,6 +214,10 @@ jobs:
           fi
           if [[ ! "${VISUAL_SCRIPT}" =~ ^[A-Za-z0-9][A-Za-z0-9:._-]*$ ]]; then
             echo "::error::visual_script must be one package.json script name: letters, digits, ':', '.', '_' and '-', starting with a letter or digit."
+            exit 1
+          fi
+          if [[ ! "${BUILD_SCRIPT}" =~ ^[A-Za-z0-9][A-Za-z0-9:._-]*$ ]]; then
+            echo "::error::build_script must be one package.json script name: letters, digits, ':', '.', '_' and '-', starting with a letter or digit."
             exit 1
           fi
           if [[ ! "${REPORT_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$ ]]; then
@@ -264,36 +292,74 @@ jobs:
       # A base that no longer builds (main broken, or the pull request moves
       # Node or pnpm) must not block the fix: every page then counts as new,
       # so visual-accepted is still needed.
-      - name: Build the base
-        id: base_build
-        if: ${{ steps.base.outputs.present == 'true' }}
+      # With node_auth_token: fetch with the token but run no lifecycle
+      # scripts and no .pnpmfile.cjs hooks; the build steps then install
+      # offline without it, so no install script, pnpmfile, build or
+      # visual_script can read it. A project with a pnpmfile fails here: its
+      # lockfile's pnpmfileChecksum no longer matches.
+      - name: Fetch the base dependencies
+        id: base_fetch
+        if: ${{ steps.base.outputs.present == 'true' && env.USE_PACKAGE_TOKEN == 'true' }}
         continue-on-error: true
         working-directory: ${{ steps.base.outputs.dir }}
         env:
-          PUBLIC_LEAD_INTAKE_ENABLED: ${{ vars.PUBLIC_LEAD_INTAKE_ENABLED }}
-          PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
-          PUBLIC_LEADS_API_URL: ${{ vars.PUBLIC_LEADS_API_URL }}
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           # One retry for a passing registry or network failure.
-          pnpm install --frozen-lockfile || { sleep 15; pnpm install --frozen-lockfile; }
-          pnpm build
+          pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile || { sleep 15; pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile; }
 
-      - name: Build the pull request
-        working-directory: ${{ inputs.working_directory }}
+      - name: Build the base
+        id: base_build
+        if: ${{ steps.base.outputs.present == 'true' && steps.base_fetch.outcome != 'failure' }}
+        continue-on-error: true
+        working-directory: ${{ steps.base.outputs.dir }}
         env:
+          BUILD_SCRIPT: ${{ inputs.build_script }}
           PUBLIC_LEAD_INTAKE_ENABLED: ${{ vars.PUBLIC_LEAD_INTAKE_ENABLED }}
           PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
           PUBLIC_LEADS_API_URL: ${{ vars.PUBLIC_LEADS_API_URL }}
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          pnpm install --frozen-lockfile
-          pnpm build
+          if [ "${USE_PACKAGE_TOKEN}" = true ]; then
+            pnpm install --frozen-lockfile --offline
+          else
+            # One retry for a passing registry or network failure.
+            pnpm install --frozen-lockfile || { sleep 15; pnpm install --frozen-lockfile; }
+          fi
+          pnpm run "${BUILD_SCRIPT}"
+
+      - name: Fetch the pull request dependencies
+        if: ${{ env.USE_PACKAGE_TOKEN == 'true' }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+
+      - name: Build the pull request
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          BUILD_SCRIPT: ${{ inputs.build_script }}
+          PUBLIC_LEAD_INTAKE_ENABLED: ${{ vars.PUBLIC_LEAD_INTAKE_ENABLED }}
+          PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
+          PUBLIC_LEADS_API_URL: ${{ vars.PUBLIC_LEADS_API_URL }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          if [ "${USE_PACKAGE_TOKEN}" = true ]; then
+            pnpm install --frozen-lockfile --offline
+          else
+            pnpm install --frozen-lockfile
+          fi
+          pnpm run "${BUILD_SCRIPT}"
 
       - name: Warn that the base did not build
-        if: ${{ steps.base_build.outcome == 'failure' }}
+        if: ${{ steps.base_fetch.outcome == 'failure' || steps.base_build.outcome == 'failure' }}
         run: echo "::warning::The base did not build; every page counts as new, so visual-accepted is needed after review."
 
       - name: Install Playwright browsers

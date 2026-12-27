@@ -7,18 +7,35 @@ Reusable marketing GitHub Pages pipeline. Callers pin `@v1`.
 | [`pages-build.yml`](../.github/workflows/pages-build.yml) | Install, format, lint, test, Turnstile check, build, SEO/a11y, write `dist/.nojekyll`, upload artifact. `contents: read` only. |
 | [`pages-build-app-config.yml`](../.github/workflows/pages-build-app-config.yml) | Same as `pages-build.yml`, then read public prefixes from Azure App Configuration (`id-token: write`) |
 | [`pages-build-app.yml`](../.github/workflows/pages-build-app.yml) | React app frontends (ADR-026 D3): install with GitHub Packages read, App Configuration `PUBLIC_*`, build, the app's own e2e, upload artifact for the Cloudflare Pages deploy (#32). No marketing checks, no `.nojekyll`. |
-| [`pages-deploy-app.yml`](../.github/workflows/pages-deploy-app.yml) | Deploy one or more `pages-build-app.yml` outputs to Cloudflare Pages with pinned wrangler (ADR-026 D4, #32): production on the production branch. Callers only build on pull requests and skip this deploy there until #129 ([below](#app-deploys-pages-deploy-appyml)) |
-| [`pages-deploy.yml`](../.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production or preview. `dry_run: true` skips the token and push. |
+| [`pages-deploy-app.yml`](../.github/workflows/pages-deploy-app.yml) | Deploy one or more `pages-build-app.yml` outputs to Cloudflare Pages with pinned wrangler (ADR-026 D4, #32): production on the production branch. Callers only build on pull requests and run this deploy on `main` only: no pull request run deploys ([below](#app-deploys-pages-deploy-appyml)) |
+| [`pages-deploy.yml`](../.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production. `mode: preview` is retired: no new callers ([No deployed previews](#no-deployed-pull-request-previews)). `dry_run: true` skips the token and push. |
 | [`pages-deploy-production.yml`](../.github/workflows/pages-deploy-production.yml) | Production deploy with the App key from Key Vault over main-only OIDC (no repo secret). Keeps the preview folder; an empty one fails before any push. Deploys queue per repository. See [below](#production-deploys-pages-deploy-productionyml). |
 | [`pages-smoke.yml`](../.github/workflows/pages-smoke.yml) | Check out this reusable workflow's own repo and SHA and run [`scripts/smoke-live.mjs`](../scripts/smoke-live.mjs) against the live URL |
 
 Org starters (copied into a new repo from the workflow template picker):
 
 - [`workflow-templates/pages-production.yml`](../workflow-templates/pages-production.yml)
-- [`workflow-templates/pages-preview.yml`](../workflow-templates/pages-preview.yml)
+- [`workflow-templates/pages-visual.yml`](../workflow-templates/pages-visual.yml):
+  visual review and screenshots on each pull request, for a marketing site
+  or an app frontend
 
-Visual review and the sticky preview comment are in `pages-visual.yml` (see
-below). Extra Playwright jobs stay in the caller.
+Visual review and the sticky comment are in `pages-visual.yml`, the
+screenshots in `pages-visual-images.yml` (see below). Extra Playwright jobs
+stay in the caller.
+
+## No deployed pull request previews
+
+No pull request is deployed, for marketing sites or app frontends (Pato,
+26 Dec 2026; .github#277; `rules/ci.md`, singleton-sd/engineering#576). A
+pull request gets Playwright checks in CI instead: `pages-visual.yml` builds
+it and its base and gates on the report, and `pages-visual-images.yml` puts
+the desktop and mobile screenshots on the pull request. Neither logs in to a
+cloud or gets a deploy key. Start from the
+[`pages-visual.yml` starter](../workflow-templates/pages-visual.yml). The
+`pages-preview.yml` starter is gone; `pages-deploy.yml`'s `mode: preview`
+stays only for callers that still use it and takes no new ones. How an app
+frontend's production deploy gets the Cloudflare token is
+singleton-sd/engineering#577.
 
 `self-test.yml` calls the Pages workflows through the local `./` path against
 [`tests/fixtures/pages-astro/`](../tests/fixtures/pages-astro/) (`pages-deploy`
@@ -90,9 +107,8 @@ See the README for inputs, secrets, and caller shape.
   joined, whitespace collapsed; the title stops before a lone surrogate
   entity, which cannot be written out),
   so it always matches as `expect_title`. A missing or unreadable page gives
-  empty outputs, never a failure. **On a preview build `site_url` is still
-  the canonical, normally the production URL**: smoke a preview at its
-  preview URL, not `site_url`. Use them for `pages-smoke.yml`, since a
+  empty outputs, never a failure. `site_url` is the canonical, normally
+  the production URL, whatever `preview_base_path` says. Use them for `pages-smoke.yml`, since a
   caller job cannot read a file:
 
 ```yaml
@@ -131,7 +147,7 @@ order (tests before the upload).
 ## Visual review: `pages-visual.yml`
 
 `pages-visual.yml` (.github#127) replaces each site's own screenshot,
-report, visual-review and preview-comment jobs. Call it from a workflow on
+report, visual-review and comment jobs. Call it from a workflow on
 `pull_request` with the types below. The caller job grants `contents: read`,
 `actions: read` and `pull-requests: write` (GitHub checks every called job's
 permissions up front).
@@ -155,8 +171,6 @@ jobs:
       actions: read
       pull-requests: write
     uses: singleton-sd/.github/.github/workflows/pages-visual.yml@v1
-    with:
-      preview_url: https://example.singletonsd.com/pr-preview/pr-${{ github.event.number }}/
 ```
 
 Make **`visual / visual-review`** the required check.
@@ -179,12 +193,11 @@ path outside the workspace).
   `newRoutes`, as the sites' scripts already do. The report is always
   uploaded as the artifact `<report_name>-pr-<number>`. Retargeting a pull
   request to another base branch does not capture again: push, or re-run
-  the capture job, so the report compares against the new base. To host it in the
-  preview as well, download that artifact into `dist/visual` before your
-  preview deploy and pass `report_url`.
+  the capture job, so the report compares against the new base.
 - **Comment**: one sticky comment (the old one is deleted and a new one
-  posted) and a block at the top of the pull request body link the preview,
-  the report and the run, one of each per `report_name`. Not on fork pull
+  posted) and a block at the top of the pull request body link the report
+  and the run, one of each per `report_name` (and `preview_url`, which is
+  deprecated, when a caller still passes it). Not on fork pull
   requests (read-only token).
 - **`visual-review`** runs on every event, labels and `closed` included, so
   it is never skipped (a skipped required check counts as passed, #95). It
@@ -235,6 +248,52 @@ path outside the workspace).
   and cleanup jobs for one pull request (every `report_name`) run one at a
   time, in order (`queue: max`), and each checks the pull request state
   first.
+
+### App frontends (.github#277)
+
+The same workflow checks a React app frontend, with no cloud login on any
+pull request: it never reads App Configuration and never deploys. Two
+inputs differ from a marketing site:
+
+- **`build_script`** (default `build`): the package.json script that builds
+  the pull request and its base. Pass the same value as
+  `pages-build-app.yml`'s `build_script`. Checked like `visual_script`.
+- **`node_auth_token`** (optional secret): a token with `packages: read` for
+  private `@singleton-sd` packages. Unlike `pages-build-app.yml` there is
+  no `GITHUB_TOKEN` fallback: the capture job has no `packages: read`
+  (adding it would stop every `@v1` caller that does not grant it), so an
+  app with private packages must pass a `NODE_AUTH_TOKEN` secret. When it is
+  set, both installs run in two steps: a fetch with the token,
+  `--ignore-scripts` and `--ignore-pnpmfile`, then `pnpm install --offline`
+  without it, so no install script, `.pnpmfile.cjs` hook, build or
+  `visual_script` sees it. A project with a `.pnpmfile.cjs` cannot use it:
+  the fetch fails because the lockfile's `pnpmfileChecksum` no longer
+  matches. It is never used on a fork's pull request (#61): install fails
+  there if the app needs a private package. Without it, installs run as
+  before.
+
+```yaml
+jobs:
+  visual:
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    uses: singleton-sd/.github/.github/workflows/pages-visual.yml@v1
+    with:
+      build_script: build
+    secrets:
+      node_auth_token: ${{ secrets.NODE_AUTH_TOKEN }}
+```
+
+Add the `screenshots` job from [Screenshots](#screenshots-pages-visual-imagesyml)
+for the desktop and mobile images. The build sees no store values, so the
+app must build without them (as on a `pages-build-app.yml` pull request).
+`self-test` runs it on
+[`tests/fixtures/pages-visual-app/`](../tests/fixtures/pages-visual-app/)
+with `build_script: build:app` and a token (`pages-visual-app-dry-run`,
+`-check` and the two images jobs); its build and screenshot scripts fail if
+`NODE_AUTH_TOKEN` or an OIDC request token reaches them.
 
 The report comes from the pull request's own code, so the gate is a review
 aid, not a security boundary: code review still covers changes to the
@@ -409,7 +468,7 @@ jobs:
 ```
 
 No repository variable is needed here: the App ID and vault come from App
-Configuration (.github#275; `pages-deploy.yml` previews still read
+Configuration (.github#275; `pages-deploy.yml` still reads
 `vars.RELEASE_APP_ID`, see
 [release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)).
 The release app needs a federated credential for the repository
@@ -490,7 +549,7 @@ jobs:
   deploy:
     needs: build
     # main only, never on a pull request: no pull request run may get the
-    # token (#129), and the deploy app trusts refs/heads/main only.
+    # token (rules/ci.md), and the deploy app trusts refs/heads/main only.
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     permissions:
       contents: read
@@ -556,7 +615,7 @@ When it deploys ([`scripts/pages-deploy-app-plan.mjs`](../scripts/pages-deploy-a
 | Trigger | Result |
 | --- | --- |
 | `push` or `workflow_dispatch` on `production_branch` | Production deploy |
-| `pull_request` from the same repository | Preview on branch `pr-<number>`. **Do not call it there:** no pull request run may get the deploy token, so callers only build on pull requests and run the deploy job only for a push or dispatch on `main` (the `if:` in the examples) until #129 deploys previews from `main`. The login would fail anyway: the deploy app trusts `main` only |
+| `pull_request` from the same repository | Plans a preview on branch `pr-<number>`. **Do not call it there:** deployed pull request previews are retired ([above](#no-deployed-pull-request-previews)) and no pull request run may get the deploy token, so callers only build on pull requests and run the deploy job only for a push or dispatch on `main` (the `if:` in the examples). The login would fail anyway: the deploy app trusts `main` only |
 | `pull_request` from a fork | Skipped (no token reaches fork code paths) |
 | Anything else | Fails, unless `dry_run` (preview plan on branch `dry-run`) |
 
@@ -622,7 +681,7 @@ matches that runs the caller's code or third-party code (a marketing
 production build, for example) could read the token too (`rules/ci.md`). (In
 `pages-build-app.yml` only the `config` job holds `id-token: write`, and it
 runs no caller code.) That is why no new credential is created for another
-caller repo until #129 settles the subject, so a new app repo cannot deploy
+caller repo until singleton-sd/engineering#577 settles it, so a new app repo cannot deploy
 with this workflow yet. Today the app trusts `main` of this
 repository (self-test) and of `kit-ui` only. The `kit-ui` credential
 (engineering#462) is for its Storybook deploy through this workflow
@@ -657,7 +716,7 @@ an opt-in `functions` input that is off by default:
 
 The proxy's secret (`BFF_ORIGIN_VERIFY_SECRET`) and `BFF_ORIGIN` are set on
 the Cloudflare Pages **Production** environment only, never Preview, because
-`pr-<n>` previews run the PR's own Function code. These workflows don't set
+a Preview deployment would run unreviewed branch code. These workflows don't set
 them (owner TODO in ADR-026).
 
 ```yaml

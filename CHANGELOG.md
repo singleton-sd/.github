@@ -4,6 +4,21 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **No deployed pull request previews; visual checks for app frontends**
+  (.github#277). The `pages-preview.yml` org starter is removed: it deployed
+  each pull request with the release App key. The new `pages-visual.yml`
+  starter calls `pages-visual.yml` and `pages-visual-images.yml` for
+  Playwright checks and desktop and mobile screenshots on the pull request.
+  `pages-visual.yml` gains `build_script` (default `build`, so marketing
+  callers are unchanged) and an optional `node_auth_token` secret for app
+  frontends with private packages: fetched with `--ignore-scripts`, then
+  installed offline without it, never on a fork's pull request.
+  `preview_url` is deprecated. docs/pages.md and the README drop the
+  preview deploy instructions and point the production credential question
+  at singleton-sd/engineering#577; `pages-deploy.yml`'s `mode: preview`
+  takes no new callers. Tests in `scripts/pages-visual-inputs.test.sh` and
+  the `pages-visual-app-*` self-test jobs.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and

@@ -38,13 +38,13 @@ Releases are cut by [`.github/workflows/self-release.yml`](.github/workflows/sel
 
 | Area | Workflow or action | Purpose | Caller permissions | Secrets | Status | Known callers |
 | --- | --- | --- | --- | --- | --- | --- |
-| pages | [`pages-build.yml`](.github/workflows/pages-build.yml) | Install, format, lint, test, Turnstile check, build, SEO/a11y, write `dist/.nojekyll`, upload artifact | `contents: read` | none | active | org starters `pages-production.yml`, `pages-preview.yml` |
+| pages | [`pages-build.yml`](.github/workflows/pages-build.yml) | Install, format, lint, test, Turnstile check, build, SEO/a11y, write `dist/.nojekyll`, upload artifact | `contents: read` | none | active | org starter `pages-production.yml` |
 | pages | [`pages-build-app-config.yml`](.github/workflows/pages-build-app-config.yml) | Same as `pages-build.yml`, then read public prefixes from Azure App Configuration | `contents: read`, `id-token: write` | none | active | leasemate-marketing |
 | pages | [`pages-build-app.yml`](.github/workflows/pages-build-app.yml) | React app frontends (ADR-026 D3): GitHub Packages install, App Configuration `PUBLIC_*`, build, app e2e, upload artifact for the Cloudflare Pages deploy; opt-in `functions` compiles only the ADR-033 `/api/bff` proxy Function with pinned wrangler (#66) | `contents: read`, `packages: read`, `id-token: write` | `node_auth_token` (optional) | active (CTO approved 18 Dec 2026, ADR-026 D3) | none yet (planned: `react-app-template`, `leasemate-fe`) |
-| pages | [`pages-deploy-app.yml`](.github/workflows/pages-deploy-app.yml) | React app outputs to Cloudflare Pages with pinned wrangler (ADR-026 D4): production on the production branch; callers only build on pull requests and skip this deploy there until #129, and log in as `ssd-gha-pages-deploy-prod` on `main` only (the default `client_id` must never get the token; [docs](docs/pages.md#app-deploys-pages-deploy-appyml)); token from Key Vault over OIDC after wrangler is installed; static only unless opt-in `functions` (the `/api/bff` proxy only, #66) | `contents: read`, `id-token: write` | none (OIDC, Key Vault) | active (live self-test on throwaway projects, #51) | none yet (planned: `backoffice-fe`) |
-| pages | [`pages-deploy.yml`](.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production or preview (`dry_run` skips the push) | `contents: read`, `actions: read` | `RELEASE_APP_PRIVATE_KEY` (not required when `dry_run: true`) | active | org starters `pages-production.yml`, `pages-preview.yml` |
+| pages | [`pages-deploy-app.yml`](.github/workflows/pages-deploy-app.yml) | React app outputs to Cloudflare Pages with pinned wrangler (ADR-026 D4): production on the production branch; callers only build on pull requests and never deploy there, and log in as `ssd-gha-pages-deploy-prod` on `main` only (the default `client_id` must never get the token; [docs](docs/pages.md#app-deploys-pages-deploy-appyml)); token from Key Vault over OIDC after wrangler is installed; static only unless opt-in `functions` (the `/api/bff` proxy only, #66) | `contents: read`, `id-token: write` | none (OIDC, Key Vault) | active (live self-test on throwaway projects, #51) | none yet (planned: `backoffice-fe`) |
+| pages | [`pages-deploy.yml`](.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production (`mode: preview` is retired, .github#277; `dry_run` skips the push) | `contents: read`, `actions: read` | `RELEASE_APP_PRIVATE_KEY` (not required when `dry_run: true`) | active | org starter `pages-production.yml` |
 | pages | [`pages-deploy-production.yml`](.github/workflows/pages-deploy-production.yml) | Production deploy to the `gh-pages` root with the App key from Key Vault over main-only OIDC; keeps the preview folder (empty fails before any push, #94); deploys queue per repository (`queue: max`) ([docs](docs/pages.md#production-deploys-pages-deploy-productionyml)) | `contents: read`, `id-token: write` | none (OIDC, Key Vault) | active (dry-run self-test; live deploy waits for a caller) | none yet |
-| pages | [`pages-smoke.yml`](.github/workflows/pages-smoke.yml) | Live Pages smoke: HTTP 200, title/root needle, CSS/JS content-types | `contents: read` | none | active | org starters `pages-production.yml`, `pages-preview.yml` |
+| pages | [`pages-smoke.yml`](.github/workflows/pages-smoke.yml) | Live Pages smoke: HTTP 200, title/root needle, CSS/JS content-types | `contents: read` | none | active | org starter `pages-production.yml` |
 | pages | [`pages-visual-images.yml`](.github/workflows/pages-visual-images.yml) | Desktop and mobile screenshots of the changed pages in a pull request comment, from the report of `pages-visual.yml` ([docs](docs/pages.md#screenshots-pages-visual-imagesyml)) | `contents: write`, `pull-requests: write` (one job, no pull request code) | none | active | none yet (marketing-template#23 planned) |
 | self | [`self-ci.yml`](.github/workflows/self-ci.yml) | Required check `self-ci`: actionlint, shellcheck, policy tests, contract lint, zizmor | n/a (this repo) | none | active | this repository |
 | self | [`self-test.yml`](.github/workflows/self-test.yml) | Required check `self-test`: local Pages fixture build, deploy `dry_run`, live smoke | n/a (this repo) | none | active | this repository |
@@ -72,9 +72,9 @@ Releases are cut by [`.github/workflows/self-release.yml`](.github/workflows/sel
 Org starters (copied into a new repo from the workflow template picker):
 
 - [`workflow-templates/pages-production.yml`](workflow-templates/pages-production.yml) — production
-- [`workflow-templates/pages-preview.yml`](workflow-templates/pages-preview.yml) — PR preview + cleanup
+- [`workflow-templates/pages-visual.yml`](workflow-templates/pages-visual.yml) — visual review and screenshots on each pull request (marketing site or app frontend); no deployed preview (.github#277)
 
-Visual review and the sticky preview comment: `pages-visual.yml`
+Visual review and the sticky comment: `pages-visual.yml`
 ([docs/pages.md](docs/pages.md#visual-review-pages-visualyml)). Desktop and
 mobile screenshots on the pull request: `pages-visual-images.yml`
 ([docs/pages.md](docs/pages.md#screenshots-pages-visual-imagesyml)). Extra
@@ -108,11 +108,11 @@ requests `id-token: write`. `app_config: true` fails fast and points at
 | `working_directory` | `.` | Site package directory relative to the repository root |
 | `dist_path` | `dist` | Relative to `working_directory` |
 | `turnstile_policy` | `when-lead-intake-enabled` | `always` requires the public Turnstile site key on every build |
-| `preview_base_path` | `""` | Set on preview builds (for example `/pr-preview/pr-12/`) |
+| `preview_base_path` | `""` | Leave empty: deployed pull request previews are retired (.github#277) |
 | `run_a11y` | `true` | |
-| `artifact_name` | `pages-dist` | Use `preview-dist` on preview jobs |
+| `artifact_name` | `pages-dist` | |
 | `browser_test_script` | `""` | Optional package script for the site's browser tests, run against the built site before the upload; a failure fails the build (see [docs/pages.md](docs/pages.md#browser-tests-and-site-outputs)) |
-| `public_turnstile_site_key` | `""` | Public site key only. Preview callers may pass the Cloudflare dummy key |
+| `public_turnstile_site_key` | `""` | Public site key only |
 | `public_lead_intake_enabled` | `""` | |
 | `public_leads_api_url` | `""` | |
 | `app_config` | `false` | Must stay false. Use `pages-build-app-config.yml` instead. Removed in the next major |
@@ -132,8 +132,8 @@ workflow checks out `job.workflow_repository` at `job.workflow_sha` into
 `.github-workflows-src` (same pattern as `pages-smoke.yml`). Nested login
 is SHA-pinned `azure/login` (recorded in a generated nested-pin block).
 
-Non-empty `public_*` inputs win over App Configuration (preview dummy
-Turnstile key). Empty inputs leave the store values.
+Non-empty `public_*` inputs win over App Configuration. Empty inputs
+leave the store values.
 
 | Input | Default | Notes |
 | --- | --- | --- |
@@ -141,9 +141,9 @@ Turnstile key). Empty inputs leave the store values.
 | `working_directory` | `.` | Site package directory relative to the repository root |
 | `dist_path` | `dist` | Relative to `working_directory` |
 | `turnstile_policy` | `when-lead-intake-enabled` | `always` requires the public Turnstile site key on every build |
-| `preview_base_path` | `""` | Set on preview builds (for example `/pr-preview/pr-12/`) |
+| `preview_base_path` | `""` | Leave empty: deployed pull request previews are retired (.github#277) |
 | `run_a11y` | `true` | |
-| `artifact_name` | `pages-dist` | Use `preview-dist` on preview jobs |
+| `artifact_name` | `pages-dist` | |
 | `browser_test_script` | `""` | Optional package script for the site's browser tests, run against the built site before the upload; a failure fails the build (see [docs/pages.md](docs/pages.md#browser-tests-and-site-outputs)) |
 | `public_turnstile_site_key` | `""` | Non-empty values win over App Configuration |
 | `public_lead_intake_enabled` | `""` | Non-empty values win over App Configuration |
@@ -168,14 +168,14 @@ jobs:
 
 | Input | Default | Notes |
 | --- | --- | --- |
-| `mode` | required | `production` or `preview` |
+| `mode` | required | `production`. `preview` is retired (.github#277): no new callers |
 | `working_directory` | `.` | Site package directory relative to the repository root |
 | `dist_path` | `dist` | Relative to `working_directory` |
 | `preview_umbrella` | `pr-preview` | Also used as JamesIves `clean-exclude` so production does not wipe previews. A folder path such as `pr-preview` or `docs/pr-preview`: each segment starts with a letter, digit or `_` and holds only letters, digits, `.`, `_`, `-`. Anything else, empty included, fails before any push (#94). Pass the same value to the production and preview calls, or the production clean deletes the previews |
 | `repository` | caller repo name | App token allow-list (name without owner). Only the caller's own name is accepted; a list, `owner/name` or another repository fails before the token is minted (#92) |
 | `artifact_name` | `pages-dist` | Skip download when `preview_action` is `remove` |
 | `pages_base_url` | `""` | Required when `mode` is `preview`. Callers may resolve `GHA_PAGES_BASE_URL` in their own job and pass it here |
-| `preview_action` | `deploy` | `deploy` or `remove` |
+| `preview_action` | `deploy` | `deploy` or `remove` (preview mode only, retired) |
 | `dry_run` | `false` | Skip minting a token and pushing `gh-pages` |
 
 | Secret | Required | Notes |
@@ -248,7 +248,7 @@ the caller pinned. It does not hard-code `v1`.
 
 | Input | Default | Notes |
 | --- | --- | --- |
-| `url` | required | Live production or preview URL |
+| `url` | required | Live production URL |
 | `expect_title` | `""` | Pass title and/or `expect_root` so a cached Pages 404 cannot pass |
 | `expect_root` | `""` | |
 | `timeout_ms` | `300000` | Retry budget for CDN propagation |
@@ -289,9 +289,10 @@ jobs:
       expect_title: Example
 ```
 
-Preview jobs also pass `preview_base_path`, `artifact_name: preview-dist`,
-`mode: preview`, `pages_base_url`, and `preview_action: deploy` (or `remove`
-on `pull_request` closed). Nested site packages pass `working_directory`.
+Nested site packages pass `working_directory`. Pull requests are not
+deployed (.github#277): they run the
+[`pages-visual.yml` starter](workflow-templates/pages-visual.yml) instead
+([docs/pages.md](docs/pages.md#no-deployed-pull-request-previews)).
 
 ## Concurrency in callers
 
