@@ -4,6 +4,18 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **docs/assets.md: a planning milestone stays out of the release queue**
+  (.github#219). The documented asset caller's workflow-level
+  `concurrency` group is now `release-noop-<run_id>` for a closed milestone
+  whose title does not start with `v<digit>`, and
+  `release-version-<ref>` for everything else. Such a milestone releases
+  nothing, so it can no longer cancel a waiting push run or be cancelled by
+  one. docs/release.md now tells every `source_sha` caller to copy that
+  group expression. Callers copy the new group to pick it up; nothing
+  changes in the shared workflows. A title with a leading space stays in
+  the queue; other leading whitespace (a tab) can't be tested in an
+  expression, so release titles start with `v<digit>`.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and

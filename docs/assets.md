@@ -45,11 +45,12 @@ One workflow run per merge to `main`:
    not lost: re-close the milestone or start a new manual run (a re-run keeps
    the old commit and fails again). Re-closing a milestone whose version is
    already tagged stays a no-op (.github#215). The same applies when a later merge
-   cancels a milestone or manual run that was still waiting. Closing a
-   planning (non-`v`) milestone or re-running failed jobs also joins the
-   queue: it can cancel a waiting push run, or be cancelled itself. Re-run
-   only when no Release run is waiting, and check that the re-run attempt
-   completed.
+   cancels a milestone or manual run that was still waiting. A closed
+   planning milestone (title not starting with `v<digit>`) runs in a group of
+   its own and releases nothing, so it stays out of the queue (.github#219).
+   Re-running failed jobs still joins the queue: it can cancel a waiting push
+   run, or be cancelled itself. Re-run only when no Release run is waiting,
+   and check that the re-run attempt completed.
 3. When it released, `assets-publish.yml` builds that tag once and publishes it:
    - **npm**: the tarball, with Trusted Publishing (`--provenance`, no token),
      from a job in the repo's `npm` environment (limited to `main`, see
@@ -125,9 +126,23 @@ on:
 # run (push, milestone or manual), which builds the commit it releases. On
 # the release job, a build that finishes later could cancel the tip's waiting
 # release. Scoped to the ref, so a manual run from another branch can't
-# cancel main's waiting run (.github#196).
+# cancel main's waiting run (.github#196). A closed planning milestone (title
+# not v<digit>) releases nothing, so it runs in a group of its own and can't
+# cancel a waiting release run or be cancelled by one (.github#219). A title
+# with a leading space stays in the queue (release-version trims it); other
+# leading whitespace (a tab) can't be tested here, so start release titles
+# with v<digit>.
 concurrency:
-  group: release-version-${{ github.ref }}
+  group: >-
+    ${{ github.event_name == 'milestone'
+    && !(startsWith(github.event.milestone.title, ' ')
+    || startsWith(github.event.milestone.title, 'v0') || startsWith(github.event.milestone.title, 'v1')
+    || startsWith(github.event.milestone.title, 'v2') || startsWith(github.event.milestone.title, 'v3')
+    || startsWith(github.event.milestone.title, 'v4') || startsWith(github.event.milestone.title, 'v5')
+    || startsWith(github.event.milestone.title, 'v6') || startsWith(github.event.milestone.title, 'v7')
+    || startsWith(github.event.milestone.title, 'v8') || startsWith(github.event.milestone.title, 'v9'))
+    && format('release-noop-{0}', github.run_id)
+    || format('release-version-{0}', github.ref) }}
   cancel-in-progress: false
 permissions: {}
 jobs:
