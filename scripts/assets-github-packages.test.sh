@@ -130,6 +130,14 @@ run redirect fail true ERR E404 E404 @singleton-sd/demo-assets ',"publishConfig"
 check "publishConfig.registry other than GitHub Packages: fails before any lookup" \
   '[ ! -s "${T}/log" ]'
 
+run provenance fail true ERR E404 E404 @singleton-sd/demo-assets ',"publishConfig":{"access":"public","provenance":true}'
+check "publishConfig.provenance: fails before any lookup (no id-token, GitHub Packages takes none)" \
+  '[ ! -s "${T}/log" ] && grep -q "remove publishConfig.provenance" "${T}/out"'
+
+run access-public ok true ERR E404 E404 @singleton-sd/demo-assets ',"publishConfig":{"access":"public"}'
+check "publishConfig.access public (every asset repo has it): publishes" \
+  '[ "$(published)" = 1 ]'
+
 run escape fail false $'sha512-x\n::stop-commands::t' E404 E404
 check "npm output in the error is encoded (.github#197)" \
   '! grep -q "^::stop-commands::" "${T}/out"'

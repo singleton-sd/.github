@@ -80,7 +80,8 @@ One workflow run per merge to `main`:
    the job's `GITHUB_TOKEN` (.github#270). A private repo never reaches
    npmjs, so this is its only npm registry. For a public repo it checks the
    tarball against the one on npmjs first: both registries must serve the
-   same bytes. Same rules as npm: already there with the same integrity is
+   same bytes, so a public repo's build must be reproducible (`npm pack`
+   fixes file times; a catalog that writes the build date does not). Same rules as npm: already there with the same integrity is
    a no-op, other contents fail, an older version goes out under `backport`.
    See [GitHub Packages](#github-packages).
 

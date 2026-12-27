@@ -9,7 +9,7 @@
 #
 # 1. lib-publish-verify.mjs checks the tarball: an @singleton-sd/ name, this
 #    version, plain package/ entries, and no publishConfig that could send it
-#    anywhere but GitHub Packages.
+#    anywhere but GitHub Packages. publishConfig.provenance is refused too.
 # 2. Public repo: the tarball must be byte for byte the one on npmjs.com when
 #    npm has this version, so both registries serve the same package. Not on
 #    npmjs yet (npm_publish: false) is a notice, not a failure.
@@ -44,6 +44,12 @@ checked="$(EXPECTED_NAMES="${NAME}" VERSION="${VERSION}" node "${here}/lib-publi
 [ "$(printf '%s\n' "${checked}" | wc -l)" -eq 1 ] || fail "Expected one tarball in the artifact."
 IFS=$'\t' read -r tarball checked_spec integrity <<<"${checked}"
 [ "${checked_spec}" = "${spec}" ] || fail "The tarball holds ${checked_spec}, not ${spec}."
+# GitHub Packages takes no provenance and this job has no id-token, so a
+# packed publishConfig.provenance would only make npm publish fail later.
+# assets-publish.yml passes --provenance to npmjs itself.
+tar -xOzf "${tarball}" package/package.json \
+  | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>process.exit(JSON.parse(s).publishConfig?.provenance ? 3 : 0))' \
+  || fail "${spec}: remove publishConfig.provenance from package.json. GitHub Packages does not take provenance; assets-publish.yml passes --provenance to npmjs on its own."
 
 # view REGISTRY WHAT...: npm view against one registry for this package's
 # scope too (setup-node maps the scope to GitHub Packages, which would win
