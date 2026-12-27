@@ -4,6 +4,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **assets-publish: unexpected npm-backport-tag.sh output fails the npm
+  publish** (.github#250). Exit 0 from `scripts/npm-backport-tag.sh` with
+  output other than `backport` or nothing now fails the step with an
+  `::error::` and publishes nothing, instead of publishing with no `--tag`
+  (which would make that version `latest`). Hardening only: the script
+  prints nothing else today.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and
@@ -190,8 +197,9 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   the `latest-not-semver` marker from `scripts/npm-backport-tag.sh` means
   that; a version that is not X.Y.Z now exits 1 and still fails, as do any
   other script failure and registry errors other than E404 (no package yet).
-  The script's stderr now encodes the values it quotes (`%`, CR, LF). The `latest` read now uses `npm view --prefer-online`, so a cached
-  `latest` cannot hide a backport. `scripts/assets-publish.test.mjs` runs the
+  The script's stderr now encodes the values it quotes (`%`, CR, LF). The
+  `latest` read now uses `npm view --prefer-online`, so a cached `latest`
+  cannot hide a backport. `scripts/assets-publish.test.mjs` runs the
   publish step's script against a stub npm to pin each case.
 
 - **Encode inputs in inline workflow error messages** (.github#207,
