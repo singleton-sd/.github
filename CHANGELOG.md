@@ -24,6 +24,39 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `vars.AZURE_RELEASE_CLIENT_ID` and `vars.AZURE_TENANT_ID`. Needs the role
   and keys from engineering#578 before it ships.
 
+- **assets-publish: the npm job runs in the `npm` GitHub environment**
+  (singleton-sd/engineering#571). The `npm` job of `assets-publish.yml` now
+  has `environment: npm`; `build` and `pages` have none, so the `pages`
+  job's OIDC subject is unchanged. Each caller repo creates an `npm`
+  environment limited to `main` before its first release on this version
+  (GitHub otherwise creates it on first use with no branch limit). Only
+  after its releases run this version does it set the npm Trusted
+  Publisher's environment name to `npm` (set earlier, npm refuses the
+  publish; a new repo that starts on this version can set it straight
+  away); see singleton-sd/engineering#571 for the per-repo setting and
+  [docs/assets.md](docs/assets.md#one-time-setup-per-repo). Test in
+  `scripts/assets-publish.test.mjs`.
+
+- **id-token-jobs: more command positions and job-wide symlinks**
+  (.github#265). Command position now follows `sudo`/`env` with options
+  (`sudo -E`, `sudo -u root`, `env -i`), `command`, `nice`, `stdbuf`,
+  `xargs` (also `-I {}`), `find -exec` and `case` arms (one-line, `(a)`,
+  `a | b`, after `;;`). A `$RUNNER_TEMP` mount fails when any step, script or
+  code the check reads makes a symlink (a called script, `python3 -c`,
+  `node -e`, `cp -s`). A whole-line `echo "NAME=value" >> "$GITHUB_ENV"`
+  gives later steps `NAME`, so `"$NAME"` as a command and
+  `NODE_OPTIONS=--require` are read; `PATH`, `BASH_ENV`, `LD_*` and other
+  loader names fail, as does any other shell write to `$GITHUB_ENV` or
+  `$GITHUB_PATH` and github-script's `core.exportVariable`/`addPath` (a write
+  from node or python code is not read yet: .github#271). A quoted `"$VAR"`
+  as a command fails unless it has a value the check reads, written once in
+  the job (not twice, not by a called file, not before node or python code
+  that names `$GITHUB_ENV`). `command -v NAME` is a lookup, not a run. `echo … | bash` and a
+  backslash-escaped `\npx` fail. `cp -a`, `cp -r`, `rsync -a` and `mv`
+  count as making a symlink unless they copy a literal repo path holding none. `deno` in any form, `env -S`,
+  `@actions/exec` loaded or called with a non-literal command, JS code
+  spawning perl, ruby, php or pwsh, and `npm:`/`jsr:`/URL imports fail.
+  Cases in `scripts/id-token-jobs.test.sh`.
 - **Add `pages-visual-images.yml`** (.github#273): the desktop and mobile
   screenshots of each changed page in one pull request comment, from the
   report of `pages-visual.yml`. The images are stored on
