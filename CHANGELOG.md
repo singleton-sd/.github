@@ -4,6 +4,26 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **release-app-token reads its settings from App Configuration**
+  (.github#275, hard cut). On the OIDC path, after `azure/login` and before
+  the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and
+  `platform:GHA_RELEASE_KEY_VAULT_NAME` (unlabeled) from
+  `https://ssd-global-appcs-runtime-prod-ae.azconfig.io` and checks both;
+  a missing or bad value fails the run, naming the key and the rule. The
+  client and tenant IDs are built in (a non-empty input wins). `app-id` and
+  `key-vault-name` are deprecated and ignored with a warning; the
+  repo-secret path for direct callers (`private-key` with `app-id`, no Azure
+  input) is unchanged. `release-version.yml`, `lib-publish.yml`,
+  `assets-publish.yml`, `pages-deploy-production.yml` and `self-release.yml`
+  pass no release variable and no `private-key` any more, and
+  `check-release-app-token-policy.sh` refuses them. A releasing repository
+  now needs only its federated credential, except that `pages-deploy.yml`
+  still mints with `vars.RELEASE_APP_ID` and its repository secret in
+  either mode (production and preview),
+  and `lib-publish.yml`'s `storybook-deploy` still reads
+  `vars.AZURE_RELEASE_CLIENT_ID` and `vars.AZURE_TENANT_ID`. Needs the role
+  and keys from engineering#578 before it ships.
+
 - **assets-publish: the npm job runs in the `npm` GitHub environment**
   (singleton-sd/engineering#571). The `npm` job of `assets-publish.yml` now
   has `environment: npm`; `build` and `pages` have none, so the `pages`

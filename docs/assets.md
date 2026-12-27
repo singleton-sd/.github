@@ -227,8 +227,9 @@ call, because artifact names must be unique within a run.
 
 ## One-time setup per repo
 
-- Repository variables `RELEASE_APP_ID` and the four `AZURE_RELEASE_*`
-  (Server, .github#110), plus a `main`-only federated credential for the repo.
+- A `main`-only federated credential for the repo on the release app
+  (Server, .github#110). No repository variable: the App ID and vault come
+  from App Configuration (.github#275, [release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)).
 - A GitHub environment named `npm` (**Settings → Environments → New
   environment**), with **Deployment branches and tags** set to **Selected
   branches and tags** and `main` as the only rule. Create it before the first

@@ -32,7 +32,7 @@ That tag move is the only force operation. `v1` is not moved onto an ancestor
 of the current `v1`.
 
 Tags are pushed with a singleton-release GitHub App token
-(`vars.RELEASE_APP_ID` or `secrets.RELEASE_APP_ID`). The App key is read
+(App ID from App Configuration, .github#275). The App key is read
 from Key Vault over main-only OIDC by
 [`actions/release-app-token`](../actions/release-app-token/action.yml)
 ([release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)).

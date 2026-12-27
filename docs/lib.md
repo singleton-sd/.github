@@ -104,7 +104,7 @@ only those `package.json` files).
 
 | Secret | Required | Notes |
 | --- | --- | --- |
-| `RELEASE_APP_PRIVATE_KEY` | no | Transition fallback only, used when the caller has none of the `AZURE_RELEASE_*` variables; the App key otherwise comes from Key Vault over main-only OIDC (.github#110). App ID comes from the caller's `vars.RELEASE_APP_ID` |
+| `RELEASE_APP_PRIVATE_KEY` | no | Deprecated and ignored (.github#275): the App key comes from Key Vault over main-only OIDC (.github#110) and the App ID from App Configuration |
 | `node_auth_token` | no | Read token for private `@singleton-sd` dependencies, as `NODE_AUTH_TOKEN` on plan, install and (with `test_node_auth_token: true`) the test step; defaults to `GITHUB_TOKEN` (`packages: read`). Never reaches the plan, install or test step on a fork's pull request (a `dry_run` there), whatever the caller passes (#61). With `test_node_auth_token: true` your tests and their dependencies run with it, so pass a token with `packages: read` only |
 
 Outputs: `version`, `tag`, `packed` (empty / `0` when nothing was released),
@@ -152,8 +152,9 @@ used by the `record` job only, `packages: write` by the `publish` job only
 and `id-token: write` by the `tag` job only; GitHub checks nested
 permissions when the run starts, so a caller missing one fails before any
 job runs). The repo needs the `singleton-release` App installed with
-`vars.RELEASE_APP_ID`, the four `AZURE_RELEASE_*` variables and a main-only
-federated credential on the release app ([docs/release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)),
+a main-only federated credential on the release app (no repository
+variable, .github#275; only `storybook-deploy` still reads
+`vars.AZURE_RELEASE_CLIENT_ID` and `vars.AZURE_TENANT_ID`) ([docs/release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)),
 and the App must be allowed to push the release commit to `main`. The `tag`
 job (and, only with `storybook_pages_project` set, `storybook-deploy`) are
 the only ones with `id-token: write`; neither installs caller packages or

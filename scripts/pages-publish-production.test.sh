@@ -365,9 +365,9 @@ if token >= 0:
         errors.append("release-app-token must get no private-key: Key Vault only")
     if w.get("repositories") != "${{ steps.event.outputs.repo_name }}":
         errors.append("release-app-token must be scoped to the caller repository by name (repositories input), never left empty (#92)")
-    for key in ("azure-client-id", "azure-tenant-id", "key-vault-name"):
-        if key not in w:
-            errors.append(f"release-app-token needs {key}")
+    for key in ("app-id", "azure-client-id", "azure-tenant-id", "key-vault-name"):
+        if key in w:
+            errors.append(f"release-app-token gets no {key}: built in or read from App Configuration (#275)")
 for s in job["steps"]:
     if "actions/checkout" in str(s.get("uses", "")) and (s.get("with") or {}).get("repository") != "${{ job.workflow_repository }}":
         errors.append("the deploy job checks out no caller code, only this repository's tooling")
