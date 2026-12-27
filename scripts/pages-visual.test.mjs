@@ -708,6 +708,70 @@ test("#185: a network error, 5xx or rate limit left after retries on the pull re
   await assert.rejects(lastVerdict(env, routes(httpError(403))), /returned 403/);
 });
 
+test("#190: an event that says merged keeps the merged pull request green, even when the pull request read fails or is stale", async () => {
+  const down = () => {
+    const err = new Error("GET /repos/o/r/pulls/7 returned 502");
+    err.status = 502;
+    throw err;
+  };
+  const listError = () => {
+    throw Object.assign(new Error("GET /repos/o/r/pulls failed: network error (ECONNRESET) after 3 tries"), { network: true });
+  };
+  const routes = (extra = {}) =>
+    fakeApi(
+      // A merged pull request's runs list no pull request: no earlier verdict.
+      keepRoutes({ 90: [job(1, "visual / visual-review", "success", "2026-12-23T01:02:00Z")] }, {
+        ...expiredOnly,
+        "GET /repos/o/r/pulls/7": down,
+        "GET /repos/o/r/pulls": [{ number: 3, state: "open", head: { sha: "f".repeat(40) } }],
+        "GET /repos/o/r/actions/workflows/1/runs": { workflow_runs: [] },
+        ...extra,
+      }),
+    );
+  for (const action of ["closed", "labeled"]) {
+    const env = baseEnv({ VISUAL_EVENT_ACTION: action, VISUAL_EVENT_LABEL: action === "labeled" ? "docs" : "", VISUAL_JOB_ID: "555", VISUAL_EVENT_MERGED: "true" });
+    const lines = [];
+    const { log } = console;
+    console.log = (l) => lines.push(l);
+    let v;
+    try {
+      v = await lastVerdict(env, routes());
+    } finally {
+      console.log = log;
+    }
+    assert.equal(v.pass, true, action);
+    assert.equal(v.merged, true);
+    assert.match(v.reason, /the pull request is merged, so this check blocks nothing/);
+    assert.match(lines.join(" "), /The event says pull request #7 is merged/);
+  }
+  // A stale read (still open, not merged) does not override the event.
+  const staleEnv = baseEnv({ VISUAL_EVENT_ACTION: "closed", VISUAL_JOB_ID: "555", VISUAL_EVENT_MERGED: "true" });
+  const stale = await quiet(() => lastVerdict(staleEnv, routes({ "GET /repos/o/r/pulls/7": { number: 7, state: "open", merged: false, head: { sha: HEAD } } })));
+  assert.equal(stale.pass, true);
+  const env = baseEnv({ VISUAL_EVENT_ACTION: "closed", VISUAL_JOB_ID: "555", VISUAL_EVENT_MERGED: "true" });
+  // The same-head check still runs: another open pull request with this head keeps the lookup (no verdict: red).
+  const shared = await quiet(() => lastVerdict(env, routes({ "GET /repos/o/r/pulls": [{ number: 3, state: "open", head: { sha: HEAD } }] })));
+  assert.equal(shared.pass, false);
+  assert.doesNotMatch(shared.reason, /merged/);
+  // If the open-list read fails too, the lookup decides (no verdict: red).
+  const listDown = await quiet(() => lastVerdict(env, routes({ "GET /repos/o/r/pulls": listError })));
+  assert.equal(listDown.pass, false);
+  assert.doesNotMatch(listDown.reason, /merged/);
+  // An event from before the merge (or a closed, unmerged pull request) changes nothing.
+  for (const merged of ["false", ""]) {
+    const v = await quiet(() => lastVerdict(baseEnv({ VISUAL_EVENT_ACTION: "closed", VISUAL_JOB_ID: "555", VISUAL_EVENT_MERGED: merged }), routes()));
+    assert.equal(v.pass, false, `merged=${merged}`);
+    assert.doesNotMatch(v.reason, /merged/);
+  }
+  // A non-transient error on the open-list read still fails the gate.
+  const notFound = () => {
+    const err = new Error("GET /repos/o/r/pulls returned 404");
+    err.status = 404;
+    throw err;
+  };
+  await assert.rejects(lastVerdict(env, routes({ "GET /repos/o/r/pulls": notFound })), /returned 404/);
+});
+
 test("findReport refuses this run's artifact if it is for another commit", async () => {
   const api = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [{ ...art(5, REPORT_AT), workflow_run: { id: 90, head_sha: OLD } }] } });
   assert.equal((await quiet(() => findReport(baseEnv({ VISUAL_ARTIFACT_ID: "5" }), api, noWait))).found, null);

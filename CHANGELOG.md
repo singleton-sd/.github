@@ -4,6 +4,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **pages-visual: a merged pull request stays green when its pull read
+  fails** (.github#190). `visual-review` trusts
+  `github.event.pull_request.merged` (new env `VISUAL_EVENT_MERGED`): a
+  `closed` or label event that says merged passes the merged head without
+  reading the pull request, so a read that fails after the retries of #185,
+  or returns stale data, no longer turns it red. It still fails when another
+  open pull request has the same head, or when that list read fails too. An event from before the merge,
+  or an unmerged one, changes nothing. Test in `scripts/pages-visual.test.mjs`.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and

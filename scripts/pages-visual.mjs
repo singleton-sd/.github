@@ -399,7 +399,8 @@ export async function lastVerdict(env, api) {
   // report its visual-review passes and says why (.github#156): on its
   // closed event, or a later label event. Otherwise it turned red once the
   // report expired: GitHub empties pull_requests on its runs, so no earlier
-  // verdict matched. Read from the pull request itself, not the event. A
+  // verdict matched. Read from the pull request itself, unless the event
+  // already says merged (.github#190, below). A
   // closed, unmerged pull request, or an older head, goes through the lookup
   // below as before (and fails if it finds no verdict): a pass on such a
   // commit could stand in for a review that never happened. Not while
@@ -408,25 +409,46 @@ export async function lastVerdict(env, api) {
   // If these reads still hit a network error, a 5xx or a rate limit after
   // githubClient's retries, the lookup below decides, as before #156
   // (.github#185); any other error still fails the gate.
+  // An event that says the pull request is merged is trusted without the
+  // read (.github#190), so a failed or stale read cannot turn it red: GitHub
+  // writes the payload, a merge cannot be undone, the head of a merged pull
+  // request no longer moves, VISUAL_HEAD_SHA comes from the same payload,
+  // and a re-run replays it, so an event from before the merge says
+  // merged: false and is decided by the read as before. The same-head check
+  // still needs its own read.
   if (pr) {
-    try {
-      const { data: pull } = await api.request("GET", `/repos/${repo}/pulls/${pr}`);
-      // Only for the merged head: a re-run for an older commit keeps its verdict.
-      if (pull?.state === "closed" && pull?.merged === true && pull?.head?.sha === head) {
+    const describe = (err) => (err.network ? "a network error" : err.rateLimited ? "a rate limit" : `HTTP ${Number(err.status)}`);
+    let mergedHead = env.VISUAL_EVENT_MERGED === "true";
+    if (mergedHead) {
+      console.log(`The event says pull request #${pr} is merged at ${head}.`);
+    } else {
+      try {
+        const { data: pull } = await api.request("GET", `/repos/${repo}/pulls/${pr}`);
+        // Only for the merged head: a re-run for an older commit keeps its verdict.
+        mergedHead = pull?.state === "closed" && pull?.merged === true && pull?.head?.sha === head;
+      } catch (err) {
+        if (!transient(err)) throw err;
+        console.log(
+          `Could not read whether pull request #${pr} is merged (${describe(err)}, after retries); the last-verdict lookup decides. ` +
+            "On a merged pull request it finds no earlier verdict (its runs list no pull request), so the gate fails: re-run this job.",
+        );
+      }
+    }
+    if (mergedHead) {
+      try {
         const open = await api.paginate(`/repos/${repo}/pulls?state=open&per_page=100`);
         const shared = open.find((p) => Number(p?.number) !== pr && p?.head?.sha === head);
         if (!shared) {
           return { pass: true, accepted: false, merged: true, reason: `${expired}; the pull request is merged, so this check blocks nothing.` };
         }
         console.log(`Open pull request #${Number(shared.number)} has the same head; keeping the last verdict.`);
+      } catch (err) {
+        if (!transient(err)) throw err;
+        console.log(
+          `Could not list open pull requests with the same head (${describe(err)}, after retries); the last-verdict lookup decides. ` +
+            "On a merged pull request it finds no earlier verdict (its runs list no pull request), so the gate fails: re-run this job.",
+        );
       }
-    } catch (err) {
-      if (!transient(err)) throw err;
-      const why = err.network ? "a network error" : err.rateLimited ? "a rate limit" : `HTTP ${Number(err.status)}`;
-      console.log(
-        `Could not read whether pull request #${pr} is merged (${why}, after retries); the last-verdict lookup decides. ` +
-          "On a merged pull request it finds no earlier verdict (its runs list no pull request), so the gate fails: re-run this job.",
-      );
     }
   }
   const job = await ownJob(env, api, repo, runId);

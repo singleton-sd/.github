@@ -217,7 +217,11 @@ path outside the workspace).
   instead and says so: the commit is already in the base, and its earlier
   verdict could not be found anyway, because GitHub empties `pull_requests`
   on a merged pull request's runs. The state and head are read from the pull
-  request, not the event. A closed, unmerged pull request, or a re-run for
+  request, unless the event already says the pull request is merged
+  (.github#190): then a failed or stale read cannot turn the check red. A
+  merge cannot be undone and a re-run replays the same event, so an event
+  from before the merge changes nothing. The same-head check below still
+  needs its own read; if that fails too, the lookup decides. A closed, unmerged pull request, or a re-run for
   an older head, goes through the lookup above as before, and fails if it
   finds no verdict, so a pass never stands in for a review. Not while
   another open pull request has the same head commit either, because the
