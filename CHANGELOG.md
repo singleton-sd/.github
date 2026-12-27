@@ -4,6 +4,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **check-node-setup: no warning when the followed path may not be the
+  script that runs** (.github#189). The script follower no longer follows
+  a sibling path after a `cd`/`pushd`, unless it was made absolute with
+  `$(cd … && pwd)`, `$0` forms in a sourced script, `BASH_SOURCE` and
+  `source` under `sh` (including a `#!/bin/sh` script run as `./PATH`), a
+  relative `.github-workflows-src/scripts/X.sh` after a `cd` or under a
+  `working-directory` (step, job or workflow `defaults.run`), or any
+  script in a step whose `shell:` is not bash or sh. `>|` is no longer
+  read as a pipe. Direct hits are unchanged.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and
