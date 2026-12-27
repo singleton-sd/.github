@@ -228,6 +228,15 @@ subject is refused (`AADSTS70021x`).
 `style`, `test`, an optional `(scope)` and `!` for breaking. Merge commits
 are ignored. CI always uses this copy, so a repository cannot loosen it.
 
+A `Revert …` commit passes only in GitHub's form, `Revert "<header>"` with
+the line `This reverts commit <sha>.`, because that is what
+`release-version.yml` releases as a patch (.github#259). A revert with that
+line removed, or written by hand as `revert crash fix`, fails, and so does
+a revert of a merge commit (`This reverts commit <sha>, reversing changes
+made to <sha>.`), which the release analyzer does not read as a revert.
+Revert the commits the merge brought in, or write a typed commit such as
+`fix: revert …` (a `revert: …` commit passes but releases nothing).
+
 On `pull_request` and `pull_request_target` events it also lints the pull
 request title (.github#192). A squash merge (with
 `squash_merge_commit_title: COMMIT_OR_PR_TITLE`, as leasemate-assets has)

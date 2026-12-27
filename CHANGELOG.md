@@ -4,6 +4,17 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **commitlint: a `Revert …` commit must be in the form that releases**
+  (.github#259). The shared commit config turns off commitlint's default
+  ignores and keeps them all except `Revert …`, which passed every revert
+  unchecked. A `Revert …` commit passes only with `Revert "<header>"` and
+  `This reverts commit <sha>.`, the form `release-version.yml` releases as
+  a patch (a typed `revert: …` commit still passes and, as before, releases
+  nothing). A revert with the line removed, a hand-written `revert crash fix`
+  and a revert of a merge commit fail, with a `revert-released` message that
+  says why. The title config ignores nothing and turns that rule off.
+  Callers that copy `commitlint.config.mjs` for husky get the same check.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and

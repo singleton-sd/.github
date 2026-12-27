@@ -15,5 +15,8 @@ import base from './commitlint.config.mjs';
 export default {
   ...base,
   defaultIgnores: false,
-  rules: { ...base.rules, 'header-max-length': [0] },
+  // The commit config's ignores (merge commits, GitHub's revert form) do not
+  // apply to a title either.
+  ignores: [],
+  rules: { ...base.rules, 'header-max-length': [0], 'revert-released': [0] },
 };
