@@ -13,10 +13,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `BASH_SOURCE` and `source` under `sh` (including a `#!/bin/sh` script
   run as `./PATH`), a relative `.github-workflows-src/scripts/X.sh` after
   a `cd` or under a `working-directory` (step, job or workflow
-  `defaults.run`), or, in a step whose `shell:` is not bash or sh, any
-  script but one run as `bash PATH` or `sh PATH`. `shell:
-  /usr/bin/env bash {0}` counts as bash. `>|` is no longer read as a
-  pipe. Direct hits are unchanged.
+  `defaults.run`), or any script in a step whose `shell:` is not bash or
+  sh (or with no `shell:` on a Windows runner, where pwsh is the default),
+  even a `bash PATH` line, since that shell may expand or resolve its path
+  differently. `shell: /usr/bin/env bash {0}` counts as bash. `>|` is no
+  longer read as a pipe. Direct hits are unchanged.
 
 - **docs/assets.md: a planning milestone stays out of the release queue**
   (.github#219). The documented asset caller's workflow-level

@@ -90,9 +90,10 @@
  * script entered with sh (or run as ./PATH with a #!/bin/sh line); a
  * relative .github-workflows-src/scripts/X.sh in a workflow step that has
  * a working-directory other than the workspace (step, job or workflow
- * defaults.run) or that runs cd or pushd; and, in a step whose shell: is
- * not bash or sh, any script but one run as bash PATH or sh PATH. A >|
- * redirection is not read as a pipe. The cd
+ * defaults.run) or that runs cd or pushd; and any script in a step whose
+ * shell: is not bash or sh (or with no shell: on a Windows runner, where
+ * pwsh is the default), even a bash PATH line, whose path that shell may
+ * expand or resolve differently. A >| redirection is not read as a pipe. The cd
  * and pushd test is coarse: the word anywhere (a comment, a string, an
  * eval, a function or a subshell too) stops following, so it can miss a
  * script but not warn wrongly.
@@ -596,7 +597,7 @@ const SET_COMMAND = /^(?:(?:export|readonly)[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*
 // cd or pushd as a word anywhere (in a function, loop, string, eval or
 // comment too), but not the cd of a $(cd ... && pwd) value, which changes no
 // directory (.github#189).
-const CHANGES_DIR = /(?:^|(?<=[\s;&|{"'`])|(?<=(?<!\$)\())(?:cd|pushd)(?=[\s;&|)"'`]|$)/m;
+const CHANGES_DIR = /(?:^|(?<=[\s;&|{"'`])|(?<=(?<!\$)\())(?:cd|pushd)(?=[\s;&|)<>"'`]|$)/m;
 // $0 in a path or value, as $0 or ${0}.
 const ZERO = /\$\{?0\}?(?![\w}])|\$\{0\}/;
 
@@ -611,12 +612,12 @@ const ZERO = /\$\{?0\}?(?![\w}])|\$\{0\}/;
 const BASH = Object.freeze({ shell: "bash", zeroOk: true });
 
 /**
- * "bash" or "sh" for a step's shell: (bash when none is set; a path or
- * /usr/bin/env form too), or null for any other shell, in which only
- * bash PATH and sh PATH lines are followed (.github#189).
+ * "bash" or "sh" for a step's shell: (a path or /usr/bin/env form too; bash
+ * when none is set, unless windows is true, where pwsh is the default), or
+ * null for any other shell, whose scripts are not followed (.github#189).
  */
-export function shellKind(shell) {
-  if (shell === undefined || shell === null || String(shell).trim() === "") return "bash";
+export function shellKind(shell, windows = false) {
+  if (shell === undefined || shell === null || String(shell).trim() === "") return windows ? null : "bash";
   return /^(?:\/usr\/bin\/env[ \t]+)?(?:\/(?:usr\/)?bin\/)?(bash|sh)(?:\s|$)/.exec(String(shell).trim())?.[1] ?? null;
 }
 
@@ -748,16 +749,15 @@ function scriptRuns(text, mode = "workflow", entry = BASH, workingDir = false) {
     if (runner) {
       const how = runner[0].trim();
       const starts = how === "bash" || how === "sh";
-      // sh (dash) has no source; a step in another shell runs only bash and
-      // sh as commands of their own.
-      if ((how === "source" && entry.shell === "sh") || (!starts && entry.shell === null)) continue;
+      // sh (dash) has no source.
+      if (how === "source" && entry.shell === "sh") continue;
       const word = firstWord(command.slice(runner[0].length));
       if (word) name = scriptName(word.replace(/["']/g, ""), mode, vars, at);
       // A step's or composite's $0 is the runner's script; a script's $0
       // stays its own path until it changes directory.
       const zeroOk = mode === "script" && entry.zeroOk && !changesDir;
       next = starts ? { shell: how, zeroOk: true } : { shell: entry.shell, zeroOk };
-    } else if (mode === "workflow" && entry.shell !== null) {
+    } else if (mode === "workflow") {
       const word = firstWord(command);
       if (word) name = WORKFLOW_DIRECT.exec(word)?.[1] ?? null;
       if (name && (workingDir || changesDir)) name = null;
@@ -803,9 +803,10 @@ export function scriptNodeCommand(name, root, seen = new Set(), entry = BASH) {
 export function runNodeCommand(script, root = null, composite = false, step = {}) {
   const direct = nodeCommand(script);
   if (direct || !root) return direct;
-  // A step whose shell is not bash or sh follows only bash PATH and sh PATH
-  // lines (.github#189). A step's $0 is the runner's own script.
-  const shell = shellKind(step.shell);
+  // A step whose shell is not bash or sh: its scripts are not followed
+  // (.github#189). A step's $0 is the runner's own script.
+  const shell = shellKind(step.shell, step.windows);
+  if (shell === null) return null;
   const seen = new Set();
   for (const run of scriptRuns(script, composite ? "composite" : "workflow", { shell, zeroOk: false }, Boolean(step.workingDir))) {
     const found = scriptNodeCommand(run.name, root, seen, run.entry);
@@ -818,12 +819,16 @@ export function runNodeCommand(script, root = null, composite = false, step = {}
  * { shell, workingDir } for a run step: its shell: and working-directory:,
  * else the job's and then the workflow's defaults.run (.github#189).
  */
-function runContext(step, defaults) {
+function runContext(step, defaults, runsOn) {
   const pick = (key) => [step, ...defaults].map((d) => d?.[key]).find((v) => v !== undefined && v !== null && v !== "");
   const dir = pick("working-directory");
   // ".", the workspace itself, is no change.
   const workspace = /^(?:\.|\$\{\{\s*github\.workspace\s*\}\}|\$\{?GITHUB_WORKSPACE\}?)\/?$/;
-  return { shell: pick("shell"), workingDir: dir !== undefined && !workspace.test(String(dir).trim()) };
+  // A Windows runner's default shell is pwsh. runs-on counts as Windows if
+  // it names windows, or is an expression and the job's matrix names it.
+  const named = (v) => /windows/i.test(JSON.stringify(v ?? ""));
+  const windows = named(runsOn?.value) || (/\$\{\{/.test(JSON.stringify(runsOn?.value ?? "")) && named(runsOn?.matrix));
+  return { shell: pick("shell"), workingDir: dir !== undefined && !workspace.test(String(dir).trim()), windows };
 }
 
 /**
@@ -918,7 +923,7 @@ function compositeFinding(uses, root, seen) {
  * In a composite any setup counts, whatever its if: (setup-pnpm-node picks
  * one of several setup-node steps by input).
  */
-function stepsBeforeSetup(steps, root, seen, composite = false, defaults = []) {
+function stepsBeforeSetup(steps, root, seen, composite = false, defaults = [], runsOn = undefined) {
   const out = [];
   let ready = false;
   const covered = new Set();
@@ -937,7 +942,7 @@ function stepsBeforeSetup(steps, root, seen, composite = false, defaults = []) {
     let command = null;
     let followed = false;
     if (typeof step?.run === "string") {
-      command = runNodeCommand(step.run, root, composite, runContext(step, defaults));
+      command = runNodeCommand(step.run, root, composite, runContext(step, defaults, runsOn));
       followed = command !== null && nodeCommand(step.run) === null;
     } else if (root && typeof step?.uses === "string") {
       const found = compositeFinding(step.uses, root, new Set(seen));
@@ -960,7 +965,8 @@ export function nodeBeforeSetup(workflow, root = null) {
   for (const [job, body] of Object.entries(jobs)) {
     if (!body || !Array.isArray(body.steps)) continue;
     const defaults = [body.defaults?.run, workflow.defaults?.run];
-    for (const v of stepsBeforeSetup(body.steps, root, new Set(), false, defaults)) out.push({ job, ...v });
+    const runsOn = { value: body["runs-on"], matrix: body.strategy?.matrix };
+    for (const v of stepsBeforeSetup(body.steps, root, new Set(), false, defaults, runsOn)) out.push({ job, ...v });
   }
   return out;
 }

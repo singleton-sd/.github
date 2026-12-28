@@ -443,6 +443,7 @@ test("a path that may not be the script that runs is not followed (#189)", () =>
     "cd-source.sh": 'pushd build\nsource "${BASH_SOURCE%/*}/npm.sh"\n',
     "cd-var.sh": 'D="$(dirname "$0")"\ncd "$1"\nbash "$D/npm.sh"\n',
     "cd-fn.sh": 'go() { cd "$1"; }\nbash "$(dirname "$0")/npm.sh"\n',
+    "cd-redirect.sh": 'cd>/dev/null\nbash "$(dirname "$0")/npm.sh"\n',
     // A cd below the call can run first (a loop, a function called earlier).
     "before-cd.sh": 'bash "$(dirname "$0")/npm.sh"\ncd /tmp\n',
     "loop-cd.sh": 'for d in a b; do bash "$(dirname "$0")/npm.sh"; cd "$d"; done\n',
@@ -465,7 +466,7 @@ test("a path that may not be the script that runs is not followed (#189)", () =>
   });
   const run = (name, entry) => scriptNodeCommand(name, root, new Set(), entry);
   // 1
-  for (const name of ["cd-dirname.sh", "cd-source.sh", "cd-var.sh", "cd-fn.sh", "before-cd.sh", "loop-cd.sh", "eval-cd.sh", "cd-then-abs.sh"]) {
+  for (const name of ["cd-dirname.sh", "cd-source.sh", "cd-var.sh", "cd-fn.sh", "cd-redirect.sh", "before-cd.sh", "loop-cd.sh", "eval-cd.sh", "cd-then-abs.sh"]) {
     assert.equal(run(name), null, name);
   }
   assert.equal(run("cd-abs.sh"), "npm (in scripts/npm.sh) (in scripts/cd-abs.sh)");
@@ -528,25 +529,32 @@ test("a path that may not be the script that runs is not followed (#189)", () =>
   assert.deepEqual(nodeBeforeSetup(jobDefaults, root), []);
   const wfDefaults = { ...wf([step]), defaults: { run: { "working-directory": "app" } } };
   assert.deepEqual(nodeBeforeSetup(wfDefaults, root), []);
-  // 5. A step whose shell is not bash or sh follows only bash PATH and
-  // sh PATH, which start a shell of their own. A direct node command is
-  // still found.
-  assert.deepEqual(nodeBeforeSetup(wf([{ ...step, shell: "pwsh" }]), root), hit);
-  assert.equal(runNodeCommand("sh .github-workflows-src/scripts/npm.sh", root, false, { shell: "pwsh" }), "npm (in scripts/npm.sh)");
-  for (const run of ["source .github-workflows-src/scripts/npm.sh", ". .github-workflows-src/scripts/npm.sh", "./.github-workflows-src/scripts/npm.sh"]) {
-    assert.equal(runNodeCommand(run, root, false, { shell: "pwsh" }), null, run);
+  // 5. A step whose shell is not bash or sh: nothing is followed, not even
+  // bash PATH, whose path that shell may expand (pwsh ${X}) or resolve (a
+  // Set-Location) differently. A direct node command is still found.
+  assert.deepEqual(nodeBeforeSetup(wf([{ ...step, shell: "pwsh" }]), root), []);
+  for (const shell of ["pwsh", "cmd", "python {0}"]) {
+    assert.equal(runNodeCommand("bash .github-workflows-src/scripts/npm.sh", root, false, { shell }), null, shell);
   }
-  // Entered with sh from a cmd step, BASH_SOURCE is still unset.
-  assert.equal(runNodeCommand("sh .github-workflows-src/scripts/bash-source.sh", root, false, { shell: "cmd" }), null);
-  assert.equal(
-    runNodeCommand("bash .github-workflows-src/scripts/bash-source.sh", root, false, { shell: "cmd" }),
-    "npm (in scripts/npm.sh) (in scripts/bash-source.sh)",
-  );
+  // No shell: on a Windows runner means pwsh.
+  const windowsJob = wf([step]);
+  windowsJob.jobs.j["runs-on"] = "windows-latest";
+  assert.deepEqual(nodeBeforeSetup(windowsJob, root), []);
+  windowsJob.jobs.j.steps = [{ ...step, shell: "bash" }];
+  assert.deepEqual(nodeBeforeSetup(windowsJob, root), hit);
+  const matrixJob = wf([step]);
+  matrixJob.jobs.j["runs-on"] = "${{ matrix.os }}";
+  matrixJob.jobs.j.strategy = { matrix: { os: ["ubuntu-latest"], include: [{ os: "windows-latest" }] } };
+  assert.deepEqual(nodeBeforeSetup(matrixJob, root), []);
+  matrixJob.jobs.j.strategy = { matrix: { os: ["ubuntu-latest", "ubuntu-24.04-arm"] } };
+  assert.deepEqual(nodeBeforeSetup(matrixJob, root), hit);
+  const linuxJob = wf([step]);
+  linuxJob.jobs.j["runs-on"] = ["self-hosted", "linux"];
+  assert.deepEqual(nodeBeforeSetup(linuxJob, root), hit);
   assert.deepEqual(nodeBeforeSetup(wf([{ ...step, shell: "bash -e {0}" }]), root), hit);
   const jobShell = wf([step]);
   jobShell.jobs.j.defaults = { run: { shell: "python {0}" } };
-  assert.deepEqual(nodeBeforeSetup(jobShell, root), hit);
-  assert.deepEqual(nodeBeforeSetup(wf([{ ...step, run: "source .github-workflows-src/scripts/npm.sh", shell: "python {0}" }]), root), []);
+  assert.deepEqual(nodeBeforeSetup(jobShell, root), []);
   assert.equal(runNodeCommand("npm ci", root, false, { shell: "pwsh" }), "npm");
   assert.equal(shellKind(undefined), "bash");
   assert.equal(shellKind("sh -e {0}"), "sh");
@@ -555,6 +563,8 @@ test("a path that may not be the script that runs is not followed (#189)", () =>
   assert.equal(shellKind("bashful"), null);
   assert.equal(shellKind("/usr/bin/env bash {0}"), "bash");
   assert.equal(shellKind("/usr/bin/env sh -e {0}"), "sh");
+  assert.equal(shellKind(undefined, true), null);
+  assert.equal(shellKind("bash", true), "bash");
 });
 
 test(">| is a redirection, so its target is not read as a command (#189)", () => {
