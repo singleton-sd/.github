@@ -13,6 +13,193 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   open pull request has the same head, or when that list read fails too. An event from before the merge,
   or an unmerged one, changes nothing. Test in `scripts/pages-visual.test.mjs`.
 
+- **pages-build-app: default-branch note and summary test** (.github#241).
+  `docs/pages.md` now limits "reads the store but cannot deploy" to callers
+  that pass `app_config: true` on every run, and names the apps made from
+  `react-app-template` as the callers. `scripts/pages-build-app-pr-login.test.mjs`
+  checks `APP_CONFIG_READ` against `APP_CONFIG_ENABLED` in every scenario,
+  so a constant `APP_CONFIG_READ` fails; the separate events loop is gone.
+
+- **No deployed pull request previews; visual checks for app frontends**
+  (.github#277). The `pages-preview.yml` org starter is removed: it deployed
+  each pull request with the release App key. The new `pages-visual.yml`
+  starter calls `pages-visual.yml` and `pages-visual-images.yml` for
+  Playwright checks and desktop and mobile screenshots on the pull request.
+  `pages-visual.yml` gains `build_script` (default `build`, so marketing
+  callers are unchanged) and `dependency_store`. The new reusable
+  `pages-visual-deps.yml` is for app frontends with private packages. It
+  fetches them with the run's `GITHUB_TOKEN` (`packages: read`, which the
+  caller grants) in its own job, which runs no pull request code (only the
+  lockfile, in an empty folder, with an `.npmrc` that sends the token to
+  npm.pkg.github.com only). It uploads the pnpm store, and `pages-visual.yml`
+  installs offline from it, so the job that runs pull request code holds no
+  token. No secret, so Dependabot pull requests work. A fork's pull request
+  skips the fetch (#61), a public repository refuses `@singleton-sd`
+  packages (its artifacts are public), the pull request's `packageManager`
+  must be a plain `pnpm@X.Y.Z` at 10.0.0 or later, and the store goes through the artifact as a
+  tar so executable bits survive.
+  `preview_url` and the `@v1` preview inputs (`mode: preview`,
+  `preview_base_path`) are marked retired. They still work on `@v1`:
+  leasemate-marketing moves off them in .github#301, and the next major
+  removes them (.github#283). The visual comment heading is now "Visual
+  review". docs/pages.md and the README drop the preview deploy
+  instructions and point the production credential question at
+  singleton-sd/engineering#577. Tests in `scripts/pages-visual-inputs.test.sh`
+  and the `pages-visual-app-*` self-test jobs.
+
+- **lib-publish: the Storybook deploys through `pages-deploy-app.yml`**
+  (.github#173). `storybook-deploy` is now a nested call to
+  `pages-deploy-app.yml`, the one job allowed to run wrangler with the
+  Cloudflare Pages token (rules/ci.md, engineering#462); no job in
+  `lib-publish.yml` runs wrangler or reads the token. It logs in as
+  `ssd-gha-pages-deploy-prod`: `storybook_azure_client_id` now defaults to
+  it, and the `vars.AZURE_RELEASE_CLIENT_ID` and `vars.AZURE_TENANT_ID`
+  fallbacks are gone. The other `storybook_*` inputs and the `storybook_url`
+  output are unchanged; no caller has the deploy on, so no caller changes.
+  A dry run calls it with `dry_run: true` in its own concurrency group; a live deploy runs only on `push` or `workflow_dispatch` from the
+  default branch, and `storybook-build` fails any other live event, or a
+  default branch name `pages-deploy-app.yml` would refuse, loudly before the
+  deploy (the packages are already published). `pages-deploy-app.yml` gains
+  optional `newest_release_tag`, `tag_prefix` and `commit_hash` inputs (the
+  newest-release check now runs there, before wrangler or any token, and is
+  skipped on a dry run) and a `url` output; its deploy concurrency group now
+  ends in `-dry-run-<run id>` or `-live`. `check-release-app-token-policy.sh` now
+  requires `storybook-deploy` to be exactly that call, with exactly the
+  pinned `needs`, `if`, `concurrency` and `with:` (no secrets, no steps, no
+  functions).
+  Tests in `scripts/lib-publish-jobs.test.mjs`,
+  `scripts/check-release-app-token-policy.test.sh` and the
+  `lib-publish-storybook-dry-run-check` self-test job.
+
+- **commitlint: a one-commit PR's header must leave room for ` (#N)`**
+  (.github#257). A squash merge lands a one-commit PR under its commit
+  header plus ` (#N)`, and the push lint on main holds that to 100
+  characters. The commit lint allowed 100 before the suffix, so a header of
+  96–100 characters passed every PR check and then failed on main. A new
+  "Check one-commit squash header" step, on PRs with exactly one commit,
+  fails when the header plus ` (#N)` would pass 100 (UTF-16 units, as
+  commitlint counts). A message the shared config ignores as it lands
+  (`fixup!`, `Merge …`) is skipped, because main skips it too. Git's
+  revert forms (`Revert "…"` plus `This reverts commit <sha>.`, or a
+  merge revert's `…, reversing changes made to <sha>.`) are skipped
+  as well, with a note to land them with a merge commit or a rebase: their
+  length never matters there, and a squashed revert fails on main anyway
+  (.github#259; #314 adds a PR-time error for that);
+  the step asks commitlint's own `isIgnored`, so `@commitlint/load` and
+  `@commitlint/is-ignored` (21.3.0, already in the lockfile) are now direct
+  dependencies of release/commitlint. Multi-commit PRs are unchanged (the
+  title check, #252). **Caller impact:** a one-commit PR with a 96–100 character header
+  now fails; shorten the header. Like the title check (#252), this assumes
+  squash merges with `COMMIT_OR_PR_TITLE` (as leasemate-assets has),
+  because nothing at PR time says which merge button will be used. A PR
+  landed with a merge commit or a rebase keeps its header unchanged (the
+  push lint allows 100), so for it the check is stricter than needed: this
+  repo, which lands PRs with merge commits, is one. There is no opt-out
+  input yet (.github#315).
+  `scripts/commitlint-pr-title.test.sh` runs the step on a temp repo.
+
+- **check-node-setup: no warning when the followed path may not be the
+  script that runs** (.github#189). The script follower no longer follows
+  a sibling path after a `cd`/`pushd`, unless it was made absolute with
+  `$(cd … && pwd)`, `$0` forms in a script sourced from a workflow step
+  (or from a script that changes directory; a script sourced from one run
+  with `bash`/`sh` keeps its caller's `$0`, so it is still followed),
+  `BASH_SOURCE` and `source` under `sh` (including a `#!/bin/sh` script
+  run as `./PATH`), a relative `.github-workflows-src/scripts/X.sh` after
+  a `cd` or under a `working-directory` (step, job or workflow
+  `defaults.run`), or any script in a step whose `shell:` is not bash or
+  sh (or with no `shell:` on a Windows runner, where pwsh is the default,
+  or in a job `container:`, which may have no bash),
+  even a `bash PATH` line, since that shell may expand or resolve its path
+  differently. `shell: /usr/bin/env bash {0}` counts as bash, and a
+  `./PATH` script with no `#!` line is read under the step's shell. A
+  `runs-on` it cannot resolve (an input, a `vars` value, `fromJSON`, a
+  runner group, an expression matrix) is read as Linux, so a Windows runner
+  picked that way is still followed as bash (a known gap, listed in the
+  script's header). `>|` is no
+  longer read as a pipe. Direct hits are unchanged.
+
+- **Thrown errors and the storybook `TAG_PREFIX` are encoded or checked**
+  (.github#261). `assets-publish.mjs` prints every thrown error, not only a
+  `PublishError`, as one encoded `::error::` line. `check-caller-contract.mjs`
+  and `lint-contract.mjs` get a top-level catch that does the same, so
+  Node's raw report (message and stack, which can hold a caller's path)
+  is not printed. `lib-publish-storybook-latest.mjs` checks `TAG_PREFIX`
+  with lib-release's `checkTagPrefix` before it reads any tag, so a prefix
+  with a newline cannot let `TAG` reach `GITHUB_OUTPUT`. `printable()` in
+  `workflow-command.mjs` also writes the legacy `##[` command form as
+  `#\u0023[` (.github#299), since the runner reads `##[name]data` anywhere
+  in a line. `runnerCommands()` there
+  reads a log as the runner does (both forms, stop-commands) for the
+  tests, replacing three copies of a parser that saw only `::`.
+
+- **commitlint: commit messages and the PR title are printed with workflow
+  commands stopped** (.github#256). `commitlint --verbose` echoes every
+  commit message, body included, so a body line such as
+  `::stop-commands::x` or `::add-mask::x` (also after a lone CR) ran as a
+  workflow command. The title step's `> ` prefix did not help either: the
+  runner reads the legacy `##[cmd]` form anywhere in a line. Both steps now
+  wrap commitlint in `::stop-commands::<random token>` … `::<token>::` and
+  print one `::error::` after it when the lint fails.
+  `scripts/commitlint-pr-title.test.sh` runs both steps on such input and
+  reads the log as the runner does, `##[cmd]` included.
+
+- **commitlint: a `Revert …` commit must be in the form the release
+  analyzer cancels** (.github#259). The shared commit config turns off
+  commitlint's default ignores and keeps them all except `Revert …`, which
+  passed every revert unchecked. A `Revert …` commit passes only in git's
+  own form: header `Revert "<header>"` ending at the quote, and
+  `This reverts commit <full 40-character sha>.`. That is the only form
+  `release-version.yml` matches against the reverted commit: an unreleased
+  commit and its revert both drop out (nothing is released), and a revert
+  of a released commit releases a patch. A short SHA, a squash's ` (#N)`
+  after the quote, text before the SHA line, a removed line, a hand-written
+  `revert crash fix` or a `revert(scope):`/`revert!:` commit with a SHA line
+  fails with a `revert-released` message that says why and links
+  docs/release.md's back-out section. A revert of a merge commit passes
+  with a `revert-merge` warning (Pato, 27 Dec 2026), and a typed
+  `revert: …` commit with a SHA line passes with a `revert-typed` warning.
+  `type-empty`/`subject-empty`/`header-max-length` become
+  `type-required`/`subject-required`/`header-length`, with the same
+  messages, so the merge revert (whose header can be over 100 characters)
+  can pass. The version ignore
+  takes only skip-ci tags, as commitlint's default does. The title config
+  ignores nothing and turns `revert-released` off. Callers that copy
+  `commitlint.config.mjs` for husky get the same check.
+
+- **release-version: first-release link; backing out a `feat!`**
+  (.github#268). The first release of a repository with no tags no longer
+  links its notes and CHANGELOG heading to `compare/v0.0.0...v0.1.0` (that
+  tag never exists); it links to `commits/<tag>`. docs/release.md gets a
+  "Backing out a breaking change" section: the revert must match the
+  breaking commit on header (`Revert "<header>"`) and SHA
+  (`This reverts commit <sha>.`), so use `git revert` with git's message and
+  land it by rebase or merge commit (a squash title's ` (#N)` breaks the
+  match), or releases stay blocked with `EMAJORNOTFORCED`. It covers the
+  Revert button on a merge-committed pull request, finding all three
+  breaking forms, and a revert after a tagged major (a patch). Tests in
+  `release/semantic/test/release.test.mjs`.
+
+- **Asset packages: npmjs for public repos only, GitHub Packages opt-in**
+  (.github#270; Pato, 27 Dec 2026). `assets-publish.yml`'s `npm` job now
+  runs only when the event says the repo is public, never by an input, and
+  always on `ubuntu-latest` (npm Trusted Publishing supports cloud-hosted
+  runners only). New `assets-publish-github-packages.yml` builds the release
+  tag in its own run and publishes the tarball to GitHub Packages with
+  `GITHUB_TOKEN` (`packages: write`, no `id-token`): idempotent on
+  integrity, `backport` for older versions, refuses anything but
+  release-version's tag on the default branch, and for a public repo
+  refuses a tarball that differs from npmjs's. A separate workflow keeps
+  `@v1` callers that grant only `id-token: write` starting. Callers opt in
+  with the job in docs/assets.md.
+
+- **docs/assets.md: three more one-time setup steps** (.github#267). The
+  npm Trusted Publisher must allow `npm publish` (configurations made after
+  3 Sep 2026 allow only `npm stage publish`) and must publish within 2 days
+  or expire; the release app's federated credential uses the immutable
+  subject (`repo:<owner>@<owner id>/<repo>@<repo id>:...`); and a custom
+  domain goes on GitHub Pages before its DNS record. Docs only.
+
 - **docs/assets.md: a planning milestone stays out of the release queue**
   (.github#219). The documented asset caller's workflow-level
   `concurrency` group is now `release-noop-<run_id>` for a closed milestone
@@ -86,9 +273,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `check-release-app-token-policy.sh` refuses them. A releasing repository
   now needs only its federated credential, except that `pages-deploy.yml`
   still mints with `vars.RELEASE_APP_ID` and its repository secret in
-  either mode (production and preview),
-  and `lib-publish.yml`'s `storybook-deploy` still reads
-  `vars.AZURE_RELEASE_CLIENT_ID` and `vars.AZURE_TENANT_ID`. Needs the role
+  either mode (production and preview); `lib-publish.yml`'s Storybook
+  deploy reads no variable since .github#173. Needs the role
   and keys from engineering#578 before it ships.
 
 - **assets-publish: the npm job runs in the `npm` GitHub environment**
@@ -981,12 +1167,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `storybook_token_secret_name` and `storybook_azure_client_id`. After a
   successful publish, `storybook-build` (read tokens only) builds the
   Storybook from the release commit and `storybook-deploy` deploys it with
-  pinned wrangler, reading the Cloudflare token from Key Vault over the
-  main-only release identity. The deploy never runs on a dry run, a pull
+  pinned wrangler, reading the Cloudflare token from Key Vault over a
+  main-only identity. The deploy never runs on a dry run, a pull
   request event or a ref other than the default branch (engineering#434),
   and a failure there reports that the packages are already published.
-  New outputs `storybook_artifact` and `storybook_url`. The release identity
-  needs *get* on `cloudflare-pages-api-token` before a caller turns it on.
+  New outputs `storybook_artifact` and `storybook_url`. Since .github#173
+  the deploy goes through `pages-deploy-app.yml` as
+  `ssd-gha-pages-deploy-prod`; the release identity never gets the token.
   Docs: `docs/lib.md`.
 
 - **New `pages-deploy-production.yml`** (.github#126): production deploy for

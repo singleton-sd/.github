@@ -155,6 +155,103 @@ jobs:
           set -euo pipefail
           if [ "${IMAGES}" = 2 ]; then echo "OK images 2"; else echo "::error::images is '${IMAGES}', expected 2"; exit 1; fi
 
+  # .github#277: an app frontend on a pull request, with no cloud login. The
+  # fixture builds under build_script build:app (it has no build script) and
+  # its build and screenshot scripts fail if NODE_AUTH_TOKEN or an OIDC
+  # request token reaches them. The token is this job's read-only
+  # GITHUB_TOKEN, so the fetch step runs.
+  # The app path (.github#277): pages-visual-deps.yml fetches with the run's
+  # token in its own job; the capture installs offline from that store and
+  # holds no token. The fixture's one dependency is public (is-number): no
+  # private package grants this repository read access, so a GitHub
+  # Packages install is not exercised here.
+  pages-visual-app-deps:
+    name: pages-visual-app-deps
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/pages-visual-deps.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: tests/fixtures/pages-visual-app
+      report_name: self-test-visual-app
+      base_sha: ${{ github.sha }}
+
+  pages-visual-app-dry-run:
+    name: pages-visual-app-dry-run
+    needs: pages-visual-app-deps
+    # deps is skipped on a fork's pull request; capture then installs from
+    # the registry (the fixture's dependency is public).
+    if: ${{ !cancelled() && needs.pages-visual-app-deps.result != 'failure' }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/pages-visual.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: tests/fixtures/pages-visual-app
+      build_script: build:app
+      report_name: self-test-visual-app
+      base_sha: ${{ github.sha }}
+      dependency_store: ${{ needs.pages-visual-app-deps.outputs.artifact_name }}
+      dry_run: true
+
+  pages-visual-app-dry-run-check:
+    name: pages-visual-app-dry-run-check
+    needs: pages-visual-app-dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Download the report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.pages-visual-app-dry-run.outputs.artifact_name }}
+          path: report
+
+      - name: Check the verdict and the report
+        env:
+          VERDICT: ${{ needs.pages-visual-app-dry-run.outputs.verdict }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          failed=0
+          if [ "${VERDICT}" = fail ]; then echo "OK verdict fail"; else echo "::error::verdict is '${VERDICT}', expected fail"; failed=1; fi
+          # The base built too (one changed page, not two new ones).
+          got="$(jq -c '[.headSha, .summary.changed, .summary.new, .summary.unchanged]' report/manifest.json)"
+          want="$(jq -cn --arg h "${HEAD_SHA}" '[$h, 1, 0, 1]')"
+          if [ "${got}" = "${want}" ]; then echo "OK manifest ${got}"; else echo "::error::manifest is ${got}, expected ${want}"; failed=1; fi
+          base="$(cat report/pages-visual-base.txt)"
+          if [ "${base}" = built ]; then echo "OK base built"; else echo "::error::base is '${base}', expected built"; failed=1; fi
+          exit "${failed}"
+
+  # The app report goes through pages-visual-images.yml like a marketing one.
+  pages-visual-app-images-dry-run:
+    name: pages-visual-app-images-dry-run
+    needs: pages-visual-app-dry-run
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/pages-visual-images.yml # zizmor: ignore[self-repository]
+    with:
+      report_name: self-test-visual-app
+      artifact_name: ${{ needs.pages-visual-app-dry-run.outputs.artifact_name }}
+      dry_run: true
+
+  pages-visual-app-images-dry-run-check:
+    name: pages-visual-app-images-dry-run-check
+    needs: pages-visual-app-images-dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the number of screenshots
+        env:
+          IMAGES: ${{ needs.pages-visual-app-images-dry-run.outputs.images }}
+        run: |
+          set -euo pipefail
+          if [ "${IMAGES}" = 2 ]; then echo "OK images 2"; else echo "::error::images is '${IMAGES}', expected 2"; exit 1; fi
+
   pages-deploy:
     name: pages-deploy
     needs: pages-build
@@ -1908,15 +2005,16 @@ jobs:
   # .github#125: with storybook_pages_project set, a dry run builds and
   # checks the Storybook (the fixture's build-storybook fails if
   # NODE_AUTH_TOKEN reaches it) and never deploys: no Azure login, no
-  # Cloudflare token. The account id is a format-valid placeholder.
+  # Cloudflare token. .github#173: storybook-deploy calls pages-deploy-app.yml
+  # nested, with dry_run: true. The account id is a format-valid placeholder.
   lib-publish-storybook-dry-run:
     name: lib-publish-storybook-dry-run
     permissions:
       contents: write
       packages: write
       actions: read
-      # The tag and storybook-deploy jobs' Key Vault reads, checked at
-      # parse time; both are skipped on a dry run.
+      # The tag job's Key Vault read and the nested pages-deploy-app deploy
+      # job, checked at parse time; neither logs in on a dry run.
       id-token: write
     uses: ./.github/workflows/lib-publish.yml # zizmor: ignore[self-repository]
     with:
@@ -1983,6 +2081,26 @@ jobs:
           test -f "${SITE}/assets/stories.json"
           grep -q 'lib-publish-two Storybook' "${SITE}/index.html"
           echo "OK index.html and assets in the artifact"
+
+      # .github#173: the deploy went through pages-deploy-app.yml (its plan
+      # and deploy jobs ran, in dry run), not a job of lib-publish.yml.
+      - name: The deploy ran through pages-deploy-app.yml
+        if: ${{ steps.built.outputs.fork != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # This run has more than 100 jobs: read every page.
+          jobs=""
+          for page in 1 2 3 4 5; do
+            jobs+="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100&page=${page}" --jq '.jobs[] | select(.name | startswith("lib-publish-storybook-dry-run / storybook-deploy / ")) | "\(.name)=\(.conclusion)"')"$'\n'
+          done
+          echo "${jobs}"
+          failed=0
+          for want in "lib-publish-storybook-dry-run / storybook-deploy / plan=success" "lib-publish-storybook-dry-run / storybook-deploy / deploy ssd-selftest-a=success"; do
+            if grep -qxF "${want}" <<<"${jobs}"; then echo "OK ${want}"; else echo "::error::missing ${want}"; failed=1; fi
+          done
+          exit "${failed}"
 
   lib-publish-fail:
     name: lib-publish-fail
@@ -2550,6 +2668,37 @@ jobs:
           fi
           echo "OK ${VERSION}, npm job skipped"
 
+  assets-github-packages-dry-run:
+    name: assets-github-packages-dry-run
+    # The github-packages job's packages: write is checked at parse time,
+    # even on a dry run that skips it (.github#270).
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/assets-publish-github-packages.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: tests/fixtures/assets-ok
+      dry_run: true
+
+  assets-github-packages-dry-run-check:
+    name: assets-github-packages-dry-run-check
+    needs: assets-github-packages-dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The fixture was built and verified, nothing published
+        env:
+          VERSION: ${{ needs.assets-github-packages-dry-run.outputs.version }}
+          PUBLISHED: ${{ needs.assets-github-packages-dry-run.outputs.published }}
+        run: |
+          set -euo pipefail
+          if [ "${VERSION}" != "0.0.1" ] || [ -n "${PUBLISHED}" ]; then
+            echo "::error::unexpected dry run: version=${VERSION} published=${PUBLISHED}"
+            exit 1
+          fi
+          echo "OK ${VERSION}, github-packages job skipped"
+
   # The gated asset caller (.github#196): release-version releases only the
   # commit assets-build built (.github#195). A failed build skips this job through needs.
   # After release-version-dry-run-check: both dry runs upload the plan
@@ -2819,6 +2968,11 @@ jobs:
         pages-visual-dry-run-check,
         pages-visual-images-dry-run,
         pages-visual-images-dry-run-check,
+        pages-visual-app-deps,
+        pages-visual-app-dry-run,
+        pages-visual-app-dry-run-check,
+        pages-visual-app-images-dry-run,
+        pages-visual-app-images-dry-run-check,
         pages-deploy,
         pages-deploy-production-dry-run,
         pages-smoke,
@@ -2883,6 +3037,8 @@ jobs:
         release-oidc-subject,
         assets-publish-dry-run,
         assets-publish-dry-run-check,
+        assets-github-packages-dry-run,
+        assets-github-packages-dry-run-check,
         assets-build,
         assets-build-check,
         assets-gated-release,
@@ -2960,6 +3116,8 @@ jobs:
           RELEASE_OIDC: ${{ needs.release-oidc-subject.result }}
           ASSETS_DRY: ${{ needs.assets-publish-dry-run.result }}
           ASSETS_DRY_CHECK: ${{ needs.assets-publish-dry-run-check.result }}
+          ASSETS_GHP_DRY: ${{ needs.assets-github-packages-dry-run.result }}
+          ASSETS_GHP_DRY_CHECK: ${{ needs.assets-github-packages-dry-run-check.result }}
           ASSETS_BUILD: ${{ needs.assets-build.result }}
           ASSETS_BUILD_CHECK: ${{ needs.assets-build-check.result }}
           ASSETS_GATED: ${{ needs.assets-gated-release.result }}
@@ -2969,10 +3127,16 @@ jobs:
           VISUAL_DRY_CHECK: ${{ needs.pages-visual-dry-run-check.result }}
           VISUAL_IMAGES: ${{ needs.pages-visual-images-dry-run.result }}
           VISUAL_IMAGES_CHECK: ${{ needs.pages-visual-images-dry-run-check.result }}
+          VISUAL_APP_DEPS: ${{ needs.pages-visual-app-deps.result }}
+          IS_FORK_PR: ${{ github.event.pull_request != null && github.event.pull_request.head.repo.full_name != github.repository }}
+          VISUAL_APP_DRY: ${{ needs.pages-visual-app-dry-run.result }}
+          VISUAL_APP_DRY_CHECK: ${{ needs.pages-visual-app-dry-run-check.result }}
+          VISUAL_APP_IMAGES: ${{ needs.pages-visual-app-images-dry-run.result }}
+          VISUAL_APP_IMAGES_CHECK: ${{ needs.pages-visual-app-images-dry-run-check.result }}
         run: |
           set -euo pipefail
           failed=0
-          for pair in "pages-build:${BUILD}" "pages-build-check:${BUILD_CHECK}" "pages-deploy:${DEPLOY}" "pages-deploy-production-dry-run:${DEPLOY_PRODUCTION_DRY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "app-verify-docs-only:${APP_VERIFY_DOCS_ONLY}" "app-verify-docs-only-check:${APP_VERIFY_DOCS_ONLY_CHECK}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}" "lib-publish-storybook-dry-run:${LIB_STORYBOOK_DRY}" "lib-publish-storybook-dry-run-check:${LIB_STORYBOOK_DRY_CHECK}" "db-migrate-dry-run:${DB_MIGRATE_DRY}" "db-migrate-dry-run-digest:${DB_MIGRATE_DIGEST}" "db-migrate-dry-run-check:${DB_MIGRATE_CHECK}" "pages-deploy-app-site:${PAGES_DEPLOY_SITE}" "pages-deploy-app-dry-run:${PAGES_DEPLOY_DRY}" "pages-deploy-app-live:${PAGES_DEPLOY_LIVE}" "pages-deploy-app-live-check:${PAGES_DEPLOY_LIVE_CHECK}" "autofix-dirty:${AUTOFIX_DIRTY}" "autofix-clean:${AUTOFIX_CLEAN}" "autofix-check:${AUTOFIX_CHECK}" "autofix-no-dispatch:${AUTOFIX_NO_DISPATCH}" "token-write-probe:${TOKEN_PROBE}" "db-template-sync-skip:${DB_SYNC_SKIP}" "db-template-sync-dry-run:${DB_SYNC_DRY}" "db-template-sync-check:${DB_SYNC_CHECK}" "pages-build-app-functions:${PAGES_FN_BUILD}" "pages-build-app-functions-check:${PAGES_FN_CHECK}" "pages-deploy-app-functions-dry-run:${PAGES_FN_DEPLOY}" "release-version-dry-run:${RV_DRY}" "release-version-dry-run-check:${RV_DRY_CHECK}" "release-version-scenarios:${RV_SCENARIOS}" "commitlint:${COMMITLINT}" "release-oidc-subject:${RELEASE_OIDC}" "assets-publish-dry-run:${ASSETS_DRY}" "assets-publish-dry-run-check:${ASSETS_DRY_CHECK}" "assets-build:${ASSETS_BUILD}" "assets-build-check:${ASSETS_BUILD_CHECK}" "assets-gated-release:${ASSETS_GATED}" "assets-gated-release-stale:${ASSETS_GATED_STALE}" "assets-gated-release-check:${ASSETS_GATED_CHECK}" "pages-visual-dry-run:${VISUAL_DRY}" "pages-visual-dry-run-check:${VISUAL_DRY_CHECK}" "pages-visual-images-dry-run:${VISUAL_IMAGES}" "pages-visual-images-dry-run-check:${VISUAL_IMAGES_CHECK}"; do
+          for pair in "pages-build:${BUILD}" "pages-build-check:${BUILD_CHECK}" "pages-deploy:${DEPLOY}" "pages-deploy-production-dry-run:${DEPLOY_PRODUCTION_DRY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "app-verify-docs-only:${APP_VERIFY_DOCS_ONLY}" "app-verify-docs-only-check:${APP_VERIFY_DOCS_ONLY_CHECK}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}" "lib-publish-storybook-dry-run:${LIB_STORYBOOK_DRY}" "lib-publish-storybook-dry-run-check:${LIB_STORYBOOK_DRY_CHECK}" "db-migrate-dry-run:${DB_MIGRATE_DRY}" "db-migrate-dry-run-digest:${DB_MIGRATE_DIGEST}" "db-migrate-dry-run-check:${DB_MIGRATE_CHECK}" "pages-deploy-app-site:${PAGES_DEPLOY_SITE}" "pages-deploy-app-dry-run:${PAGES_DEPLOY_DRY}" "pages-deploy-app-live:${PAGES_DEPLOY_LIVE}" "pages-deploy-app-live-check:${PAGES_DEPLOY_LIVE_CHECK}" "autofix-dirty:${AUTOFIX_DIRTY}" "autofix-clean:${AUTOFIX_CLEAN}" "autofix-check:${AUTOFIX_CHECK}" "autofix-no-dispatch:${AUTOFIX_NO_DISPATCH}" "token-write-probe:${TOKEN_PROBE}" "db-template-sync-skip:${DB_SYNC_SKIP}" "db-template-sync-dry-run:${DB_SYNC_DRY}" "db-template-sync-check:${DB_SYNC_CHECK}" "pages-build-app-functions:${PAGES_FN_BUILD}" "pages-build-app-functions-check:${PAGES_FN_CHECK}" "pages-deploy-app-functions-dry-run:${PAGES_FN_DEPLOY}" "release-version-dry-run:${RV_DRY}" "release-version-dry-run-check:${RV_DRY_CHECK}" "release-version-scenarios:${RV_SCENARIOS}" "commitlint:${COMMITLINT}" "release-oidc-subject:${RELEASE_OIDC}" "assets-publish-dry-run:${ASSETS_DRY}" "assets-publish-dry-run-check:${ASSETS_DRY_CHECK}" "assets-github-packages-dry-run:${ASSETS_GHP_DRY}" "assets-github-packages-dry-run-check:${ASSETS_GHP_DRY_CHECK}" "assets-build:${ASSETS_BUILD}" "assets-build-check:${ASSETS_BUILD_CHECK}" "assets-gated-release:${ASSETS_GATED}" "assets-gated-release-stale:${ASSETS_GATED_STALE}" "assets-gated-release-check:${ASSETS_GATED_CHECK}" "pages-visual-dry-run:${VISUAL_DRY}" "pages-visual-dry-run-check:${VISUAL_DRY_CHECK}" "pages-visual-images-dry-run:${VISUAL_IMAGES}" "pages-visual-images-dry-run-check:${VISUAL_IMAGES_CHECK}" "pages-visual-app-dry-run:${VISUAL_APP_DRY}" "pages-visual-app-dry-run-check:${VISUAL_APP_DRY_CHECK}" "pages-visual-app-images-dry-run:${VISUAL_APP_IMAGES}" "pages-visual-app-images-dry-run-check:${VISUAL_APP_IMAGES_CHECK}"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != success ]; then
@@ -2982,6 +3146,14 @@ jobs:
               echo "OK ${name} success"
             fi
           done
+          # pages-visual-deps.yml skips a fork's pull request (#61); the app
+          # capture then installs its public dependency from the registry.
+          if [ "${VISUAL_APP_DEPS}" = success ] || { [ "${VISUAL_APP_DEPS}" = skipped ] && [ "${IS_FORK_PR}" = true ]; }; then
+            echo "OK pages-visual-app-deps ${VISUAL_APP_DEPS}"
+          else
+            echo "::error::pages-visual-app-deps result is ${VISUAL_APP_DEPS}"
+            failed=1
+          fi
           if [ "$failed" -ne 0 ]; then
             exit 1
           fi

@@ -13,6 +13,7 @@ import {
   loadBannedSteps,
   main,
 } from "./check-caller-contract.mjs";
+import { runnerCommands } from "./workflow-command.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "check-caller-contract.mjs");
 const PIN = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
@@ -484,4 +485,18 @@ jobs:
 
 test("main() --help exits 0", () => {
   assert.equal(main(["--help"]), 0);
+});
+
+// .github#261: a thrown error is one encoded ::error:: line. runnerCommands
+// (workflow-command.mjs) reads the log as the runner does.
+
+test("a thrown error prints one encoded ::error:: line, not a raw report", () => {
+  const root = join(mkdtempSync(join(tmpdir(), "caller-contract-")), "x\r\n::stop-commands::y%");
+  mkdirSync(join(root, ".github"), { recursive: true });
+  writeFileSync(join(root, ".github/workflows"), ""); // a file, so reading the folder throws
+  const cli = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+  assert.equal(cli.status, 1);
+  const log = cli.stdout + cli.stderr;
+  assert.deepEqual(runnerCommands(log), ["error"], log);
+  assert.match(log, /^::error::.*x%0D%0A::stop-commands::y%25/m);
 });

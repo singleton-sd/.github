@@ -37,7 +37,8 @@ on:
         type: string
         default: when-lead-intake-enabled
       preview_base_path:
-        description: Optional Astro/base path for PR preview builds (e.g. /pr-preview/pr-12/)
+        description: >-
+          Optional Astro/base path for PR preview builds (e.g. /pr-preview/pr-12/). Retired with deployed pull request previews (.github#277): still works on @v1, removed in the next major (.github#283); do not use.
         type: string
         default: ""
       run_a11y:
@@ -60,7 +61,7 @@ on:
       public_turnstile_site_key:
         description: >-
           Optional override for vars.PUBLIC_TURNSTILE_SITE_KEY (public site key
-          only). Preview callers may pass the Cloudflare dummy key. When
+          only). Retired preview callers (.github#277) may pass the Cloudflare dummy key. When
           App Configuration is enabled (pages-build-app-config.yml), a
           non-empty value wins over the store.
         type: string
