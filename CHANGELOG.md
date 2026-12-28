@@ -1,16 +1,19 @@
 # Changelog
 
 Hand-maintained. The `self-release` job does not rewrite or commit this file.
+Unreleased entries wait in [`changelog.d/`](changelog.d/README.md) until a
+fold PR moves them here (.github#309).
 
 ## Unreleased
 
-- **@v1 preview paths warn** (.github#322). `pages-deploy.yml` with
-  `mode: preview`, `pages-build.yml` or `pages-build-app-config.yml` with
-  `preview_base_path`, and `pages-visual.yml` with `preview_url` still work,
-  but print a `::warning::` naming .github#277 (previews retired) and
-  .github#283 (v2 removes them). The build workflows'
-  warning reaches leasemate-marketing's `preview.yml`, which never calls
-  `pages-deploy.yml`. Tests in `scripts/pages-preview-deprecation.test.sh`.
+- **pages-visual: a merged pull request stays green when its pull read
+  fails** (.github#190). `visual-review` trusts
+  `github.event.pull_request.merged` (new env `VISUAL_EVENT_MERGED`): a
+  `closed` or label event that says merged passes the merged head without
+  reading the pull request, so a read that fails after the retries of #185,
+  or returns stale data, no longer turns it red. It still fails when another
+  open pull request has the same head, or when that list read fails too. An event from before the merge,
+  or an unmerged one, changes nothing. Test in `scripts/pages-visual.test.mjs`.
 
 - **pages-build-app: default-branch note and summary test** (.github#241).
   `docs/pages.md` now limits "reads the store but cannot deploy" to callers

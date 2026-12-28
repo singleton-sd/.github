@@ -47,7 +47,7 @@ Releases are cut by [`.github/workflows/self-release.yml`](.github/workflows/sel
 | pages | [`pages-smoke.yml`](.github/workflows/pages-smoke.yml) | Live Pages smoke: HTTP 200, title/root needle, CSS/JS content-types | `contents: read` | none | active | org starter `pages-production.yml` |
 | pages | [`pages-visual-deps.yml`](.github/workflows/pages-visual-deps.yml) | For app frontends with private `@singleton-sd` packages: fetch them with the run's `GITHUB_TOKEN` in a job that runs no pull request code, and hand the pnpm store to `pages-visual.yml` (`dependency_store`) ([docs](docs/pages.md#app-frontends-github277)) | `contents: read`, `packages: read` | none | active (self-test) | none yet (react-app-template planned) |
 | pages | [`pages-visual-images.yml`](.github/workflows/pages-visual-images.yml) | Desktop and mobile screenshots of the changed pages in a pull request comment, from the report of `pages-visual.yml` ([docs](docs/pages.md#screenshots-pages-visual-imagesyml)) | `contents: write`, `pull-requests: write` (one job, no pull request code) | none | active | none yet (marketing-template#23 planned) |
-| self | [`self-ci.yml`](.github/workflows/self-ci.yml) | Required check `self-ci`: actionlint, shellcheck, policy tests, contract lint, zizmor | n/a (this repo) | none | active | this repository |
+| self | [`self-ci.yml`](.github/workflows/self-ci.yml) | Required check `self-ci`: actionlint, shellcheck, policy tests, contract lint, zizmor, CHANGELOG fragment checks ([`changelog.d/`](changelog.d/README.md), #309) | n/a (this repo) | none | active | this repository |
 | self | [`self-test.yml`](.github/workflows/self-test.yml) | Required check `self-test`: local Pages fixture build, deploy `dry_run`, live smoke | n/a (this repo) | none | active | this repository |
 | self | [`self-release.yml`](.github/workflows/self-release.yml) | After those checks pass on `main`, cut annotated `v1.x.y` and move floating `v1` | n/a (this repo) | none (OIDC, Key Vault; `RELEASE_APP_PRIVATE_KEY` accepted and ignored, .github#275) | active | this repository |
 | security | [`security-scan.yml`](.github/workflows/security-scan.yml) | actionlint, zizmor, gitleaks, dependency review, caller contract | `contents: read`, `pull-requests: read` | none | active | none yet |
@@ -170,7 +170,7 @@ jobs:
 
 | Input | Default | Notes |
 | --- | --- | --- |
-| `mode` | required | `production`. `preview` is retired (.github#277): it still works on `@v1`, with a deprecation warning (.github#322; leasemate-marketing until .github#301) and goes in the next major (.github#283); do not use it |
+| `mode` | required | `production`. `preview` is retired (.github#277): it still works on `@v1`, with a deprecation warning (.github#322) and goes in the next major (.github#283); do not use it |
 | `working_directory` | `.` | Site package directory relative to the repository root |
 | `dist_path` | `dist` | Relative to `working_directory` |
 | `preview_umbrella` | `pr-preview` | Also used as JamesIves `clean-exclude` so production does not wipe previews. A folder path such as `pr-preview` or `docs/pr-preview`: each segment starts with a letter, digit or `_` and holds only letters, digits, `.`, `_`, `-`. Anything else, empty included, fails before any push (#94). Pass the same value to the production and preview calls, or the production clean deletes the previews |
