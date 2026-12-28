@@ -23,6 +23,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   unchanged; there is no opt-out input yet.
   `scripts/commitlint-pr-title.test.sh` runs the step on a temp repo.
 
+- **release-version: `working_directory` is normalised** (.github#245).
+  `packages//web`, `packages/./web` and `./packages/web/` now all mean
+  `packages/web` in the semantic-release config, the push job's `verify`
+  and the `source_sha` gate, so a caller's own release commit is no longer
+  refused because git prints the path in its normal form. New
+  `normalizeWorkingDirectory()` in `scripts/release-version-push.mjs`;
+  absolute paths and `..` are still refused. No caller sets the input today.
+
 - **release-version: the committer identity is pinned by a test**
   (.github#244). A new test in `scripts/release-version-push.test.mjs`
   fails when the `GIT_COMMITTER_EMAIL` that `release-version.yml` exports
