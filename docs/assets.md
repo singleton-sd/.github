@@ -52,6 +52,10 @@ One workflow run per merge to `main`:
    Re-running failed jobs still joins the queue: it can cancel a waiting push
    run, or be cancelled itself. Re-run only when no Release run is waiting,
    and check that the re-run attempt completed.
+   Keep one Release workflow, and one package, per repository: two workflows
+   in one group cancel each other's waiting run, and docs/release.md's caller
+   uses the same group ([one Release workflow per
+   repository](release.md#one-release-workflow-per-repository), .github#302).
 3. When it released, `assets-publish.yml` builds that tag once and publishes it:
    - **npm** (public repos only, on `ubuntu-latest`; .github#270): the
      tarball, with Trusted Publishing (`--provenance`, no token),

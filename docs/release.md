@@ -120,7 +120,8 @@ jobs:
     # never holds or queues the group. A closed planning milestone (title
     # not v<digit>) gets a group of its own: GitHub keeps only the newest
     # waiting run in a group, so its no-op run could otherwise replace a
-    # waiting push run (.github#303). Same rule as assets.md's caller.
+    # waiting push run (.github#303). The same group as assets.md's caller:
+    # see "One Release workflow per repository" below (.github#302).
     concurrency:
       group: >-
         ${{ github.event_name == 'milestone'
@@ -131,7 +132,7 @@ jobs:
         || startsWith(github.event.milestone.title, 'v6') || startsWith(github.event.milestone.title, 'v7')
         || startsWith(github.event.milestone.title, 'v8') || startsWith(github.event.milestone.title, 'v9'))
         && format('release-noop-{0}', github.run_id)
-        || 'release-version' }}
+        || format('release-version-{0}', github.ref) }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -140,6 +141,28 @@ jobs:
     with:
       release_type: ${{ inputs.release_type || '' }}
 ```
+
+### One Release workflow per repository
+
+A repository releases from one Release workflow (.github#302). Both
+documented callers, this one and [assets.md](assets.md#caller)'s, use the
+same group, `release-version-<ref>` (plus the planning-milestone rule), so
+a second Release workflow would at least queue rather than race to push
+`main`. It would still replace the other's waiting run: GitHub keeps only
+the newest waiting run in a group and cancels the older one. A cancelled
+push run's release waits for the next merge; a cancelled milestone or
+manual run is dropped and must be started again (re-close the milestone or
+start a new manual run).
+
+These callers release one package per repository. A second package isn't
+supported yet: in one run, its release would see the first package's
+release commit as a moved tip (above, .github#217). No caller repository
+has two packages today; raise it on .github#302 before adding one.
+
+The group used to be a plain `release-version` here. A caller still using
+it doesn't share a queue with the new name, so change the group only while
+no Release run is queued or in progress, and change every copy in the
+repository at once.
 
 No repository variable is needed for releases: the repository needs only
 its `main`-only federated credential on the release app (below), and the App
