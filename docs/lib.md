@@ -132,6 +132,18 @@ Authorization header, and a fresh store, cache and home directory per run:
 Don't pin pnpm 11.0.0: it ignores `NPM_CONFIG_USERCONFIG`, so lib-publish's
 installs get no token.
 
+Don't keep another auth line for `npm.pkg.github.com` in your project
+`.npmrc` (.github#318). Measured with a registry that accepts only the
+right token, on 9.15.0, 10.33.4, 10.34.0, 11.3.0, 11.22.0 and 12.31.0:
+
+- A literal token there (`//npm.pkg.github.com/:_authToken=ghp_...`) wins
+  over the user config on all six; a stale one gets a 401.
+- A line that reads a variable lib-publish doesn't set, such as
+  `${NPM_TOKEN}`, sends no token on 11.3.0. 9.15.0, 10.33.4 and 10.34.0 fall
+  back to the user config, and 11.22.0 and 12.31.0 ignore the line.
+
+Delete the line, or make it read `${NODE_AUTH_TOKEN}`.
+
 ### Caller (`release.yml`)
 
 ```yaml
