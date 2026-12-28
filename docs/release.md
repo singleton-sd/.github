@@ -66,7 +66,8 @@ time while its caller keeps `squash_merge` true (the default), because it
 may be squashed, and the check stays red whichever button is used
 (.github#314). A repo that lands PRs with merge commits or rebases sets
 `squash_merge: false` and turns squash merging off; then the revert PR
-passes. Do not retype the header or edit out the `This reverts commit`
+passes. A repo that keeps squash merging has no green path: an admin lands
+the revert with a merge commit or **Rebase and merge** despite the check. Do not retype the header or edit out the `This reverts commit`
 line.
 
 GitHub's **Revert** button writes the same git message, so its commit works

@@ -52,9 +52,10 @@ on:
           a multi-commit PR's title must leave room for it. Set false only if
           the repo lands every PR with a merge commit or a rebase: the
           one-commit squash-header check is skipped and the title gets the
-          full 100 characters (.github#315). The repo's own merge settings
-          are not readable with the job's token, so this input is the only
-          signal.
+          full 100 characters (.github#315). With true, a one-commit PR in
+          git's revert form fails, since a squash would make it cancel
+          nothing (.github#314). The repo's own merge settings are not
+          readable with the job's token, so this input is the only signal.
         type: boolean
         default: true
 
@@ -149,10 +150,10 @@ jobs:
       # Multi-commit PRs land under the title, which the title step checks.
       # A message the shared config ignores as it lands (fixup!, Merge ...)
       # is not linted on main either, so it is not checked here. Git's revert
-      # forms (REVERT, MERGE_REVERT in the shared config) are not checked
-      # either: landed with a merge commit or a rebase the header is
-      # unchanged and needs no length check, and squashed it fails on main
-      # whatever its length (.github#259, #314).
+      # forms (REVERT, MERGE_REVERT in the shared config) are not
+      # length-checked. Squashed, they fail on main whatever their length, so
+      # with squash_merge true they fail here (.github#259, #314); with false
+      # the step exits above.
       - name: Check one-commit squash header
         if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event.pull_request.commits == 1 }}
         working-directory: ${{ inputs.working_directory }}
@@ -215,7 +216,7 @@ jobs:
             # this PR may land with a squash, which adds " (#N)" to the
             # revert header: the push lint on main then fails it, as it
             # cancels nothing. Fail now, while it can still land otherwise.
-            echo "::error::This one-commit PR is git's revert form, and this repo may squash-merge it: a squash adds ' (#N)' to the header, so it cancels nothing and fails the push lint on main. This check reads only the squash_merge input, so it stays red whichever button is used: a repo that lands PRs with merge commits or rebases sets squash_merge: false (and turns squash merging off), then lands this with a merge commit or Rebase and merge (docs/release.md#backing-out-a-breaking-change)."
+            echo "::error::This one-commit PR is git's revert form, and this repo may squash-merge it: a squash adds ' (#N)' to the header, so it cancels nothing and fails the push lint on main. This check reads only the squash_merge input, so it stays red whichever button is used: a repo that lands PRs with merge commits or rebases sets squash_merge: false (and turns squash merging off), then lands this with a merge commit or Rebase and merge. A repo that keeps squash merging has no green path for a one-commit revert: an admin lands it with a merge commit or Rebase and merge despite this check (docs/release.md#backing-out-a-breaking-change)."
             exit 1
           fi
           if [ "${length}" = "ignored" ]; then
