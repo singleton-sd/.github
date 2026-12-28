@@ -2962,7 +2962,9 @@ jobs:
   # setup-node in case a reused workspace still holds caller files at the
   # root: Yarn 1 runs a .yarnrc yarn-path (or .yarnrc.yml yarnPath) script
   # even for yarn --version (.github#325). The control step proves the
-  # markers fire without the guards.
+  # marker fires without the guard. The json.py half is covered by the
+  # azure-kv-read and release-app-config-read shell tests, which run the real
+  # scripts from a planted directory.
   token-setup-isolation:
     name: token-setup-isolation
     runs-on: ubuntu-latest
@@ -2970,14 +2972,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Plant yarn-path and json.py markers in the workspace
+      - name: Plant yarn-path markers in the workspace
         run: |
           set -euo pipefail
           printf 'require("fs").writeFileSync(%s, "ran"); console.log("1.22.0");\n' \
             "\"${RUNNER_TEMP}/yarn-path-ran\"" > yarn-marker.js
           printf 'yarn-path "./yarn-marker.js"\n' > .yarnrc
           printf 'yarnPath: ./yarn-marker.js\n' > .yarnrc.yml
-          printf 'import pathlib\npathlib.Path("%s").touch()\n' "${RUNNER_TEMP}/json-ran" > json.py
 
       - name: Control, without YARN_IGNORE_PATH the marker runs
         run: |
@@ -2987,10 +2988,8 @@ jobs:
             exit 1
           fi
           yarn --version >/dev/null 2>&1 || true
-          python3 -c 'import json' 2>/dev/null || true
           [ -e "${RUNNER_TEMP}/yarn-path-ran" ] || { echo "::error::the .yarnrc marker did not run without YARN_IGNORE_PATH"; exit 1; }
-          [ -e "${RUNNER_TEMP}/json-ran" ] || { echo "::error::the json.py marker did not run without -I"; exit 1; }
-          rm -f "${RUNNER_TEMP}/yarn-path-ran" "${RUNNER_TEMP}/json-ran"
+          rm -f "${RUNNER_TEMP}/yarn-path-ran"
 
       - name: Set up Node.js as lib-publish's tag job does
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -2999,20 +2998,17 @@ jobs:
         with:
           node-version: 24
 
-      - name: Neither marker ran
+      - name: The marker did not run
         env:
           YARN_IGNORE_PATH: "1"
         run: |
           set -euo pipefail
           yarn --version >/dev/null 2>&1 || true
-          python3 -I -c 'import json'
-          for m in yarn-path-ran json-ran; do
-            if [ -e "${RUNNER_TEMP}/${m}" ]; then
-              echo "::error::${m}: a checkout file ran in a token job's setup."
-              exit 1
-            fi
-          done
-          echo "OK no .yarnrc script and no json.py ran"
+          if [ -e "${RUNNER_TEMP}/yarn-path-ran" ]; then
+            echo "::error::a .yarnrc script ran in a token job's setup."
+            exit 1
+          fi
+          echo "OK no .yarnrc script ran"
 
   self-test:
     name: self-test

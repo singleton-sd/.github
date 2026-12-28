@@ -1,0 +1,250 @@
+// Replays lib-publish's tag job and release-version's push job, step by step
+// from the workflow YAML, against a local bare "origin" (.github#325). Both
+// jobs only run for real on a release, so this is what shows the caller/
+// checkout, the working directories, the git commands, core.hooksPath and
+// the branch and tag push still line up.
+//
+// Each `run:` step runs as written, with its env and working-directory.
+// `uses:` steps are emulated: actions/checkout clones the local origin (or
+// copies this repository's scripts and actions for the shared tooling), release-app-token returns a
+// dummy token, setup-node and the never-run nested pins are skipped, and the
+// release bundle is put where download-artifact would put it.
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { loadYaml } from "./lint-contract.mjs";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const GIT_ENV = {
+  PATH: process.env.PATH,
+  HOME: process.env.HOME,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "fixture",
+  GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+  GIT_COMMITTER_NAME: "fixture",
+  GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+};
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
+const pkg = (version) => `${JSON.stringify({ name: "@singleton-sd/fixture", version }, null, 2)}\n`;
+// The subject release-version-push.mjs requires; built so this file never
+// holds the CI-skip marker itself.
+const RELEASE_SUBJECT = (tag) => `chore(release): ${tag} ${["[skip", "ci]"].join(" ")}`;
+
+function loadJob(file, name) {
+  const wf = loadYaml(readFileSync(join(ROOT, ".github/workflows", file), "utf8"));
+  return wf.jobs[name];
+}
+
+// A caller repository on a bare origin. Its commit carries the files a
+// hostile commit on main could plant for tools that start in the workspace.
+function callerOrigin(dir) {
+  const origin = join(dir, "origin.git");
+  const seed = join(dir, "seed");
+  git(dir, "init", "--quiet", "--bare", "--initial-branch=main", origin);
+  git(dir, "clone", "--quiet", origin, seed);
+  git(seed, "checkout", "--quiet", "-b", "main");
+  writeFileSync(join(seed, "package.json"), pkg("0.1.0"));
+  writeFileSync(join(seed, "CHANGELOG.md"), "# Changelog\n");
+  writeFileSync(join(seed, ".yarnrc"), 'yarn-path "./marker.js"\n');
+  writeFileSync(join(seed, "json.py"), "raise SystemExit('planted json.py ran')\n");
+  git(seed, "add", "-A");
+  git(seed, "commit", "--quiet", "-m", "fix: thing");
+  git(seed, "push", "--quiet", "origin", "main");
+  return { origin, seed, sourceSha: git(seed, "rev-parse", "HEAD") };
+}
+
+function replay({ job, ws, runnerTemp, origin, exprs }) {
+  const bin = join(runnerTemp, "bin");
+  mkdirSync(bin, { recursive: true });
+  // gh: no release exists yet; creating one is recorded.
+  writeFileSync(
+    join(bin, "gh"),
+    `#!/bin/sh\nif [ "$1 $2" = "release view" ]; then exit 1; fi\necho "$@" >> "${runnerTemp}/gh.log"\n`,
+  );
+  chmodSync(join(bin, "gh"), 0o755);
+  const home = join(runnerTemp, "home");
+  mkdirSync(home, { recursive: true });
+  const marker = join(runnerTemp, "hook-ran");
+  const outputs = {};
+  const evalExpr = (raw) => {
+    const key = raw.trim();
+    const m = /^steps\.([\w-]+)\.outputs\.([\w-]+)$/.exec(key);
+    if (m) return outputs[m[1]]?.[m[2]] ?? "";
+    if (!(key in exprs)) throw new Error(`replay: no value for \${{ ${key} }}`);
+    return exprs[key];
+  };
+  const sub = (v) => String(v).replace(/\$\{\{([^}]*)\}\}/g, (_, e) => evalExpr(e));
+  const log = [];
+
+  for (const step of job.steps) {
+    const cond = String(step.if ?? "");
+    if (/github\.run_attempt == 0/.test(cond)) continue;
+    const uses = String(step.uses ?? "");
+    const w = Object.fromEntries(Object.entries(step.with ?? {}).map(([k, v]) => [k, sub(v)]));
+    if (uses.startsWith("actions/checkout@")) {
+      const dest = join(ws, w.path ?? "");
+      if (w.repository) {
+        // A copy, not a link: the scripts' "run as main" check compares
+        // real paths.
+        for (const sub of ["scripts", "actions"]) cpSync(join(ROOT, sub), join(dest, sub), { recursive: true });
+      } else {
+        mkdirSync(dest, { recursive: true });
+        git(dest, "clone", "--quiet", origin, ".");
+        git(dest, "checkout", "--quiet", "--detach", w.ref);
+        // Hooks a reused workspace could hold: core.hooksPath must skip them.
+        for (const hook of ["pre-commit", "pre-push", "reference-transaction"]) {
+          writeFileSync(join(dest, ".git/hooks", hook), `#!/bin/sh\necho ${hook} >> "${marker}"\n`);
+          chmodSync(join(dest, ".git/hooks", hook), 0o755);
+        }
+      }
+      log.push(`checkout ${w.path ?? "."}`);
+    } else if (uses.startsWith("actions/setup-node@") || uses.startsWith("actions/download-artifact@")) {
+      log.push(`skip ${uses.split("@")[0]}`);
+    } else if (uses.includes("/actions/release-app-token")) {
+      outputs[step.id] = { token: "fixture-token", "app-slug": "singleton-release", source: "fixture" };
+      log.push("token");
+    } else if (step.run) {
+      assert.doesNotMatch(step.run, /\$\{\{/, `${step.name}: no expressions inside run`);
+      const out = join(runnerTemp, `out-${log.length}`);
+      writeFileSync(out, "");
+      const env = {
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: home,
+        GITHUB_WORKSPACE: ws,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_OUTPUT: out,
+        GITHUB_STEP_SUMMARY: join(runnerTemp, "summary.md"),
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_REPOSITORY: "singleton-sd/fixture",
+        GITHUB_SERVER_URL: "https://github.com",
+        ...Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, sub(v)])),
+      };
+      const cwd = step["working-directory"] ? join(ws, sub(step["working-directory"])) : ws;
+      const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+        cwd,
+        env,
+        encoding: "utf8",
+      });
+      if (r.status !== 0 && !/always\(\)/.test(cond)) {
+        throw new Error(`step "${step.name}" exited ${r.status}\n${r.stdout}\n${r.stderr}`);
+      }
+      if (step.id) {
+        outputs[step.id] = Object.fromEntries(
+          readFileSync(out, "utf8")
+            .split("\n")
+            .filter((l) => /^[\w-]+=/.test(l))
+            .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
+        );
+      }
+      if (process.env.REPLAY_DEBUG) console.error(`== ${step.name}\n${r.stdout}${r.stderr}`);
+      log.push(`run ${step.name}`);
+    } else {
+      throw new Error(`replay: no emulation for ${uses}`);
+    }
+  }
+  return { outputs, log, hookRan: existsSync(marker) };
+}
+
+function workspace() {
+  const dir = mkdtempSync(join(tmpdir(), "token-replay-"));
+  const ws = join(dir, "ws");
+  const runnerTemp = join(dir, "temp");
+  mkdirSync(ws);
+  mkdirSync(runnerTemp);
+  return { dir, ws, runnerTemp };
+}
+
+test("lib-publish tag: bump commit and tag reach origin from caller/", () => {
+  const { dir, ws, runnerTemp } = workspace();
+  const { origin, sourceSha } = callerOrigin(dir);
+  const { outputs, log, hookRan } = replay({
+    job: loadJob("lib-publish.yml", "tag"),
+    ws,
+    runnerTemp,
+    origin,
+    exprs: {
+      "needs.plan.outputs.source_sha": sourceSha,
+      "needs.plan.outputs.version": "0.2.0",
+      "needs.plan.outputs.tag": "v0.2.0",
+      "needs.plan.outputs.needs_bump_commit": "true",
+      "inputs.working_directory": ".",
+      "inputs.packages": ".",
+      "inputs.tag_prefix": "v",
+      "job.workflow_repository": "singleton-sd/.github",
+      "job.workflow_sha": "0".repeat(40),
+      "github.workflow_ref": "singleton-sd/fixture/.github/workflows/release.yml@refs/heads/main",
+    },
+  });
+  assert.ok(log.includes("checkout caller"), log.join("\n"));
+  assert.deepEqual(readdirSync(ws).sort(), [".github-workflows-src", "caller"]);
+  const tagged = git(origin, "rev-parse", "v0.2.0^{commit}");
+  assert.equal(git(origin, "rev-parse", "refs/heads/main"), tagged);
+  assert.equal(git(origin, "rev-parse", `${tagged}^`), sourceSha);
+  assert.equal(git(origin, "log", "-1", "--format=%s", tagged), "chore(release): v0.2.0");
+  assert.equal(git(origin, "log", "-1", "--format=%an", tagged), "singleton-release[bot]");
+  assert.equal(outputs.tag.release_sha, tagged);
+  assert.equal(hookRan, false, "a hook in caller/.git/hooks ran");
+  assert.equal(
+    spawnSync("git", ["-C", join(ws, "caller"), "config", "--local", "--get-all", "http.https://github.com/.extraheader"]).status,
+    1,
+    "no auth header left in caller/.git/config",
+  );
+});
+
+test("release-version push: release commit and tag reach origin from caller/", () => {
+  const { dir, ws, runnerTemp } = workspace();
+  const { origin, seed, sourceSha } = callerOrigin(dir);
+  writeFileSync(join(seed, "package.json"), pkg("0.1.1"));
+  writeFileSync(join(seed, "CHANGELOG.md"), "# Changelog\n\n## 0.1.1\n\n- thing\n");
+  git(seed, "add", "-A");
+  git(seed, "commit", "--quiet", "-m", RELEASE_SUBJECT("v0.1.1"));
+  const releaseSha = git(seed, "rev-parse", "HEAD");
+  git(seed, "tag", "v0.1.1");
+  const plan = join(runnerTemp, "release-version-plan");
+  mkdirSync(plan);
+  git(seed, "bundle", "create", "--quiet", join(plan, "release.bundle"), "refs/heads/main", "refs/tags/v0.1.1", `^${sourceSha}`);
+  writeFileSync(join(plan, "notes.md"), "- thing\n");
+
+  const { outputs, log, hookRan } = replay({
+    job: loadJob("release-version.yml", "push"),
+    ws,
+    runnerTemp,
+    origin,
+    exprs: {
+      "needs.plan.outputs.source_sha": sourceSha,
+      "needs.plan.outputs.release_sha": releaseSha,
+      "needs.plan.outputs.version": "0.1.1",
+      "needs.plan.outputs.tag": "v0.1.1",
+      "needs.plan.outputs.artifact": "release-version-plan",
+      "inputs.tag_prefix": "v",
+      "inputs.working_directory": ".",
+      "inputs.bump_package_json": "true",
+      "github.event.repository.default_branch || 'main'": "main",
+      "runner.temp": runnerTemp,
+      "job.workflow_repository": "singleton-sd/.github",
+      "job.workflow_sha": "0".repeat(40),
+      "github.workflow_ref": "singleton-sd/fixture/.github/workflows/release.yml@refs/heads/main",
+    },
+  });
+  assert.ok(log.includes("checkout caller"), log.join("\n"));
+  assert.deepEqual(readdirSync(ws).sort(), [".github-workflows-src", "caller"]);
+  assert.equal(git(origin, "rev-parse", "refs/heads/main"), releaseSha);
+  assert.equal(git(origin, "rev-parse", "refs/tags/v0.1.1"), releaseSha);
+  assert.equal(outputs.push.pushed, "true");
+  assert.equal(hookRan, false, "a hook in caller/.git/hooks ran");
+  assert.match(readFileSync(join(runnerTemp, "gh.log"), "utf8"), /^release create v0\.1\.1 /m);
+});

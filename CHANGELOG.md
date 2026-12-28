@@ -17,8 +17,12 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   files. Their git steps run in `caller/`. setup-node also keeps
   `YARN_IGNORE_PATH=1`, for a reused workspace with caller files left at the
   root. The test fails on a token job that checks the caller out at the
-  root. The self-test job `token-setup-isolation` plants `.yarnrc` and
-  `json.py` markers and shows they run without the guards and not with them.
+  root. The self-test job `token-setup-isolation` plants a `.yarnrc` marker
+  and shows it runs without the guard and not with it.
+  `scripts/token-jobs-replay.test.mjs` replays both jobs' steps from the
+  workflow YAML against a local bare origin: the checkout into `caller/`,
+  the git and release commands, `core.hooksPath`, and the branch and tag
+  push.
 
 - **No deployed pull request previews; visual checks for app frontends**
   (.github#277). The `pages-preview.yml` org starter is removed: it deployed
