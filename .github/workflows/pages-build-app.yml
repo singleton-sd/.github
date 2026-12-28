@@ -434,7 +434,11 @@ jobs:
           dir="${RUNNER_TEMP}/pages-build-app-fetch"
           rm -rf "${dir}"
           mkdir -p "${dir}"
-          cp "${lockfile}" "${dir}/pnpm-lock.yaml"
+          # Without the top-level patchedDependencies block: the patch files
+          # aren't in this folder, so pnpm fetch would fail. The store holds
+          # unpatched tarballs either way; the offline install applies the
+          # patches from the original lockfile.
+          awk '/^patchedDependencies:/ { skip = 1; next } skip && /^[^[:space:]]/ { skip = 0 } !skip' "${lockfile}" > "${dir}/pnpm-lock.yaml"
           # Literal ${NODE_AUTH_TOKEN}: pnpm reads it from the environment.
           # shellcheck disable=SC2016
           printf '%s\n' '@singleton-sd:registry=https://npm.pkg.github.com/' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' > "${dir}/.npmrc"

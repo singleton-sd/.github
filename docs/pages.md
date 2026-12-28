@@ -460,6 +460,10 @@ sends the token to `npm.pkg.github.com` only, and runs `pnpm fetch
 `.pnpmfile.cjs` hook, lifecycle script or project `.npmrc` runs or picks the
 token's host.
 
+`pnpm patch` patches still work. The fetch's copy of the lockfile leaves
+out `patchedDependencies`, because the patch files aren't there, and the
+offline install applies the patches from the original lockfile.
+
 Until the fetch is done, the checkout is sparse. It holds only the
 `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `package.json`, `.npmrc` and `.nvmrc`
 files that setup and the fetch read as data. So no `.pnpmfile.cjs`, `.yarnrc`,

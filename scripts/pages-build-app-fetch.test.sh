@@ -182,6 +182,10 @@ run site 'mkdir -p apps/site && ln -s apps/site site && echo ws > apps/pnpm-lock
 # A symlinked lockfile is refused: cp would follow it anywhere.
 if run app 'mkdir -p app && echo lock > real.yaml && ln -s ../real.yaml app/pnpm-lock.yaml'; then fail "a symlinked lockfile must fail"; fi
 grep -q 'must be a regular file' "$T/out" || fail "symlink error: $(cat "$T/out")"
+# patchedDependencies is left out of the fetch's copy (its patch files are
+# not there); everything else is kept as is.
+run app 'mkdir -p app && printf "lockfileVersion: '"'"'9.0'"'"'\npatchedDependencies:\n  left-pad@1.3.0:\n    hash: abc\n    path: patches/left-pad@1.3.0.patch\nimporters:\n  .:\n    dependencies: {}\n" > app/pnpm-lock.yaml' || fail "patched lockfile must pass: $(cat "$T/out")"
+[ "$(cat "$T/tmp/pages-build-app-fetch/pnpm-lock.yaml")" = "$(printf "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies: {}")" ] || fail "the fetch copy must drop only patchedDependencies: $(cat "$T/tmp/pages-build-app-fetch/pnpm-lock.yaml")"
 if run app 'mkdir -p app'; then fail "no lockfile must fail"; fi
 grep -q 'No pnpm-lock.yaml' "$T/out" || fail "no lockfile error"
 

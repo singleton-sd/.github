@@ -37,7 +37,9 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   uses pnpm's default store, which persists on self-hosted runners;
   GitHub-hosted (public repo) builds lose the setup-node store cache.
   Later steps get the store through `npm_config_store_dir`. A project with
-  a `.pnpmfile.cjs` keeps working. A project `.npmrc` that names another
+  a `.pnpmfile.cjs` keeps working, and so do `pnpm patch` patches (the
+  fetch's lockfile copy leaves out `patchedDependencies`; the offline
+  install applies them). A project `.npmrc` that names another
   registry, scope or store, a `supportedArchitectures`, `configDependencies`
   or `storeDir` setting, or a local `file:` or directory dependency now
   fails up front with a clear error.
