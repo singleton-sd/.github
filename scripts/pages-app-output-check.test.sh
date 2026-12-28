@@ -42,6 +42,20 @@ bad "routes include extra path" SITE="$(fn extra '{"version":1,"include":["/api/
 bad "routes wrong version" SITE="$(fn v2 '{"version":2,"include":["/api/bff/*"],"exclude":[]}')" FUNCTIONS=true
 bad "routes not json" SITE="$(fn nojson 'not json')" FUNCTIONS=true
 bad "routes bad exclude" SITE="$(fn badex '{"version":1,"include":["/api/bff/*"],"exclude":"/x"}')" FUNCTIONS=true
+# Any symlink in the output is refused (.github#323).
+d="$(site sym-file)"; ln -s /etc/hostname "${d}/leak.txt"
+bad "static, symlinked file" SITE="${d}"
+d="$(site sym-dir)"; mkdir -p "${d}/assets"; ln -s "${T}" "${d}/assets/up"
+bad "static, symlinked folder" SITE="${d}"
+d="$(site sym-dangling)"; ln -s "${T}/nowhere" "${d}/gone"
+bad "static, dangling symlink" SITE="${d}"
+d="$(fn sym-fn)"; ln -s /etc/hostname "${d}/leak.txt"
+bad "opt-in, symlinked file" SITE="${d}" FUNCTIONS=true
+# The output folder itself may be a symlink.
+ln -s "$(site real-out)" "${T}/linked-out"
+ok "static, output folder is a symlink" SITE="${T}/linked-out"
+ln -s "$(fn real-fn)" "${T}/linked-fn"
+ok "opt-in, output folder is a symlink" SITE="${T}/linked-fn" FUNCTIONS=true
 d="$(fn link)"; rm -rf "${d}/_worker.js"; mkdir -p "${T}/elsewhere"; echo x > "${T}/elsewhere/index.js"; ln -s "${T}/elsewhere" "${d}/_worker.js"
 bad "opt-in, worker is a symlink" SITE="${d}" FUNCTIONS=true
 bad "bad functions value" SITE="$(fn badval)" FUNCTIONS=yes

@@ -19,7 +19,8 @@
 #   "##[add-mask]x" or a CR followed by "::add-mask::x" is not run
 #   (.github#256);
 # - a one-commit PR's commit header must leave room for the " (#N)" its
-#   squash merge adds (.github#257);
+#   squash merge adds (.github#257), measured as the longer of git's
+#   subject and commitlint's header; a "gpg:" first line fails (.github#329);
 # - squash_merge false drops both squash allowances (.github#315).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -294,7 +295,11 @@ squash_base="$(git -C "$squash_repo" rev-parse HEAD)"
 run_squash() {
   local name="$1" want_code="$2" want_sub="$3" header="$4" code head
   shift 4
-  printf '%s\n\n%s\n' "$header" "Body line long enough to show that only the header counts, not this paragraph at all." >"$T/msg"
+  if [ -n "${NO_BODY:-}" ]; then
+    printf '%s' "$header" >"$T/msg"
+  else
+    printf '%s\n\n%s\n' "$header" "Body line long enough to show that only the header counts, not this paragraph at all." >"$T/msg"
+  fi
   git -C "$squash_repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty --cleanup=verbatim -F "$T/msg"
   head="$(git -C "$squash_repo" rev-parse HEAD)"
   set +e
@@ -322,6 +327,32 @@ run_squash "96-character one-commit header, squash_merge true, fails" 1 "must be
 run_squash "96-character one-commit header, squash_merge false, not checked" 0 \
   "squash_merge is false: PRs land with a merge commit or a rebase" "$h96" SQUASH_MERGE=false
 run_squash "95-character header with CRLF passes" 0 "One-commit squash header is 95 characters" "$h95"$'\r'
+# .github#329: the header is the longer of git's subject (the first
+# paragraph after blank lines, lines trimmed and joined with a space: the
+# squash title) and the first line as written; the raw first line alone
+# would read "\n\nfix: ..." as 0 characters. A
+# "gpg:" first line fails: commitlint drops it, but a squash lands it.
+# Round 1's repro: a short first line with a long second line in the same
+# paragraph lands as a 111-character subject.
+run_squash "multi-line first paragraph is measured as git's subject" 1 "The commit header is 111 characters" \
+  "fix: short"$'\n'"$(printf 'x%.0s' $(seq 90)) continued"
+# git trims each line's end and joins with one space: "fix: a  " / "  b"
+# lands as "fix: a   b" (10), as git log --format=%s prints it.
+run_squash "subject joins trimmed lines with a space" 0 "One-commit squash header is 10 characters" "fix: a  "$'\n'"  b"
+# git trims trailing spaces, but a title taken from the first line as
+# written may keep them, so they count (fail safe): 95 + 2 is 97.
+run_squash "trailing spaces on the first line count" 1 "The commit header is 97 characters" "$h95 "$'\t'
+# Only space, tab and CR are blank to git: a no-break-space line stays in
+# the first paragraph, so it lands in the title.
+run_squash "a no-break-space line is not blank" 1 "The commit header is 108 characters" \
+  "fix: short"$'\n\xc2\xa0\n'"$(printf 'x%.0s' $(seq 95))"
+NO_BODY=1 run_squash "blank message fails" 1 "::error::The commit message is empty or blank" $'\n \n'
+h99="fix: $(printf 'x%.0s' $(seq 94))"
+run_squash "header after leading blank lines is measured" 1 "::error::The commit header is 99 characters" $'\n\n'"$h99"
+run_squash "header after CRLF blank lines is measured" 1 "(got '$h99')" $'\r\n\r\n'"$h99"
+run_squash "gpg: first line fails" 1 "::error::The commit message starts with a 'gpg:' line." $'gpg: Signature made\nfix: x'
+run_squash "gpg: line after blank lines fails" 1 "starts with a 'gpg:' line" $'\n gpg: x\nfix: x'
+run_squash "95-character header after a blank line passes" 0 "One-commit squash header is 95 characters" $'\n'"$h95"
 run_squash "100-character one-commit header fails" 1 "::error::The commit header is 100 characters" "$h100"
 # PR #1234: " (#1234)" is 8 characters, so 92 is the limit.
 run_squash "93-character header on PR #1234 fails" 1 "must be at most 92" \

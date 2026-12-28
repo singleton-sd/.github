@@ -190,7 +190,7 @@ PY
 mkdir -p "$T/bin" "$T/fe"
 cat >"$T/bin/pnpm" <<'SH'
 #!/usr/bin/env bash
-{ echo "pwd=$(pwd)"; echo "args=$*"; echo "files=$(ls -A | tr '\n' ' ')"; echo "token=${NODE_AUTH_TOKEN:-}"; } >>"$PNPM_LOG"
+{ echo "pwd=$(pwd)"; echo "args=$*"; echo "files=$(ls -A | tr '\n' ' ')"; echo "token=${NODE_AUTH_TOKEN:-}"; echo "workspace=${NPM_CONFIG_WORKSPACE_DIR:-}"; } >>"$PNPM_LOG"
 store=""; while [ $# -gt 0 ]; do [ "$1" = --store-dir ] && store="$2"; shift; done
 mkdir -p "$store/v10/files/00" && printf '#!/bin/sh\n' >"$store/v10/files/00/bin-exec" && chmod +x "$store/v10/files/00/bin-exec"
 [ -z "${PNPM_FAIL:-}" ]
@@ -205,7 +205,9 @@ fetch_run() {
 lock_pub='lockfileVersion: 9.0'
 lock_priv="  '@singleton-sd/kit-ui@1.0.0':"
 fetch_run true apps/web "" "mkdir -p apps/web && echo '${lock_priv}' > apps/web/pnpm-lock.yaml" || fail "private repo fetch should pass: $(cat "$T/out")"
-grep -qx "files=.npmrc pnpm-lock.yaml " "$T/fe/log" || fail "the fetch folder must hold only the lockfile and the .npmrc: $(cat "$T/fe/log")"
+grep -qx "files=.npmrc package.json pnpm-lock.yaml " "$T/fe/log" || fail "the fetch folder must hold only the lockfile, the .npmrc and an empty package.json: $(cat "$T/fe/log")"
+[ "$(cat "$T/fe/tmp/visual-deps-pr/package.json")" = "{}" ] || fail "the fetch package.json must be {} (.github#343)"
+grep -qx "workspace=$T/fe/tmp/visual-deps-pr" "$T/fe/log" || fail "the fetch must pin NPM_CONFIG_WORKSPACE_DIR to its own folder (.github#343): $(cat "$T/fe/log")"
 grep -qx "args=fetch --store-dir $T/fe/tmp/visual-deps-store --ignore-scripts --ignore-pnpmfile" "$T/fe/log" || fail "fetch args: $(cat "$T/fe/log")"
 grep -qx "token=tok" "$T/fe/log" || fail "the fetch should see the token"
 # shellcheck disable=SC2016 # literal ${NODE_AUTH_TOKEN}
@@ -258,6 +260,9 @@ for bad in '{"packageManager":"pnpm@10.0.0","devEngines":{"packageManager":{"nam
   grep -q 'devEngines.packageManager must be' "$T/out" || fail "no devEngines error for ${bad}: $(cat "$T/out")"
   [ ! -s "$T/pm.out" ] || fail "a refused devEngines must output no version"
 done
+# The error says the hash suffix is not checked (.github#343).
+if pm '{"packageManager":"pnpm@latest"}'; then fail "pnpm@latest should fail"; fi
+grep -q 'pnpm/action-setup does not check it' "$T/out" || fail "the packageManager error must say the hash is not checked: $(cat "$T/out")"
 for bad in '{}' '{"packageManager":"pnpm@https://x.example/p.tgz"}' '{"packageManager":"pnpm@github:a/b"}' '{"packageManager":"npm@10.0.0"}' '{"packageManager":"pnpm@10.0.0","packageManag\u0065r":"pnpm@file:../x"}' '{"packageManager":"pnpm@latest"}' '{"packageManager":"pnpm@9.15.0"}' '{"packageManager":"pnpm@8.6.0+sha512.abc123"}'; do
   if pm "$bad"; then fail "packageManager ${bad} should fail"; fi
 done

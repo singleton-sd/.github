@@ -107,8 +107,10 @@ jobs:
 
       # Only the files the fetch and the pnpm check read; no other pull
       # request file reaches the runner. Non-cone patterns also match a
-      # folder of that name, with its contents, so the !name/ lines leave
-      # such folders out (.github#332).
+      # folder of that name, with its contents. The !name/ lines leave out
+      # such a folder's other files; a pnpm-lock.yaml or pnpm-workspace.yaml
+      # inside it still matches an include line, like any other
+      # (.github#332, .github#343).
       - name: Check out the pull request lockfile
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -268,6 +270,14 @@ jobs:
             rm -rf "${dir}"
             mkdir -p "${dir}"
             cp "${lockfile}" "${dir}/pnpm-lock.yaml"
+            # This folder is the project and workspace root (.github#343): an
+            # empty package.json here, and NPM_CONFIG_WORKSPACE_DIR below.
+            # Otherwise pnpm searches upward, so a package.json or
+            # pnpm-workspace.yaml left above RUNNER_TEMP on a reused runner
+            # would pick the pnpm version (managePackageManagerVersions), and
+            # a parent package.json's folder .npmrc would be read instead of
+            # this one, and with it the registry.
+            echo '{}' > "${dir}/package.json"
             if [ "${REPO_PRIVATE}" = true ]; then
               # Literal ${NODE_AUTH_TOKEN}: pnpm reads it from the environment.
               # shellcheck disable=SC2016
@@ -276,7 +286,7 @@ jobs:
               # A public repository never sends the token anywhere.
               : > "${dir}/.npmrc"
             fi
-            (cd "${dir}" && pnpm fetch --store-dir "${store}" --ignore-scripts --ignore-pnpmfile)
+            (cd "${dir}" && NPM_CONFIG_WORKSPACE_DIR="${dir}" pnpm fetch --store-dir "${store}" --ignore-scripts --ignore-pnpmfile)
           }
           if ! pr_lock="$(find_lock .)"; then
             echo "::error::No pnpm-lock.yaml in ${WORKING_DIRECTORY} or a parent folder."
