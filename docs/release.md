@@ -120,7 +120,10 @@ jobs:
     # never holds or queues the group. A closed planning milestone (title
     # not v<digit>) gets a group of its own: GitHub keeps only the newest
     # waiting run in a group, so its no-op run could otherwise replace a
-    # waiting push run (.github#303). Same rule as assets.md's caller.
+    # waiting push run (.github#303). Same rule as assets.md's caller. A
+    # title with a leading space stays in the queue (release-version trims
+    # it); other leading whitespace (a tab) can't be tested here, so start
+    # release titles with v<digit> (release-version warns, .github#307).
     concurrency:
       group: >-
         ${{ github.event_name == 'milestone'

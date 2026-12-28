@@ -539,6 +539,8 @@ test('milestoneQueueWarning matches the caller group', () => {
   for (const t of ['V1', 'V2 roadmap', ' Visual polish', ' V1']) assert.ok(queued(t), JSON.stringify(t));
   for (const t of ['\tv1.2.0', '\u00a0v1.2.0', '\nv1']) assert.ok(outside(t), JSON.stringify(t));
   assert.ok(!milestoneQueueWarning('V2\r\n::stop-commands::x').includes('\n::'), 'title is escaped');
+  // % is encoded, so the runner shows the title as typed.
+  assert.match(milestoneQueueWarning('V2 50%25 done'), /"V2 50%2525 done"/);
 });
 
 test('release_type auto lets commit types decide', async () => {
