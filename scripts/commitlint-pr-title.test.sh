@@ -412,6 +412,12 @@ run_squash "long merge-revert fails while the repo may squash" 1 "git's revert f
 typed_revert_msg="revert: fix: x"$'\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567.'
 run_squash "typed revert fails while the repo may squash" 1 \
   "::error::This one-commit PR is a typed 'revert:' commit" "$typed_revert_msg"
+# The analyzer's revertPattern ignores case and allows space before the SHA
+# line, so these still cancel unsquashed and must fail too.
+sha40=0123456789abcdef0123456789abcdef01234567
+for line in "this reverts commit $sha40." "THIS REVERTS COMMIT $sha40." "  This reverts commit $sha40."; do
+  run_squash "typed revert with '${line:0:22}' fails" 1 "a typed 'revert:' commit" "revert: fix: x"$'\n\n'"$line"
+done
 run_squash "typed revert after blank lines fails" 1 "a typed 'revert:' commit" $'\n\n'"$typed_revert_msg"
 run_squash "GitHub Revert after blank lines fails" 1 "git's revert form" $'\n\n'"$revert_msg"
 run_squash "typed revert passes with squash_merge false" 0 "squash_merge is false" "$typed_revert_msg" SQUASH_MERGE=false

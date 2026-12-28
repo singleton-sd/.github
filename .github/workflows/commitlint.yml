@@ -258,7 +258,7 @@ jobs:
             # .github#351: squashed, "revert: <header> (#N)" passes the push
             # lint with a warning but cancels nothing, so the reverted commit
             # still counts in the next release. Fail closed, as for git's form.
-            echo "::error::This one-commit PR is a typed 'revert:' commit with a 'This reverts commit' line, and this repo may squash-merge it: a squash adds ' (#N)' to the header, so release-version.yml cancels nothing and the reverted commit still counts in the next release. This check reads only the squash_merge input, so it stays red whichever button is used. Revert with git's own message instead (git revert <sha>) and land it as docs/release.md#backing-out-a-breaking-change says; a repo that lands PRs with merge commits or rebases sets squash_merge: false (and turns squash merging off)."
+            echo "::error::This one-commit PR is a typed 'revert:' commit with a 'This reverts commit' line, and this repo may squash-merge it: a squash adds ' (#N)' to the header, so release-version.yml cancels nothing and the reverted commit still counts in the next release. This check reads only the squash_merge input, so it stays red whichever button is used. A repo that lands PRs with merge commits or rebases sets squash_merge: false (and turns squash merging off). A repo that keeps squash merging has no green path that still cancels: an admin or anyone with bypass rights merges it past this check, with a merge commit or Rebase and merge where enabled, or else a squash merge after editing the commit back to this commit's own message, copied unchanged: no ' (#N)' in the title, and this commit's body as the whole body (docs/release.md#backing-out-a-breaking-change). To land a change that cancels nothing, drop the 'This reverts commit' line."
             exit 1
           fi
           if [ "${length}" = "empty" ]; then
@@ -338,7 +338,7 @@ jobs:
             # line first, so a revert title cancels nothing. Fail closed.
             revert_title='^revert(\([^)]*\))?!?:'
             if [ "${PR_COMMITS:-0}" -gt 1 ] && [[ "${title}" =~ ${revert_title} ]]; then
-              echo "::error::Pull request title '${shown}' is a revert, and this repo may squash-merge this multi-commit PR: the squash lands the title plus '${suffix}' without git's 'This reverts commit' line, so release-version.yml cancels nothing. To cancel a commit, revert it in a one-commit PR with git's own message (docs/release.md#backing-out-a-breaking-change); otherwise retitle it with the type of the change. ${rerun}"
+              echo "::error::Pull request title '${shown}' is a revert, and this repo may squash-merge this multi-commit PR: the squash lands the title plus '${suffix}' without git's 'This reverts commit' line, so release-version.yml cancels nothing. Retitle it with the type of the change (for example 'chore: back out x'): the title then lints, and if its commits are git reverts, landing it with a merge commit or Rebase and merge keeps them unchanged, so they still cancel; a squash cancels nothing whatever the title (docs/release.md#backing-out-a-breaking-change). ${rerun}"
               exit 1
             fi
           fi

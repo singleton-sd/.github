@@ -99,6 +99,16 @@ test('a typed revert with a SHA line passes with a warning', () => {
   assert.match(run.stdout, /0 problems, 1 warnings/);
 });
 
+// .github#351: the analyzer's revertPattern ignores case and allows space
+// before the SHA line, so these forms warn too.
+test('a typed revert with a lowercase or indented SHA line warns too', () => {
+  for (const line of [`this reverts commit ${SHA}.`, `  This reverts commit ${SHA}.`]) {
+    const run = report(`revert: back out drop x\n\n${line}`);
+    assert.equal(run.status, 0, run.stdout);
+    assert.match(run.stdout, /\[revert-typed\]/, line);
+  }
+});
+
 test('a typed revert with a short SHA or text before the SHA line still warns', () => {
   for (const message of [
     `revert: feat: x\n\nThis reverts commit ${SHA.slice(0, 7)}.`,
