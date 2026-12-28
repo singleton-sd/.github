@@ -13,6 +13,31 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   open pull request has the same head, or when that list read fails too. An event from before the merge,
   or an unmerged one, changes nothing. Test in `scripts/pages-visual.test.mjs`.
 
+- **release-version: `working_directory` is normalised** (.github#245).
+  `packages//web`, `packages/./web` and `./packages/web/` now all mean
+  `packages/web` in the semantic-release config, the push job's `verify`
+  and the `source_sha` gate, so a caller's own release commit is no longer
+  refused because git prints the path in its normal form. New
+  `normalizeWorkingDirectory()` in `scripts/release-version-push.mjs`;
+  absolute paths and `..` are still refused. No caller sets the input today.
+
+- **release-version: the committer identity is pinned by a test**
+  (.github#244). A new test in `scripts/release-version-push.test.mjs`
+  fails when the `GIT_COMMITTER_EMAIL` that `release-version.yml` exports
+  for semantic-release differs from `RELEASE_COMMITTER_EMAIL`, the address
+  the `source_sha` gate checks. The `source_sha` input description now says
+  what docs/release.md says: only this package's own App-committed release
+  commits (this `tag_prefix`, this `working_directory`) keep a moved tip
+  releasable. The gate fixtures in `release/semantic/test/release.test.mjs`
+  set author and committer through the environment, so the suite passes
+  with `GIT_COMMITTER_EMAIL` exported. No behaviour change.
+
+- **docs/assets.md: commitlint has a workflow file of its own** (.github#254).
+  The asset repo shape lists `.github/workflows/commitlint.yml`, which calls
+  `commitlint.yml` on `pull_request` with `edited` in its types, so a retitle
+  re-runs the title check; `ci.yml` keeps the build. The caller changes are
+  in kit-ui, leasemate-assets, poc-inkads-assets and assets-template.
+
 - **release-app-token reads its settings from App Configuration**
   (.github#275, hard cut). On the OIDC path, after `azure/login` and before
   the Key Vault read, the action reads `platform:GHA_RELEASE_APP_ID` and
