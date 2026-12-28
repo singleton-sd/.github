@@ -196,6 +196,8 @@ jobs:
         run: bash scripts/pages-app-output-check.test.sh
       - name: Test the pages-deploy-app job summary
         run: bash scripts/pages-deploy-app-summary.test.sh
+      - name: Test the pages-build dist symlink check
+        run: bash scripts/pages-build-dist-symlinks.test.sh
 
       - name: Test Azure OIDC policy guard
         run: bash scripts/check-azure-oidc-policy.test.sh
