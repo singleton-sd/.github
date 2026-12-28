@@ -50,8 +50,10 @@ both** (.github#268):
 - body line `This reverts commit <its full 40-character SHA, as it is on the
   default branch>.`
 
-The conventionalcommits parser compares a revert on header and hash
-together; either one off (a short SHA included) and nothing is dropped. It
+The conventionalcommits parser reads the header and SHA from the revert
+(its pattern takes a SHA of any length), and `conventional-commits-filter`
+drops the reverted commit only when both equal that commit's exactly
+(`isMatch` trims, then compares). Either one off, a short SHA included, and nothing is dropped. It
 also reads a typed `revert: <the breaking commit's header>` with that body
 line, but lint only warns on that form (see [Commit types](#commit-types)),
 and a squash breaks it too (.github#351), so keep git's.
@@ -61,7 +63,9 @@ and a squash breaks it too (.github#351), so keep git's.
 # forms) since the last release tag, or in all history before the first
 # release. Callers keep tag_prefix v; with another prefix, match that
 # instead of v:
-range="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null)..HEAD" || range=HEAD
+# --exclude skips a hand-pushed prerelease tag (v2.0.0-rc.1), which
+# semantic-release does not count as a release either.
+range="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' 2>/dev/null)..HEAD" || range=HEAD
 git log --format='%H %s' -E --grep='^[a-z]+(\(.*\))?!:' --grep='BREAKING[ -]CHANGE:' "${range}"
 git revert <sha>   # keep git's message: Revert "<header>" + This reverts commit <sha>.
 ```
@@ -75,11 +79,14 @@ time while its caller keeps `squash_merge` true (the default), because it
 may be squashed, and the check stays red whichever button is used
 (.github#314). A repo that lands PRs with merge commits or rebases sets
 `squash_merge: false` and turns squash merging off; then the revert PR
-passes. A repo that keeps squash merging has no green path that still
-cancels: a typed `revert:` commit with the SHA line and a `revert:` title on
-a multi-commit PR fail the same way, and anything else lands a header that
-cancels nothing (.github#351). A repo admin, or anyone with bypass rights,
-merges past the red check: with a merge commit
+passes. A repo that keeps squash merging has no green path whose squash
+still cancels: a typed `revert:` commit with the SHA line and a `revert:`
+title on a multi-commit PR fail the same way. A revert commit plus an extra
+commit, in a PR titled for example `fix: undo x`, passes every check.
+Landed with a merge commit or **Rebase and merge** (where the repo allows
+them), the revert still cancels. Squashed, it lands in the body list
+(`* Revert "…"`), where it cancels nothing (.github#351). A repo admin, or
+anyone with bypass rights, merges past the red check: with a merge commit
 or **Rebase and merge** where enabled, or else a squash merge after editing
 the commit in the merge dialog back to the revert commit's own message,
 copied unchanged: delete ` (#N)` from the title, and replace the body with
@@ -103,8 +110,10 @@ of it ships as a patch on that major (2.0.0, then 2.0.1); it does not take
 the major back.
 
 Tested in `release/semantic/test/release.test.mjs`: a kept git message
-releases; a squash-titled revert, a retyped header and a reverted merge
-commit still fail; a revert after the major is a patch.
+releases, and so do a typed `revert: <header>` with the full SHA and a
+revert PR with an extra commit landed with a merge commit; a
+squash-titled revert, a retyped header, a 12-character SHA and a reverted
+merge commit still fail; a revert after the major is a patch.
 
 ### Caller
 
@@ -343,9 +352,12 @@ are ignored. CI always uses this copy, so a repository cannot loosen it.
 A `Revert …` commit passes only in git's own form: the header
 `Revert "<header>"` with nothing after the closing quote, and the line
 `This reverts commit <full 40-character sha>.` (.github#259).
-`release-version.yml`'s analyzer reads only that form as a revert, and it
-drops the reverted commit when both the header and the SHA match it
-exactly. So a revert of an unreleased commit releases nothing (both drop
+`release-version.yml`'s analyzer drops a reverted commit only when a revert
+names both its header and its full SHA exactly. Git's form passes lint. A
+typed `revert: <header>` with that line (quoted or not, the line in any
+case) also cancels, but lint only warns on it. The analyzer's pattern also
+reads `Revert <header>` without quotes and `Revert:`, which lint fails, and
+a short SHA, which never matches. So a revert of an unreleased commit releases nothing (both drop
 out), and a revert of a released commit releases a patch. A revert with a
 short SHA, with ` (#N)` after the quote (a squash merge adds it), with the
 line removed, or written by hand as `revert crash fix`, fails: it would
