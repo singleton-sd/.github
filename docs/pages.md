@@ -539,10 +539,11 @@ deploys production only from `production_branch`, which stays `main`
 because the deploy credential trusts `refs/heads/main` only. In a caller
 whose default branch is not `main` the two disagree: a push to `main` skips
 the `config` job, so the caller examples in this section would deploy a build with no
-store values to production (with only the warning), and a push to the
-default branch reads the store but cannot deploy. Keep the default branch
-`main` in every caller; today the only caller, `react-app-template`, does
-(.github#238).
+store values to production (with only the warning); and a caller that
+passes `app_config: true` on every run reads the store on a push to the
+default branch but cannot deploy that build. Keep the default branch `main`
+in every caller; the only callers, the apps made from `react-app-template`,
+keep `main` (the template's own `pages.yml` is guarded off) (.github#238).
 
 ## App deploys: `pages-deploy-app.yml`
 
