@@ -82,6 +82,24 @@ check "optional package missing, then installed" 0 2 "0 partial" "0"
 check "optional package always missing passes as npm does" 0 3 "0 partial" "0 partial" "0 partial"
 grep -q 'could not download: node_modules/native$' "$T/out" || fail "the missing optional package is not named"
 
+# .github#365: the paths come from the caller's lock file, so % and CR are
+# encoded in the warning and cannot end it or start another command.
+cp "$T/a b/package-lock.json" "$T/lock.json"
+node -e '
+  const { platform: os, arch: cpu } = process;
+  const packages = {
+    "": {},
+    "node_modules/x\r::stop-commands::tok": { optional: true, os: [os], cpu: [cpu] },
+    "node_modules/p%0A##[notice]y": { optional: true, os: [os], cpu: [cpu] },
+  };
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ packages }));
+' "$T/a b/package-lock.json"
+check "optional package names carrying commands" 0 3 "0 partial" "0 partial" "0 partial"
+! LC_ALL=C grep -q $'\r' "$T/out" || fail "a raw CR from a lock-file path reached the log"
+grep -qF 'could not download: node_modules/x%0D::stop-commands::tok, node_modules/p%250A##[notice]y' "$T/out" ||
+  fail "lock-file paths are not encoded in the warning: $(cat -A "$T/out")"
+cp "$T/lock.json" "$T/a b/package-lock.json"
+
 [ "$(cat "$T/limits")" = "30000 1" ] || fail "npm limits: $(cat "$T/limits"), expected 30000 1"
 npm_config_fetch_timeout=1234 npm_config_fetch_retries=0 check "limits set by the caller are kept" 0 1 "0"
 [ "$(cat "$T/limits")" = "1234 0" ] || fail "the caller's npm limits were replaced"

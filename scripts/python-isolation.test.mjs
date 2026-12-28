@@ -303,7 +303,9 @@ test("the root-checkout check catches each form in a job (.github#345)", () => {
 const EXEMPT_SNAPSHOTS = new Map([
   [
     ".github/workflows/pages-deploy.yml:deploy",
-    "444feee4aadfba486aa780ed6fccce17f53f177251b29c4d2bd1e4efd7ae3a9e",
+    // Re-checked for .github#360 (with its needs, .github#345): the added
+    // first step only echoes a warning.
+    "056355a7529952e4c809acdb49c5ad2de309022bc2ab0876e3c472640b36f24e",
   ],
   [
     ".github/workflows/db-template-sync.yml:sync",

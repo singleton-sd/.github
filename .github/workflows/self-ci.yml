@@ -166,6 +166,9 @@ jobs:
       - name: Test npm backport dist-tag decision
         run: bash scripts/npm-backport-tag.test.sh
 
+      - name: Test security-scan job summary
+        run: bash scripts/security-scan-summary.test.sh
+
       - name: Test GitHub Packages publish for asset repos
         run: bash scripts/assets-github-packages.test.sh
 
