@@ -196,6 +196,7 @@ fetch_run true apps/web "" "mkdir -p apps/web && echo '${lock_priv}' > apps/web/
 grep -qx "files=.npmrc pnpm-lock.yaml " "$T/fe/log" || fail "the fetch folder must hold only the lockfile and the .npmrc: $(cat "$T/fe/log")"
 grep -qx "args=fetch --store-dir $T/fe/tmp/visual-deps-store --ignore-scripts --ignore-pnpmfile" "$T/fe/log" || fail "fetch args: $(cat "$T/fe/log")"
 grep -qx "token=tok" "$T/fe/log" || fail "the fetch should see the token"
+# shellcheck disable=SC2016 # literal ${NODE_AUTH_TOKEN}
 [ "$(cat "$T/fe/tmp/visual-deps-pr/.npmrc")" = "$(printf '%s\n' '@singleton-sd:registry=https://npm.pkg.github.com/' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}')" ] || fail "fetch .npmrc"
 tar -tvf "$T/fe/tmp/visual-deps-store.tar" | grep -q '^-rwx.*bin-exec$' || fail "the store tar must keep executable bits"
 grep -qx "DEPS_TAR=$T/fe/tmp/visual-deps-store.tar" "$T/fe/env" || fail "DEPS_TAR"
