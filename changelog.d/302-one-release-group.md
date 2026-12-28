@@ -4,6 +4,6 @@
   planning-milestone rule, instead of a plain `release-version`. A new "One
   Release workflow per repository" section says why (a second workflow in
   the group would cancel the other's waiting run), that these callers
-  release one package per repository, and to rename the group only while no
-  Release run is queued or in progress. `scripts/release-docs.test.mjs`
+  release one package per repository (two packages: .github#372), and to
+  rename the group only while no Release run is queued or in progress. `scripts/release-docs.test.mjs`
   checks that both callers' groups are identical. Workflows are unchanged.

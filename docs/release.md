@@ -158,7 +158,9 @@ jobs:
 
 ### One Release workflow per repository
 
-A repository releases from one Release workflow (.github#302). Both
+A repository releases from one Release workflow (.github#302). This
+covers release-version callers; a lib-publish repository releases all its
+packages in one lib-publish run, with its own group ([lib.md](lib.md)). Both
 documented callers, this one and [assets.md](assets.md#caller)'s, use the
 same group, `release-version-<ref>` (plus the planning-milestone rule), so
 a second Release workflow would at least queue rather than race to push
@@ -169,9 +171,12 @@ manual run is dropped and must be started again (re-close the milestone or
 start a new manual run).
 
 These callers release one package per repository. A second package isn't
-supported yet: in one run, its release would see the first package's
-release commit as a moved tip (above, .github#217). No caller repository
-has two packages today; raise it on .github#302 before adding one.
+supported yet. With `source_sha` (assets.md), its release would see the
+first package's release commit as a moved tip (below, .github#217). Either
+way, each package's version would count every commit in the repository, a
+closed `vX.Y.Z` milestone would apply to both, and a job-level group would
+let the next run replace the second job while it waits. No caller
+repository has two packages today; see .github#372 before adding one.
 
 The group used to be a plain `release-version` here. A caller still using
 it doesn't share a queue with the new name, so change the group only while
