@@ -15,7 +15,7 @@ AEDT). It runs semantic-release on every merge to the default branch.
 | `docs:`, `chore:`, `ci:`, `test:`, `refactor:`, `style:`, `build:` only | none |
 | `feat!:` or a `BREAKING CHANGE:` footer | **fails the run**, unless a milestone or `release_type: major` asks for the major |
 | Milestone `vX.Y.Z ...` closed | exactly `X.Y.Z`; it must be the next patch, minor or major after the latest tag, or the run fails. Re-closing a released milestone does nothing. |
-| Milestone closed whose title does not start with `v<digit>` (`Visual polish`) | nothing: a planning milestone, `released=false`. A `v…` title that is malformed (`v1.2`) or not the next version still fails. |
+| Milestone closed whose title does not start with `v<digit>` (`Visual polish`) | nothing: a planning milestone, `released=false`. A `v…` title that is malformed (`v1.2`) or not the next version still fails. Don't start a planning title with `V<digit>` or whitespace: the documented caller's group would queue it (or run a release outside the queue), and the run warns (.github#328, .github#307). |
 | `workflow_dispatch` with `release_type` | that type (`major` included) |
 
 A release is one commit `chore(release): vX.Y.Z [skip ci]` on the default
@@ -47,14 +47,22 @@ default branch needs a revert commit that matches the breaking commit **on
 both** (.github#268):
 
 - header exactly `Revert "<the breaking commit's header>"`, and
-- body line `This reverts commit <its SHA, as it is on the default branch>.`
+- body line `This reverts commit <its full 40-character SHA, as it is on the
+  default branch>.`
 
 The conventionalcommits parser compares a revert on header and hash
-together; either one off and nothing is dropped.
+together; either one off (a short SHA included) and nothing is dropped. It
+also reads a typed `revert: <the breaking commit's header>` with that body
+line, but lint only warns on that form (see [Commit types](#commit-types)),
+and a squash breaks it too (.github#351), so keep git's.
 
 ```bash
-# Find the breaking commit (all three forms):
-git log --format='%H %s' -E --grep='^[a-z]+(\(.*\))?!:' --grep='BREAKING[ -]CHANGE:'
+# On an up-to-date default branch, find the breaking commit (all three
+# forms) since the last release tag, or in all history before the first
+# release. Callers keep tag_prefix v; with another prefix, match that
+# instead of v:
+range="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null)..HEAD" || range=HEAD
+git log --format='%H %s' -E --grep='^[a-z]+(\(.*\))?!:' --grep='BREAKING[ -]CHANGE:' "${range}"
 git revert <sha>   # keep git's message: Revert "<header>" + This reverts commit <sha>.
 ```
 
@@ -85,7 +93,10 @@ breaking commit) and the revert pull request is landed as above. It does
 not work when the breaking pull request was merged with a merge commit: the
 button reverts the merge commit (`This reverts commit <merge sha>,
 reversing changes made to …`), which does not name the breaking commit.
-Then run `git revert <breaking sha>` yourself instead.
+Then run `git revert <breaking sha>` yourself instead. When the breaking
+pull request was rebase-merged, its commits landed with new SHAs: check
+that the button's commit has the breaking commit's header and its SHA on
+the default branch, and if not, run `git revert <breaking sha>` yourself.
 
 Once the major is tagged, the breaking commit is behind the tag: a revert
 of it ships as a patch on that major (2.0.0, then 2.0.1); it does not take
@@ -120,7 +131,10 @@ jobs:
     # never holds or queues the group. A closed planning milestone (title
     # not v<digit>) gets a group of its own: GitHub keeps only the newest
     # waiting run in a group, so its no-op run could otherwise replace a
-    # waiting push run (.github#303). Same rule as assets.md's caller.
+    # waiting push run (.github#303). Same rule as assets.md's caller. A
+    # title with a leading space stays in the queue (release-version trims
+    # it); other leading whitespace (a tab) can't be tested here, so start
+    # release titles with v<digit> (release-version warns, .github#307).
     concurrency:
       group: >-
         ${{ github.event_name == 'milestone'

@@ -23,6 +23,7 @@ import semanticRelease from 'semantic-release';
 import { errorText, escapeData, printable, withCommandsStopped } from '../../scripts/workflow-command.mjs';
 import { hardenGitEnv } from './git-env.mjs';
 import { milestoneVersion } from './plugins/analyze.mjs';
+import { isReleaseMilestone, milestoneQueueWarning } from './milestone-title.mjs';
 import {
   RELEASE_COMMITTER_EMAIL,
   allowedFiles,
@@ -56,12 +57,8 @@ export function checkInputs({ tagPrefix, workingDirectory, releaseType, sourceSh
 /** 'auto' (a workflow_dispatch choice can't be empty for actionlint) means commit types decide. */
 export const normalizeReleaseType = (releaseType) => (releaseType === 'auto' ? '' : releaseType);
 
-/**
- * Only a milestone whose title starts with v<digit> asks for a release.
- * Others ("Visual polish") are planning milestones: closing one is a no-op.
- * A v<digit> title that is malformed or not the next version still fails.
- */
-export const isReleaseMilestone = (title) => /^v\d/.test(String(title ?? '').trim());
+// Title rules live in milestone-title.mjs (no dependencies, .github#328).
+export { isReleaseMilestone, milestoneQueueWarning };
 
 /** Fail when the caller ships its own semantic-release config. */
 export function refuseCallerConfig(repoRoot, workingDirectory) {
@@ -276,6 +273,8 @@ export async function run({
   bumpPackageJson = true,
   releaseType = '',
   milestoneTitle = '',
+  // Only a milestone event's group reads the title; others are always queued.
+  eventName = '',
   expectedSourceSha = '',
   repositoryUrl,
   github = mode === 'release',
@@ -288,6 +287,7 @@ export async function run({
   if (exportDir && mode !== 'local') throw new Error('exportDir needs mode local.');
   refuseCallerConfig(cwd, workingDirectory);
   releaseType = normalizeReleaseType(releaseType);
+  if (eventName === 'milestone') stdout.write(milestoneQueueWarning(milestoneTitle));
   if (milestoneTitle && !isReleaseMilestone(milestoneTitle)) {
     stdout.write(`Milestone "${printable(milestoneTitle)}" does not start with v<version>: not a release milestone, nothing to do.\n`);
     return { released: false, version: '', tag: '', cwd, sourceSha: '', releaseSha: '' };
@@ -398,6 +398,7 @@ async function main() {
     bumpPackageJson: e.BUMP_PACKAGE_JSON !== 'false',
     releaseType: e.RELEASE_TYPE || '',
     milestoneTitle: e.MILESTONE_TITLE || '',
+    eventName: e.GITHUB_EVENT_NAME || '',
     expectedSourceSha: e.EXPECTED_SOURCE_SHA || '',
     repositoryUrl: e.REPOSITORY_URL || undefined,
     exportDir: e.EXPORT_DIR || '',
