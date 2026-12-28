@@ -29,10 +29,12 @@ test("lists a missing optional package built for this platform", () => {
 });
 
 // .github#311: an invalid lock file is one encoded ::error:: line on stderr,
-// even when the JSON error quotes text that carries a command.
+// even when the JSON error quotes text that carries a command. The text is
+// short enough that V8 quotes all of it, so a raw message would put the
+// whole ::x:: command on a line of its own.
 test("an invalid lock file is one encoded ::error:: line", () => {
   const dir = mkdtempSync(join(tmpdir(), "npm-optional-missing-"));
-  writeFileSync(join(dir, "package-lock.json"), "x\r\n::stop-commands::y%");
+  writeFileSync(join(dir, "package-lock.json"), "\r\n::x::y%");
   const r = run(dir);
   assert.equal(r.status, 1);
   assert.equal(r.stdout, "");
