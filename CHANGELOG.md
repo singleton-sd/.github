@@ -21,6 +21,32 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `./PATH` script with no `#!` line is read under the step's shell. `>|` is no
   longer read as a pipe. Direct hits are unchanged.
 
+- **release-version: first-release link; backing out a `feat!`**
+  (.github#268). The first release of a repository with no tags no longer
+  links its notes and CHANGELOG heading to `compare/v0.0.0...v0.1.0` (that
+  tag never exists); it links to `commits/<tag>`. docs/release.md gets a
+  "Backing out a breaking change" section: the revert must match the
+  breaking commit on header (`Revert "<header>"`) and SHA
+  (`This reverts commit <sha>.`), so use `git revert` with git's message and
+  land it by rebase or merge commit (a squash title's ` (#N)` breaks the
+  match), or releases stay blocked with `EMAJORNOTFORCED`. It covers the
+  Revert button on a merge-committed pull request, finding all three
+  breaking forms, and a revert after a tagged major (a patch). Tests in
+  `release/semantic/test/release.test.mjs`.
+
+- **Asset packages: npmjs for public repos only, GitHub Packages opt-in**
+  (.github#270; Pato, 27 Dec 2026). `assets-publish.yml`'s `npm` job now
+  runs only when the event says the repo is public, never by an input, and
+  always on `ubuntu-latest` (npm Trusted Publishing supports cloud-hosted
+  runners only). New `assets-publish-github-packages.yml` builds the release
+  tag in its own run and publishes the tarball to GitHub Packages with
+  `GITHUB_TOKEN` (`packages: write`, no `id-token`): idempotent on
+  integrity, `backport` for older versions, refuses anything but
+  release-version's tag on the default branch, and for a public repo
+  refuses a tarball that differs from npmjs's. A separate workflow keeps
+  `@v1` callers that grant only `id-token: write` starting. Callers opt in
+  with the job in docs/assets.md.
+
 - **docs/assets.md: three more one-time setup steps** (.github#267). The
   npm Trusted Publisher must allow `npm publish` (configurations made after
   3 Sep 2026 allow only `npm stage publish`) and must publish within 2 days
