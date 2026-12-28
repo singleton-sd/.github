@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Checks for lib-publish's optional Storybook deploy to Cloudflare Pages
 # (.github#125). The storybook-build job runs it with CHECK_REF=false to
-# fail early on a bad input; the storybook-deploy job runs it with
-# CHECK_REF=true before it reads any token.
+# fail early on a bad input. CHECK_REF=true adds the ref rules that the
+# storybook-deploy job's if: applies before it calls pages-deploy-app.yml
+# (.github#173); no workflow step runs it that way today.
 #
 #   PROJECT          Cloudflare Pages project name (required)
 #   ACCOUNT_ID       Cloudflare account id, 32 lower-case hex (required)
@@ -10,8 +11,6 @@
 #   EVENT_NAME       github.event_name (with CHECK_REF=true)
 #   GITHUB_REF       the run's ref (with CHECK_REF=true)
 #   DEFAULT_BRANCH   github.event.repository.default_branch (with CHECK_REF=true)
-#   AZURE_CLIENT_ID  OIDC client id (with CHECK_REF=true)
-#   AZURE_TENANT_ID  OIDC tenant id (with CHECK_REF=true)
 #
 # The Cloudflare token can edit every Pages project on the account, and a
 # branch can change its own workflow, so no pull request run and no ref but
@@ -65,8 +64,5 @@ if [ -z "${default_branch}" ]; then
 fi
 if [ "${ref}" != "refs/heads/${default_branch}" ]; then
   fail "The Storybook deploy only runs from the default branch refs/heads/${default_branch} (ref is ${ref:-empty}). Nothing was deployed."
-fi
-if [ -z "${AZURE_CLIENT_ID:-}" ] || [ -z "${AZURE_TENANT_ID:-}" ]; then
-  fail "The Storybook deploy needs vars.AZURE_RELEASE_CLIENT_ID (or storybook_azure_client_id) and vars.AZURE_TENANT_ID to read the Cloudflare token over OIDC. Nothing was deployed."
 fi
 echo "OK Storybook deploy of ${project} from ${ref} (${event})"

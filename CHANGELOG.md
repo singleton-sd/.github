@@ -49,6 +49,57 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `scripts/pages-build-app-fetch.test.sh`, and the self-test fixture's
   `.pnpmfile.cjs` fails if it sees the token.
 
+- **No deployed pull request previews; visual checks for app frontends**
+  (.github#277). The `pages-preview.yml` org starter is removed: it deployed
+  each pull request with the release App key. The new `pages-visual.yml`
+  starter calls `pages-visual.yml` and `pages-visual-images.yml` for
+  Playwright checks and desktop and mobile screenshots on the pull request.
+  `pages-visual.yml` gains `build_script` (default `build`, so marketing
+  callers are unchanged) and `dependency_store`. The new reusable
+  `pages-visual-deps.yml` is for app frontends with private packages. It
+  fetches them with the run's `GITHUB_TOKEN` (`packages: read`, which the
+  caller grants) in its own job, which runs no pull request code (only the
+  lockfile, in an empty folder, with an `.npmrc` that sends the token to
+  npm.pkg.github.com only). It uploads the pnpm store, and `pages-visual.yml`
+  installs offline from it, so the job that runs pull request code holds no
+  token. No secret, so Dependabot pull requests work. A fork's pull request
+  skips the fetch (#61), a public repository refuses `@singleton-sd`
+  packages (its artifacts are public), the pull request's `packageManager`
+  must be a plain `pnpm@X.Y.Z` at 10.0.0 or later, and the store goes through the artifact as a
+  tar so executable bits survive.
+  `preview_url` and the `@v1` preview inputs (`mode: preview`,
+  `preview_base_path`) are marked retired. They still work on `@v1`:
+  leasemate-marketing moves off them in .github#301, and the next major
+  removes them (.github#283). The visual comment heading is now "Visual
+  review". docs/pages.md and the README drop the preview deploy
+  instructions and point the production credential question at
+  singleton-sd/engineering#577. Tests in `scripts/pages-visual-inputs.test.sh`
+  and the `pages-visual-app-*` self-test jobs.
+
+- **lib-publish: the Storybook deploys through `pages-deploy-app.yml`**
+  (.github#173). `storybook-deploy` is now a nested call to
+  `pages-deploy-app.yml`, the one job allowed to run wrangler with the
+  Cloudflare Pages token (rules/ci.md, engineering#462); no job in
+  `lib-publish.yml` runs wrangler or reads the token. It logs in as
+  `ssd-gha-pages-deploy-prod`: `storybook_azure_client_id` now defaults to
+  it, and the `vars.AZURE_RELEASE_CLIENT_ID` and `vars.AZURE_TENANT_ID`
+  fallbacks are gone. The other `storybook_*` inputs and the `storybook_url`
+  output are unchanged; no caller has the deploy on, so no caller changes.
+  A dry run calls it with `dry_run: true` in its own concurrency group; a live deploy runs only on `push` or `workflow_dispatch` from the
+  default branch, and `storybook-build` fails any other live event, or a
+  default branch name `pages-deploy-app.yml` would refuse, loudly before the
+  deploy (the packages are already published). `pages-deploy-app.yml` gains
+  optional `newest_release_tag`, `tag_prefix` and `commit_hash` inputs (the
+  newest-release check now runs there, before wrangler or any token, and is
+  skipped on a dry run) and a `url` output; its deploy concurrency group now
+  ends in `-dry-run-<run id>` or `-live`. `check-release-app-token-policy.sh` now
+  requires `storybook-deploy` to be exactly that call, with exactly the
+  pinned `needs`, `if`, `concurrency` and `with:` (no secrets, no steps, no
+  functions).
+  Tests in `scripts/lib-publish-jobs.test.mjs`,
+  `scripts/check-release-app-token-policy.test.sh` and the
+  `lib-publish-storybook-dry-run-check` self-test job.
+
 - **commitlint: a one-commit PR's header must leave room for ` (#N)`**
   (.github#257). A squash merge lands a one-commit PR under its commit
   header plus ` (#N)`, and the push lint on main holds that to 100
@@ -251,9 +302,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `check-release-app-token-policy.sh` refuses them. A releasing repository
   now needs only its federated credential, except that `pages-deploy.yml`
   still mints with `vars.RELEASE_APP_ID` and its repository secret in
-  either mode (production and preview),
-  and `lib-publish.yml`'s `storybook-deploy` still reads
-  `vars.AZURE_RELEASE_CLIENT_ID` and `vars.AZURE_TENANT_ID`. Needs the role
+  either mode (production and preview); `lib-publish.yml`'s Storybook
+  deploy reads no variable since .github#173. Needs the role
   and keys from engineering#578 before it ships.
 
 - **assets-publish: the npm job runs in the `npm` GitHub environment**
@@ -1146,12 +1196,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `storybook_token_secret_name` and `storybook_azure_client_id`. After a
   successful publish, `storybook-build` (read tokens only) builds the
   Storybook from the release commit and `storybook-deploy` deploys it with
-  pinned wrangler, reading the Cloudflare token from Key Vault over the
-  main-only release identity. The deploy never runs on a dry run, a pull
+  pinned wrangler, reading the Cloudflare token from Key Vault over a
+  main-only identity. The deploy never runs on a dry run, a pull
   request event or a ref other than the default branch (engineering#434),
   and a failure there reports that the packages are already published.
-  New outputs `storybook_artifact` and `storybook_url`. The release identity
-  needs *get* on `cloudflare-pages-api-token` before a caller turns it on.
+  New outputs `storybook_artifact` and `storybook_url`. Since .github#173
+  the deploy goes through `pages-deploy-app.yml` as
+  `ssd-gha-pages-deploy-prod`; the release identity never gets the token.
   Docs: `docs/lib.md`.
 
 - **New `pages-deploy-production.yml`** (.github#126): production deploy for
