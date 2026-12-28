@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -173,6 +173,25 @@ test('readPackages refuses non-@singleton-sd and private packages', () => {
     JSON.stringify({ name: A, version: '1.0.0', private: true }),
   );
   assert.throws(() => readPackages(dir, ['packages/a']), /private/);
+});
+
+// .github#368: no symlink in a package path, inside or out.
+test('readPackages refuses a package path that goes through a symlink', () => {
+  const outer = fixtureRepo();
+  const dir = path.join(outer, 'work');
+  mkdirSync(path.join(dir, 'packages/c'), { recursive: true });
+  mkdirSync(path.join(dir, 'packages/d'), { recursive: true });
+  writeFileSync(path.join(dir, 'packages/d/package.json'), JSON.stringify({ name: A, version: '0.1.0' }));
+  symlinkSync('../../packages/a', path.join(dir, 'packages/out'));
+  symlinkSync('../../../packages/b/package.json', path.join(dir, 'packages/c/package.json'));
+  symlinkSync('d', path.join(dir, 'packages/e'));
+  for (const pkg of ['packages/out', 'packages/c', 'packages/e']) {
+    assert.throws(() => readPackages(dir, [pkg]), /goes through a symlink/, pkg);
+  }
+  assert.equal(readPackages(dir, ['packages/d'])[0].name, A);
+  // The working directory itself may be reached through a symlink.
+  symlinkSync(dir, path.join(outer, 'work-link'));
+  assert.equal(readPackages(path.join(outer, 'work-link'), ['packages/d'])[0].name, A);
 });
 
 test('apply writes one version to every package.json; plan refuses non-main without dry_run', () => {

@@ -25,7 +25,7 @@
  * published, different fails. resume_tag republishes from a record.
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { runDirectly } from './run-directly.mjs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -416,8 +416,15 @@ export function parsePackageDirs(raw) {
 }
 
 export function readPackages(root, dirs) {
+  const base = realpathSync(root);
   const packages = dirs.map((dir) => {
     const file = path.join(root, dir, 'package.json');
+    // No symlink in a package path: one could lead tag's version write out
+    // of the working directory, and git won't stage a path through one, so
+    // a bump commit would fail or leave the version out (.github#368).
+    if (realpathSync(file) !== path.join(base, dir, 'package.json')) {
+      throw new Error(`${dir}/package.json goes through a symlink: list the real folder in packages.`);
+    }
     const pkg = JSON.parse(readFileSync(file, 'utf8'));
     if (typeof pkg.name !== 'string' || !pkg.name.startsWith('@singleton-sd/')) {
       throw new Error(`${dir}/package.json: name must be an @singleton-sd/ package.`);
