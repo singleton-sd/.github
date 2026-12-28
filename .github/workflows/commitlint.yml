@@ -136,8 +136,11 @@ jobs:
       # suffix, so a 96-100 character header passed here and failed on main.
       # Multi-commit PRs land under the title, which the title step checks.
       # A message the shared config ignores as it lands (fixup!, Merge ...)
-      # is not linted on main either, so it is not checked here. GitHub's
-      # Revert "..." is not ignored once " (#N)" follows it (.github#259).
+      # is not linted on main either, so it is not checked here. Git's revert
+      # forms (REVERT, MERGE_REVERT in the shared config) are not checked
+      # either: landed with a merge commit or a rebase the header is
+      # unchanged and needs no length check, and squashed it fails on main
+      # whatever its length (.github#259, #314).
       - name: Check one-commit squash header
         if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event.pull_request.commits == 1 }}
         working-directory: ${{ inputs.working_directory }}
@@ -166,6 +169,8 @@ jobs:
           # header length in UTF-16 units, as commitlint counts (an emoji is
           # 2). A semver header such as "chore: 1.2.3" is ignored here but
           # not with " (#N)" after it, so the landed form is what counts.
+          # Prints "revert" for git's revert forms as committed (REVERT,
+          # MERGE_REVERT).
           # The message goes on stdin, and node takes the header from it: a
           # long body or header could pass the argv limit.
           length="$(cd "${tool}" && printf '%s' "${message}" | node --input-type=module -e '
@@ -176,6 +181,11 @@ jobs:
             for await (const chunk of process.stdin) chunks.push(chunk);
             const message = Buffer.concat(chunks).toString("utf8");
             const config = await load({}, { file });
+            const { REVERT, MERGE_REVERT } = await import(file);
+            if (REVERT.test(message) || MERGE_REVERT.test(message)) {
+              process.stdout.write("revert");
+              process.exit(0);
+            }
             const nl = message.indexOf("\n");
             const header = (nl < 0 ? message : message.slice(0, nl)).replace(/\r$/, "");
             const rest = nl < 0 ? "" : message.slice(nl);
@@ -183,6 +193,10 @@ jobs:
             const ignored = isIgnored(landed, { defaults: config.defaultIgnores, ignores: config.ignores });
             process.stdout.write(ignored ? "ignored" : String(header.length));
           ' -- "${tool}/commitlint.config.mjs" "${suffix}")"
+          if [ "${length}" = "revert" ]; then
+            echo "Git's revert form: header length not checked. Land it with a merge commit or Rebase and merge, not a squash (docs/release.md#backing-out-a-breaking-change)."
+            exit 0
+          fi
           if [ "${length}" = "ignored" ]; then
             echo "The shared commitlint config ignores this commit message as it lands on main; header length not checked."
             exit 0

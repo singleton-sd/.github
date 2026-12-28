@@ -320,10 +320,14 @@ run_squash "long header with % is encoded" 1 "(got 'fix: 100%25 $(printf 'x%.0s'
 # Messages the shared config ignores are not linted on main either.
 # GitHub's Revert button writes 'Revert "<header>"' and a "This reverts
 # commit <sha>." line.
-# The shared config ignores GitHub's Revert "..." only as committed; landed
-# as 'Revert "..." (#5)' it is linted on main (.github#259), so it is checked.
-run_squash "long GitHub Revert header is checked as it lands" 1 "::error::The commit header is 102 characters" \
+# Git's revert form is skipped with a note: length never matters for it
+# (.github#259, #314). Without the This-reverts line it is checked.
+run_squash "long GitHub Revert header is skipped with a note" 0 "Git's revert form: header length not checked" \
   "Revert \"fix: $(printf 'x%.0s' $(seq 88))\""$'\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567.'
+run_squash "long merge-revert header is skipped with a note" 0 "Git's revert form: header length not checked" \
+  "Revert \"Merge pull request #12 from singleton-sd/fix/$(printf 'x%.0s' $(seq 60))\""$'\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567, reversing\nchanges made to 89abcdef0123456789abcdef0123456789abcdef.'
+run_squash "long Revert header without 'This reverts commit' is checked" 1 "::error::The commit header is 102 characters" \
+  "Revert \"fix: $(printf 'x%.0s' $(seq 88))\""
 run_squash "long fixup! header is ignored" 0 "ignores this commit message" "fixup! $h96"
 # commitlint ignores a semver header such as "chore(x): 1.2.3", but not once
 # " (#5)" follows it on main, so a long one still fails.
