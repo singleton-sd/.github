@@ -14,7 +14,8 @@
   - a separator whose colons, or a legacy `##[` whose characters, have an
     ignorable code point between them (controls, format characters,
     combining marks), which the runner's culture-aware IndexOf skips, and a
-    `##[` it passes over because a combining mark follows;
+    `##[` or `::` it passes over because a combining mark or another
+    grapheme extender follows (the runner then reads the legacy form);
   - `internal-set-repo-path`, which is registered only for runner plugins,
     so in a step the runner reads the legacy form on that line.
   Checked against the runner's ActionCommand.cs. Where matching it exactly

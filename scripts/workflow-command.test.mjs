@@ -166,6 +166,14 @@ test('runnerCommands follows the runner on stop-commands tokens and the legacy f
   assert.deepEqual(runnerCommands('::stop-commands::t\n::foo:: ##[t]\n::error::x'), ['stop-commands', 'resume', 'error']);
   // OrdinalIgnoreCase never maps non-ASCII to ASCII: a name with U+212A (Kelvin) is unregistered, so it falls back.
   assert.deepEqual(runnerCommands('::stop-commands::tok\n::add-mas\u212a:: ##[tok]\n::error::x'), ['stop-commands', 'resume', 'error']);
+  // ICU rejects a separator whose second colon a grapheme extender follows: the runner falls back to the legacy form.
+  for (const x of ['\uff9e', '\u{1F3FB}', '\u0301']) {
+    assert.ok(runnerCommands(`::error::${x}##[warning]x`).includes('warning'), JSON.stringify(x));
+    assert.deepEqual(runnerCommands(`::stop-commands::tok\n::error::${x}##[tok]\n::error::boom`), ['stop-commands', 'resume', 'error'], JSON.stringify(x));
+  }
+  // ...and likewise one a Prepend character comes right before.
+  assert.ok(runnerCommands('::error file=\u0600::##[warning]x').includes('warning'));
+  assert.deepEqual(runnerCommands('::stop-commands::tok\n::error file=\u0600::##[tok]\n::error::boom'), ['stop-commands', 'resume', 'error']);
   // internal-set-repo-path is registered only for runner plugins: in a step it falls back to the legacy form.
   assert.deepEqual(runnerCommands('::stop-commands::tok\n::internal-set-repo-path::##[tok]\n::warning::x'), ['stop-commands', 'resume', 'warning']);
   assert.deepEqual(runnerCommands('::internal-set-repo-path::##[warning]x'), ['internal-set-repo-path', 'warning']);
@@ -181,7 +189,7 @@ test('runnerCommands follows the runner on stop-commands tokens and the legacy f
   assert.deepEqual(runnerCommands('##[stop-commands]a%5Db\n::a]b::\n::error::x'), ['stop-commands', 'resume', 'error']);
   assert.deepEqual(runnerCommands('::stop-commands::Abc\n::aBC::\n::error::x'), ['stop-commands', 'resume', 'error']);
   assert.deepEqual(runnerCommands('::stop-commands::abcs\n::abc\u017f::\n::error::x'), ['stop-commands', 'resume', 'error']);
-  // A stop starts only on the exact name: another case is reported but stops nothing.
+  // A stop starts only on the exact name. The runner may stop on another ASCII case; the helper then starts no stop, now or later (an over-count).
   assert.deepEqual(runnerCommands('::Stop-Commands::tok\n::error::x'), ['Stop-Commands', 'error']);
   // withCommandsStopped's random hex token still holds back what is between.
   const lines = [];

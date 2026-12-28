@@ -114,7 +114,7 @@ const unescapeV2 = (s) => s.replace(/%0D/g, '\r').replace(/%0A/g, '\n').replace(
 const unescapeLegacy = (s) => unescapeV2(s.replace(/%3B/g, ';').replace(/%5D/g, ']'));
 function v2Command(line) {
   const m = /^::((?:(?!::)[^])*)::([^]*)$/.exec(line);
-  return m && { name: m[1].split(' ')[0], data: m[2], unescape: unescapeV2 };
+  return m && { name: m[1].split(' ')[0], head: m[1], data: m[2], unescape: unescapeV2 };
 }
 /**
  * The legacy commands a line may hold. TryParse takes the first `##[` that
@@ -183,12 +183,20 @@ function legacyCommands(line) {
   return found;
 }
 const looksLikeCommand = (name) => /^[^\s:]+$/.test(name);
+/**
+ * A V2 command the runner surely parses as that command: a registered name,
+ * with ASCII on both sides of the separator (or empty data). Anything else
+ * may join a colon's grapheme (an extender after, a Prepend character
+ * before), and ICU then rejects that `::`.
+ */
+const surelyV2 = (v2) =>
+  v2 !== null && surelyKnown(v2.name) && isAscii(codePointAt(v2.data, 0)) && isAscii(codePointBefore(v2.head, v2.head.length));
 /** The commands a line may hold: the V2 form, or the legacy ones when V2 is not surely known. */
 function lineCommands(line) {
   const v2 = v2Command(line);
   const found = [];
   if (v2 !== null && looksLikeCommand(v2.name)) found.push({ ...v2, first: true });
-  if (v2 === null || !surelyKnown(v2.name)) {
+  if (!surelyV2(v2)) {
     const names = new Set(found.map((c) => c.name));
     for (const c of legacyCommands(line)) {
       if (c.resumeOnly || !looksLikeCommand(c.name) || names.has(c.name)) continue;
@@ -237,7 +245,7 @@ export function runnerCommands(log) {
     if (tokens !== null) {
       const isToken = (c) => c !== null && folds(c.name).some((f) => tokens.has(f));
       // A V2 command the runner surely knows is that command; any other V2 name falls back to the legacy form.
-      const legacyFor = (line, v2) => (v2 === null || !surelyKnown(v2.name) ? legacyCommands(line) : []);
+      const legacyFor = (line, v2) => (surelyV2(v2) ? [] : legacyCommands(line));
       const resumes = readings.some((line) => {
         const v2 = v2Command(line);
         return isToken(v2) || legacyFor(line, v2).some(isToken);
@@ -246,7 +254,7 @@ export function runnerCommands(log) {
         names.push('resume');
         // Certain only on a plain line whose runner-read name is the token, ASCII case aside.
         const v2 = v2Command(readings[0]);
-        const runnerName = v2 !== null && (surelyKnown(v2.name) || asciiLower(v2.name) === exactToken) ? v2.name : legacyFor(readings[0], v2).find((c) => c.first)?.name;
+        const runnerName = v2 !== null && (surelyV2(v2) || asciiLower(v2.name) === exactToken) ? v2.name : legacyFor(readings[0], v2).find((c) => c.first)?.name;
         if (!PLAIN.test(raw) || runnerName === undefined || asciiLower(runnerName) !== exactToken) certain = false;
         tokens = null;
       }
