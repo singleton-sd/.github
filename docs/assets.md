@@ -16,7 +16,8 @@ delivered as a GitHub Pages catalog and an npm package (.github#112; Pato,
 | `scripts/build.mjs` | writes the catalog to `dist/` |
 | `CHANGELOG.md` | written by `release-version.yml` (do not edit released sections) |
 | `.github/workflows/release.yml` | the caller below |
-| `.github/workflows/ci.yml` | pull requests: `commitlint.yml` and `assets-build.yml` |
+| `.github/workflows/ci.yml` | pull requests: `assets-build.yml` |
+| `.github/workflows/commitlint.yml` | pull requests, including `edited`: `commitlint.yml` alone ([release.md](release.md#commit-types), .github#254) |
 | `.husky/commit-msg` | `commitlint --edit "$1"` ([release.md](release.md#commit-types)) |
 
 No release tool of its own (release-it, changesets, a `release` key in
@@ -158,7 +159,8 @@ jobs:
 Pull requests run the same build with `assets-build.yml` (the build job
 alone: no token, nothing published). No job in it asks for `id-token`, so
 `contents: read` is enough and fork and Dependabot pull requests start
-(.github#195). It can sit in the same workflow as commitlint:
+(.github#195). It goes in `ci.yml`, not in the commitlint workflow: that one
+also runs on `edited`, which fires on every description edit:
 
 ```yaml
   assets:
