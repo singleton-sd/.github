@@ -65,9 +65,13 @@ export const printable = (text) =>
  *   ignorable is not parsed by the runner, so reading it is an over-count;
  * - names and tokens also match under JavaScript's lower and upper folds,
  *   a further over-count; a resume matches the token raw or unescaped;
- * - a stop starts only on a literal `stop-commands`, on a line with no
- *   ignorable code points, and a token that no fold makes a command name,
- *   because a stop hides what follows.
+ * - a stop starts only on a literal `stop-commands`, on a line of printable
+ *   ASCII and tab (where ICU matches as ordinal does), and a token that no
+ *   fold makes a command name,
+ *   because a stop hides what follows; and only while the helper's stopped
+ *   state surely matches the runner's. After a resume that is not certain,
+ *   or a stop line it did not start that the runner may have started, no
+ *   stop starts again.
  */
 const NET_LEADING_SPACE = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
 /**
@@ -80,6 +84,15 @@ const IGNORABLE_CLASS = '[\\0-\\x08\\x0e-\\x1f\\x7f-\\x84\\x86-\\x9f\\p{Cf}\\p{M
 const IGNORABLE = new RegExp(IGNORABLE_CLASS, 'gu');
 /** A separator as ICU's IndexOf("::") finds it: two colons with only ignorables between. */
 const SEPARATOR = new RegExp(`:${IGNORABLE_CLASS}*:`, 'gu');
+const IGNORABLE_ONE = new RegExp(`^${IGNORABLE_CLASS}$`, 'u');
+const NON_ASCII = /[^\0-\x7f]/g;
+const isAscii = (c) => c === '' || c.charCodeAt(0) < 0x80;
+const codePointAt = (text, i) => (i < text.length ? String.fromCodePoint(text.codePointAt(i)) : '');
+const codePointBefore = (text, i) => {
+  const low = text.charCodeAt(i - 1);
+  const high = text.charCodeAt(i - 2);
+  return low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? text.slice(i - 2, i) : text[i - 1];
+};
 /** A legacy prefix as ICU's IndexOf("##[") may find it. */
 const LEGACY_PREFIX = new RegExp(`#${IGNORABLE_CLASS}*#${IGNORABLE_CLASS}*\\[`, 'gu');
 /** Registered in every step. internal-set-repo-path is only for runner plugins. */
@@ -109,8 +122,8 @@ function v2Command(line) {
  * `]`. ICU may match a prefix with ignorables inside, or pass over one that
  * ends in a combining sequence, so every prefix counts, read both from 3
  * past its start and from its end (an over-count). A name read from 3 past
- * a longer prefix is `shifted`: it holds part of the prefix, so it can only
- * match a stop token. Only the first, literal `##[` is marked `first`: the
+ * a longer prefix is `resumeOnly`: it holds part of the prefix, so it can
+ * only match a stop token. Only the first, literal `##[` is marked `first`: the
  * one TryParse surely takes. Linear time: the first `]` at or after a
  * prefix is shared until a prefix passes it, and only the first prefix's
  * name may run past the next prefix.
@@ -119,21 +132,53 @@ function legacyCommands(line) {
   const prefixes = [];
   LEGACY_PREFIX.lastIndex = 0;
   for (let m = LEGACY_PREFIX.exec(line); m !== null; m = LEGACY_PREFIX.exec(line)) prefixes.push(m);
+  // ICU takes a prefix with ASCII on both sides; one next to anything else (a combining mark, an
+  // emoji modifier, a Prepend character) it may pass over. The first prefix it surely takes:
+  const surely = (m) => isAscii(codePointAt(line, m.index + m[0].length)) && (m.index === 0 || isAscii(codePointBefore(line, m.index)));
+  const taken = prefixes.findIndex(surely);
   const found = [];
   let rb = -1;
+  let nonAscii = -1;
+  // A name only a stop token can match is cut at the first non-ASCII character: a token on a plain line is ASCII.
+  const asciiEnd = (start) => {
+    if (nonAscii < start) {
+      NON_ASCII.lastIndex = start;
+      nonAscii = NON_ASCII.exec(line)?.index ?? line.length;
+    }
+    return Math.min(rb, nonAscii);
+  };
   for (const [i, m] of prefixes.entries()) {
     if (rb < m.index) rb = line.indexOf(']', m.index);
     if (rb < 0) break;
     // The first prefix's name runs to the `]`; a later one's stops at the next prefix, so the slices do not overlap.
     const end = i === 0 ? rb : Math.min(rb, prefixes[i + 1]?.index ?? rb);
+    // A prefix ICU may take after passing over earlier ones: its names run to the `]` (resume only, ASCII).
+    const mayTake = i > 0 && (taken < 0 || i <= taken) && isAscii(codePointAt(line, m.index + m[0].length));
     const data = line.slice(rb + 1);
     const literal = m[0] === '##[';
-    const starts = literal ? [m.index + 3] : [m.index + 3, m.index + m[0].length];
-    for (const start of starts) {
-      if (start > end) continue;
-      const shifted = !literal && start === m.index + 3;
-      found.push({ name: line.slice(start, end).split(' ')[0], data, unescape: unescapeLegacy, shifted, first: found.length === 0 && literal });
+    const add = (start, stop, resumeOnly) => {
+      if (start <= stop) found.push({ name: line.slice(start, stop).split(' ')[0], data, unescape: unescapeLegacy, resumeOnly, first: found.length === 0 && literal && !resumeOnly });
+    };
+    const starts = [m.index + m[0].length];
+    add(starts[0], end, false);
+    if (!literal) {
+      starts.push(m.index + 3);
+      add(m.index + 3, end, true);
     }
+    // Resume-only over-count: a name from 3 past an ignorable right before the prefix, if ICU's
+    // match can start there: up to three code points back. Further back the name would start
+    // with an ignorable, and no stop starts on a token holding one.
+    let back = m.index;
+    for (let k = 0; k < 3 && back > 0; k++) {
+      const prev = codePointBefore(line, back);
+      if (!IGNORABLE_ONE.test(prev)) break;
+      back -= prev.length;
+      if (back + 3 >= m.index) {
+        starts.push(back + 3);
+        add(back + 3, end, true);
+      }
+    }
+    if (mayTake) for (const start of starts) add(start, asciiEnd(start), true);
   }
   return found;
 }
@@ -146,7 +191,7 @@ function lineCommands(line) {
   if (v2 === null || !surelyKnown(v2.name)) {
     const names = new Set(found.map((c) => c.name));
     for (const c of legacyCommands(line)) {
-      if (c.shifted || !looksLikeCommand(c.name) || names.has(c.name)) continue;
+      if (c.resumeOnly || !looksLikeCommand(c.name) || names.has(c.name)) continue;
       names.add(c.name);
       found.push({ ...c, first: c.first && found.length === 0 });
     }
@@ -154,16 +199,16 @@ function lineCommands(line) {
   return found;
 }
 /**
- * The readings of one line: literal; without ignorables; and, when only the
- * second starts with `::`, the runner's: the name from literal index 2 up to
- * the first separator ICU finds from there, then the data after it.
+ * The readings of one line: literal; without ignorables; and, when the
+ * second differs and starts with `::`, the runner's: the name from literal
+ * index 2 up to the first separator ICU finds from there, then the data.
  */
 function lineReadings(raw) {
   const literal = raw.replace(NET_LEADING_SPACE, '');
   const stripped = raw.replace(IGNORABLE, '').replace(NET_LEADING_SPACE, '');
   const readings = [literal];
   if (stripped !== literal) readings.push(stripped);
-  if (stripped.startsWith('::') && !literal.startsWith('::')) {
+  if (stripped !== literal && stripped.startsWith('::')) {
     SEPARATOR.lastIndex = 2;
     const sep = SEPARATOR.exec(literal);
     if (sep !== null) readings.push(`::${literal.slice(2, sep.index)}::${literal.slice(sep.index + sep[0].length)}`);
@@ -171,36 +216,63 @@ function lineReadings(raw) {
   return readings;
 }
 
+const asciiLower = (text) => text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+const isStopName = (name) => folds(name).some((f) => f === 'stop-commands' || f === 'STOP-COMMANDS');
+/**
+ * Printable ASCII and tab only. On such a line every character is its own
+ * grapheme and nothing is ignorable, so ICU's matching is ordinal matching.
+ */
+const PLAIN = /^[\t\x20-\x7e]*$/;
+
 export function runnerCommands(log) {
   const names = [];
   let tokens = null;
+  // The runner's stopped state is certainly the helper's until a resume or a
+  // stop line that is not certain. From then on no stop starts, so nothing
+  // after is hidden (an over-count).
+  let certain = true;
+  let exactToken = null;
   for (const raw of String(log).split(/\r\n|\r|\n/)) {
     const readings = lineReadings(raw);
     if (tokens !== null) {
       const isToken = (c) => c !== null && folds(c.name).some((f) => tokens.has(f));
       // A V2 command the runner surely knows is that command; any other V2 name falls back to the legacy form.
+      const legacyFor = (line, v2) => (v2 === null || !surelyKnown(v2.name) ? legacyCommands(line) : []);
       const resumes = readings.some((line) => {
         const v2 = v2Command(line);
-        return isToken(v2) || ((v2 === null || !surelyKnown(v2.name)) && legacyCommands(line).some(isToken));
+        return isToken(v2) || legacyFor(line, v2).some(isToken);
       });
       if (resumes) {
         names.push('resume');
+        // Certain only on a plain line whose runner-read name is the token, ASCII case aside.
+        const v2 = v2Command(readings[0]);
+        const runnerName = v2 !== null && (surelyKnown(v2.name) || asciiLower(v2.name) === exactToken) ? v2.name : legacyFor(readings[0], v2).find((c) => c.first)?.name;
+        if (!PLAIN.test(raw) || runnerName === undefined || asciiLower(runnerName) !== exactToken) certain = false;
         tokens = null;
       }
       continue;
     }
     const seen = new Set();
+    let started = false;
+    let stopLike = false;
     for (const [i, line] of readings.entries()) {
       for (const c of lineCommands(line)) {
         if (i > 0 && seen.has(c.name)) continue;
         seen.add(c.name);
         names.push(c.name);
-        if (readings.length > 1 || !c.first || c.name !== 'stop-commands' || tokens !== null) continue;
+        if (!isStopName(c.name)) continue;
+        stopLike = true;
+        if (!PLAIN.test(raw) || !c.first || c.name !== 'stop-commands' || started) continue;
         const token = c.unescape(c.data);
-        if (token === '' || maybeKnown(token) || folds(token).some((f) => f === 'pause-logging' || f === 'PAUSE-LOGGING')) continue;
+        if (!certain || token === '' || maybeKnown(token) || folds(token).some((f) => f === 'pause-logging' || f === 'PAUSE-LOGGING')) continue;
         tokens = new Set([...folds(token), ...folds(c.data)]);
+        exactToken = asciiLower(token);
+        started = true;
       }
     }
+    // A stop line that started no stop may have stopped the runner (a refused token stops it
+    // when ACTIONS_ALLOW_UNSECURE_STOPCOMMAND_TOKENS is set).
+    if (stopLike && !started) certain = false;
   }
   return names;
 }

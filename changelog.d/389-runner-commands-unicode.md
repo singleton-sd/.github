@@ -18,6 +18,10 @@
   - `internal-set-repo-path`, which is registered only for runner plugins,
     so in a step the runner reads the legacy form on that line.
   Checked against the runner's ActionCommand.cs. Where matching it exactly
-  would take more, the helper errs towards more commands, and it starts a
-  stop only on a literal `stop-commands` with a token no fold makes a
-  command name. The legacy parse is now linear.
+  would take more, the helper errs towards more commands. It starts a stop
+  only on a literal `stop-commands`, on a line of printable ASCII and tab
+  (where the runner's culture-aware matching is ordinal), with a token no
+  fold makes a command name, and only while its stopped state surely
+  matches the runner's: after a resume that is not certain, or any stop
+  line it did not take, no stop starts again. The legacy parse is now
+  linear.

@@ -84,6 +84,48 @@ test('runnerCommands treats U+2028, U+2029 and U+0085 as the runner does', () =>
   // ...or pass over a prefix that ends in a combining sequence and take the next one.
   assert.deepEqual(runnerCommands('##[\u0301x] ##[warning]msg'), ['\u0301x', 'warning', 'x']);
   assert.deepEqual(runnerCommands('::stop-commands::tok\n##[\u0301x] ##[tok]\n::error::y'), ['stop-commands', 'resume', 'error']);
+  // After a resume the runner may not make, no stop starts again: the runner may still be stopped and resume later.
+  for (const log of [
+    '::stop-commands::a%25b\n::a%25b::\n::stop-commands::other\n::a%b::\n::error::boom',
+    '::stop-commands::tok\n::to\u200bk::\n::stop-commands::other\n::tok::\n::error::boom',
+    '::stop-commands::s\n::\u017f::\n::stop-commands::other\n::s::\n::error::boom',
+  ]) assert.ok(runnerCommands(log).includes('error'), JSON.stringify(log));
+  // A certain resume keeps stops working.
+  assert.deepEqual(runnerCommands('::stop-commands::tok\n::TOK::\n::stop-commands::b\n::error::x\n::b::'), ['stop-commands', 'resume', 'stop-commands', 'resume']);
+  // After a stop line the helper refused but the runner may have taken, no stop starts again.
+  for (const log of [
+    '::stop-commands::\u017ftop-commands\n::stop-commands::x\n::\u017ftop-commands::\n::error::boom',
+    '::stop-commands:\u200b:tok\n::stop-commands::x\n\u200b::tok::\n::error::boom',
+    '::stop-commands::a\u200bb\n::stop-commands::x\n::a\u200bb::\n::error::boom',
+  ]) assert.ok(runnerCommands(log).includes('error'), JSON.stringify(log));
+  // A refused token stops the runner when ACTIONS_ALLOW_UNSECURE_STOPCOMMAND_TOKENS is set, so no stop starts after one.
+  assert.deepEqual(runnerCommands('::stop-commands::warning\n::stop-commands::b\n::warning::\n::error::x'), ['stop-commands', 'stop-commands', 'warning', 'error']);
+  // A stop starts only on a plain ASCII line: ICU rejects a match that ends inside a grapheme.
+  assert.deepEqual(runnerCommands('::stop-commands::\u{1F3FB}\n::error::boom'), ['stop-commands', 'error']);
+  assert.deepEqual(runnerCommands('\u0D4E##[stop-commands]tok\n::error::boom'), ['stop-commands', 'error']);
+  // ...and a resume on a line that is not plain is not certain.
+  assert.ok(runnerCommands('::stop-commands::tok\n##[tok]\uff9e\n::stop-commands::b\n::tok::\n::warning::w').includes('warning'));
+  // A non-ASCII token starts no stop (U+0345 folds to the runner's U+0399), so nothing after is hidden.
+  assert.deepEqual(runnerCommands('::stop-commands::\u0399\n::\u0345:\u200b:\n::error::boom'), ['stop-commands', '\u0345', 'error']);
+  // If ICU passes over a `##[` a combining mark follows, the next prefix's name runs to the `]`.
+  assert.deepEqual(runnerCommands('::stop-commands::a##[b\n##[\u0301 ##[a##[b]\n::error::boom'), ['stop-commands', 'resume', 'error']);
+  // An ICU match may start at an ignorable right before `##[`.
+  assert.deepEqual(runnerCommands('::stop-commands::[abc\n\u200b##[abc]\n::error::boom'), ['stop-commands', 'resume', 'error']);
+  // ...or at an earlier one in a run of them, or a supplementary one.
+  for (const log of [
+    '::stop-commands::#[abc\n\u200b\u200b##[abc]\n::error::boom',
+    '::stop-commands::#[abc\n\u{E0020}\u{E0020}##[abc]\n::error::boom',
+    '::stop-commands::##[abc\n\u200b\u200b\u200b\u200b##[abc]\n::error::boom',
+  ]) assert.deepEqual(runnerCommands(log), ['stop-commands', 'resume', 'error'], JSON.stringify(log));
+  // Every reading of the prefix taken after a skipped one runs to the `]`.
+  assert.deepEqual(runnerCommands('::stop-commands::[abc##[x\n##[\u0301 \u200b##[abc##[x]\n::error::boom'), ['stop-commands', 'resume', 'error']);
+  assert.deepEqual(runnerCommands('::stop-commands::[abc##[x\n##[\u0301 #\u200b#[abc##[x]\n::error::boom'), ['stop-commands', 'resume', 'error']);
+  // ICU may also pass over a `##[` next to an emoji modifier, U+FF9E or a Prepend character.
+  for (const line of ['##[\u{1F3FB} ##[a##[b]', '##[\uff9e ##[a##[b]', '\u0D4E##[x ##[a##[b]']) {
+    assert.deepEqual(runnerCommands(`::stop-commands::a##[b\n${line}\n::error::boom`).slice(-2), ['resume', 'error'], JSON.stringify(line));
+  }
+  // A combining mark outside the BMP after `##[` counts as one.
+  assert.deepEqual(runnerCommands('::stop-commands::a##[b\n##[\u{1D167} ##[a##[b]\n::error::boom'), ['stop-commands', 'resume', 'error']);
   // The first prefix's name runs to the `]`, even past a later `##[`.
   assert.deepEqual(runnerCommands('::stop-commands::a##[b\nx ##[a##[b]\n::error::y'), ['stop-commands', 'resume', 'error']);
   // A stop starts only from the first legacy prefix, the one TryParse surely takes.
@@ -100,9 +142,12 @@ test('runnerCommands treats U+2028, U+2029 and U+0085 as the runner does', () =>
   assert.deepEqual(runnerCommands('::stop-commands x=:\u200b:y::tok\n::error::x'), ['stop-commands', 'error']);
   // Only leading whitespace is trimmed: a stop token keeps a trailing space.
   assert.deepEqual(runnerCommands('::stop-commands::t \n::t::\n::error::x'), ['stop-commands']);
-  // A token holding U+2028, U+2029, a tab or a colon resumes on its own line,
-  // in either form; the commands between are not run.
-  for (const token of ['t\u2028x', 'u\u2029v', 't\tx', 'a:b']) {
+  // A token holding U+2028 or U+2029 starts no stop: the line is not plain ASCII.
+  for (const token of ['t\u2028x', 'u\u2029v']) {
+    assert.ok(runnerCommands(`::stop-commands::${token}\n::error::x\n::${token}::\n::notice::y`).includes('error'), JSON.stringify(token));
+  }
+  // A token holding a tab or a colon resumes on its own line, in either form; the commands between are not run.
+  for (const token of ['t\tx', 'a:b']) {
     assert.deepEqual(runnerCommands(`::stop-commands::${token}\n::error::x\n::${token}::\n::notice::y`), ['stop-commands', 'resume', 'notice'], JSON.stringify(token));
     assert.deepEqual(runnerCommands(`##[stop-commands]${token}\n::error::x\nx ##[${token}]\n::notice::y`), ['stop-commands', 'resume', 'notice'], JSON.stringify(token));
   }
