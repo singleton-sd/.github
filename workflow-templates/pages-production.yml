@@ -14,18 +14,21 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
-# Deploys keep their own group (#69). queue: max keeps every pending run, so
-# a later run never cancels a waiting deploy of main.
+# One run per commit. Deploys queue per repository in the reusable deploy
+# job (pages-publish-<owner>/<repo>, queue: max), which skips a commit main
+# has moved past. No queue key here: actionlint, which security-scan.yml
+# runs on this repository, does not know it yet (.github#360).
 concurrency:
-  group: pages-publish
+  group: pages-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
-  queue: max
 
 permissions:
   contents: read
 
 jobs:
   build:
+    # A dispatch from another branch does nothing (deploys are main-only).
+    if: ${{ github.ref == 'refs/heads/main' }}
     uses: singleton-sd/.github/.github/workflows/pages-build.yml@v1
     permissions:
       contents: read
@@ -35,6 +38,7 @@ jobs:
 
   deploy:
     needs: build
+    if: ${{ github.ref == 'refs/heads/main' }}
     uses: singleton-sd/.github/.github/workflows/pages-deploy-production.yml@v1
     permissions:
       contents: read
