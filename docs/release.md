@@ -47,14 +47,22 @@ default branch needs a revert commit that matches the breaking commit **on
 both** (.github#268):
 
 - header exactly `Revert "<the breaking commit's header>"`, and
-- body line `This reverts commit <its SHA, as it is on the default branch>.`
+- body line `This reverts commit <its full 40-character SHA, as it is on the
+  default branch>.`
 
 The conventionalcommits parser compares a revert on header and hash
-together; either one off and nothing is dropped.
+together; either one off (a short SHA included) and nothing is dropped. It
+also reads a typed `revert: <the breaking commit's header>` with that body
+line, but lint only warns on that form (see [Commit types](#commit-types)),
+and a squash breaks it too (.github#351), so keep git's.
 
 ```bash
-# Find the breaking commit (all three forms):
-git log --format='%H %s' -E --grep='^[a-z]+(\(.*\))?!:' --grep='BREAKING[ -]CHANGE:'
+# On an up-to-date default branch, find the breaking commit (all three
+# forms) since the last release tag, or in all history before the first
+# release. Callers keep tag_prefix v; with another prefix, match that
+# instead of v:
+range="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null)..HEAD" || range=HEAD
+git log --format='%H %s' -E --grep='^[a-z]+(\(.*\))?!:' --grep='BREAKING[ -]CHANGE:' "${range}"
 git revert <sha>   # keep git's message: Revert "<header>" + This reverts commit <sha>.
 ```
 
@@ -68,10 +76,10 @@ may be squashed, and the check stays red whichever button is used
 (.github#314). A repo that lands PRs with merge commits or rebases sets
 `squash_merge: false` and turns squash merging off; then the revert PR
 passes. A repo that keeps squash merging has no green path that still
-cancels: a typed `revert:` header or an extra commit turns the check green,
-but the squash then lands a header that cancels nothing (.github#351). A
-repo admin, or
-anyone with bypass rights, merges past the red check: with a merge commit
+cancels: a typed `revert:` commit with the SHA line and a `revert:` title on
+a multi-commit PR fail the same way, and anything else lands a header that
+cancels nothing (.github#351). A repo admin, or anyone with bypass rights,
+merges past the red check: with a merge commit
 or **Rebase and merge** where enabled, or else a squash merge after editing
 the commit in the merge dialog back to the revert commit's own message,
 copied unchanged: delete ` (#N)` from the title, and replace the body with
@@ -85,7 +93,10 @@ breaking commit) and the revert pull request is landed as above. It does
 not work when the breaking pull request was merged with a merge commit: the
 button reverts the merge commit (`This reverts commit <merge sha>,
 reversing changes made to …`), which does not name the breaking commit.
-Then run `git revert <breaking sha>` yourself instead.
+Then run `git revert <breaking sha>` yourself instead. When the breaking
+pull request was rebase-merged, its commits landed with new SHAs: check
+that the button's commit has the breaking commit's header and its SHA on
+the default branch, and if not, run `git revert <breaking sha>` yourself.
 
 Once the major is tagged, the breaking commit is behind the tag: a revert
 of it ships as a patch on that major (2.0.0, then 2.0.1); it does not take
@@ -325,8 +336,11 @@ Two forms pass with a warning:
   of them to back them out (Pato, 27 Dec 2026, on .github#259).
 - a typed `revert: …` commit with a `This reverts commit` line. It cancels
   the reverted commit only if the header after `revert: ` is that commit's
-  header exactly, which lint cannot check. A `revert: …` commit without
-  that line passes and releases nothing.
+  header exactly, which lint cannot check. While `squash_merge` is true, a
+  one-commit PR with such a commit fails at PR time, as does a multi-commit
+  PR titled `revert…:`: a squash adds ` (#N)` and the revert cancels
+  nothing (.github#351). A `revert: …` commit without that line passes and
+  releases nothing.
 
 Lint checks the revert's form, not that it names the right commit. git
 builds `Revert "<…>"` from the reverted commit's whole first paragraph, so

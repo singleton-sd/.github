@@ -17,6 +17,7 @@ import {
   releaseJobs,
   runnerLabels,
 } from "./check-runner-policy.mjs";
+import { runnerCommands } from "./workflow-command.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ALLOW = [
@@ -743,4 +744,14 @@ test("#183: a matrix value reaching a non-runner input is not a release request"
   commit(root);
   const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: root });
   assert.equal(result.release, 0, JSON.stringify(result.errors));
+});
+
+// .github#311: an error main does not catch (here, writing --json-out into
+// a missing directory) is one encoded ::error:: line.
+test("an uncaught error is one encoded ::error:: line", () => {
+  const root = repo();
+  const out = join(root, "x\r\n::stop-commands::y%", "out.json");
+  const run = spawnSync(process.execPath, [join(HERE, "check-runner-policy.mjs"), "--root", root, "--json-out", out], { encoding: "utf8" });
+  assert.equal(run.status, 2, run.stderr);
+  assert.deepEqual(runnerCommands(run.stdout + run.stderr), ["error"], run.stdout + run.stderr);
 });
