@@ -109,9 +109,10 @@ test('runnerCommands treats U+2028, U+2029 and U+0085 as the runner does', () =>
   assert.deepEqual(runnerCommands('::stop-commands::\u0399\n::\u0345:\u200b:\n::error::boom'), ['stop-commands', '\u0345', 'error']);
   // If ICU passes over a `##[` a combining mark follows, the next prefix's name runs to the `]`.
   assert.deepEqual(runnerCommands('::stop-commands::a##[b\n##[\u0301 ##[a##[b]\n::error::boom'), ['stop-commands', 'resume', 'error']);
-  // An ICU match may start at an ignorable right before `##[`.
+  // An ICU match may start at an ignorable right before `##[`: an over-count, as the runner on
+  // libicu 74 does not resume here; kept because ICU versions differ.
   assert.deepEqual(runnerCommands('::stop-commands::[abc\n\u200b##[abc]\n::error::boom'), ['stop-commands', 'resume', 'error']);
-  // ...or at an earlier one in a run of them, or a supplementary one.
+  // ...or at an earlier one in a run of them, or a supplementary one (also an over-count).
   for (const log of [
     '::stop-commands::#[abc\n\u200b\u200b##[abc]\n::error::boom',
     '::stop-commands::#[abc\n\u{E0020}\u{E0020}##[abc]\n::error::boom',
@@ -132,7 +133,8 @@ test('runnerCommands treats U+2028, U+2029 and U+0085 as the runner does', () =>
   const start = Date.now();
   runnerCommands(`::stop-commands::tok\n${'#\u0001#['.repeat(64000)}]`);
   assert.ok(Date.now() - start < 2000, `took ${Date.now() - start} ms`);
-  // A combining mark outside the BMP after `##[` counts as one.
+  // A combining mark outside the BMP after `##[` counts as one: an over-count, as the runner on
+  // libicu 74 does not resume here; kept because ICU versions differ.
   assert.deepEqual(runnerCommands('::stop-commands::a##[b\n##[\u{1D167} ##[a##[b]\n::error::boom'), ['stop-commands', 'resume', 'error']);
   // The first prefix's name runs to the `]`, even past a later `##[`.
   assert.deepEqual(runnerCommands('::stop-commands::a##[b\nx ##[a##[b]\n::error::y'), ['stop-commands', 'resume', 'error']);

@@ -40,7 +40,10 @@ export const printable = (text) =>
  * start of a line after leading whitespace and, when that is not a command
  * it knows, the legacy `##[name ...]data` anywhere in a line. While
  * `::stop-commands::<token>` is in effect it runs nothing until a line
- * `::<token>::`. Returns the names, with "resume" for that line.
+ * `::<token>::`. Returns the names, with "resume" for that line when the
+ * helper started the stop. For a stop it declined, the runner's resume line
+ * is reported under its own name, or not at all, so the count may differ
+ * from the runner's by that one "resume", which runs nothing.
  *
  * It follows the runner's ActionCommand.cs and ActionCommandManager.cs
  * (actions/runner, .NET on Linux with ICU), not JavaScript (.github#389):
