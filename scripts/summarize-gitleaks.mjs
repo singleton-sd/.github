@@ -18,12 +18,18 @@ function isMain() {
   }
 }
 
+// A rule ID comes from the scanned repo's .gitleaks.toml, so one that is
+// not a plain name is shown as "invalid-rule-id": it is printed on a plain
+// line and written as one line of the results file (.github#365).
+const RULE_ID = /^[A-Za-z0-9._-]{1,100}$/;
+
 function rulesOf(findings) {
   return [
     ...new Set(
       findings
         .filter((item) => item && typeof item === "object")
-        .map((item) => String(item.RuleID || item.Rule || "unknown")),
+        .map((item) => String(item.RuleID || item.Rule || "unknown"))
+        .map((id) => (RULE_ID.test(id) ? id : "invalid-rule-id")),
     ),
   ].sort();
 }

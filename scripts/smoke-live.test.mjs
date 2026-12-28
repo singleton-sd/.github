@@ -221,3 +221,31 @@ test("an argument error is one encoded ::error:: line", async () => {
   assert.equal(run.code, 2);
   assert.deepEqual(runnerCommands(run.stdout + run.stderr), ["error"], run.stdout + run.stderr);
 });
+
+// .github#365: the page title, asset URLs and content-type come from the
+// caller's site; the plain lines that show them run no workflow command.
+test("page data on plain lines runs no workflow command", async () => {
+  const page = `<!doctype html><html><head><title>Site ##[warning]from-title</title>
+<script src="/a.js?q=##[notice]from-src"></script>
+</head><body></body></html>`;
+  const { server, origin } = await startServer((req, res) => {
+    if (req.url === "/") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(page);
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; x=##[error]from-header" });
+    res.end("<html></html>");
+  });
+  try {
+    const result = await runSmoke(["--url", `${origin}/`, "--expect-title", "Site", "--timeout-ms", "0"]);
+    assert.equal(result.code, 1);
+    const log = result.stdout + result.stderr;
+    assert.match(log, /from-title/);
+    assert.match(log, /from-src/);
+    assert.match(log, /from-header/);
+    assert.deepEqual(runnerCommands(log), [], log);
+  } finally {
+    server.close();
+  }
+});
