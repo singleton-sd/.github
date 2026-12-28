@@ -575,7 +575,9 @@ jobs:
           fi
           # Same check the publish job makes, here so a bad tarball fails
           # before the tag job pushes anything. The publish job re-checks
-          # with a fresh helper checkout: caller code ran in this job.
+          # with a fresh helper checkout: caller code ran in this job. This
+          # one reads tarballs with the caller's npm, publish with Node 24's
+          # (.github#311); they agree on anything pnpm pack makes.
           node "${RUNNER_TEMP}/github-workflows-src/scripts/lib-publish-verify.mjs" "${out}" \
             > "${RUNNER_TEMP}/lib-pack-checked.tsv"
           while IFS=$'\t' read -r _file spec integrity; do

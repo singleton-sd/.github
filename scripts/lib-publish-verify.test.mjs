@@ -156,15 +156,15 @@ test("tar's warnings about caller archive text never reach the log raw", () => {
     env: { PATH: process.env.PATH, EXPECTED_NAMES: '@singleton-sd/a', VERSION: '0.1.0' },
     encoding: 'utf8',
   });
-  // Refused (an unknown pax key), as one encoded line.
-  assert.equal(r.status, 1);
-  assert.deepEqual(runnerCommands(r.stderr), ['error']);
-  assert.match(r.stderr, /pax header key/);
+  // npm's tar ignores the unknown key; nothing quotes it in the log.
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(runnerCommands(r.stderr), []);
+  assert.doesNotMatch(r.stderr, /pwned/);
 });
 
 // GNU tar and npm's node-tar read some archives differently; the script
-// reads the tarball itself and refuses what they could disagree about.
-test('archives tar readers disagree about are refused', () => {
+// reads the tarball with npm's tar, so it checks what npm prints and publishes.
+test("archives are read as npm's tar reads them", () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'lib-verify-odd-'));
   const py = [
     'import io, json, sys, tarfile',
@@ -189,13 +189,10 @@ test('archives tar readers disagree about are refused', () => {
   const cases = {
     // GNU tar lists package/a.js; node-tar prints a.js<CR>::warning::pwned.
     nulPath: [{ entries: [manifest, { name: 'package/a.js', pax: { path: 'package/a.js\u0000\r::warning::pwned' } }] }, /control character/],
-    // GNU tar would see package/pack; node-tar a second package/package.json.
-    nulManifest: [{ entries: [manifest, { name: 'package/x', pax: { path: 'package/pack\u0000age.json' } }] }, /control character/],
-    symlinkManifest: [{ entries: [{ name: 'package/package.json', type: '2', link: '/etc/passwd' }] }, /type "2" is not allowed/],
-    hardlink: [{ entries: [manifest, { name: 'package/h', type: '1', link: 'package/package.json' }] }, /type "1" is not allowed/],
-    gnuLongName: [{ format: 'GNU_FORMAT', entries: [manifest, { name: `package/${'l'.repeat(120)}` }] }, /type "L" is not allowed/],
-    dirManifest: [{ entries: [{ name: 'package/package.json/', type: '5' }] }, /package\/package\.json is not a file/],
-    paxKey: [{ entries: [manifest, { name: 'package/s', pax: { linkpath: 'x' } }] }, /pax header key "linkpath"/],
+    symlinkManifest: [{ entries: [{ name: 'package/package.json', type: '2', link: '/etc/passwd' }] }, /is a SymbolicLink/],
+    hardlink: [{ entries: [manifest, { name: 'package/h', type: '1', link: 'package/package.json' }] }, /is a Link/],
+    // A broken header: npm's tar warns, and strict mode makes that a refusal.
+    badChecksum: [{ entries: [{ name: 'package/package.json/', type: '5' }] }, /npm's tar can't read it/],
   };
   for (const [label, [spec, message]] of Object.entries(cases)) {
     const r = run(label, spec);
@@ -204,9 +201,10 @@ test('archives tar readers disagree about are refused', () => {
     assert.match(r.stderr, message, label);
     assert.deepEqual(runnerCommands(r.stderr), ['error'], label);
   }
-  // A long name in a pax path (what node-tar writes) and a POSIX prefix pass.
+  // Long names pass: a pax path (what node-tar writes), a POSIX prefix and a
+  // GNU long-name entry.
   const long = `package/${'d'.repeat(90)}/${'f'.repeat(60)}.js`;
-  for (const [label, format] of [['paxLong', 'PAX_FORMAT'], ['ustarPrefix', 'USTAR_FORMAT']]) {
+  for (const [label, format] of [['paxLong', 'PAX_FORMAT'], ['ustarPrefix', 'USTAR_FORMAT'], ['gnuLong', 'GNU_FORMAT']]) {
     const r = run(label, { format, entries: [manifest, { name: long }] });
     assert.equal(r.status, 0, `${label}: ${r.stderr}`);
   }
