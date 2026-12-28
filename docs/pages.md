@@ -456,7 +456,7 @@ The fetch sees only the caller's lockfile (.github#282). It copies the
 lockfile pnpm would use (beside the nearest `pnpm-workspace.yaml`, else the
 nearest `pnpm-lock.yaml`) into an empty folder with its own `.npmrc`, which
 sends the token to `npm.pkg.github.com` only, and runs `pnpm fetch
---ignore-scripts --ignore-pnpmfile` into a store under `RUNNER_TEMP`. No
+--ignore-scripts --ignore-pnpmfile`. No
 `.pnpmfile.cjs` hook, lifecycle script or project `.npmrc` runs or picks the
 token's host. No pnpm command runs in the caller's folder before the fetch:
 the job sets `cache: "false"` on setup-pnpm-node, because setup-node's pnpm

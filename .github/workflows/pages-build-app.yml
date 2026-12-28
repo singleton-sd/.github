@@ -346,7 +346,9 @@ jobs:
           root="$(dirname "${lockfile}")"
           d="${wd}"
           while :; do
-            if [ -f "${d}/.npmrc" ] && grep -Ev '^[[:space:]]*(@singleton-sd:registry[[:space:]]*=[[:space:]]*https://npm\.pkg\.github\.com|registry[[:space:]]*=[[:space:]]*https://registry\.npmjs\.org)/?[[:space:]]*$' "${d}/.npmrc" | grep -Eq '^[[:space:]]*((@[^:=]+:)?registry|store-dir)[[:space:]]*='; then
+            # Process substitution, not a pipe: grep -q exits early, and under
+            # pipefail the first grep's SIGPIPE would skip the refusal.
+            if [ -f "${d}/.npmrc" ] && grep -Eq '^[[:space:]]*((@[^:=]+:)?registry|store-dir)[[:space:]]*=' < <(grep -Ev '^[[:space:]]*(@singleton-sd:registry[[:space:]]*=[[:space:]]*https://npm\.pkg\.github\.com|registry[[:space:]]*=[[:space:]]*https://registry\.npmjs\.org)/?[[:space:]]*$' "${d}/.npmrc"); then
               echo "::error file=${d}/.npmrc::pages-build-app fetches only @singleton-sd from GitHub Packages and the rest from the default registry (.github#282). Remove the other registry and store-dir lines from ${d}/.npmrc."
               exit 1
             fi

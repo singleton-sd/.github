@@ -346,12 +346,34 @@ jobs:
         with:
           persist-credentials: false
 
+      # .github#282: with cache "false" no setup step may run pnpm in the
+      # checkout, where pnpm loads .pnpmfile.cjs (even for --version) and
+      # caller code could write GITHUB_ENV ahead of a token step.
+      - name: Plant a marker pnpmfile in the checkout
+        run: |
+          set -euo pipefail
+          marker="${RUNNER_TEMP}/pnpmfile-loaded"
+          rm -f "${marker}"
+          for d in . tests/fixtures/setup-pnpm-node-npm-root/pkg; do
+            printf '%s\n' "require('fs').appendFileSync(process.env.RUNNER_TEMP + '/pnpmfile-loaded', __dirname + '\\n'); module.exports = { hooks: {} };" > "${d}/.pnpmfile.cjs"
+          done
+
       - name: Set up pnpm and Node without cache
         id: setup
         uses: ./actions/setup-pnpm-node
         with:
           working_directory: tests/fixtures/setup-pnpm-node-npm-root/pkg
           cache: "false"
+
+      - name: Assert setup ran no pnpm in the checkout
+        run: |
+          set -euo pipefail
+          rm -f .pnpmfile.cjs tests/fixtures/setup-pnpm-node-npm-root/pkg/.pnpmfile.cjs
+          if [ -e "${RUNNER_TEMP}/pnpmfile-loaded" ]; then
+            echo "::error::setup-pnpm-node with cache \"false\" loaded a checkout .pnpmfile.cjs: $(tr '\n' ' ' < "${RUNNER_TEMP}/pnpmfile-loaded")"
+            exit 1
+          fi
+          echo "OK no checkout .pnpmfile.cjs loaded"
 
       - name: Assert fixture versions with cache disabled
         env:

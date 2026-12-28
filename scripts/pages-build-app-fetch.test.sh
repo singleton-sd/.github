@@ -88,6 +88,8 @@ run . 'echo lock > pnpm-lock.yaml' || fail "working_directory . should pass: $(c
 # Config the fetch cannot see is refused up front.
 if run app 'mkdir -p app && echo lock > app/pnpm-lock.yaml && echo "registry=https://mirror.example/" > app/.npmrc'; then fail "a project registry must fail"; fi
 grep -q 'fetches only @singleton-sd' "$T/out" || fail "registry error: $(cat "$T/out")"
+# A long .npmrc after the registry line is still refused (no SIGPIPE skip).
+if run app 'mkdir -p app && echo lock > app/pnpm-lock.yaml && python3 -c "print(\"registry=https://mirror.example/\" + \"\\n# filler\" * 200000)" > app/.npmrc'; then fail "a registry line before a long .npmrc must fail"; fi
 if run app 'mkdir -p app && echo lock > pnpm-lock.yaml && echo "@acme:registry = https://npm.acme.example/" > .npmrc'; then fail "a scope registry at the lockfile root must fail"; fi
 if run app 'mkdir -p app && echo lock > app/pnpm-lock.yaml && echo "{\"pnpm\":{\"supportedArchitectures\":{}}}" > app/package.json'; then fail "supportedArchitectures must fail"; fi
 grep -q 'supportedArchitectures' "$T/out" || fail "supportedArchitectures error"
