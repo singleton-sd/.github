@@ -24,7 +24,9 @@ branch (the generated `CHANGELOG.md` section, and `package.json` /
 it, and a GitHub Release with the same notes. The singleton-release App
 pushes; it must be on the default branch ruleset bypass list. The first
 release of a repository with no `vX.Y.Z` tag is `0.0.1` or `0.1.0`, never
-`1.0.0`: name a milestone `v1.0.0 ...` for that. A repository that released
+`1.0.0`: name a milestone `v1.0.0 ...` for that. Its notes heading links to the
+commit list of the new tag (`commits/v0.1.0`), since there is no earlier tag
+to compare with (.github#268). A repository that released
 before with bare `X.Y.Z` tags (release-it) continues from the highest one
 on the branch instead ([assets.md](assets.md#moving-a-repo-that-released-with-bare-xyz-tags)).
 
@@ -35,6 +37,49 @@ caller's `dependabot.yml`.
 
 Agents create and close milestones; they cannot push tags or create Releases
 from cloud sessions, so the workflow does it.
+
+### Backing out a breaking change
+
+A merged breaking commit (`feat!:`, `<type>(<scope>)!:` or a
+`BREAKING CHANGE:` footer) makes every later run fail with
+`EMAJORNOTFORCED` until a major is asked for. To back it out instead, the
+default branch needs a revert commit that matches the breaking commit **on
+both** (.github#268):
+
+- header exactly `Revert "<the breaking commit's header>"`, and
+- body line `This reverts commit <its SHA, as it is on the default branch>.`
+
+The conventionalcommits parser compares a revert on header and hash
+together; either one off and nothing is dropped.
+
+```bash
+# Find the breaking commit (all three forms):
+git log --format='%H %s' -E --grep='^[a-z]+(\(.*\))?!:' --grep='BREAKING[ -]CHANGE:'
+git revert <sha>   # keep git's message: Revert "<header>" + This reverts commit <sha>.
+```
+
+Land it as a one-commit pull request with **Rebase and merge** or **Create
+a merge commit**, so the commit reaches the default branch unchanged. A
+**squash merge** appends ` (#N)` to the title, so the header no longer
+matches and the release stays blocked; if you squash, delete the ` (#N)`
+from the squash title first. Do not retype the header or edit out the
+`This reverts commit` line.
+
+GitHub's **Revert** button writes the same git message, so its commit works
+when the breaking pull request was squash-merged (its squash commit is the
+breaking commit) and the revert pull request is landed as above. It does
+not work when the breaking pull request was merged with a merge commit: the
+button reverts the merge commit (`This reverts commit <merge sha>,
+reversing changes made to …`), which does not name the breaking commit.
+Then run `git revert <breaking sha>` yourself instead.
+
+Once the major is tagged, the breaking commit is behind the tag: a revert
+of it ships as a patch on that major (2.0.0, then 2.0.1); it does not take
+the major back.
+
+Tested in `release/semantic/test/release.test.mjs`: a kept git message
+releases; a squash-titled revert, a retyped header and a reverted merge
+commit still fail; a revert after the major is a patch.
 
 ### Caller
 
