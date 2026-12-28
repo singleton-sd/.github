@@ -88,3 +88,10 @@ paths:
       - 'property "workflow_repository" is not defined'
       - 'property "workflow_sha" is not defined'
       - 'unexpected key "queue" for "concurrency" section'
+  # assets-publish-github-packages.yml (.github#270): job.workflow_* and
+  # queue: max on the github-packages job, as above.
+  .github/workflows/assets-publish-github-packages.yml:
+    ignore:
+      - 'property "workflow_repository" is not defined'
+      - 'property "workflow_sha" is not defined'
+      - 'unexpected key "queue" for "concurrency" section'

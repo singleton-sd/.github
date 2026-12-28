@@ -11,8 +11,15 @@
 # - commitlint's default ignores ("Merge branch ...", "fixup! ...") do not
 #   apply (GitHub's Revert "..." title is allowed on a one-commit PR), and a multi-commit PR's title leaves room for " (#N)" under the
 #   100-character header limit;
-# - a title with CR, LF or % fails with the value encoded, and no raw CR or
-#   second workflow command reaches the log.
+# - a title with CR, LF or % fails with the value encoded, and no raw CR
+#   reaches the log; commitlint's echo of the title prints with workflow
+#   commands stopped, so "::cmd::" or "##[cmd]" in it is not run;
+# - the "Lint commits" step prints commit messages only while workflow
+#   commands are stopped, so a body line such as "::stop-commands::x",
+#   "##[add-mask]x" or a CR followed by "::add-mask::x" is not run
+#   (.github#256);
+# - a one-commit PR's commit header must leave room for the " (#N)" its
+#   squash merge adds (.github#257).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
@@ -50,6 +57,37 @@ else
     { cat "$T/npm.log" >&2; echo "FAIL: could not install commitlint" >&2; exit 1; }
 fi
 
+# commands <log>: the workflow commands the runner would run, one per line,
+# reading the log as it does (actions/runner ActionCommandManager): a line
+# ends at LF, CR LF or a lone CR; "::cmd props::data" counts when the trimmed
+# line starts with it (props may hold single colons), and otherwise the
+# legacy "##[cmd props]data" counts anywhere in the line; after
+# ::stop-commands::<token> only the <token> command (either form) is read.
+commands() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+V2 = re.compile(r"::([^\s:]+)(?: (?:(?!::).)*)?::(.*)$")
+V1 = re.compile(r"##\[([^\]\s]+)(?: [^\]]*)?\](.*)$")
+stopped = None
+for line in re.split(r"\r\n|\r|\n", text):
+    m = V2.match(line.strip()) or V1.search(line)
+    if not m:
+        continue
+    name, data = m.group(1), m.group(2)
+    if stopped is not None:
+        if name == stopped:
+            print("resume")
+            stopped = None
+        continue
+    print(name)
+    if name == "stop-commands":
+        stopped = data
+if stopped is not None:
+    print("never-resumed")
+PY
+}
+
 # run <name> <want-exit> <want-substring> <event> [VAR=value ...]
 run() {
   local name="$1" want_code="$2" want_sub="$3" event="$4" code
@@ -61,8 +99,12 @@ run() {
   set -e
   if [ "$code" -ne "$want_code" ]; then
     bad "${name}: exited ${code}, want ${want_code}: $(cat -A "$T/out")"
-  elif LC_ALL=C grep -q $'\r' "$T/out" || grep -qE '^[[:space:]]*::stop-commands::' "$T/out"; then
-    bad "${name}: a raw CR or a second command reached the log: $(cat -A "$T/out")"
+  elif LC_ALL=C grep -q $'\r' "$T/out"; then
+    bad "${name}: a raw CR reached the log: $(cat -A "$T/out")"
+  elif got="$(commands "$T/out" | paste -sd ' ' -)"; [ -n "${WANT_CMDS+x}" ] && [ "$got" != "${WANT_CMDS}" ]; then
+    bad "${name}: the runner would run '${got}', want '${WANT_CMDS}': $(cat -A "$T/out")"
+  elif ! [[ "${got}" =~ ^(stop-commands\ resume)?(\ ?error)?$ ]]; then
+    bad "${name}: the runner would run '${got}', want at most 'stop-commands resume error': $(cat -A "$T/out")"
   elif ! grep -qF -- "$want_sub" "$T/out"; then
     bad "${name}: want '${want_sub}', got: $(cat -A "$T/out")"
   else
@@ -137,9 +179,170 @@ run "title starting with ::" 1 "::error::Pull request title '::stop-commands::x'
 run "title with \$(...)" 1 "Pull request title 'fix \$(touch pwned)' does not follow" \
   pull_request PR_NUMBER=5 PR_TITLE='fix $(touch pwned)'
 [ ! -e "$T/work/pwned" ] || bad "the title was run as shell"
+# The runner reads "##[cmd]" anywhere in a line, so commitlint's echo of the
+# title must print with commands stopped; the error still runs after the
+# resume.
+WANT_CMDS="stop-commands resume error" run "title with '##[add-mask]' and '##[stop-commands]'" 1 \
+  "::error::Pull request title 'Update ##[add-mask]x ##[stop-commands]y' does not follow" \
+  pull_request PR_NUMBER=5 PR_TITLE="Update ##[add-mask]x ##[stop-commands]y"
+WANT_CMDS="stop-commands resume" run "good title with '##[set-output name=a;]b'" 0 "found 0 problems" \
+  pull_request PR_NUMBER=5 PR_TITLE="fix: x ##[set-output name=a;]b"
+WANT_CMDS="stop-commands resume error" run "title '::set-output name=a::b'" 1 "subject may not be empty" \
+  pull_request PR_NUMBER=5 PR_TITLE="::set-output name=a::b"
+
+# --- "Lint commits" (.github#256) ---
+python3 -I - "$ROOT/.github/workflows/commitlint.yml" "$T/commits.sh" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+steps = [s for s in doc["jobs"]["commitlint"]["steps"] if s.get("name") == "Lint commits"]
+if len(steps) != 1:
+    sys.exit(f"expected one 'Lint commits' step, found {len(steps)}")
+if "${{" in steps[0]["run"]:
+    sys.exit("the commit step's run: must not use ${{ }} expressions")
+open(sys.argv[2], "w", encoding="utf-8").write("set -euo pipefail\n" + steps[0]["run"])
+PY
+
+git_repo="$T/repo"
+git init -q "$git_repo"
+git -C "$git_repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "chore: base"
+base="$(git -C "$git_repo" rev-parse HEAD)"
+
+# run_commits <name> <want-exit> <want-commands> <want-substring> <message>
+run_commits() {
+  local name="$1" want_code="$2" want_cmds="$3" want_sub="$4" msg="$5" code head got
+  git -C "$git_repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty --cleanup=verbatim -m "$msg"
+  head="$(git -C "$git_repo" rev-parse HEAD)"
+  set +e
+  (cd "$git_repo" && env LC_ALL=C.UTF-8 GITHUB_WORKSPACE="$T/work" FROM="$base" TO="$head" \
+    bash "$T/commits.sh") >"$T/out" 2>&1
+  code=$?
+  set -e
+  got="$(commands "$T/out" | paste -sd ' ' -)"
+  if [ "$code" -ne "$want_code" ]; then
+    bad "${name}: exited ${code}, want ${want_code}: $(cat -A "$T/out")"
+  elif [ "$got" != "$want_cmds" ]; then
+    bad "${name}: the runner would run '${got}', want '${want_cmds}': $(cat -A "$T/out")"
+  elif ! grep -qF -- "$want_sub" "$T/out"; then
+    bad "${name}: want '${want_sub}', got: $(cat -A "$T/out")"
+  else
+    echo "OK ${name}"
+  fi
+  git -C "$git_repo" reset -q --hard "$base"
+}
+
+run_commits "commit body '::stop-commands::x' line, good header" 0 "stop-commands resume" \
+  "found 0 problems, 0 warnings" $'fix: x\n\n::stop-commands::x\n::add-mask::y'
+run_commits "commit body with CR then '::add-mask::y', good header" 0 "stop-commands resume" \
+  "found 0 problems, 0 warnings" $'fix: x\n\nsee\r::add-mask::y\r::stop-commands::z'
+run_commits "bad header with a '::' body line" 1 "stop-commands resume error" \
+  "::error::commitlint failed (exit 1; see the report above). If it lists problems" \
+  $'Update lockup\n\n::stop-commands::x\n::warning::y'
+run_commits "header '::stop-commands::x'" 1 "stop-commands resume error" \
+  "subject may not be empty" "::stop-commands::x"
+run_commits "commit body with '##[' and '::set-output' lines, good header" 0 "stop-commands resume" \
+  "found 0 problems, 0 warnings" $'fix: x\n\nsee ##[add-mask]y and ##[stop-commands]z\n::set-output name=a::b\n::warning file=a:b,line=1::c'
+run_commits "bad header with '##[stop-commands]x'" 1 "stop-commands resume error" \
+  "subject may not be empty" "##[stop-commands]x"
+
+# --- "Check one-commit squash header" (.github#257) ---
+python3 -I - "$ROOT/.github/workflows/commitlint.yml" "$T/squash.sh" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+steps = [s for s in doc["jobs"]["commitlint"]["steps"] if s.get("name") == "Check one-commit squash header"]
+if len(steps) != 1:
+    sys.exit(f"expected one 'Check one-commit squash header' step, found {len(steps)}")
+step = steps[0]
+if step.get("if") != "${{ !cancelled() && steps.install.outcome == 'success' && github.event.pull_request.commits == 1 }}":
+    sys.exit(f"the squash header step must run on one-commit PRs only, got if: {step.get('if')!r}")
+if "${{" in step["run"]:
+    sys.exit("the squash header step's run: must not use ${{ }} expressions")
+open(sys.argv[2], "w", encoding="utf-8").write("set -euo pipefail\n" + step["run"])
+PY
+
+squash_repo="$T/squash-repo"
+git init -q "$squash_repo"
+git -C "$squash_repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "chore: base"
+squash_base="$(git -C "$squash_repo" rev-parse HEAD)"
+
+# run_squash <name> <want-exit> <want-substring> <header> [VAR=value ...]
+# Commits <header> plus a body to a temp repo and runs the step on it as a
+# one-commit PR #5 (" (#5)" is 5 characters, so 95 fits).
+run_squash() {
+  local name="$1" want_code="$2" want_sub="$3" header="$4" code head
+  shift 4
+  printf '%s\n\n%s\n' "$header" "Body line long enough to show that only the header counts, not this paragraph at all." >"$T/msg"
+  git -C "$squash_repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty --cleanup=verbatim -F "$T/msg"
+  head="$(git -C "$squash_repo" rev-parse HEAD)"
+  set +e
+  (cd "$squash_repo" && env LC_ALL=C.UTF-8 GITHUB_WORKSPACE="$T/work" PR_NUMBER=5 PR_COMMITS=1 HEAD_SHA="$head" "$@" \
+    bash "$T/squash.sh") >"$T/out" 2>&1
+  code=$?
+  set -e
+  if [ "$code" -ne "$want_code" ]; then
+    bad "${name}: exited ${code}, want ${want_code}: $(cat -A "$T/out")"
+  elif ! grep -qF -- "$want_sub" "$T/out"; then
+    bad "${name}: want '${want_sub}', got: $(cat -A "$T/out")"
+  else
+    echo "OK ${name}"
+  fi
+  git -C "$squash_repo" reset -q --hard "$squash_base"
+}
+
+h95="fix: $(printf 'x%.0s' $(seq 90))"
+h96="fix: $(printf 'x%.0s' $(seq 91))"
+h100="fix: $(printf 'x%.0s' $(seq 95))"
+run_squash "95-character one-commit header passes" 0 "One-commit squash header is 95 characters; at most 95" "$h95"
+run_squash "96-character one-commit header fails" 1 \
+  "::error::The commit header is 96 characters; a squash merge lands this one-commit PR under it plus ' (#5)'" "$h96"
+run_squash "95-character header with CRLF passes" 0 "One-commit squash header is 95 characters" "$h95"$'\r'
+run_squash "100-character one-commit header fails" 1 "::error::The commit header is 100 characters" "$h100"
+# PR #1234: " (#1234)" is 8 characters, so 92 is the limit.
+run_squash "93-character header on PR #1234 fails" 1 "must be at most 92" \
+  "fix: $(printf 'x%.0s' $(seq 88))" PR_NUMBER=1234
+run_squash "92-character header on PR #1234 passes" 0 "One-commit squash header is 92 characters; at most 92" \
+  "fix: $(printf 'x%.0s' $(seq 87))" PR_NUMBER=1234
+# A lone CR in a failing header is encoded, so no line starts a command.
+run_squash "lone CR in a long header is encoded" 1 "%0D::add-mask::x" \
+  "fix: $(printf 'x%.0s' $(seq 91))"$'\r'"::add-mask::x"
+if grep -q $'\r' "$T/out" || grep -qE '^[[:space:]]*::add-mask' "$T/out"; then
+  bad "lone CR in a long header: a raw command line in: $(cat -A "$T/out")"
+fi
+# A header past the 128 KiB argv limit still gives the error: node reads
+# the header from stdin, not argv.
+run_squash "140,000-character header fails with the error" 1 "::error::The commit header is 140000 characters" \
+  "fix: $(head -c 139995 /dev/zero | tr '\0' x)"
+# UTF-16 units: the emoji counts 2, so this 95-code-point header is 96.
+run_squash "emoji header counted in UTF-16 units" 1 "The commit header is 96 characters" \
+  "fix: 🚀$(printf 'x%.0s' $(seq 89))"
+# The header is encoded in the error, so "%" cannot decode to a CR or LF.
+run_squash "long header with % is encoded" 1 "(got 'fix: 100%25 $(printf 'x%.0s' $(seq 87))')" \
+  "fix: 100% $(printf 'x%.0s' $(seq 87))"
+# Messages the shared config ignores are not linted on main either.
+# GitHub's Revert button writes 'Revert "<header>"' and a "This reverts
+# commit <sha>." line.
+# Git's revert form is skipped with a note: length never matters for it
+# (.github#259, #314). Without the This-reverts line it is checked.
+run_squash "long GitHub Revert header is skipped with a note" 0 "Git's revert form: header length not checked" \
+  "Revert \"fix: $(printf 'x%.0s' $(seq 88))\""$'\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567.'
+run_squash "long merge-revert header is skipped with a note" 0 "Git's revert form: header length not checked" \
+  "Revert \"Merge pull request #12 from singleton-sd/fix/$(printf 'x%.0s' $(seq 60))\""$'\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567, reversing\nchanges made to 89abcdef0123456789abcdef0123456789abcdef.'
+run_squash "long Revert header without 'This reverts commit' is checked" 1 "::error::The commit header is 102 characters" \
+  "Revert \"fix: $(printf 'x%.0s' $(seq 88))\""
+run_squash "long fixup! header is ignored" 0 "ignores this commit message" "fixup! $h96"
+# commitlint ignores a semver header such as "chore(x): 1.2.3", but not once
+# " (#5)" follows it on main, so a long one still fails.
+run_squash "long semver header is checked as it lands" 1 "The commit header is 96 characters" \
+  "chore($(printf 'x%.0s' $(seq 82))): 1.2.3"
+# The message reaches node on stdin, so a body over the 128 KiB argv limit
+# still works.
+run_squash "short header with a 200 KiB body passes" 0 "One-commit squash header is 6 characters" \
+  "fix: x"$'\n\n'"$(head -c 204800 /dev/zero | tr '\0' 'y')"
+run_squash "two commits: title step covers it" 0 "Not a one-commit pull request" "$h96" PR_COMMITS=2
+run_squash "no pull request: skipped" 0 "Not a one-commit pull request" "$h96" PR_NUMBER=
+run_squash "head that is not a SHA fails" 1 "::error::Pull request head is not a commit SHA." "$h95" HEAD_SHA=--output=x
 
 if [ "$failures" -ne 0 ]; then
   echo "${failures} check(s) failed" >&2
   exit 1
 fi
-echo "All commitlint PR title checks passed."
+echo "All commitlint PR title and commit checks passed."
