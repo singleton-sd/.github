@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # backticks and markup in single quotes are test data
 # Tests for security-scan.yml's "Write job summary" step (.github#365):
 # result files can carry text from the scanned repo, so the step reads them
 # by LF only and shows plain characters, in the step summary and the log.
@@ -45,7 +46,7 @@ grep -qF -- '- **runner-policy**: missing' "$T/summary" || bad "an empty result 
 grep -qF '::error::security-scan failed: runner-policy' "$T/out" || bad "the failure is not reported: $(cat "$T/out")"
 grep -qF -- '- **gitleaks**: pass (count 2; rules: z?status forged)' "$T/summary" ||
   bad "a U+2028 in a rule ID split the result fields: ${summary}"
-if grep -F -- '- **caller-contract**' "$T/summary" | grep -qE '[`<>]|\[|\]|##'; then
+if grep -qE '[`<>]|\[|\]|##' <<<"$(grep -F -- '- **caller-contract**' "$T/summary")"; then
   bad "markdown, HTML or ##[ from a result file reached the summary: ${summary}"
 fi
 grep -qF -- '- **zizmor**: pass (count 0; enforced=high warn=medium/low/informational)' "$T/summary" ||
@@ -54,7 +55,7 @@ grep -qF -- '- workflow_ref: `o/r/.github/workflows/x.yml@refs/heads/feat??img s
   bad "markup in workflow_ref reached the summary: ${summary}"
 grep -qF -- '- **dependency-review**: skip (count 0; skipped: not a private repository (or visibility unknown))' "$T/summary" ||
   bad "a plain note changed: ${summary}"
-if grep -v '^::error::security-scan failed: runner-policy$' "$T/out" | grep -qE '##\[|^::'; then
+if grep -qE '##\[|^::' <<<"$(grep -v '^::error::security-scan failed: runner-policy$' "$T/out")"; then
   bad "the log has a workflow command from a result file: $(cat "$T/out")"
 fi
 
