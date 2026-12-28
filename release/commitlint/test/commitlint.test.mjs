@@ -125,6 +125,15 @@ test('a bad revert says why, in the revert-released rule', () => {
   assert.match(out, /\[revert-released\]/);
 });
 
+// .github#348: a gpg: first line leaves a null header; the rules must
+// report it, not throw on header.length.
+test('a null header fails with a rule message, not a TypeError', () => {
+  const run = report('gpg: x (#5)\n\nfix: y');
+  assert.equal(run.status, 1, run.stdout);
+  assert.doesNotMatch(run.stderr, /TypeError/, run.stderr);
+  assert.match(run.stdout, /\[type-required\]/);
+});
+
 const lintTitle = (message) =>
   spawnSync(process.execPath, ['node_modules/@commitlint/cli/cli.js', '--config', 'commitlint.title.config.mjs'], {
     cwd: ROOT,

@@ -359,3 +359,38 @@ test("release-version push: release commit and tag reach origin from caller/", (
     /^release create v0\.1\.1 /m,
   );
 });
+
+// lib-publish publish: if lib-publish-verify prints nothing (it didn't run,
+// for example), the step fails instead of publishing nothing and passing
+// (.github#334). Runs the step as written with stub node and npm.
+test("lib-publish publish: no verified tarballs fails the step", () => {
+  const job = loadJob("lib-publish.yml", "publish");
+  const step = job.steps.find((s) => s.name === "Publish to GitHub Packages");
+  const { dir, runnerTemp } = workspace();
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  for (const [tool, body] of [
+    ["node", "exit 0"], // verify "ran" and printed nothing
+    ["npm", `echo "$@" >> "${join(dir, "npm.log")}"`],
+  ]) {
+    writeFileSync(join(bin, tool), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(bin, tool), 0o755);
+  }
+  const r = spawnSync(
+    "bash",
+    ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run],
+    {
+      cwd: dir,
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        GITHUB_WORKSPACE: dir,
+        RUNNER_TEMP: runnerTemp,
+        HOME: dir,
+      },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /printed no tarballs/);
+  assert.equal(existsSync(join(dir, "npm.log")), false, "npm ran");
+});

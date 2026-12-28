@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { archiveName, compareVersions, newestSnapshot, plan, sameTree, syncPages, tarballName, verify } from './assets-publish.mjs';
 import { runnerCommands } from './workflow-command.mjs';
+import { evalGroup, foldedGroup } from './concurrency-expr.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 const tmp = () => mkdtempSync(join(tmpdir(), 'assets-publish-'));
@@ -428,22 +429,12 @@ test('docs caller: release needs the assets-build build and releases only its co
   }
 });
 
-// Evaluates the docs caller's workflow-level concurrency group the way GitHub
-// does: && and || return an operand, startsWith ignores case.
+// The docs caller's workflow-level concurrency group, evaluated as GitHub
+// does (scripts/concurrency-expr.mjs).
 function callerGroup(github) {
   const doc = readFileSync(new URL('../docs/assets.md', import.meta.url), 'utf8');
   const block = doc.split('### Caller')[1].split('```yaml\n')[1].split('```')[0];
-  const folded = /^concurrency:\n {2}group: >-\n((?: {4}.*\n)+)/m.exec(block)[1];
-  const expr = folded.split('\n').map((l) => l.trim()).join(' ').trim();
-  assert.match(expr, /^\$\{\{ .* \}\}$/);
-  const js = expr
-    .slice(3, -2)
-    .replace(/\bgithub(\.[a-z_]+)+/g, (ref) => `ctx(${JSON.stringify(ref)})`);
-  assert.doesNotMatch(js.replace(/'[^']*'/g, ''), /[;`{}]|=>|\bnew\b/, 'only an expression');
-  const ctx = (ref) => ref.split('.').slice(1).reduce((o, k) => (o == null ? undefined : o[k]), github);
-  const startsWith = (a, b) => String(a ?? '').toLowerCase().startsWith(String(b).toLowerCase());
-  const format = (f, ...a) => f.replace(/\{(\d+)\}/g, (_, i) => String(a[i]));
-  return new Function('ctx', 'startsWith', 'format', `return (${js});`)(ctx, startsWith, format);
+  return evalGroup(foldedGroup(block, 2), github);
 }
 
 test('docs caller: a planning milestone stays out of the release queue (#219)', () => {
