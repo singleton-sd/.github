@@ -320,7 +320,9 @@ run_squash "long header with % is encoded" 1 "(got 'fix: 100%25 $(printf 'x%.0s'
 # Messages the shared config ignores are not linted on main either.
 # GitHub's Revert button writes 'Revert "<header>"' and a "This reverts
 # commit <sha>." line.
-run_squash "long GitHub Revert header is ignored" 0 "ignores this commit message" \
+# The shared config ignores GitHub's Revert "..." only as committed; landed
+# as 'Revert "..." (#5)' it is linted on main (.github#259), so it is checked.
+run_squash "long GitHub Revert header is checked as it lands" 1 "::error::The commit header is 102 characters" \
   "Revert \"fix: $(printf 'x%.0s' $(seq 88))\""$'\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567.'
 run_squash "long fixup! header is ignored" 0 "ignores this commit message" "fixup! $h96"
 # commitlint ignores a semver header such as "chore(x): 1.2.3", but not once

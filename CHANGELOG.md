@@ -11,8 +11,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   96–100 characters passed every PR check and then failed on main. A new
   "Check one-commit squash header" step, on PRs with exactly one commit,
   fails when the header plus ` (#N)` would pass 100 (UTF-16 units, as
-  commitlint counts). A message the shared config ignores (GitHub's
-  `Revert "…"`, `fixup!`, `Merge …`) is skipped, because main skips it too;
+  commitlint counts). A message the shared config ignores as it lands
+  (`fixup!`, `Merge …`) is skipped, because main skips it too. GitHub's
+  `Revert "…"` is not skipped: with ` (#N)` after it the shared config no
+  longer ignores it (.github#259), so its length is checked (#314 adds a
+  revert-specific error);
   the step asks commitlint's own `isIgnored`, so `@commitlint/load` and
   `@commitlint/is-ignored` (21.3.0, already in the lockfile) are now direct
   dependencies of release/commitlint. Multi-commit PRs are unchanged (the

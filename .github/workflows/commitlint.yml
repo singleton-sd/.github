@@ -135,8 +135,9 @@ jobs:
       # that to 100 characters. The commit lint allows 100 before the
       # suffix, so a 96-100 character header passed here and failed on main.
       # Multi-commit PRs land under the title, which the title step checks.
-      # A message the shared config ignores (GitHub's Revert "...", fixup!,
-      # Merge ...) is not linted on main either, so it is not checked here.
+      # A message the shared config ignores as it lands (fixup!, Merge ...)
+      # is not linted on main either, so it is not checked here. GitHub's
+      # Revert "..." is not ignored once " (#N)" follows it (.github#259).
       - name: Check one-commit squash header
         if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event.pull_request.commits == 1 }}
         working-directory: ${{ inputs.working_directory }}
