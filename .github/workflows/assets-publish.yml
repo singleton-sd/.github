@@ -320,6 +320,10 @@ jobs:
             tag=""
           elif [ "${tag_rc}" -ne 0 ]; then
             fail "npm-backport-tag.sh failed (exit ${tag_rc}) for ${VERSION} against npm latest."
+          elif [ -n "${tag}" ] && [ "${tag}" != backport ]; then
+            # Exit 0 decides only "backport" or nothing; anything else would
+            # publish with no --tag and make this version latest (.github#250).
+            fail "npm-backport-tag.sh printed an unexpected decision for ${VERSION}."
           fi
           if [ "${tag}" = backport ]; then
             echo "::notice::npm latest is ${latest}; publishing ${VERSION} under the backport dist-tag."
