@@ -115,7 +115,8 @@ on:
       node_auth_token:
         description: >-
           Optional token for private @singleton-sd packages. Defaults to the
-          job's GITHUB_TOKEN (packages: read). Used only on the install step.
+          job's GITHUB_TOKEN (packages: read). Used only by the fetch step,
+          which sees the caller's lockfile and nothing else (.github#282).
           Callers pass it through the secrets: map; secrets: inherit is
           forbidden.
         required: false
@@ -218,10 +219,65 @@ jobs:
     outputs:
       artifact_name: ${{ inputs.artifact_name }}
     steps:
-      - name: Check out repository
+      # Until the token fetch is done, the workspace holds only the files
+      # that setup and the fetch read as data (.github#282). Setup actions
+      # probe tools in the workspace (setup-node runs node, npm and yarn
+      # --version there; pnpm loads .pnpmfile.cjs even for --version), so no
+      # caller hook, .yarnrc, json.py or other file can run before or during
+      # the fetch. The full checkout comes after it.
+      - name: Check out the lockfile files only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          # Files with these names at any depth; the ! lines drop
+          # directories with these names (they would bring their contents).
+          sparse-checkout: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+            package.json
+            .npmrc
+            .nvmrc
+            !pnpm-lock.yaml/
+            !pnpm-workspace.yaml/
+            !package.json/
+            !.npmrc/
+            !.nvmrc/
+      # The sparse checkout leaves symlinks out, and setup reads these files
+      # before the fetch: refuse a symlinked folder on working_directory and
+      # a symlinked lockfile, workspace, package.json, .npmrc or .nvmrc on
+      # its walk to the workspace root, with a clear error.
+      - name: Refuse symlinks on the working directory
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          # BEGIN pages-build-app-symlinks
+          wd="$(realpath -ms --relative-to=. "${WORKING_DIRECTORY}")"
+          case "${wd}" in ..|../*|/*) echo "::error::working_directory must stay inside the workspace."; exit 1 ;; esac
+          is_link() { [ "$(git ls-tree HEAD -- "$1" | cut -d' ' -f1)" = 120000 ]; }
+          p=""
+          IFS=/ read -ra parts <<< "${wd}"
+          for c in "${parts[@]}"; do
+            [ "${c}" = . ] && continue
+            p="${p:+${p}/}${c}"
+            if is_link "${p}"; then
+              echo "::error::working_directory goes through the symlink ${p}. pages-build-app checks out only lockfile files before the token fetch, which leaves symlinks out; use the target path (.github#282)."
+              exit 1
+            fi
+          done
+          d="${wd}"
+          while :; do
+            for f in pnpm-lock.yaml pnpm-workspace.yaml package.json .npmrc .nvmrc; do
+              if is_link "${d#./}/${f}" || { [ "${d}" = . ] && is_link "${f}"; }; then
+                echo "::error file=${d}/${f}::${f} must be a regular file, not a symlink (.github#282)."
+                exit 1
+              fi
+            done
+            [ "${d}" = . ] && break
+            case "${d}" in */*) d="${d%/*}" ;; *) d=. ;; esac
+          done
+          # END pages-build-app-symlinks
 
       - name: Check out shared actions
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -242,10 +298,15 @@ jobs:
           KEY_PREFIXES: ${{ inputs.app_config_key_prefixes }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/pages-build-app-guard.sh"
 
+      # No setup-node pnpm cache: its restore runs `pnpm store path` in the
+      # caller's folder, which loads .pnpmfile.cjs before the token fetch
+      # (and a pnpmfile can write GITHUB_ENV for it). The fetch uses pnpm's
+      # default store, which persists on self-hosted runners (.github#282).
       - name: Set up pnpm and Node
         uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
         with:
           working_directory: ${{ inputs.working_directory }}
+          cache: "false"
 
       # The build only runs after a skipped config job when the skip was on
       # purpose, so this is the caller's app_config: true outside a push or
@@ -261,6 +322,9 @@ jobs:
           APP_CONFIG_APPLIED: ${{ needs.config.outputs.applied }}
           APP_CONFIG_COUNT: ${{ needs.config.outputs.count }}
           APP_CONFIG_KEY_PREFIXES: ${{ inputs.app_config_key_prefixes }}
+        # Every node, npm or pnpm run before the token fetch starts outside
+        # the caller's checkout (.github#282).
+        working-directory: ${{ runner.temp }}
         run: node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/pages-env-apply.mjs"
 
       # Before any caller code runs. The compiled worker is checked again by
@@ -268,13 +332,15 @@ jobs:
       # tampers with these copies only breaks its own output.
       - name: Install pinned wrangler for Functions
         if: ${{ inputs.functions }}
+        working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
+          src="${GITHUB_WORKSPACE}/.github-workflows-src"
           dest="${RUNNER_TEMP}/pages-functions"
           mkdir -p "${dest}/wrangler"
-          cp .github-workflows-src/tools/wrangler/package.json .github-workflows-src/tools/wrangler/package-lock.json "${dest}/wrangler/"
-          cp .github-workflows-src/scripts/pages-app-output-check.sh "${dest}/"
-          bash .github-workflows-src/scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund --prefix "${dest}/wrangler"
+          cp "${src}/tools/wrangler/package.json" "${src}/tools/wrangler/package-lock.json" "${dest}/wrangler/"
+          cp "${src}/scripts/pages-app-output-check.sh" "${dest}/"
+          bash "${src}/scripts/npm-network-retry.sh" npm ci --ignore-scripts --no-audit --no-fund --prefix "${dest}/wrangler"
           "${dest}/wrangler/node_modules/.bin/wrangler" --version
 
       # Install, build and e2e must not see or change this repository's
@@ -295,19 +361,132 @@ jobs:
             exit 1
           fi
 
-      # Fetch with the package token but run no lifecycle scripts, then run
-      # them offline without it, so no install script can read the token.
+      # Fetch with the package token and nothing of the caller's but its
+      # lockfile (.github#282): the lockfile alone in an empty folder, with
+      # an .npmrc written here, so no .pnpmfile.cjs hook, lifecycle script
+      # or project .npmrc runs or decides where the token goes. Then install
+      # offline from that store without the token.
       - name: Fetch dependencies
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          # No token on a fork's pull request (#61): a fork's .npmrc can send
-          # ${NODE_AUTH_TOKEN} to another registry host, even with --ignore-scripts.
+          # No token on a fork's pull request (#61).
           NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
         run: |
           set -euo pipefail
-          cd "$WORKING_DIRECTORY"
-          pnpm install --frozen-lockfile --ignore-scripts
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          # BEGIN pages-build-app-fetch
+          # The lockfile an install would use: beside the nearest
+          # pnpm-workspace.yaml (the workspace root), else the nearest
+          # pnpm-lock.yaml in the working directory or a parent.
+          # Walk real parents (symlinks and .. resolved), as pnpm does.
+          wd="$(realpath -m --relative-to=. "${WORKING_DIRECTORY}")"
+          case "${wd}" in ..|../*|/*) echo "::error::working_directory must stay inside the workspace."; exit 1 ;; esac
+          find_lock() {
+            local d="${wd}" nearest=""
+            while :; do
+              if [ -f "${d}/pnpm-workspace.yaml" ]; then
+                if [ -f "${d}/pnpm-lock.yaml" ]; then echo "${d}/pnpm-lock.yaml"; return 0; fi
+                break
+              fi
+              if [ -z "${nearest}" ] && [ -f "${d}/pnpm-lock.yaml" ]; then nearest="${d}/pnpm-lock.yaml"; fi
+              [ "${d}" = . ] && break
+              case "${d}" in */*) d="${d%/*}" ;; *) d=. ;; esac
+            done
+            [ -n "${nearest}" ] && echo "${nearest}"
+          }
+          if ! lockfile="$(find_lock)"; then
+            echo "::error::No pnpm-lock.yaml in ${WORKING_DIRECTORY} or a parent folder."
+            exit 1
+          fi
+          if [ -L "${lockfile}" ]; then
+            echo "::error file=${lockfile}::The lockfile must be a regular file, not a symlink (.github#282)."
+            exit 1
+          fi
+          # The fetch sees no project config, so refuse config it would need
+          # (a fetch without it fails later with no tarball): another
+          # registry or scope or a store-dir in a project .npmrc,
+          # supportedArchitectures, configDependencies or storeDir, or a
+          # local file: or directory dependency in the lockfile.
+          root="$(dirname "${lockfile}")"
+          d="${wd}"
+          while :; do
+            # Process substitution, not a pipe: grep -q exits early, and under
+            # pipefail the first grep's SIGPIPE would skip the refusal.
+            if [ -f "${d}/.npmrc" ] && grep -Eq '^[[:space:]]*((@[^:=]+:)?registry|store-dir)[[:space:]]*=' < <(grep -Ev '^[[:space:]]*(@singleton-sd:registry[[:space:]]*=[[:space:]]*https://npm\.pkg\.github\.com|registry[[:space:]]*=[[:space:]]*https://registry\.npmjs\.org)/?[[:space:]]*$' "${d}/.npmrc"); then
+              echo "::error file=${d}/.npmrc::pages-build-app fetches only @singleton-sd from GitHub Packages and the rest from the default registry (.github#282). Remove the other registry and store-dir lines from ${d}/.npmrc."
+              exit 1
+            fi
+            for f in "${d}/package.json" "${d}/pnpm-workspace.yaml"; do
+              for k in supportedArchitectures configDependencies storeDir; do
+                if [ -f "${f}" ] && grep -q "${k}" "${f}"; then
+                  echo "::error file=${f}::pages-build-app's token fetch does not apply ${k} (.github#282)."
+                  exit 1
+                fi
+              done
+            done
+            [ "${d}" = "${root}" ] || [ "${d}" = . ] && break
+            case "${d}" in */*) d="${d%/*}" ;; *) d=. ;; esac
+          done
+          if grep -Eq 'resolution: \{[^}]*(type: directory|tarball: file:)' "${lockfile}"; then
+            echo "::error file=${lockfile}::pages-build-app's token fetch sees only the lockfile, so it cannot fetch local file: or directory dependencies (.github#282)."
+            exit 1
+          fi
+          dir="${RUNNER_TEMP}/pages-build-app-fetch"
+          rm -rf "${dir}"
+          mkdir -p "${dir}"
+          # Without the top-level patchedDependencies block: the patch files
+          # aren't in this folder, so pnpm fetch would fail. The store holds
+          # unpatched tarballs either way; the offline install applies the
+          # patches from the original lockfile.
+          awk '/^patchedDependencies:/ { skip = 1; next } skip && /^[^[:space:]]/ { skip = 0 } !skip' "${lockfile}" > "${dir}/pnpm-lock.yaml"
+          # Literal ${NODE_AUTH_TOKEN}: pnpm reads it from the environment.
+          # shellcheck disable=SC2016
+          printf '%s\n' '@singleton-sd:registry=https://npm.pkg.github.com/' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' > "${dir}/.npmrc"
+          cd "${dir}"
+          # pnpm's default store, resolved here where no project config is.
+          # It persists on self-hosted runners; pnpm checks each package
+          # against the lockfile's integrity.
+          store="$(pnpm store path --silent)"
+          mkdir -p "${store}"
+          # One retry for a passing registry or network failure.
+          pnpm fetch --store-dir "${store}" --ignore-scripts --ignore-pnpmfile || { sleep 15; pnpm fetch --store-dir "${store}" --ignore-scripts --ignore-pnpmfile; }
+          # Every later step of this job (install, build, e2e) uses this
+          # store, so a script that runs pnpm again finds the same one.
+          echo "npm_config_store_dir=${store}" >> "$GITHUB_ENV"
+          # END pages-build-app-fetch
+          # The token is only in this step's env. Remove the fetch folder
+          # (its .npmrc names the token variable) before caller code runs.
+          cd "${GITHUB_WORKSPACE}"
+          rm -rf "${RUNNER_TEMP}/pages-build-app-fetch"
 
+      # actions/checkout's own `git sparse-checkout disable` leaves the
+      # non-cone core.sparseCheckout=true it wrote to .git/config, so the
+      # next checkout would stay sparse. Turn it off here first.
+      - name: Prepare the full checkout
+        run: |
+          set -euo pipefail
+          git config --unset-all core.sparseCheckout || true
+          rm -f "$(git rev-parse --git-path info/sparse-checkout)"
+      # Now the rest of the caller's files. Nothing after this gets the
+      # token.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The install needs every file: fail if any index entry is still
+      # skipped. The sparse first checkout also made a partial clone; drop
+      # its promisor config so no later git command tries a lazy fetch
+      # without credentials.
+      - name: Check the full checkout
+        run: |
+          set -euo pipefail
+          if [ "$(git config --bool core.sparseCheckout || true)" = true ] || git ls-files -t | grep -q '^S '; then
+            echo "::error::The workspace is still a sparse checkout after the full checkout (.github#282)."
+            exit 1
+          fi
+          git config --unset-all remote.origin.promisor || true
+          git config --unset-all remote.origin.partialclonefilter || true
+          git config --unset-all extensions.partialClone || true
       - name: Run install scripts
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}

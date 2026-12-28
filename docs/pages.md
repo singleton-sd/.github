@@ -560,15 +560,70 @@ Two jobs:
    again, and the key count must match what job 1 read, so a dropped job
    output fails), deletes this repository's helpers, fetches dependencies
    with `node_auth_token` or the job's `GITHUB_TOKEN` (none on a fork's pull
-   request, #61: its `.npmrc` could send the token elsewhere) and `--ignore-scripts`,
-   runs the install scripts offline without the token, runs `build_script`,
+   request, #61), runs the install (with the caller's `.pnpmfile.cjs` hooks
+   and install scripts) offline without the token, runs `build_script`,
    installs `playwright_browsers` and runs `e2e_script`, checks (inline) that
    `dist_path` and its symlinks stay inside the workspace, and uploads the
    artifact. The helpers are checked out again by SHA at the end, for
    composite post-steps.
 
-So install scripts, build and e2e never see an OIDC request token or the
-package token. Only `PUBLIC_` or `<NAME>_PUBLIC_` prefixes are accepted,
+The fetch sees only the caller's lockfile (.github#282). It copies the
+lockfile pnpm would use (beside the nearest `pnpm-workspace.yaml`, else the
+nearest `pnpm-lock.yaml`) into an empty folder with its own `.npmrc`, which
+sends the token to `npm.pkg.github.com` only, and runs `pnpm fetch
+--ignore-scripts --ignore-pnpmfile`. No
+`.pnpmfile.cjs` hook, lifecycle script or project `.npmrc` runs or picks the
+token's host.
+
+`pnpm patch` patches still work. The fetch's copy of the lockfile leaves
+out `patchedDependencies`, because the patch files aren't there, and the
+offline install applies the patches from the original lockfile.
+
+Until the fetch is done, the checkout is sparse. It holds only the
+`pnpm-lock.yaml`, `pnpm-workspace.yaml`, `package.json`, `.npmrc` and `.nvmrc`
+files that setup and the fetch read as data. So no `.pnpmfile.cjs`, `.yarnrc`,
+`json.py` or other caller file exists while setup actions probe tools in the
+workspace or the token is set. A full checkout follows the fetch, and the
+offline install, build and e2e use it. A step before it turns off the sparse config
+(actions/checkout's own disable leaves it on), and a step after it checks
+that no file is still skipped and drops the partial-clone config. The sparse checkout leaves
+symlinks out, so a `working_directory` through a symlinked folder is refused
+with a clear error, and so is a symlinked lockfile, `pnpm-workspace.yaml`,
+`package.json`, `.npmrc` or `.nvmrc` on its walk to the root.
+
+As belt-and-braces, no pnpm command runs in the caller's folder before the fetch:
+the job sets `cache: "false"` on setup-pnpm-node, because setup-node's pnpm
+cache runs `pnpm store path` there, which loads `.pnpmfile.cjs`. Nothing
+else before the fetch runs a checkout file:
+- setup-pnpm-node runs `pnpm --version` in `RUNNER_TEMP`;
+- its Python runs with `-I` (no checkout `json.py`);
+- its setup-node steps set `YARN_IGNORE_PATH=1`, because setup-node runs
+  `yarn --version` in the checkout;
+- the build job's other `node`/`npm` steps run in `RUNNER_TEMP`.
+
+The fetch
+uses pnpm's default store (resolved in the empty folder), which persists
+on the self-hosted runners private repos use. GitHub-hosted runs start cold.
+Later steps get the store through `npm_config_store_dir`. Limits, refused up front with a clear error:
+
+- Only `@singleton-sd` from GitHub Packages and the rest from the default
+  registry. A project `.npmrc` (from `working_directory`, symlinks
+  resolved, up to the lockfile's folder) with any other `registry=` or
+  `@scope:registry=` line, or a `store-dir=` line, fails.
+- `supportedArchitectures`, `configDependencies` or `storeDir` (in
+  `package.json` or `pnpm-workspace.yaml` there) fails, because the fetch
+  would not apply it.
+- Local `file:` tarballs and `directory` dependencies (for example injected
+  workspace packages) in the lockfile fail, because the fetch has only the
+  lockfile.
+
+A project with a `.pnpmfile.cjs` works: its hooks run in the offline
+install. The self-test fixture's `.pnpmfile.cjs` fails if it sees the
+token.
+
+So install scripts, pnpmfile hooks, build and e2e never see an OIDC request
+token or the package token. They still run in the same job, which holds the
+job's `GITHUB_TOKEN` (`packages: read`), as before. Only `PUBLIC_` or `<NAME>_PUBLIC_` prefixes are accepted,
 because the values end up in a browser bundle.
 
 | Input | Default | Notes |
