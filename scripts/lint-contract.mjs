@@ -100,6 +100,7 @@ export function loadYaml(text) {
   const proc = spawnSync(
     "python3",
     [
+      "-I",
       "-c",
       "import json,sys,yaml; json.dump(yaml.safe_load(sys.stdin), sys.stdout)",
     ],

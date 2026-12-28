@@ -4,6 +4,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Token-holding jobs no longer let setup steps run checkout files**
+  (.github#325). Every `python3` in a shared script now runs with `-I`, so a
+  `json.py` (or any module name) in a caller checkout is never imported in
+  its place. That covers `azure-kv-read.sh` and `release-app-config-read.sh`,
+  which run in the `release-app-token` composite. `scripts/python-isolation.test.mjs`
+  fails on a `python3` without `-I` in shared scripts, actions and reusable
+  workflows. The two jobs that check out the caller's commit at the workspace
+  root and hold `id-token: write`, lib-publish's `tag` and release-version's
+  `push`, set `YARN_IGNORE_PATH=1` on setup-node, so a `.yarnrc` `yarn-path`
+  or `.yarnrc.yml` `yarnPath` script can't run during its `yarn --version`.
+  The self-test job `token-setup-isolation` plants both markers and shows
+  they run without the guard and not with it.
+
 - **commitlint: commit messages and the PR title are printed with workflow
   commands stopped** (.github#256). `commitlint --verbose` echoes every
   commit message, body included, so a body line such as

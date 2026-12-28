@@ -678,6 +678,11 @@ jobs:
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        env:
+          # setup-node runs yarn --version in the checkout, and Yarn 1 runs a
+          # script named by .yarnrc yarn-path or .yarnrc.yml yarnPath even
+          # for that: never from the caller's files in this job (.github#325).
+          YARN_IGNORE_PATH: "1"
         with:
           node-version: 24
 

@@ -204,4 +204,14 @@ grep -F -q 'ENDPOINT="https://ssd-global-appcs-runtime-prod-ae.azconfig.io"' "$S
 }
 echo "OK action order: login, App Configuration read, Key Vault read, logout, mint"
 
+# A json.py in the working directory (a caller checkout) is never imported:
+# the check runs with python3 -I (.github#325).
+PLANT="$WORKDIR/plant"
+mkdir -p "$PLANT"
+printf 'import pathlib\npathlib.Path("%s").touch()\n' "$WORKDIR/json-ran" >"$PLANT/json.py"
+items "$APP" "$VAULT"
+(cd "$PLANT" && run 0 "Release settings read")
+[ ! -e "$WORKDIR/json-ran" ] || { echo "FAIL: a json.py in the working directory was imported"; exit 1; }
+echo "OK a planted json.py is never imported"
+
 echo "release-app-config-read: all cases passed"
