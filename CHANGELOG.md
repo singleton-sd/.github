@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **New `npm-mirror-github-packages.yml`: public libraries on GitHub
+  Packages too** (.github#281; Pato, 27 Dec 2026). Called after a library's
+  own npmjs publish, it downloads each package's exact npmjs tarball, checks
+  it against npmjs's `dist.integrity` and publishes that file to GitHub
+  Packages with `GITHUB_TOKEN` (`packages: write`, no `id-token`, no checkout
+  or install). A version already there with the same contents is skipped;
+  other contents fail. Docs: docs/npm-mirror.md.
+
 - **release-version: first-release link; backing out a `feat!`**
   (.github#268). The first release of a repository with no tags no longer
   links its notes and CHANGELOG heading to `compare/v0.0.0...v0.1.0` (that
