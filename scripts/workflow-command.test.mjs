@@ -124,6 +124,14 @@ test('runnerCommands treats U+2028, U+2029 and U+0085 as the runner does', () =>
   for (const line of ['##[\u{1F3FB} ##[a##[b]', '##[\uff9e ##[a##[b]', '\u0D4E##[x ##[a##[b]']) {
     assert.deepEqual(runnerCommands(`::stop-commands::a##[b\n${line}\n::error::boom`).slice(-2), ['resume', 'error'], JSON.stringify(line));
   }
+  // Many marks are not ignorable to ICU: a prefix holding one may not match, so the next prefix may be taken.
+  for (const x of ['\u0903', '\u093e', '\u0301', '\u20dd']) {
+    assert.deepEqual(runnerCommands(`::stop-commands::a##[b\n#${x}#[ ##[a##[b]\n::error::boom`), ['stop-commands', 'resume', 'error'], JSON.stringify(x));
+  }
+  // Names after prefixes ICU may pass over stop at the first character a stop token cannot hold, so this is linear.
+  const start = Date.now();
+  runnerCommands(`::stop-commands::tok\n${'#\u0001#['.repeat(64000)}]`);
+  assert.ok(Date.now() - start < 2000, `took ${Date.now() - start} ms`);
   // A combining mark outside the BMP after `##[` counts as one.
   assert.deepEqual(runnerCommands('::stop-commands::a##[b\n##[\u{1D167} ##[a##[b]\n::error::boom'), ['stop-commands', 'resume', 'error']);
   // The first prefix's name runs to the `]`, even past a later `##[`.

@@ -76,16 +76,18 @@ export const printable = (text) =>
 const NET_LEADING_SPACE = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
 /**
  * What ICU's IndexOf may skip: C0/C1 controls other than whitespace,
- * format characters, combining marks and a few others. Checked code point
- * by code point against the runner's parser on libicu 74. Tab, VT and FF
- * stay out: the runner does not skip them.
+ * format characters and a few others, checked against the runner's parser
+ * on libicu 74, plus every combining mark. Many marks are not ignorable to
+ * ICU (U+0301, U+0903), so the class is wider than what ICU skips: use it
+ * only to add readings, never to decide that a match is surely ICU's. Tab,
+ * VT and FF stay out: the runner does not skip them.
  */
 const IGNORABLE_CLASS = '[\\0-\\x08\\x0e-\\x1f\\x7f-\\x84\\x86-\\x9f\\p{Cf}\\p{M}\\u0640\\u07fa\\u180a\\u1cd3\\ufe73]';
 const IGNORABLE = new RegExp(IGNORABLE_CLASS, 'gu');
 /** A separator as ICU's IndexOf("::") finds it: two colons with only ignorables between. */
 const SEPARATOR = new RegExp(`:${IGNORABLE_CLASS}*:`, 'gu');
 const IGNORABLE_ONE = new RegExp(`^${IGNORABLE_CLASS}$`, 'u');
-const NON_ASCII = /[^\0-\x7f]/g;
+const NOT_PLAIN = /[^\t\x20-\x7e]/g;
 const isAscii = (c) => c === '' || c.charCodeAt(0) < 0x80;
 const codePointAt = (text, i) => (i < text.length ? String.fromCodePoint(text.codePointAt(i)) : '');
 const codePointBefore = (text, i) => {
@@ -132,27 +134,30 @@ function legacyCommands(line) {
   const prefixes = [];
   LEGACY_PREFIX.lastIndex = 0;
   for (let m = LEGACY_PREFIX.exec(line); m !== null; m = LEGACY_PREFIX.exec(line)) prefixes.push(m);
-  // ICU takes a prefix with ASCII on both sides; one next to anything else (a combining mark, an
-  // emoji modifier, a Prepend character) it may pass over. The first prefix it surely takes:
-  const surely = (m) => isAscii(codePointAt(line, m.index + m[0].length)) && (m.index === 0 || isAscii(codePointBefore(line, m.index)));
+  // ICU takes a literal prefix with ASCII on both sides. It may pass over one next to anything
+  // else (a combining mark, an emoji modifier, a Prepend character), or one with anything inside
+  // (the class above also holds marks ICU does not skip). The first prefix it surely takes:
+  const surely = (m) => m[0] === '##[' && isAscii(codePointAt(line, m.index + m[0].length)) && (m.index === 0 || isAscii(codePointBefore(line, m.index)));
   const taken = prefixes.findIndex(surely);
   const found = [];
   let rb = -1;
-  let nonAscii = -1;
-  // A name only a stop token can match is cut at the first non-ASCII character: a token on a plain line is ASCII.
-  const asciiEnd = (start) => {
-    if (nonAscii < start) {
-      NON_ASCII.lastIndex = start;
-      nonAscii = NON_ASCII.exec(line)?.index ?? line.length;
+  let notPlain = -1;
+  // A name only a stop token can match is cut at the first character that is not printable ASCII
+  // or tab: a stop starts only on a plain line. A prefix that is not surely taken has such a
+  // character in it or right before it, so these names do not overlap (linear time).
+  const plainEnd = (start) => {
+    if (notPlain < start) {
+      NOT_PLAIN.lastIndex = start;
+      notPlain = NOT_PLAIN.exec(line)?.index ?? line.length;
     }
-    return Math.min(rb, nonAscii);
+    return Math.min(rb, notPlain);
   };
   for (const [i, m] of prefixes.entries()) {
     if (rb < m.index) rb = line.indexOf(']', m.index);
     if (rb < 0) break;
     // The first prefix's name runs to the `]`; a later one's stops at the next prefix, so the slices do not overlap.
     const end = i === 0 ? rb : Math.min(rb, prefixes[i + 1]?.index ?? rb);
-    // A prefix ICU may take after passing over earlier ones: its names run to the `]` (resume only, ASCII).
+    // A prefix ICU may take after passing over earlier ones: its names run to the `]` (resume only, plain).
     const mayTake = i > 0 && (taken < 0 || i <= taken) && isAscii(codePointAt(line, m.index + m[0].length));
     const data = line.slice(rb + 1);
     const literal = m[0] === '##[';
@@ -178,7 +183,7 @@ function legacyCommands(line) {
         add(back + 3, end, true);
       }
     }
-    if (mayTake) for (const start of starts) add(start, asciiEnd(start), true);
+    if (mayTake) for (const start of starts) add(start, plainEnd(start), true);
   }
   return found;
 }
