@@ -26,6 +26,7 @@ import { milestoneVersion } from './plugins/analyze.mjs';
 import {
   RELEASE_COMMITTER_EMAIL,
   allowedFiles,
+  normalizeWorkingDirectory,
   checkLockfile,
   checkPackageJson,
   parseNameStatusZ,
@@ -190,7 +191,10 @@ export function onlyReleaseCommitsSince(cwd, base, { tagPrefix = 'v', workingDir
 }
 
 export function buildOptions({ branch, tagPrefix, workingDirectory, bumpPackageJson, repositoryUrl, github, notesRepositoryUrl = '' }) {
-  const wd = workingDirectory === '.' ? '' : `${workingDirectory.replace(/\/+$/, '')}/`;
+  // The same paths allowedFiles() gives, so push-job verify and the
+  // source_sha gate accept this commit (.github#245).
+  workingDirectory = normalizeWorkingDirectory(workingDirectory);
+  const wd = workingDirectory === '.' ? '' : `${workingDirectory}/`;
   const changelogFile = `${wd}CHANGELOG.md`;
   const assets = [changelogFile];
   if (bumpPackageJson) assets.push(`${wd}package.json`, `${wd}package-lock.json`, `${wd}npm-shrinkwrap.json`);
