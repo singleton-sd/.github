@@ -57,3 +57,15 @@ test("a read failure is one encoded ::error:: line", () => {
   assert.equal(run.status, 1);
   assert.deepEqual(runnerCommands(run.stdout + run.stderr), ["error"], run.stdout + run.stderr);
 });
+
+// .github#365: the file name comes from the scanned repo, so its line runs
+// no workflow command.
+test("a file name carrying a command runs none", () => {
+  const output = JSON.stringify([
+    { filepath: ".github/workflows/a\n::stop-commands::tok.yml", line: 1, kind: "syntax-check" },
+    { filepath: ".github/workflows/##[warning]b.yml", line: 2, kind: "expression" },
+  ]);
+  const result = summarizeActionlint(1, output);
+  assert.equal(result.count, 2);
+  assert.deepEqual(runnerCommands(result.printed.join("\n")), [], result.printed.join("\n"));
+});
