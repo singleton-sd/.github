@@ -118,7 +118,7 @@ import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { loadYaml } from "./check-caller-contract.mjs";
-import { escapeData, escapeProperty, printable } from "./workflow-command.mjs";
+import { errorText, escapeData, escapeProperty, printable } from "./workflow-command.mjs";
 
 // A command word, not part of a path or name (node_modules, .node, --node).
 const NODE_COMMAND = /(?:^|[\s;&|(`"'])(node|npm|npx|pnpm|corepack)(?=[\s"']|$)/;
@@ -994,7 +994,7 @@ export function main(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--root") root = argv[++i];
     else if (argv[i].startsWith("-")) {
-      console.error(`unknown option ${argv[i]}`);
+      console.error(printable(`unknown option ${argv[i]}`));
       return 2;
     } else files.push(argv[i]);
   }
@@ -1037,6 +1037,16 @@ export function main(argv) {
   return 0;
 }
 
+// .github#311: anything main does not catch (a missing workflows folder, a
+// followed file that cannot be read) is one encoded ::error:: line, not
+// Node's raw report; exit 2, as for an unreadable workflow.
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  process.exit(main(process.argv.slice(2)));
+  let code;
+  try {
+    code = main(process.argv.slice(2));
+  } catch (error) {
+    console.error(`::error::${escapeData(`check-node-setup: ${errorText(error)}`)}`);
+    code = 2;
+  }
+  process.exit(code);
 }
