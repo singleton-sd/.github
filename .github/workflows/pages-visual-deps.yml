@@ -108,9 +108,9 @@ jobs:
       # Only the files the fetch and the pnpm check read; no other pull
       # request file reaches the runner. Non-cone patterns also match a
       # folder of that name, with its contents. The !name/ lines leave out
-      # such a folder's other files; a nested file with the same name, such
-      # as pnpm-lock.yaml/pnpm-lock.yaml, still matches the include line,
-      # like any other pnpm-lock.yaml (.github#332, .github#343).
+      # such a folder's other files; a pnpm-lock.yaml or pnpm-workspace.yaml
+      # inside it still matches an include line, like any other
+      # (.github#332, .github#343).
       - name: Check out the pull request lockfile
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

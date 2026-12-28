@@ -9,10 +9,12 @@
   registry now come from the fetch folder, and a single-project lockfile and a workspace
   lockfile both fetch and then install offline as before. Also from #340's
   review:
-  - the sparse-checkout comment now says a nested file with the same name
-    still matches;
+  - the sparse-checkout comment now says a `pnpm-lock.yaml` or
+    `pnpm-workspace.yaml` inside such a folder still matches;
   - a test pins the hash-suffix error text.
-- **Correction to the .github#332 entry:** a folder named `pnpm-lock.yaml`
-  or `pnpm-workspace.yaml` doesn't stay out completely. A file inside it
-  with the same name, such as `pnpm-lock.yaml/pnpm-lock.yaml`, is still
-  checked out. Every other file in it stays out.
+- **Correction to the .github#332 entry:** a folder named `package.json`,
+  `pnpm-lock.yaml` or `pnpm-workspace.yaml` doesn't stay out completely. A
+  `pnpm-lock.yaml` or `pnpm-workspace.yaml` inside it, such as
+  `pnpm-lock.yaml/pnpm-lock.yaml`, is still checked out, like any file with
+  those names. Its other files stay out. The lockfile lookup takes only
+  regular files beside the working directory, so a folder is never used.
