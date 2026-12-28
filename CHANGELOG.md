@@ -49,6 +49,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `scripts/pages-build-app-fetch.test.sh`, and the self-test fixture's
   `.pnpmfile.cjs` fails if it sees the token.
 
+- **pages-build-app: default-branch note and summary test** (.github#241).
+  `docs/pages.md` now limits "reads the store but cannot deploy" to callers
+  that pass `app_config: true` on every run, and names the apps made from
+  `react-app-template` as the callers. `scripts/pages-build-app-pr-login.test.mjs`
+  checks `APP_CONFIG_READ` against `APP_CONFIG_ENABLED` in every scenario,
+  so a constant `APP_CONFIG_READ` fails; the separate events loop is gone.
+
 - **No deployed pull request previews; visual checks for app frontends**
   (.github#277). The `pages-preview.yml` org starter is removed: it deployed
   each pull request with the release App key. The new `pages-visual.yml`

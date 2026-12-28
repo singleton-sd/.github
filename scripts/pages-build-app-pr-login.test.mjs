@@ -198,6 +198,11 @@ function check(c, expected) {
     // build with no values.
     assert.equal(at({ values: { 'needs.config.result': 'skipped' } }), false, 'build after an unexpected skip');
   }
+  // The summary's APP_CONFIG_READ (.github#241) renders the same boolean
+  // as APP_CONFIG_ENABLED for the config result this scenario implies, so
+  // a second way for config to succeed without reading fails here.
+  const read = evaluate(readExpr, { ...c, values: { ...c.values, 'needs.config.result': result } });
+  assert.equal(String(read), String(expected), 'APP_CONFIG_READ');
 }
 
 for (const event of EVENTS) {
@@ -225,17 +230,9 @@ test('config is still the only job with id-token: write', () => {
 
 // .github#238: the job summary's APP_CONFIG_READ reports the config job's
 // result, not a fourth copy of the condition that could drift.
+// check() asserts it against APP_CONFIG_ENABLED in every scenario.
 test('the job summary reports whether the config job read the store', () => {
   assert.equal(readExpr, "needs.config.result == 'success'");
-  for (const event of EVENTS) {
-    for (const appConfig of [true, false]) {
-      for (const result of ['success', 'skipped']) {
-        const c = ctx({ appConfig, event, configResult: result });
-        // Rendered into the env, so it must be the boolean itself.
-        assert.equal(String(evaluate(readExpr, c)), String(result === 'success'), `${event}, config ${result}`);
-      }
-    }
-  }
 });
 
 test('the read condition is written in exactly three places, all equal', () => {
