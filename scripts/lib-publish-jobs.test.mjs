@@ -1,8 +1,8 @@
 // #58: in lib-publish.yml only the record job holds contents: write, and it
 // checks out this repository's helper only (no caller code).
-// #125: the optional Storybook jobs run only after publish, and the deploy
-// job (Cloudflare token) never on a dry run, a pull request or a ref other
-// than the default branch.
+// #125: the optional Storybook jobs run only after publish. #173: the deploy
+// is a call to pages-deploy-app.yml, live never on a pull request or a ref
+// other than the default branch.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -127,54 +127,60 @@ test('the Storybook build runs after publish succeeded (or on a dry run), with r
   assert.doesNotMatch(perms(body), /write/);
 });
 
-test('the Storybook deploy refuses dry runs, pull requests and refs other than the default branch', () => {
+test('the Storybook deploy is live only on push or workflow_dispatch from the default branch; a dry run calls it with dry_run', () => {
   const c = cond(all['storybook-deploy']);
-  assert.match(c, /!inputs\.dry_run/);
-  assert.match(c, /github\.event_name != 'pull_request'/);
-  assert.match(c, /github\.event_name != 'pull_request_target'/);
+  assert.match(c, /needs\.storybook-build\.result == 'success' && \(inputs\.dry_run \|\|/);
+  // pages-deploy-app-plan.mjs deploys production only for these two events.
+  assert.match(c, /\(\(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'\) &&/);
+  assert.doesNotMatch(c, /!=/);
+  // storybook-build refuses any other live event, so nothing skips silently.
+  assert.match(all['storybook-build'], /"\$\{GITHUB_EVENT_NAME\}" != "push" \] && \[ "\$\{GITHUB_EVENT_NAME\}" != "workflow_dispatch" \]/);
+  // Dry runs queue apart from live deploys.
+  assert.match(all['storybook-deploy'], /group: lib-publish-storybook-\$\{\{ github\.repository \}\}-\$\{\{ inputs\.storybook_pages_project \}\}-\$\{\{ inputs\.dry_run && format\('dry-run-\{0\}', github\.run_id\) \|\| 'live' \}\}\n/);
   assert.match(c, /github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/);
+  assert.match(all['storybook-deploy'], /\n {6}dry_run: \$\{\{ inputs\.dry_run \}\}\n/);
 });
 
-test('the Storybook deploy checks the ref before installing wrangler or reading any token', () => {
+test('#173: the Storybook deploys through pages-deploy-app.yml; no lib-publish job runs wrangler or reads the token', () => {
   const body = all['storybook-deploy'];
-  const guard = body.indexOf('lib-publish-storybook-guard.sh');
-  assert.ok(guard > 0, 'guard step missing');
-  assert.match(body, /CHECK_REF: "true"/);
-  for (const later of ['npm ci --ignore-scripts', 'azure/login@', 'azure-kv-read.sh', 'pages deploy']) {
-    const at = body.indexOf(later);
-    assert.ok(at > guard, `${later} must come after the guard`);
+  assert.match(body, /\n {4}uses: \.\/\.github\/workflows\/pages-deploy-app\.yml(?: # zizmor: ignore\[self-repository\])?\n/);
+  assert.equal(perms(body), '      contents: read\n      id-token: write\n');
+  assert.doesNotMatch(body, /\n {4}(steps|secrets|runs-on):/);
+  // The release identity never gets the token: the deploy app is the default.
+  assert.match(body, /client_id: \$\{\{ inputs\.storybook_azure_client_id \|\| '12e5d608-a6c7-4a4a-8aaf-c068e14daa48' \}\}/);
+  assert.match(text, /storybook_azure_client_id:\n(?: {8}.*\n)*? {8}default: 12e5d608-a6c7-4a4a-8aaf-c068e14daa48\n/);
+  assert.doesNotMatch(text, /vars\.AZURE_RELEASE_CLIENT_ID/);
+  for (const [name, job] of Object.entries(all)) {
+    const code = job.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
+    assert.doesNotMatch(code, /wrangler|CLOUDFLARE_API_TOKEN|azure-kv-read/, name);
   }
-  // Wrangler is installed from the lockfile before the Azure login.
-  assert.ok(body.indexOf('npm ci --ignore-scripts') < body.indexOf('azure/login@'));
+  // The secret's name only goes to pages-deploy-app as an input.
+  assert.equal(text.split('cloudflare-pages-api-token').length - 1, 1);
 });
 
-test('the Storybook deploy holds id-token, checks out only this repository and runs no caller code', () => {
-  const body = all['storybook-deploy'];
-  assert.match(perms(body), /id-token: write/);
-  assert.doesNotMatch(perms(body), /contents: write|packages: write/);
-  const checkouts = body.split('uses: actions/checkout@').slice(1);
-  assert.equal(checkouts.length, 1);
-  assert.match(checkouts[0], /repository: \$\{\{ job\.workflow_repository \}\}/);
-  assert.match(checkouts[0], /ref: \$\{\{ job\.workflow_sha \}\}/);
-  assert.ok(body.indexOf('rm -rf "${GITHUB_WORKSPACE}/.github-workflows-src"') < body.indexOf('uses: actions/checkout@'));
-  assert.doesNotMatch(body, /pnpm|working-directory:/);
-  // The token reaches only the deploy step, as a step output, never GITHUB_ENV.
-  assert.match(body, /AZURE_KV_WRITE_TO: output/);
-  assert.equal(body.split('steps.kv.outputs.CLOUDFLARE_API_TOKEN').length - 1, 1);
-  assert.match(body, /allow-no-subscriptions: true/);
-  assert.match(body, /vars\.AZURE_RELEASE_CLIENT_ID/);
-});
-
-test('the Storybook deploy goes ahead only for the newest release', () => {
-  const body = all['storybook-deploy'];
-  const check = body.indexOf('lib-publish-storybook-latest.mjs');
-  assert.ok(check > body.indexOf('lib-publish-storybook-guard.sh'));
-  for (const later of ['npm ci --ignore-scripts', 'azure/login@', 'azure-kv-read.sh', 'pages deploy']) {
-    assert.ok(body.indexOf(later) > check, `${later} must come after the newest-release check`);
+test('#173: only the newest release deploys; pages-deploy-app checks it before wrangler or any token', () => {
+  assert.match(all['storybook-deploy'], /newest_release_tag: \$\{\{ needs\.plan\.outputs\.tag \}\}/);
+  assert.match(all['storybook-deploy'], /tag_prefix: \$\{\{ inputs\.tag_prefix \}\}/);
+  assert.match(all['storybook-deploy'], /commit_hash: \$\{\{ needs\.storybook-build\.outputs\.sha \}\}/);
+  const app = readFileSync(path.join(here, '..', '.github', 'workflows', 'pages-deploy-app.yml'), 'utf8');
+  const deploy = app.slice(app.indexOf('\n  deploy:\n'));
+  const check = deploy.indexOf('lib-publish-storybook-latest.mjs');
+  assert.ok(check > 0, 'newest-release check missing');
+  for (const later of ['npm ci --ignore-scripts', 'actions/azure-oidc-login', 'pages deploy']) {
+    assert.ok(deploy.indexOf(later) > check, `${later} must come after the newest-release check`);
   }
-  // Every step from wrangler to the deploy is gated on it.
-  const gated = body.split("if: ${{ steps.newest.outputs.newest == 'true' }}").length - 1;
-  assert.equal(gated, 7);
+  // Wrangler, download, output check, login, logout and deploy are gated on it.
+  assert.equal(deploy.split("steps.newest.outputs.newest != 'false'").length - 1, 6);
+  // A dry run deploys nothing: a tag API error must not fail it.
+  assert.match(deploy, /id: newest\n {8}if: \$\{\{ inputs\.newest_release_tag != '' && !inputs\.dry_run \}\}\n/);
+  // Dry runs queue apart from live deploys in the nested job too.
+  assert.match(deploy, /group: pages-deploy-app-\$\{\{ github\.repository \}\}-\$\{\{ matrix\.project \}\}-\$\{\{ needs\.plan\.outputs\.branch \}\}-\$\{\{ inputs\.dry_run && format\('dry-run-\{0\}', github\.run_id\) \|\| 'live' \}\}\n/);
+});
+
+test('#173: storybook-build refuses a default branch pages-deploy-app would reject, loudly, before the deploy', () => {
+  assert.match(all['storybook-build'], /\[\[ ! "\$\{DEFAULT_BRANCH\}" =~ \^\[A-Za-z0-9\._-\]\{1,100\}\$ \]\]/);
+  const plan = readFileSync(path.join(here, 'pages-deploy-app-plan.mjs'), 'utf8');
+  assert.match(plan, /const BRANCH_RE = \/\^\[A-Za-z0-9\._-\]\{1,100\}\$\/;/);
 });
 
 test('a dry run builds its own commit (resume_tag: the tag); a release the release commit', () => {

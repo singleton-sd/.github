@@ -23,6 +23,7 @@ for (const [file, guarded, unguarded] of [
   ['lib-publish.yml', 4, 1],
   ['app-image.yml', 2, 0],
   ['pages-build-app.yml', 1, 0],
+  ['pages-visual-deps.yml', 1, 0],
 ]) {
   test(`${file}: every NODE_AUTH_TOKEN that reaches caller code is fork-guarded`, () => {
     const lines = tokenLines(file);
