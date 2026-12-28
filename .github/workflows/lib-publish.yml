@@ -954,7 +954,8 @@ jobs:
             exit 1
           fi
           # pages-deploy-app.yml takes the default branch as production_branch
-          # and accepts only this pattern; check before anything is published.
+          # and accepts only this pattern; fail loudly before the deploy (the
+          # packages are already published).
           if [ -n "${DEFAULT_BRANCH}" ] && [[ ! "${DEFAULT_BRANCH}" =~ ^[A-Za-z0-9._-]{1,100}$ ]]; then
             echo "::error::The Storybook deploy needs a default branch name matching ^[A-Za-z0-9._-]{1,100}\$ (pages-deploy-app.yml production_branch); '${DEFAULT_BRANCH}' does not."
             exit 1

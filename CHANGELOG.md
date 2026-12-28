@@ -15,8 +15,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   output are unchanged; no caller has the deploy on, so no caller changes.
   A dry run calls it with `dry_run: true` in its own concurrency group; a live deploy runs only on `push` or `workflow_dispatch` from the
   default branch, and `storybook-build` fails any other live event, or a
-  default branch name `pages-deploy-app.yml` would refuse, before anything
-  is published. `pages-deploy-app.yml` gains
+  default branch name `pages-deploy-app.yml` would refuse, loudly before the
+  deploy (the packages are already published). `pages-deploy-app.yml` gains
   optional `newest_release_tag`, `tag_prefix` and `commit_hash` inputs (the
   newest-release check now runs there, before wrangler or any token, and is
   skipped on a dry run) and a `url` output; its deploy concurrency group now

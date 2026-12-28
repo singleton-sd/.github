@@ -5,9 +5,10 @@
 # One run deploys one or more Pages projects (a matrix; one failure fails
 # the run). Production only from a push or dispatch on production_branch; a
 # same-repo pull request would get previews on branch pr-<number>; a fork
-# pull request is skipped. Callers only build on pull requests and never
-# call this workflow there: no pull request run may get the token, and
-# deployed pull request previews are retired (.github#277).
+# pull request is skipped. Callers never deploy on pull requests: no pull
+# request run may get the token, and deployed pull request previews are
+# retired (.github#277). lib-publish's Storybook dry run calls it on a pull
+# request with dry_run: true (no login, no token).
 #
 # lib-publish.yml calls it nested for its Storybook (.github#173), with
 # newest_release_tag so an older release never replaces a newer one.

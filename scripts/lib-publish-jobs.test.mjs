@@ -177,7 +177,7 @@ test('#173: only the newest release deploys; pages-deploy-app checks it before w
   assert.match(deploy, /group: pages-deploy-app-\$\{\{ github\.repository \}\}-\$\{\{ matrix\.project \}\}-\$\{\{ needs\.plan\.outputs\.branch \}\}-\$\{\{ inputs\.dry_run && format\('dry-run-\{0\}', github\.run_id\) \|\| 'live' \}\}\n/);
 });
 
-test('#173: storybook-build refuses a default branch pages-deploy-app would reject, before anything is published', () => {
+test('#173: storybook-build refuses a default branch pages-deploy-app would reject, loudly, before the deploy', () => {
   assert.match(all['storybook-build'], /\[\[ ! "\$\{DEFAULT_BRANCH\}" =~ \^\[A-Za-z0-9\._-\]\{1,100\}\$ \]\]/);
   const plan = readFileSync(path.join(here, 'pages-deploy-app-plan.mjs'), 'utf8');
   assert.match(plan, /const BRANCH_RE = \/\^\[A-Za-z0-9\._-\]\{1,100\}\$\/;/);
