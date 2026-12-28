@@ -106,6 +106,7 @@ jobs:
         run: |
           set -euo pipefail
           # The token stays in the environment, out of any command line.
+          # shellcheck disable=SC2016 # JavaScript template literals, not shell
           api="$(node -e '
             const url = `${process.env.GITHUB_API_URL || "https://api.github.com"}/repos/${process.env.REPO}`;
             fetch(url, { headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(20000) })
