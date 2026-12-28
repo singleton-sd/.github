@@ -26,10 +26,10 @@
  */
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { runDirectly } from './run-directly.mjs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { errorText, escapeData, printable } from './workflow-command.mjs';
 
 export const DEFAULT_REGISTRY = 'https://npm.pkg.github.com';
@@ -828,7 +828,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   throw new Error(`Unknown command '${command ?? ''}'. Use plan, apply, tag, check-packed or record.`);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (runDirectly(import.meta.url)) {
   try {
     main();
   } catch (error) {
