@@ -18,7 +18,7 @@ on:
         type: string
         default: ""
       url:
-        description: Live Pages URL to fetch (production or preview)
+        description: Live Pages URL to fetch (production; deployed previews are retired, .github#277)
         type: string
         required: true
       expect_title:
