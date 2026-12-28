@@ -15,8 +15,8 @@
 // GITHUB_REF.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
+import { runDirectly } from './run-directly.mjs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { errorText, escapeData, printable } from './workflow-command.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -297,7 +297,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   throw new Error(`Unknown command '${command ?? ''}'. Use verify or push.`);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (runDirectly(import.meta.url)) {
   try {
     main();
   } catch (error) {

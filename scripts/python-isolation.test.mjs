@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { loadYaml } from "./lint-contract.mjs";
 
@@ -109,41 +110,182 @@ test("pending exemptions still need it, so a stale entry is noticed", () => {
     );
   }
 });
-// Jobs that hold a write token or id-token never check the caller's repo out
-// at the workspace root: setup-node (yarn --version), azure/login and az run
-// there, and az is a Python process (.github#325). They use path: caller.
-test("token jobs check the caller out under caller/, never at the workspace root", () => {
-  const callerCheckouts = [];
+// A job holds a token if it has a write permission (id-token included) or
+// mints a GitHub App token in a step.
+// Generated nested-pin steps (if: github.run_attempt == 0) never run.
+const runs = (s) => !/github\.run_attempt == 0/.test(String(s.if ?? ""));
+
+function holdsToken(job) {
+  const perms = job.permissions;
+  if (
+    perms &&
+    typeof perms === "object" &&
+    Object.values(perms).includes("write")
+  )
+    return true;
+  return (job.steps || []).filter(runs).some((s) => {
+    const uses = String(s.uses || "");
+    return (
+      uses.startsWith("actions/create-github-app-token@") ||
+      uses.includes("/actions/release-app-token")
+    );
+  });
+}
+
+// Token jobs that keep the caller's checkout at the workspace root because a
+// third-party action there hardcodes GITHUB_WORKSPACE as its repository
+// (.github#334). Reviewed at the pinned SHAs: their steps and actions run
+// only bash, coreutils, git, gh, rsync, curl and python3 -I there. EXEMPT_SNAPSHOTS below makes any change re-reviewed.
+const ROOT_CHECKOUT_EXEMPT = new Map([
+  [
+    ".github/workflows/pages-deploy.yml:deploy",
+    "JamesIves/github-pages-deploy-action and rossjrw/pr-preview-action run git in GITHUB_WORKSPACE",
+  ],
+  [
+    ".github/workflows/db-template-sync.yml:sync",
+    "AndreasAugustin/actions-template-sync runs git and gh in GITHUB_WORKSPACE, hooks off",
+  ],
+]);
+
+function tokenJobs() {
+  const jobs = [];
   for (const file of sharedFiles().filter((f) =>
     f.includes(".github/workflows/"),
   )) {
     const rel = relative(ROOT, file);
     const wf = loadYaml(readFileSync(file, "utf8")) || {};
     for (const [name, job] of Object.entries(wf.jobs || {})) {
-      const perms = job.permissions;
-      if (
-        !perms ||
-        typeof perms !== "object" ||
-        !Object.values(perms).includes("write")
-      )
-        continue;
-      for (const s of job.steps || []) {
-        if (!String(s.uses || "").startsWith("actions/checkout@")) continue;
-        const w = s.with || {};
-        if (w.repository && w.repository !== "${{ github.repository }}")
-          continue;
-        callerCheckouts.push(`${rel}:${name}`);
-        assert.ok(
-          w.path && w.path !== ".",
-          `${rel} ${name}: check the caller out with a path (caller), not at the workspace root`,
-        );
-      }
+      if (!job.uses && holdsToken(job))
+        jobs.push({ id: `${rel}:${name}`, job });
+    }
+  }
+  return jobs;
+}
+
+// Token jobs never check the caller's repo out at the workspace root:
+// setup-node (yarn --version), azure/login and az run there, and az is a
+// Python process (.github#325). They use path: caller.
+test("token jobs check the caller out under caller/, never at the workspace root", () => {
+  const callerCheckouts = [];
+  for (const { id, job } of tokenJobs()) {
+    for (const s of job.steps || []) {
+      if (!String(s.uses || "").startsWith("actions/checkout@")) continue;
+      const w = s.with || {};
+      if (w.repository && w.repository !== "${{ github.repository }}") continue;
+      callerCheckouts.push(id);
+      if (ROOT_CHECKOUT_EXEMPT.has(id)) continue;
+      assert.ok(
+        w.path && w.path !== ".",
+        `${id}: check the caller out with a path (caller), not at the workspace root`,
+      );
     }
   }
   for (const want of [
     ".github/workflows/lib-publish.yml:tag",
     ".github/workflows/release-version.yml:push",
+    ...ROOT_CHECKOUT_EXEMPT.keys(),
   ]) {
     assert.ok(callerCheckouts.includes(want), `${want} not found by the check`);
+  }
+});
+
+// An exempt job is pinned by a hash of the whole job and the workflow's
+// triggers (input defaults included), env, defaults and permissions. Any change fails here until someone re-checks that the job
+// still runs only the reviewed tools (above) among the caller's files and updates the hash.
+// A deny-list of tool names can't promise that; a re-review can.
+const EXEMPT_SNAPSHOTS = new Map([
+  [
+    ".github/workflows/pages-deploy.yml:deploy",
+    "c3184979161bdf20526edc7b92e74acde95b5f7ff7c6cfde935e7fc6eb3a6b67",
+  ],
+  [
+    ".github/workflows/db-template-sync.yml:sync",
+    "0e1abe95e02089dc7d10a0f4b5eeab8e893aa09092d85cac1b1d7ab3419ca9ad",
+  ],
+]);
+
+function exemptSnapshot(wf, job) {
+  // The whole job (steps, env, runs-on, container, services, permissions,
+  // if) and what the workflow adds to every job.
+  const body = JSON.stringify({
+    workflow: {
+      // PyYAML reads the `on:` key as true; its inputs' defaults feed the job.
+      on: wf.on ?? wf.true ?? null,
+      env: wf.env ?? null,
+      defaults: wf.defaults ?? null,
+      permissions: wf.permissions ?? null,
+    },
+    job,
+  });
+  return createHash("sha256").update(body).digest("hex");
+}
+
+test("root-checkout exemptions are re-checked whenever they change", () => {
+  assert.deepEqual(
+    [...EXEMPT_SNAPSHOTS.keys()].sort(),
+    [...ROOT_CHECKOUT_EXEMPT.keys()].sort(),
+  );
+  for (const [id, want] of EXEMPT_SNAPSHOTS) {
+    const [rel, name] = id.split(":");
+    const wf = loadYaml(readFileSync(join(ROOT, rel), "utf8")) || {};
+    const job = wf.jobs?.[name];
+    assert.ok(
+      job,
+      `${id} is gone: drop it from ROOT_CHECKOUT_EXEMPT and EXEMPT_SNAPSHOTS`,
+    );
+    assert.equal(
+      exemptSnapshot(wf, job),
+      want,
+      `${id} changed. It keeps the caller's checkout at the workspace root while holding a token ` +
+        `(${ROOT_CHECKOUT_EXEMPT.get(id)}). Check that every step still runs only the reviewed tools (bash, coreutils, git, gh, rsync, curl, python3 -I) there ` +
+        `(no setup-node, az, node, npm, yarn, pnpm, python without -I, make or checkout scripts), ` +
+        `then put the new hash in EXEMPT_SNAPSHOTS.`,
+    );
+  }
+});
+
+// lib-publish's token jobs and release-version's push start from an empty
+// workspace and run setup-node without its package-manager cache or a Yarn
+// path, so nothing a reused workspace kept runs (.github#325, .github#334).
+test("release token jobs clear the workspace before setup-node", () => {
+  const byId = new Map(tokenJobs().map(({ id, job }) => [id, job]));
+  for (const id of [
+    ".github/workflows/lib-publish.yml:tag",
+    ".github/workflows/lib-publish.yml:record",
+    ".github/workflows/lib-publish.yml:publish",
+    ".github/workflows/release-version.yml:push",
+  ]) {
+    const steps = byId.get(id)?.steps?.filter(runs);
+    assert.ok(steps, `${id} not found`);
+    assert.equal(
+      steps.findIndex((s) => s.name === "Clear the workspace") >= 0,
+      true,
+      `${id}: no "Clear the workspace" step`,
+    );
+    const clear = steps.findIndex((s) => s.name === "Clear the workspace");
+    steps.forEach((s, i) => {
+      const uses = String(s.uses || "");
+      if (
+        uses.startsWith("actions/checkout@") ||
+        uses.startsWith("actions/setup-node@")
+      ) {
+        assert.ok(
+          i > clear,
+          `${id}: ${s.name} runs before the workspace is cleared`,
+        );
+      }
+      if (uses.startsWith("actions/setup-node@")) {
+        assert.equal(
+          String(s.with?.["package-manager-cache"]),
+          "false",
+          `${id}: ${s.name} needs package-manager-cache: false`,
+        );
+        assert.equal(
+          s.env?.YARN_IGNORE_PATH,
+          "1",
+          `${id}: ${s.name} needs YARN_IGNORE_PATH "1"`,
+        );
+      }
+    });
   }
 });
