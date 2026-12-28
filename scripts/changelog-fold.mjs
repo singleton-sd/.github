@@ -18,8 +18,8 @@
  *     parent; locally: `git merge-base origin/main HEAD`). Fails when
  *     CHANGELOG.md from "## Unreleased" down is not exactly the fold of the
  *     fragments the change deletes (the header above it may change), when a
- *     fragment is deleted (not renamed) without that fold, or when a
- *     fragment present at <base> is modified.
+ *     fragment is deleted or renamed without that fold, or when a fragment
+ *     present at <base> is modified.
  *
  * --root <dir> runs against another checkout (tests).
  */
@@ -114,27 +114,36 @@ function checkPr(root, base) {
   // Any status but add or delete (M, T for a type change such as a symlink).
   const modified = changes.filter(([status, path]) => status !== 'A' && status !== 'D' && fragment(path)).map(([, path]) => path);
   if (modified.length) throw new FoldError(`${modified.join(', ')} changed: a pending fragment is another PR's entry. Leave it as it is and add a new fragment to correct it (.github#309).`);
-  // A rename (same text under a new name; --no-renames shows a delete and an
-  // add) keeps the entry. Any other deleted fragment must be folded.
-  // Each added text stands in for one deleted fragment only.
-  const added = new Map();
+  // A deleted fragment must be folded. A rename counts as a delete too: a
+  // stale fold PR could otherwise fold the old name while the new one stays
+  // pending, and the entry would land twice. A misnamed fragment folds fine.
+  // The one rename allowed is a repair: from a name that fails NAME (it
+  // reached main by a direct push or a rule change, and can neither fold
+  // nor pass --check) to a valid one, with the same text.
+  // Each validly named added fragment repairs at most one deleted fragment.
+  const validName = (path) => NAME.test(path.slice(DIR.length + 1));
+  const repairs = new Map();
   for (const [status, path] of changes) {
-    if (status !== 'A' || !fragment(path)) continue;
+    if (status !== 'A' || !fragment(path) || !validName(path)) continue;
     const text = readFileSync(join(root, path), 'utf8');
-    added.set(text, (added.get(text) ?? 0) + 1);
+    repairs.set(text, (repairs.get(text) ?? 0) + 1);
   }
   const folded = changes
     .filter(([status, path]) => status === 'D' && fragment(path))
     .map(([, path]) => ({ path, name: path.slice(DIR.length + 1), text: atBase(path) }))
     .filter((f) => {
-      const n = added.get(f.text) ?? 0;
-      if (n) added.set(f.text, n - 1);
-      return !n;
+      if (validName(f.path) || !repairs.get(f.text)) return true;
+      repairs.set(f.text, repairs.get(f.text) - 1);
+      return false;
     });
   if (!changes.some(([, path]) => path === FILE)) {
     if (folded.length) throw new FoldError(`${folded.map((f) => f.path).join(', ')} deleted without folding into ${FILE}: restore it, or fold with node scripts/changelog-fold.mjs (.github#309).`);
     return `${FILE} unchanged`;
   }
+  // A fold PR adds no fragments, so it cannot fold an entry and keep it
+  // pending under a new name (it would land twice).
+  const addedPaths = changes.filter(([status, path]) => status === 'A' && fragment(path)).map(([, path]) => path);
+  if (folded.length && addedPaths.length) throw new FoldError(`${FILE} changed and ${addedPaths.join(', ')} added: a fold PR adds no fragments. Add the fragment in a separate PR (.github#309).`);
   // Text above "## Unreleased" (the file's header) may change, but holds no
   // entries or sections; from that line down, the file must be exactly the
   // fold.

@@ -144,7 +144,7 @@ test('--check-pr: the header above "## Unreleased" may change', () => {
   }
 });
 
-test('--check-pr: a pending fragment may not be deleted unfolded or modified; a rename is fine', () => {
+test('--check-pr: a pending fragment may not be deleted, renamed or modified unfolded', () => {
   const { dir, g } = repo();
   frag(dir, '5-e.md', '- five\n');
   const base = commit(g, 'base with a fragment');
@@ -171,15 +171,54 @@ test('--check-pr: a pending fragment may not be deleted unfolded or modified; a 
   assert.match(r.stdout, /changelog\.d\/5-e\.md changed: a pending fragment/);
   assert.match(cli(dir, '--check').stdout, /changelog\.d\/5-e\.md: must be a regular file/);
 
+  // A rename is a delete without a fold (a stale fold PR could fold the old
+  // name while the new one stays pending).
   g('checkout', '-q', base);
   g('mv', 'changelog.d/5-e.md', 'changelog.d/50-fixed-number.md');
+  commit(g, 'rename');
+  r = cli(dir, '--check-pr', base);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /changelog\.d\/5-e\.md deleted without folding/);
+
+  // Renaming and folding in one change would leave the entry pending too.
+  writeFileSync(join(dir, 'CHANGELOG.md'), fold(changelog(dir), [{ name: '5-e.md', text: '- five\n' }]));
+  commit(g, 'rename and fold');
+  r = cli(dir, '--check-pr', base);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /changelog\.d\/50-fixed-number\.md added: a fold PR adds no fragments/);
+
+  // Repair: a fragment with an invalid name (pushed straight to main) may be
+  // renamed to a valid one with the same text.
+  const { dir: d3, g: g3 } = repo();
+  frag(d3, 'Fix-thing.md', '- fixed\n');
+  const b3 = commit(g3, 'invalid name on main');
+  g3('mv', 'changelog.d/Fix-thing.md', 'changelog.d/412-fix-thing.md');
+  commit(g3, 'repair');
+  r = cli(d3, '--check-pr', b3);
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(cli(d3, '--check').status, 0);
+  // One repaired file per invalid one: two equal invalid fragments for one
+  // valid file still lose an entry.
+  const { dir: d4, g: g4 } = repo();
+  frag(d4, 'Foo.md', '- x\n');
+  frag(d4, 'Bar.md', '- x\n');
+  const b4 = commit(g4, 'two invalid, same text');
+  g4('rm', '-q', 'changelog.d/Foo.md', 'changelog.d/Bar.md');
+  frag(d4, '412-x.md', '- x\n');
+  commit(g4, 'repair one');
+  r = cli(d4, '--check-pr', b4);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /deleted without folding/);
+
+  // Adding a fragment and editing README.md are fine.
+  g('checkout', '-q', base);
   frag(dir, '6-new.md', '- six\n');
   writeFileSync(join(dir, 'changelog.d', 'README.md'), 'Edited.\n');
-  commit(g, 'rename, add, edit README');
+  commit(g, 'add, edit README');
   r = cli(dir, '--check-pr', base);
   assert.equal(r.status, 0, r.stdout);
 
-  // One added fragment renames only one of two deleted ones with its text.
+  // Two equal fragments dropped for one new one: still a loss.
   const { dir: d2, g: g2 } = repo();
   frag(d2, '400-a.md', '- same\n');
   frag(d2, '401-b.md', '- same\n');
@@ -198,10 +237,13 @@ test('--check-pr: a fold PR passes only with the fold output unchanged', () => {
   frag(dir, '6-f.md', '- six\n');
   const base = commit(g, 'base with fragments');
   assert.equal(cli(dir).status, 0);
-  // A fragment merged to main after the fold branch was cut stays a fragment.
-  frag(dir, '7-g.md', '- seven\n');
   commit(g, 'fold');
   assert.match(cli(dir, '--check-pr', base).stdout, /the fold of 2 fragment\(s\)/);
+  // The fold PR's own fragment (even with other text) goes in a separate PR.
+  frag(dir, '8-h.md', '- eight\n');
+  commit(g, 'fold plus a fragment');
+  assert.match(cli(dir, '--check-pr', base).stdout, /changelog\.d\/8-h\.md added: a fold PR adds no fragments/);
+  g('reset', '-q', '--hard', 'HEAD~1');
   writeFileSync(join(dir, 'CHANGELOG.md'), changelog(dir).replace('- six', '- six, edited'));
   commit(g, 'edit while folding');
   const r = cli(dir, '--check-pr', base);

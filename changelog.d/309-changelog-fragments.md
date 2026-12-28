@@ -7,7 +7,7 @@
   hand; `self-release` still never commits. self-ci checks fragment names
   and contents, and fails a PR that changes `CHANGELOG.md` from
   `## Unreleased` down unless the change is exactly the fold of the
-  fragments it deletes, or that modifies or drops another PR's pending
-  fragment. **Impact on open PRs:** a PR that still adds its entry to
+  fragments it deletes, or that modifies, renames or drops another PR's
+  pending fragment. **Impact on open PRs:** a PR that still adds its entry to
   `CHANGELOG.md` fails self-ci once this lands; move the entry to a
   fragment.
