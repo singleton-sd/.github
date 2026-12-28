@@ -19,7 +19,8 @@
 #   "##[add-mask]x" or a CR followed by "::add-mask::x" is not run
 #   (.github#256);
 # - a one-commit PR's commit header must leave room for the " (#N)" its
-#   squash merge adds (.github#257).
+#   squash merge adds (.github#257), measured after any leading blank
+#   lines; a "gpg:" first line fails (.github#329).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
@@ -295,6 +296,15 @@ run_squash "95-character one-commit header passes" 0 "One-commit squash header i
 run_squash "96-character one-commit header fails" 1 \
   "::error::The commit header is 96 characters; a squash merge lands this one-commit PR under it plus ' (#5)'" "$h96"
 run_squash "95-character header with CRLF passes" 0 "One-commit squash header is 95 characters" "$h95"$'\r'
+# .github#329: the header is the first line after blank lines, as git and
+# commitlint take it; the raw first line would read as 0 characters. A
+# "gpg:" first line fails: commitlint drops it, but a squash lands it.
+h99="fix: $(printf 'x%.0s' $(seq 94))"
+run_squash "header after leading blank lines is measured" 1 "::error::The commit header is 99 characters" $'\n\n'"$h99"
+run_squash "header after CRLF blank lines is measured" 1 "(got '$h99')" $'\r\n\r\n'"$h99"
+run_squash "gpg: first line fails" 1 "::error::The commit message starts with a 'gpg:' line." $'gpg: Signature made\nfix: x'
+run_squash "gpg: line after blank lines fails" 1 "starts with a 'gpg:' line" $'\n gpg: x\nfix: x'
+run_squash "95-character header after a blank line passes" 0 "One-commit squash header is 95 characters" $'\n'"$h95"
 run_squash "100-character one-commit header fails" 1 "::error::The commit header is 100 characters" "$h100"
 # PR #1234: " (#1234)" is 8 characters, so 92 is the limit.
 run_squash "93-character header on PR #1234 fails" 1 "must be at most 92" \
