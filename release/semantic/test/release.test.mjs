@@ -434,7 +434,7 @@ test('a squash-merged revert (title + " (#N)") still fails: the header no longer
   const breaking = git(f.work, 'rev-parse', 'HEAD');
   commit(f.work, `Revert "feat!: drop the old API (#12)" (#13)\n\nThis reverts commit ${breaking}.`);
   commit(f.work, 'fix: a bug');
-  await assert.rejects(release(f), /breaking change/);
+  await assert.rejects(release(f), /needs a major release/);
 });
 
 test('a revert with a retyped header still fails, even when it names the SHA', async () => {
@@ -443,7 +443,7 @@ test('a revert with a retyped header still fails, even when it names the SHA', a
   const breaking = git(f.work, 'rev-parse', 'HEAD');
   commit(f.work, `revert: drop the old API\n\nThis reverts commit ${breaking}.`);
   commit(f.work, 'fix: a bug');
-  await assert.rejects(release(f), /breaking change/);
+  await assert.rejects(release(f), /needs a major release/);
 });
 
 test('reverting the merge commit of a merge-committed feat! PR still fails: the feat! commit is not named', async () => {
@@ -459,7 +459,7 @@ test('reverting the merge commit of a merge-committed feat! PR still fails: the 
   git(f.work, 'push', '--quiet', 'origin', 'HEAD:main');
   assert.match(git(f.work, 'log', '-1', '--format=%B'), new RegExp(`This reverts commit ${merge}, reversing`));
   commit(f.work, 'fix: a bug');
-  await assert.rejects(release(f), /breaking change/);
+  await assert.rejects(release(f), /needs a major release/);
 });
 
 test('once the major is tagged, a revert of its feat! ships as a patch on that major', async () => {
