@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { decide, milestoneVersion, typeForTarget } from '../plugins/analyze.mjs';
 import { notesLastRelease } from '../plugins/notes.mjs';
 import {
+  buildOptions,
   checkInputs,
   hardenGitEnv,
   isReleaseMilestone,
@@ -17,10 +18,25 @@ import {
   onlyReleaseCommitsSince,
   refuseCallerConfig,
 } from '../run.mjs';
-import { RELEASE_COMMITTER_EMAIL } from '../../../scripts/release-version-push.mjs';
+import { RELEASE_COMMITTER_EMAIL, allowedFiles } from '../../../scripts/release-version-push.mjs';
 
 const CHILD = new URL('./run-child.mjs', import.meta.url).pathname;
-const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+/**
+ * Author and committer for a fixture commit. Passed through the environment,
+ * not `-c user.*`: a GIT_COMMITTER_EMAIL exported by the caller would win
+ * over `-c`, but this env always wins (.github#244).
+ */
+const identity = (name, email) => ({
+  GIT_AUTHOR_NAME: name,
+  GIT_AUTHOR_EMAIL: email,
+  GIT_COMMITTER_NAME: name,
+  GIT_COMMITTER_EMAIL: email,
+});
+const FIXTURE = identity('fixture', 'fixture@example.invalid');
+/** git as `who` (an identity() object), whatever the caller's environment sets. */
+const gitAs = (who, cwd, ...args) =>
+  execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...who } }).trim();
+const git = (cwd, ...args) => gitAs(FIXTURE, cwd, ...args);
 const ENV = {
   PATH: process.env.PATH,
   HOME: process.env.HOME,
@@ -31,8 +47,8 @@ const ENV = {
   GIT_COMMITTER_NAME: 'singleton-release[bot]',
   GIT_COMMITTER_EMAIL: RELEASE_COMMITTER_EMAIL,
 };
-/** git commit as the singleton-release App (author and committer). */
-const BOT = ['-c', 'user.name=singleton-release[bot]', '-c', `user.email=${RELEASE_COMMITTER_EMAIL}`];
+/** The singleton-release App as author and committer. */
+const BOT = identity('singleton-release[bot]', RELEASE_COMMITTER_EMAIL);
 
 function fixture({ tags = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'rv-test-'));
@@ -141,7 +157,7 @@ test('source_sha: a tip moved only by release commits still releases (.github#19
   const releaseCommit = (subject, tag, file = 'CHANGELOG.md') => {
     writeFileSync(join(f.work, file), `${subject}\n`);
     git(f.work, 'add', '-A');
-    git(f.work, ...BOT, 'commit', '--quiet', '-m', subject);
+    gitAs(BOT, f.work, 'commit', '--quiet', '-m', subject);
     if (tag) git(f.work, 'tag', tag);
     git(f.work, 'push', '--quiet', '--tags', 'origin', 'HEAD:main');
   };
@@ -183,7 +199,7 @@ test('source_sha: a tip moved only by release commits still releases (.github#19
     const pkg = JSON.parse(readFileSync(join(f.work, 'package.json'), 'utf8'));
     writeFileSync(join(f.work, file), JSON.stringify(edit ? edit(pkg) : { name: 'x', version: '9.9.6' }));
     git(f.work, 'add', '-A');
-    git(f.work, ...BOT, 'commit', '--quiet', '-m', 'chore(release): v9.9.6 [skip ci]');
+    gitAs(BOT, f.work, 'commit', '--quiet', '-m', 'chore(release): v9.9.6 [skip ci]');
     git(f.work, 'tag', '-f', 'v9.9.6');
     git(f.work, 'push', '--quiet', '--force', '--tags', 'origin', 'HEAD:main');
     await assert.rejects(release(f, { expectedSourceSha: ok, releaseType: 'patch' }), tipMoved, name);
@@ -203,14 +219,14 @@ function gateFixture({ wd = '.', tag = 'v1.0.1', committer = BOT, extraFile = ''
   writeFileSync(join(base, 'CHANGELOG.md'), '# Changelog\n');
   writeFileSync(join(dir, 'src.js'), 'code\n');
   git(dir, 'add', '-A');
-  git(dir, ...BOT, 'commit', '--quiet', '-m', 'fix: built');
+  gitAs(BOT, dir, 'commit', '--quiet', '-m', 'fix: built');
   const built = git(dir, 'rev-parse', 'HEAD');
   const version = tag.replace(/^.*v/, '');
   writeFileSync(join(base, 'package.json'), `${JSON.stringify({ name: 'x', version }, null, 2)}\n`);
   writeFileSync(join(base, 'CHANGELOG.md'), `# Changelog\n\n## ${version}\n`);
   if (extraFile) writeFileSync(join(dir, extraFile), 'changed\n');
   git(dir, 'add', '-A');
-  git(dir, ...committer, 'commit', '--quiet', '-m', `chore(release): ${tag} [skip ci]`);
+  gitAs(committer, dir, 'commit', '--quiet', '-m', `chore(release): ${tag} [skip ci]`);
   git(dir, 'tag', tag);
   return { dir, built };
 }
@@ -230,11 +246,28 @@ test('source_sha gate: only singleton-release commits count (.github#217)', () =
   assert.equal(onlyReleaseCommitsSince(ok.dir, ok.built), true);
   // The App as author but GitHub as committer (a rebase or squash merge of a PR).
   const merged = gateFixture({
-    committer: ['-c', 'user.name=GitHub', '-c', 'user.email=noreply@github.com'],
+    committer: { ...BOT, GIT_COMMITTER_NAME: 'GitHub', GIT_COMMITTER_EMAIL: 'noreply@github.com' },
   });
   assert.equal(onlyReleaseCommitsSince(merged.dir, merged.built), false);
-  const person = gateFixture({ committer: ['-c', 'user.name=someone', '-c', 'user.email=someone@example.invalid'] });
+  const person = gateFixture({ committer: identity('someone', 'someone@example.invalid') });
   assert.equal(onlyReleaseCommitsSince(person.dir, person.built), false);
+});
+
+test('source_sha gate and buildOptions: a non-normalised working_directory (.github#245)', () => {
+  const { dir, built } = gateFixture({ wd: 'packages/web', tag: 'web-v1.0.1' });
+  for (const workingDirectory of ['packages//web', 'packages/./web', './packages/web/', 'packages/web//']) {
+    assert.equal(onlyReleaseCommitsSince(dir, built, { tagPrefix: 'web-v', workingDirectory }), true, workingDirectory);
+    for (const bumpPackageJson of [true, false]) {
+      const opts = buildOptions({ branch: 'main', tagPrefix: 'web-v', workingDirectory, bumpPackageJson, repositoryUrl: 'file:///x', github: false });
+      const plugin = (name) => opts.plugins.find(([p]) => p === name)?.[1];
+      // semantic-release commits exactly the files push-job verify and the gate allow.
+      assert.deepEqual(plugin('@semantic-release/git').assets, allowedFiles({ workingDirectory: 'packages/web', bumpPackageJson }));
+      assert.equal(plugin('@semantic-release/changelog').changelogFile, 'packages/web/CHANGELOG.md');
+      if (bumpPackageJson) assert.equal(plugin('@semantic-release/npm').pkgRoot, 'packages/web');
+    }
+  }
+  const root = buildOptions({ branch: 'main', tagPrefix: 'v', workingDirectory: './', bumpPackageJson: true, repositoryUrl: 'file:///x', github: false });
+  assert.deepEqual(root.plugins.find(([p]) => p === '@semantic-release/git')[1].assets, allowedFiles({ workingDirectory: '.', bumpPackageJson: true }));
 });
 
 test('source_sha gate: another package or tag prefix does not count (.github#217)', () => {
