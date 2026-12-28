@@ -68,4 +68,16 @@ if "id: inputs" not in text.split("- name: Validate mode", 1)[1].split("- name:"
     sys.exit("Validate mode needs id: inputs")
 PY
 
+# .github#360: production callers are told to move to pages-deploy-production.yml.
+python3 -I - "$WF" "$T/warn.sh" <<'PY' || fail "deprecation step"
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["deploy"]["steps"]
+first = steps[0]
+assert first.get("name") == "Warn that pages-deploy.yml is deprecated", "the deprecation warning must be the first step"
+assert first.get("if") == "${{ inputs.mode == 'production' }}", first.get("if")
+assert "${{" not in first["run"], "the warning interpolates nothing"
+open(sys.argv[2], "w").write(first["run"])
+PY
+[ "$(bash "$T/warn.sh")" = "::warning::pages-deploy.yml is deprecated (.github#360) and goes in the next major (.github#283). Use pages-deploy-production.yml, which reads the singleton-release App key from Key Vault over OIDC, with no RELEASE_APP_PRIVATE_KEY secret or RELEASE_APP_ID variable." ] || fail "deprecation warning text: $(bash "$T/warn.sh")"
+
 echo "pages-deploy-inputs tests passed"

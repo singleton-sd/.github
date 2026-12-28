@@ -196,7 +196,8 @@ test("token jobs check the caller out under caller/, never at the workspace root
 const EXEMPT_SNAPSHOTS = new Map([
   [
     ".github/workflows/pages-deploy.yml:deploy",
-    "c3184979161bdf20526edc7b92e74acde95b5f7ff7c6cfde935e7fc6eb3a6b67",
+    // Re-checked for .github#360: the added first step only echoes a warning.
+    "864ade8ed8d71d00a2677597ca924fdba56aca5fef75282170dcd0c3cfb82608",
   ],
   [
     ".github/workflows/db-template-sync.yml:sync",

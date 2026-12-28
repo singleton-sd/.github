@@ -27,6 +27,10 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
 - The singleton-release App ID and vault name are read from App Configuration
   (`platform:GHA_RELEASE_*` in the prod store) by `actions/release-app-token`
   (.github#275). Callers pass no release variable; the policy check refuses one.
+  The one exception is `pages-deploy.yml`, deprecated (.github#360): on `@v1`
+  it still mints from the caller's `vars.RELEASE_APP_ID` and
+  `RELEASE_APP_PRIVATE_KEY`, because moving it would need `id-token: write`
+  from every caller. Do not copy it; it goes in the next major (.github#283).
 - Do not add consumer-repo changes unless that is the PR's stated goal.
   App Configuration reads go through `actions/app-config-read`.
 - Any workflow or action that reads Key Vault uses `actions/azure-oidc-login`

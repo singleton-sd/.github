@@ -1,18 +1,25 @@
 # Org starter: production GitHub Pages for a marketing site.
 # Pin reusable workflows at @v1, never @main.
-# Secrets are not stored in singleton-sd/.github; pass them from the caller.
+# No repository secret: pages-deploy-production.yml reads the singleton-release
+# App key from Key Vault over main-only OIDC (.github#110, .github#360). The
+# release app needs a federated credential for this repository's main branch
+# first (docs/pages.md, "Production deploys").
 #
 # Replace the smoke URL, title, and turnstile_policy before using.
 name: Deploy production GitHub Pages
 
 on:
   push:
-    branches: [ $default-branch ]
+    # The release app's federated credential accepts main only.
+    branches: [ main ]
   workflow_dispatch:
 
+# Deploys keep their own group (#69). queue: max keeps every pending run, so
+# a later run never cancels a waiting deploy of main.
 concurrency:
   group: pages-publish
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -28,19 +35,17 @@ jobs:
 
   deploy:
     needs: build
-    uses: singleton-sd/.github/.github/workflows/pages-deploy.yml@v1
+    uses: singleton-sd/.github/.github/workflows/pages-deploy-production.yml@v1
     permissions:
       contents: read
-      actions: read
+      id-token: write # Key Vault read of the App key (.github#110)
     with:
-      mode: production
-      repository: ${{ github.event.repository.name }}
       artifact_name: pages-dist
-    secrets:
-      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
   smoke:
     needs: deploy
+    # Only after a real deploy: a skipped commit never goes live.
+    if: ${{ needs.deploy.outputs.skipped != 'true' }}
     uses: singleton-sd/.github/.github/workflows/pages-smoke.yml@v1
     permissions:
       contents: read
