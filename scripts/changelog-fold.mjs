@@ -161,7 +161,9 @@ function checkPr(root, base) {
   // PRs that delete the same file merge without a conflict, so a stale fold
   // PR could land it twice. Two repairs of one invalid name under different
   // new names can still both land, and fold keeps both, so the entry is
-  // listed twice (as with the same-text name repair).
+  // listed twice (as with the same-text name repair). So can a fold PR
+  // opened before the rule change that broke the fragment, until its check
+  // re-runs and fold() fails on the old text.
   // Each validly named added fragment repairs at most one deleted fragment;
   // same-text name repairs are matched first.
   const validName = (path) => NAME.test(nameOf(path));

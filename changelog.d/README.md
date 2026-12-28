@@ -32,7 +32,10 @@ under an older rule), which no PR could otherwise pass:
 
 Two PRs that repair one fragment under different new names can both pass
 and merge, and the fold keeps both, so the entry is listed twice. Check for
-an open repair first.
+an open repair first. The same holds for a fold PR opened before the rule
+change that broke the fragment: it folds the old file while a repair keeps
+its entry pending. After a rule change, re-run the checks of open fold PRs;
+the fold then fails on the old fragment.
 
 **Corrections.** Entries are never edited in place, whether pending or
 already in `CHANGELOG.md`. To correct one, add a new fragment that says what
