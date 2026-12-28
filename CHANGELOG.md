@@ -1,6 +1,8 @@
 # Changelog
 
 Hand-maintained. The `self-release` job does not rewrite or commit this file.
+Unreleased entries wait in [`changelog.d/`](changelog.d/README.md) until a
+fold PR moves them here (.github#309).
 
 ## Unreleased
 
