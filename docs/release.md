@@ -342,10 +342,14 @@ with two differences:
   so for it they are stricter than needed. A caller whose repo lands every
   PR that way sets `squash_merge: false` (.github#315): the one-commit
   squash-header check is skipped, and a multi-commit PR's title gets the
-  full 100 characters. The default, `true`, keeps both allowances, unless
-  the repo's own `allow_squash_merge` setting reads `false` from the event
-  or the API (the job logs what it could read). Singleton SD repos land PRs
-  with merge commits only, so callers set `false`; this repo's self-test does.
+  full 100 characters. The default, `true`, keeps both allowances. The
+  repo's own `allow_squash_merge` setting can't stand in for the input: the
+  job's read-only token sees it neither in the event nor from the REST API
+  (checked on .github#339). Singleton SD repos land PRs with merge commits
+  only, so callers set `false`; this repo's self-test does. Setting it is
+  only safe once **Allow squash merging** is off in the repo's settings:
+  nothing checks that, and a squash merge of a 96–100 character header
+  then fails the push lint on main.
 
 The check reads the title from the event, so a re-run after a retitle still
 sees the old title (reading it live would need `pull-requests: read`, which
@@ -363,6 +367,10 @@ jobs:
     permissions:
       contents: read
     uses: singleton-sd/.github/.github/workflows/commitlint.yml@v1
+    with:
+      # Merge commits only (squash merging off in the repo settings);
+      # leave out if the repo squashes.
+      squash_merge: false
 ```
 
 For feedback before push, callers add the same rules locally:

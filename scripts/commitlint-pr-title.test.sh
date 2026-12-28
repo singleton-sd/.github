@@ -40,6 +40,12 @@ title = env.get("PR_TITLE", "")
 # The title reaches the shell only through env:, never in run:.
 if title != "${{ github.event.pull_request.title }}":
     sys.exit(f"PR_TITLE must come from github.event.pull_request.title, got {title!r}")
+# .github#315: the tests drive SQUASH_MERGE directly, so pin its mapping.
+if env.get("SQUASH_MERGE") != "${{ inputs.squash_merge }}":
+    sys.exit(f"the title step's SQUASH_MERGE must be ${{{{ inputs.squash_merge }}}}, got {env.get('SQUASH_MERGE')!r}")
+inp = doc[True]["workflow_call"]["inputs"].get("squash_merge") or {}
+if inp.get("type") != "boolean" or inp.get("default") is not True:
+    sys.exit(f"squash_merge must be a boolean input defaulting to true, got {inp!r}")
 if "${{" in step["run"]:
     sys.exit("the title step's run: must not use ${{ }} expressions")
 open(sys.argv[2], "w", encoding="utf-8").write("set -euo pipefail\n" + step["run"])
@@ -149,6 +155,8 @@ run "100-character title, 2 commits, squash_merge false, passes" 0 "found 0 prob
 run "101-character title, 2 commits, squash_merge false, fails" 1 \
   "::error::Pull request title is 101 characters; it must be at most 100" \
   pull_request PR_NUMBER=5 PR_COMMITS=2 SQUASH_MERGE=false PR_TITLE="$t101"
+run "bad title, squash_merge false: no squash wording" 1 "The merge commit carries it" \
+  pull_request PR_NUMBER=5 PR_COMMITS=2 SQUASH_MERGE=false PR_TITLE="Update lockup"
 run "96-character title, 2 commits, squash_merge true, fails" 1 "must be at most 95" \
   pull_request PR_NUMBER=5 PR_COMMITS=2 SQUASH_MERGE=true PR_TITLE="$t96"
 run "long Dependabot title, 1 commit, passes" 0 "found 0 problems, 0 warnings" \
@@ -268,6 +276,8 @@ if len(steps) != 1:
 step = steps[0]
 if step.get("if") != "${{ !cancelled() && steps.install.outcome == 'success' && github.event.pull_request.commits == 1 }}":
     sys.exit(f"the squash header step must run on one-commit PRs only, got if: {step.get('if')!r}")
+if (step.get("env") or {}).get("SQUASH_MERGE") != "${{ inputs.squash_merge }}":
+    sys.exit("the squash header step's SQUASH_MERGE must be ${{ inputs.squash_merge }}")
 if "${{" in step["run"]:
     sys.exit("the squash header step's run: must not use ${{ }} expressions")
 open(sys.argv[2], "w", encoding="utf-8").write("set -euo pipefail\n" + step["run"])

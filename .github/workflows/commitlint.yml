@@ -52,7 +52,9 @@ on:
           a multi-commit PR's title must leave room for it. Set false only if
           the repo lands every PR with a merge commit or a rebase: the
           one-commit squash-header check is skipped and the title gets the
-          full 100 characters (.github#315).
+          full 100 characters (.github#315). The repo's own merge settings
+          are not readable with the job's token, so this input is the only
+          signal.
         type: boolean
         default: true
 
@@ -90,38 +92,6 @@ jobs:
         id: install
         working-directory: .github-workflows-src/release/commitlint
         run: bash ../../scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund
-
-      # .github#315: squash allowances apply unless the caller sets
-      # squash_merge false or the repo itself disallows squash merges. The
-      # repo setting is read from the event and from the REST API with the
-      # job's read-only token; either can be missing (the field is only
-      # returned to some callers), and missing means "may squash".
-      - name: Read merge settings
-        id: merge
-        env:
-          SQUASH_INPUT: ${{ inputs.squash_merge }}
-          EVENT_SQUASH: ${{ github.event.repository.allow_squash_merge }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # The token stays in the environment, out of any command line.
-          # shellcheck disable=SC2016 # JavaScript template literals, not shell
-          api="$(node -e '
-            const url = `${process.env.GITHUB_API_URL || "https://api.github.com"}/repos/${process.env.REPO}`;
-            fetch(url, { headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(20000) })
-              .then((r) => (r.ok ? r.json() : {}))
-              .then((d) => process.stdout.write(typeof d.allow_squash_merge === "boolean" ? String(d.allow_squash_merge) : "absent"))
-              .catch(() => process.stdout.write("unreadable"));
-          ' || echo unreadable)"
-          event="${EVENT_SQUASH:-absent}"
-          echo "squash_merge input: ${SQUASH_INPUT}; allow_squash_merge in the event: ${event}; from the API: ${api}."
-          squash=true
-          if [ "${SQUASH_INPUT}" = "false" ] || [ "${event}" = "false" ] || [ "${api}" = "false" ]; then
-            squash=false
-          fi
-          echo "Squash allowances apply: ${squash}."
-          echo "squash=${squash}" >>"${GITHUB_OUTPUT}"
 
       - name: Lint commits
         working-directory: ${{ inputs.working_directory }}
@@ -189,7 +159,7 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_COMMITS: ${{ github.event.pull_request.commits }}
-          SQUASH_MERGE: ${{ steps.merge.outputs.squash || inputs.squash_merge }}
+          SQUASH_MERGE: ${{ inputs.squash_merge }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
@@ -266,7 +236,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_COMMITS: ${{ github.event.pull_request.commits }}
-          SQUASH_MERGE: ${{ steps.merge.outputs.squash || inputs.squash_merge }}
+          SQUASH_MERGE: ${{ inputs.squash_merge }}
         run: |
           set -euo pipefail
           tool="${GITHUB_WORKSPACE}/.github-workflows-src/release/commitlint"
@@ -335,7 +305,12 @@ jobs:
           set -e
           echo "::${token}::"
           if [ "${code}" -ne 0 ]; then
-            echo "::error::Pull request title '${shown}' does not follow the shared commit types. A squash merge uses it as the commit on main and release-version.yml picks the release from it: retitle it as type(scope): summary, for example 'fix: update lockup'. ${rerun}"
+            if [ "${SQUASH_MERGE:-true}" = "false" ]; then
+              why="The merge commit carries it and the shared rules hold every PR title to them"
+            else
+              why="A squash merge uses it as the commit on main and release-version.yml picks the release from it"
+            fi
+            echo "::error::Pull request title '${shown}' does not follow the shared commit types. ${why}: retitle it as type(scope): summary, for example 'fix: update lockup'. ${rerun}"
             exit 1
           fi
 
