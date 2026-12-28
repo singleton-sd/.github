@@ -275,7 +275,10 @@ inputs differ from a marketing site:
   `GITHUB_TOKEN`, so **the calling job must grant `packages: read`** (a
   called job can only keep or narrow the caller's permissions). It runs no
   pull request code. It checks out only `package.json` (for the pnpm version)
-  and `pnpm-lock.yaml` of the pull request and the base. It copies each
+  and `pnpm-lock.yaml` of the pull request and the base. The pnpm that runs
+  the fetch is `packageManager`'s, which must be `pnpm@X.Y.Z`, 10.0.0 or
+  later. A `devEngines.packageManager` must name the same pnpm version or
+  be left out (.github#332). It copies each
   lockfile alone into an empty folder with its own `.npmrc`, which sends the
   token to `npm.pkg.github.com` only, and runs `pnpm fetch --ignore-scripts
   --ignore-pnpmfile`. Then it uploads the filled pnpm store as an artifact

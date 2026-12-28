@@ -105,8 +105,10 @@ jobs:
           echo "artifact_name=${REPORT_NAME}-deps-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
       # END pages-visual-deps-inputs
 
-      # Only the two files the fetch reads; no other pull request file
-      # reaches the runner.
+      # Only the files the fetch and the pnpm check read; no other pull
+      # request file reaches the runner. Non-cone patterns also match a
+      # folder of that name, with its contents, so the !name/ lines leave
+      # such folders out (.github#332).
       - name: Check out the pull request lockfile
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,6 +121,9 @@ jobs:
             /${{ inputs.working_directory != '.' && format('{0}/', inputs.working_directory) || '' }}package.json
             pnpm-lock.yaml
             pnpm-workspace.yaml
+            !package.json/
+            !pnpm-lock.yaml/
+            !pnpm-workspace.yaml/
 
       # As pages-visual.yml's "Resolve the base": the merge commit's first
       # parent on a pull request.
@@ -152,6 +157,8 @@ jobs:
           sparse-checkout: |
             pnpm-lock.yaml
             pnpm-workspace.yaml
+            !pnpm-lock.yaml/
+            !pnpm-workspace.yaml/
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -160,8 +167,12 @@ jobs:
 
       # The pull request names the pnpm that later runs with the token, so
       # only a plain release version is accepted (no URL, tarball or git
-      # spec). JSON.parse reads it as pnpm/action-setup will.
+      # spec). JSON.parse reads it as pnpm/action-setup will. The checked
+      # version goes to pnpm/action-setup as `version:`: without it, the
+      # action prefers devEngines.packageManager.version, which this check
+      # would not have seen (.github#332).
       - name: Check the pnpm version
+        id: pnpm
         env:
           PACKAGE_JSON: ${{ inputs.working_directory }}/package.json
         run: |
@@ -169,23 +180,44 @@ jobs:
           # The JavaScript is single-quoted on purpose (no shell expansion).
           # shellcheck disable=SC2016
           node -e '
-            const pm = JSON.parse(require("fs").readFileSync(process.env.PACKAGE_JSON, "utf8")).packageManager;
-            if (typeof pm !== "string" || !/^pnpm@[0-9]+\.[0-9]+\.[0-9]+(\+sha(256|512)\.[0-9a-f]+)?$/.test(pm)) {
-              console.error("::error::package.json packageManager must be pnpm@X.Y.Z (optionally +sha256.<hex> or +sha512.<hex>).");
+            // A symlink would read a file outside the checkout (.github#332).
+            if (require("fs").lstatSync(process.env.PACKAGE_JSON).isSymbolicLink()) {
+              console.error("::error::package.json is a symlink. Commit it as a regular file.");
               process.exit(1);
             }
+            const manifest = JSON.parse(require("fs").readFileSync(process.env.PACKAGE_JSON, "utf8"));
+            const pm = manifest.packageManager;
+            if (typeof pm !== "string" || !/^pnpm@[0-9]+\.[0-9]+\.[0-9]+(\+sha(256|512)\.[0-9a-f]+)?$/.test(pm)) {
+              console.error("::error::package.json packageManager must be pnpm@X.Y.Z. A +sha256.<hex> or +sha512.<hex> suffix is accepted, but pnpm/action-setup does not check it.");
+              process.exit(1);
+            }
+            const version = pm.slice(5).split("+")[0];
             // The PR picks the pnpm that runs with the token. The fetch flags
             // (--ignore-scripts, --ignore-pnpmfile) are tested on pnpm 10.
-            if (Number(pm.slice(5).split(".")[0]) < 10) {
+            if (Number(version.split(".")[0]) < 10) {
               console.error("::error::package.json packageManager must be pnpm 10.0.0 or later for the token fetch.");
               process.exit(1);
             }
+            // pnpm/action-setup ignores devEngines once version: is set;
+            // refuse a different one anyway, so the two never disagree.
+            const dev = manifest.devEngines;
+            if (dev !== undefined && dev !== null && Object.prototype.hasOwnProperty.call(dev, "packageManager")) {
+              const d = dev.packageManager;
+              if (!d || Array.isArray(d) || d.name !== "pnpm" || d.version !== version) {
+                console.error(`::error::package.json devEngines.packageManager must be {"name": "pnpm", "version": "${version}"}, matching packageManager, or be left out.`);
+                process.exit(1);
+              }
+            }
             console.log(`pnpm: ${pm}`);
+            require("fs").appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
           '
 
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
+          # The checked version (.github#332). The action fails if
+          # packageManager differs, and ignores devEngines.
+          version: ${{ steps.pnpm.outputs.version }}
           package_json_file: ${{ inputs.working_directory }}/package.json
           run_install: false
 
@@ -223,6 +255,11 @@ jobs:
           }
           fetch() {
             local lockfile="$1" dir="$2"
+            # A symlink would copy a file from outside the checkout (.github#332).
+            if [ -L "${lockfile}" ]; then
+              echo "::error::${lockfile#./} is a symlink. Commit it as a regular file."
+              return 2
+            fi
             # Anyone can download a public repository's artifacts.
             if [ "${REPO_PRIVATE}" != true ] && grep -q '@singleton-sd/' "${lockfile}"; then
               echo "::error::This repository is public, so the store artifact would publish its private @singleton-sd packages. Use pages-visual-deps.yml only in a private repository."
