@@ -126,13 +126,13 @@ run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled
 grep -qx '::error::.env.local sets PUBLIC_LEAD_INTAKE_ENABLED, which this workflow does not read. Set PUBLIC_LEAD_INTAKE_ENABLED in Azure App Configuration or the workflow input, and remove it from .env.local.' "$T/out" || { echo "FAIL: missing .env.local error: $(cat "$T/out")"; exit 1; }
 [ "$(grep -c '::error::' "$T/out")" = 1 ] || { echo "FAIL: a comment or another key must not fail: $(cat "$T/out")"; exit 1; }
 run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled PUBLIC_LEAD_INTAKE_ENABLED=false PUBLIC_TURNSTILE_SITE_KEY=
-[ "$got" = 0 ] && ! grep -q '::error::' "$T/out" || { echo "FAIL: a set key must not fail on .env: $(cat "$T/out")"; exit 1; }
+if [ "$got" != 0 ] || grep -q '::error::' "$T/out"; then echo "FAIL: a set key must not fail on .env: $(cat "$T/out")"; exit 1; fi
 # dotenv also reads KEY: value, quoted values and a first line behind a BOM.
 # Also a lone CR line end, and a value of U+0085 (not JavaScript whitespace).
 for line in 'PUBLIC_TURNSTILE_SITE_KEY: 0xabc' $'\xef\xbb\xbfPUBLIC_TURNSTILE_SITE_KEY=0xabc' "PUBLIC_TURNSTILE_SITE_KEY='0xabc'" $'PUBLIC_TURNSTILE_SITE_KEY=0xabc\r' $'PUBLIC_TURNSTILE_SITE_KEY=0xabc\rOTHER=1' $'PUBLIC_TURNSTILE_SITE_KEY= \xc2\x85'; do
   rm -f "$T/ws/.env.local" "$T/ws/.env"; printf '%s\n' "$line" >"$T/ws/.env.production.local"
   run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled
-  [ "$got" = 1 ] && grep -q '^::error::.env.production.local sets PUBLIC_TURNSTILE_SITE_KEY,' "$T/out" || { echo "FAIL: $(printf '%q' "$line") must fail: $(cat "$T/out")"; exit 1; }
+  if [ "$got" != 1 ] || ! grep -q '^::error::.env.production.local sets PUBLIC_TURNSTILE_SITE_KEY,' "$T/out"; then echo "FAIL: $(printf '%q' "$line") must fail: $(cat "$T/out")"; exit 1; fi
 done
 for line in 'PUBLIC_TURNSTILE_SITE_KEY=' "PUBLIC_TURNSTILE_SITE_KEY=''" 'PUBLIC_TURNSTILE_SITE_KEY= # none'; do
   printf '%s\n' "$line" >"$T/ws/.env.production.local"
@@ -145,6 +145,6 @@ mkdir -p "$T/crash"
 printf '#!/bin/sh\n[ -n "${KEY:-}" ] && exit 1\nexec %s "$@"\n' "$(command -v python3)" >"$T/crash/python3"
 chmod +x "$T/crash/python3"
 PATH="$T/crash:$PATH" run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled
-[ "$got" = 1 ] && grep -q '^::error::Could not read .env[a-z.]* (exit 1)' "$T/out" || { echo "FAIL: a parser crash must fail: $(cat "$T/out")"; exit 1; }
+if [ "$got" != 1 ] || ! grep -q '^::error::Could not read .env[a-z.]* (exit 1)' "$T/out"; then echo "FAIL: a parser crash must fail: $(cat "$T/out")"; exit 1; fi
 rm -f "$T/ws/.env.local" "$T/ws/.env.production" "$T/ws/.env.production.local" "$T/ws/.env"
 echo "check-turnstile-policy: all cases passed"
