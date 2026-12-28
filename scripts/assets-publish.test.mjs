@@ -348,6 +348,23 @@ test('npm publish step: registry errors and other script failures still fail (#2
   assert.doesNotMatch(r.log, /::warning::/);
 });
 
+test('npm publish step: unexpected exit-0 output from npm-backport-tag.sh fails with no publish (#250)', () => {
+  for (const out of ['latest', 'backport extra', 'next', 'latest-not-semver', 'backport\\nbackport']) {
+    const r = runPublishStep({ version: '0.9.0', latest: '0.10.0', tagScript: `printf '%b\\n' '${out}'\nexit 0\n` });
+    assert.notEqual(r.status, 0, `${out}: ${r.log}`);
+    assert.ok(r.log.includes('::error::npm-backport-tag.sh printed an unexpected decision for 0.9.0.\n'), r.log);
+    assert.equal(r.published, '', out);
+    assert.doesNotMatch(r.output, /published=true/);
+  }
+  // Exit 0 with "backport" or nothing still publishes.
+  let r = runPublishStep({ version: '0.9.0', latest: '0.10.0', tagScript: 'echo backport\n' });
+  assert.equal(r.status, 0, r.log);
+  assert.match(r.published, / --tag backport$/);
+  r = runPublishStep({ version: '0.11.0', latest: '0.10.0', tagScript: 'exit 0\n' });
+  assert.equal(r.status, 0, r.log);
+  assert.doesNotMatch(r.published, /--tag/);
+});
+
 test('npm publish step: npm view error text is encoded, never raw lines (#251)', () => {
   const r = runPublishStep({ version: '0.9.0', viewErr: 'npm error code E500\r\n::stop-commands::y%\n::add-mask::z' });
   assert.notEqual(r.status, 0);
@@ -404,10 +421,46 @@ test('docs caller: release needs the assets-build build and releases only its co
   // build can't cancel the tip's waiting release (a job-level group could).
   const doc = readFileSync(new URL('../docs/assets.md', import.meta.url), 'utf8');
   const block = doc.split('### Caller')[1].split('```yaml\n')[1].split('```')[0];
-  assert.match(block, /^concurrency:\n {2}group: release-version-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: false\n/m);
+  assert.match(block, /^concurrency:\n {2}group: >-\n(?: {4}.*\n)+ {2}cancel-in-progress: false\n/m);
   for (const [name, lines] of Object.entries(jobs)) {
     assert.ok(!lines.some((l) => l.startsWith('concurrency')), `no job-level concurrency on ${name}`);
   }
+});
+
+// Evaluates the docs caller's workflow-level concurrency group the way GitHub
+// does: && and || return an operand, startsWith ignores case.
+function callerGroup(github) {
+  const doc = readFileSync(new URL('../docs/assets.md', import.meta.url), 'utf8');
+  const block = doc.split('### Caller')[1].split('```yaml\n')[1].split('```')[0];
+  const folded = /^concurrency:\n {2}group: >-\n((?: {4}.*\n)+)/m.exec(block)[1];
+  const expr = folded.split('\n').map((l) => l.trim()).join(' ').trim();
+  assert.match(expr, /^\$\{\{ .* \}\}$/);
+  const js = expr
+    .slice(3, -2)
+    .replace(/\bgithub(\.[a-z_]+)+/g, (ref) => `ctx(${JSON.stringify(ref)})`);
+  assert.doesNotMatch(js.replace(/'[^']*'/g, ''), /[;`{}]|=>|\bnew\b/, 'only an expression');
+  const ctx = (ref) => ref.split('.').slice(1).reduce((o, k) => (o == null ? undefined : o[k]), github);
+  const startsWith = (a, b) => String(a ?? '').toLowerCase().startsWith(String(b).toLowerCase());
+  const format = (f, ...a) => f.replace(/\{(\d+)\}/g, (_, i) => String(a[i]));
+  return new Function('ctx', 'startsWith', 'format', `return (${js});`)(ctx, startsWith, format);
+}
+
+test('docs caller: a planning milestone stays out of the release queue (#219)', () => {
+  const ref = 'refs/heads/main';
+  const queue = `release-version-${ref}`;
+  const milestone = (title) => callerGroup({ event_name: 'milestone', run_id: 42, ref, event: { milestone: { title } } });
+  for (const title of ['Visual polish', 'Q1 planning', 'next', '', 'version 2', 'vNext']) {
+    const want = /^v\d/i.test(title) ? queue : 'release-noop-42';
+    assert.equal(milestone(title), want, JSON.stringify(title));
+  }
+  // Release milestones (v<digit>, as run.mjs reads them) join the queue; so
+  // does V<digit>, which run.mjs treats as planning: the safe direction.
+  for (const title of ['v1.2.0', 'v0.1.0', 'v9', 'V2.0.0']) assert.equal(milestone(title), queue, title);
+  // run.mjs trims the title, so a leading space stays in the queue.
+  for (const title of [' v1.2.0', ' Visual polish']) assert.equal(milestone(title), queue, JSON.stringify(title));
+  assert.equal(callerGroup({ event_name: 'push', run_id: 42, ref }), queue);
+  assert.equal(callerGroup({ event_name: 'workflow_dispatch', run_id: 42, ref }), queue);
+  assert.equal(callerGroup({ event_name: 'push', run_id: 42, ref: 'refs/heads/x' }), 'release-version-refs/heads/x');
 });
 
 test('a dry run and a publish in one workflow run upload different artifacts', () => {
