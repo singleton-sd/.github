@@ -34,7 +34,8 @@ on:
       turnstile_policy:
         description: >-
           when-lead-intake-enabled requires PUBLIC_TURNSTILE_SITE_KEY only
-          when PUBLIC_LEAD_INTAKE_ENABLED is on. always requires the key.
+          when PUBLIC_LEAD_INTAKE_ENABLED is on (true, 1 or yes, in any case,
+          trimmed, as the sites read it). always requires the key.
         type: string
         default: when-lead-intake-enabled
       preview_base_path:
@@ -362,10 +363,18 @@ jobs:
         run: |
           set -euo pipefail
           # Keep in sync with scripts/check-turnstile-policy.sh (tested in self-test).
-          case "${PUBLIC_LEAD_INTAKE_ENABLED:-}" in
-            true|TRUE|1|yes|YES) enabled=1 ;;
-            *) enabled=0 ;;
-          esac
+          # BEGIN lead-intake-flag
+          # Read the flag as the sites do (.github#306): trim it as JavaScript's
+          # String.prototype.trim() does, whatever the runner's locale, lowercase it,
+          # and take true, 1 or yes as on (leasemate-marketing
+          # src/lib/lead-intake-flag.ts).
+          enabled="$(python3 -I -c '
+          import os
+          ws = "\t\n\v\f\r \u00a0\u1680" + "".join(map(chr, range(0x2000, 0x200B))) + "\u2028\u2029\u202f\u205f\u3000\ufeff"
+          flag = os.environb.get(b"PUBLIC_LEAD_INTAKE_ENABLED", b"").decode("utf-8", "surrogateescape").strip(ws).lower()
+          print(1 if flag in ("true", "1", "yes") else 0)
+          ')"
+          # END lead-intake-flag
           case "${TURNSTILE_POLICY}" in
             always)
               if [ -z "${PUBLIC_TURNSTILE_SITE_KEY:-}" ]; then
