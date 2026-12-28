@@ -190,7 +190,7 @@ PY
 mkdir -p "$T/bin" "$T/fe"
 cat >"$T/bin/pnpm" <<'SH'
 #!/usr/bin/env bash
-{ echo "pwd=$(pwd)"; echo "args=$*"; echo "files=$(ls -A | tr '\n' ' ')"; echo "token=${NODE_AUTH_TOKEN:-}"; echo "workspace=${NPM_CONFIG_WORKSPACE_DIR:-}"; } >>"$PNPM_LOG"
+{ echo "pwd=$(pwd)"; echo "args=$*"; echo "files=$(ls -A | tr '\n' ' ')"; echo "token=${NODE_AUTH_TOKEN:-}"; echo "workspace=${NPM_CONFIG_WORKSPACE_DIR:-}"; echo "userconfig=${NPM_CONFIG_USERCONFIG:-}"; env | grep -i -e '^npm_config_userconfig=' -e '^npm_config_globalconfig=' -e '^pnpm_config_' -e '^xdg_config_home=' | grep -v -e '^NPM_CONFIG_USERCONFIG=' -e '^NPM_CONFIG_GLOBALCONFIG=' -e '^XDG_CONFIG_HOME=' | sed 's/^/stray=/'; echo "globalconfig=${NPM_CONFIG_GLOBALCONFIG:-}"; echo "xdg=${XDG_CONFIG_HOME:-}"; for f in "${NPM_CONFIG_USERCONFIG:-/nonexistent}" "${NPM_CONFIG_GLOBALCONFIG:-/nonexistent}"; do [ -f "$f" ] && [ ! -s "$f" ] && echo "empty=$f"; done; [ -d "${XDG_CONFIG_HOME:-/nonexistent}" ] && [ -z "$(ls -A "${XDG_CONFIG_HOME}")" ] && echo "emptydir=${XDG_CONFIG_HOME}"; } >>"$PNPM_LOG"
 store=""; while [ $# -gt 0 ]; do [ "$1" = --store-dir ] && store="$2"; shift; done
 mkdir -p "$store/v10/files/00" && printf '#!/bin/sh\n' >"$store/v10/files/00/bin-exec" && chmod +x "$store/v10/files/00/bin-exec"
 [ -z "${PNPM_FAIL:-}" ]
@@ -199,7 +199,7 @@ chmod +x "$T/bin/pnpm"
 fetch_run() {
   # repo_private working_directory [base]
   rm -rf "$T/fe/ws" "$T/fe/tmp" "$T/fe/log" "$T/fe/env"; mkdir -p "$T/fe/ws" "$T/fe/tmp"
-  (cd "$T/fe/ws" && eval "$4" && PATH="$T/bin:$PATH" PNPM_LOG="$T/fe/log" NODE_AUTH_TOKEN=tok RUNNER_TEMP="$T/fe/tmp" GITHUB_ENV="$T/fe/env" \
+  (cd "$T/fe/ws" && eval "$4" && PATH="$T/bin:$PATH" PNPM_LOG="$T/fe/log" NODE_AUTH_TOKEN=tok npm_config_userconfig="$T/planted.npmrc" Npm_Config_GlobalConfig="$T/planted.npmrc" pnpm_config_userconfig="$T/planted.npmrc" xdg_config_home="$T/planted" RUNNER_TEMP="$T/fe/tmp" GITHUB_ENV="$T/fe/env" \
     REPO_PRIVATE="$1" WORKING_DIRECTORY="$2" BASE_SHA="$3" bash "$T/fetch.sh") >"$T/out" 2>&1
 }
 lock_pub='lockfileVersion: 9.0'
@@ -208,6 +208,15 @@ fetch_run true apps/web "" "mkdir -p apps/web && echo '${lock_priv}' > apps/web/
 grep -qx "files=.npmrc package.json pnpm-lock.yaml " "$T/fe/log" || fail "the fetch folder must hold only the lockfile, the .npmrc and an empty package.json: $(cat "$T/fe/log")"
 [ "$(cat "$T/fe/tmp/visual-deps-pr/package.json")" = "{}" ] || fail "the fetch package.json must be {} (.github#343)"
 grep -qx "workspace=$T/fe/tmp/visual-deps-pr" "$T/fe/log" || fail "the fetch must pin NPM_CONFIG_WORKSPACE_DIR to its own folder (.github#343): $(cat "$T/fe/log")"
+# No user or global config from a reused runner (.github#312): empty files and
+# an empty XDG folder in RUNNER_TEMP.
+cfg="$T/fe/tmp/visual-deps-config"
+for want in "userconfig=$cfg/user.npmrc" "globalconfig=$cfg/global.npmrc" "xdg=$cfg/xdg" "empty=$cfg/user.npmrc" "empty=$cfg/global.npmrc" "emptydir=$cfg/xdg"; do
+  grep -qx "$want" "$T/fe/log" || fail "the fetch must run with empty user and global config ($want, .github#312): $(cat "$T/fe/log")"
+done
+# Another spelling of these (pnpm 11 takes a lowercase npm_config_userconfig
+# over the uppercase one) must not reach pnpm.
+! grep -q '^stray=' "$T/fe/log" || fail "a planted config path reached pnpm: $(grep '^stray=' "$T/fe/log")"
 grep -qx "args=fetch --store-dir $T/fe/tmp/visual-deps-store --ignore-scripts --ignore-pnpmfile" "$T/fe/log" || fail "fetch args: $(cat "$T/fe/log")"
 grep -qx "token=tok" "$T/fe/log" || fail "the fetch should see the token"
 # shellcheck disable=SC2016 # literal ${NODE_AUTH_TOKEN}
