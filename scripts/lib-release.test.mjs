@@ -17,6 +17,7 @@ import {
   parsePackageDirs,
   planRelease,
   readPackages,
+  readRecordPackages,
   releaseNotes,
   resolveIncrement,
   sharedVersion,
@@ -204,6 +205,18 @@ test('readPackages refuses a package path that goes through a symlink', () => {
   // The working directory itself may be reached through a symlink.
   symlinkSync(dir, path.join(outer, 'work-link'));
   assert.equal(readPackages(path.join(outer, 'work-link'), ['packages/d'])[0].name, A);
+});
+
+test('a resume names the record, not the packages input, for a symlinked folder', () => {
+  const dir = fixtureRepo();
+  symlinkSync('packages', path.join(dir, 'pkgs'));
+  const record = { packages: [{ dir: 'pkgs/a' }] };
+  assert.throws(
+    () => readRecordPackages(dir, record, 'v1.4.0'),
+    (error) =>
+      error.message === "v1.4.0's lib-publish.json lists pkgs/a, which goes through a symlink. Publish it by hand from the tag.",
+  );
+  assert.equal(readRecordPackages(dir, { packages: [{ dir: 'packages/a' }] }, 'v1.4.0')[0].name, A);
 });
 
 test('apply writes one version to every package.json; plan refuses non-main without dry_run', () => {

@@ -423,7 +423,7 @@ export function readPackages(root, dirs) {
     // of the working directory, and git won't stage a path through one, so
     // a bump commit would fail or leave the version out (.github#368).
     if (realpathSync(file) !== path.join(base, dir, 'package.json')) {
-      throw new Error(`${dir}/package.json goes through a symlink: list the real folder in packages.`);
+      throw Object.assign(new Error(`${dir}/package.json goes through a symlink: list the real folder in packages.`), { symlinkDir: dir });
     }
     const pkg = JSON.parse(readFileSync(file, 'utf8'));
     if (typeof pkg.name !== 'string' || !pkg.name.startsWith('@singleton-sd/')) {
@@ -437,6 +437,17 @@ export function readPackages(root, dirs) {
     throw new Error('Two package folders have the same package name.');
   }
   return packages;
+}
+
+/** readPackages for a resume: the folders come from the release record. */
+export function readRecordPackages(root, record, tag) {
+  try {
+    return readPackages(root, record.packages.map((pkg) => pkg.dir));
+  } catch (error) {
+    // The packages input can't fix a recorded folder (.github#368).
+    if (error.symlinkDir === undefined) throw error;
+    throw new Error(`${tag}'s ${RECORD_ASSET} lists ${error.symlinkDir}, which goes through a symlink. Publish it by hand from the tag.`);
+  }
 }
 
 export function writeVersions(packages, version) {
@@ -579,7 +590,7 @@ function commandPlan(env) {
     const tagSha = tagCommitFor(runGit)(resumeTag);
     // Plan from the release commit: the record's folders, not today's list.
     runGit(['checkout', '--quiet', '--detach', record.releaseSha]);
-    const packages = readPackages(root, record.packages.map((pkg) => pkg.dir));
+    const packages = readRecordPackages(root, record, resumeTag);
     const plan = planResume({ record, packages, tagSha, registryIntegrity: lookupIntegrity });
     return writePlan(plan, packages, plan.set, dryRun);
   }
