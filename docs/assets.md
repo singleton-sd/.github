@@ -161,7 +161,7 @@ jobs:
     if: needs.release.outputs.released == 'true'
     permissions:
       contents: read
-      id-token: write # npm Trusted Publishing; pages job: Key Vault read
+      id-token: write # npm Trusted Publishing (public repos only); pages job: Key Vault read
     uses: singleton-sd/.github/.github/workflows/assets-publish.yml@v1
     with:
       tag: ${{ needs.release.outputs.tag }}
@@ -187,8 +187,12 @@ workflow, so callers that don't want it never grant `packages: write`:
 It runs after `publish`, so a public repo's npmjs copy is there to compare
 against, and a failed `publish` skips it. It takes `tag`,
 `working_directory`, `dist_path`, `runs_on` (the same defaults as
-`assets-publish.yml`; GitHub Packages needs no GitHub-hosted runner) and
-`dry_run`, and outputs `version` and `published`. Re-running its failed jobs
+`assets-publish.yml`; GitHub Packages needs no GitHub-hosted runner),
+`npm_publish` (pass the same value as to `assets-publish.yml`) and
+`dry_run`, and outputs `version` and `published`. In a public repo with
+`npm_publish: true` the version must be on npmjs: npmjs caches package data
+for up to 5 minutes, so the lookup is retried for about 6, then the job
+fails (re-run failed jobs once npm has it). Re-running its failed jobs
 is safe: a version already there with the same contents is a no-op.
 
 Pull requests run the same build with `assets-build.yml` (the build job

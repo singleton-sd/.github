@@ -47,6 +47,14 @@ on:
           (.github#70). GitHub Packages needs no GitHub-hosted runner.
         type: string
         default: ""
+      npm_publish:
+        description: >-
+          Set it to what the caller passes to assets-publish.yml (default
+          true). For a public repo with true, the version must reach npmjs.com
+          (retried for about 6 minutes) and match this build's integrity;
+          false publishes to GitHub Packages with nothing to compare.
+        type: boolean
+        default: true
       dry_run:
         description: >-
           Build, pack and verify only, on any ref. Nothing is published and
@@ -179,7 +187,8 @@ jobs:
     # wipes HOME, tokens and _work after every job). No caller checkout, no
     # install: the tarball is verified and published with --ignore-scripts.
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
-    timeout-minutes: 10
+    # Up to about 6 minutes waiting for npmjs's CDN, plus the publish.
+    timeout-minutes: 15
     # One GitHub Packages publish per repository at a time, across every
     # caller workflow, so the latest read and the publish never interleave
     # with another release's (as assets-publish.yml's npm job, .github#188).
@@ -232,6 +241,7 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           ARTIFACT_DIR: ${{ runner.temp }}/assets-github-packages
           REPO_PRIVATE: ${{ format('{0}', github.event.repository.private) }}
+          NPM_PUBLISH: ${{ inputs.npm_publish }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/assets-github-packages.sh"
 
       - name: Job summary

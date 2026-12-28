@@ -5,14 +5,16 @@
 #
 # Env: NAME, VERSION (from the build job), ARTIFACT_DIR (the downloaded
 # artifact, one .tgz in it), REPO_PRIVATE (github.event.repository.private as
-# text: 'true', 'false' or empty), GITHUB_OUTPUT.
+# text: 'true', 'false' or empty), NPM_PUBLISH (the caller's npm_publish,
+# default true), GITHUB_OUTPUT. NPMJS_ATTEMPTS / NPMJS_DELAY (7 x 60 s) are for tests.
 #
 # 1. lib-publish-verify.mjs checks the tarball: an @singleton-sd/ name, this
 #    version, plain package/ entries, and no publishConfig that could send it
 #    anywhere but GitHub Packages. publishConfig.provenance is refused too.
-# 2. Public repo: the tarball must be byte for byte the one on npmjs.com when
-#    npm has this version, so both registries serve the same package. Not on
-#    npmjs yet (npm_publish: false) is a notice, not a failure.
+# 2. Public repo: the tarball must be byte for byte the one on npmjs.com, so
+#    both registries serve the same package. Still not on npmjs after about
+#    6 minutes (npmjs's CDN caches for 5) fails; only npm_publish: false makes
+#    a missing version a notice.
 # 3. Already on GitHub Packages with the same integrity: nothing to do
 #    (a re-run). With other contents: fail; release a new version.
 # 4. A version older than GitHub Packages' latest goes out under the backport
@@ -34,6 +36,9 @@ fail() {
 }
 
 : "${NAME:?}" "${VERSION:?}" "${ARTIFACT_DIR:?}" "${GITHUB_OUTPUT:?}"
+NPM_PUBLISH="${NPM_PUBLISH:-true}"
+NPMJS_ATTEMPTS="${NPMJS_ATTEMPTS:-7}"
+NPMJS_DELAY="${NPMJS_DELAY:-60}"
 spec="${NAME}@${VERSION}"
 scope="${NAME%%/*}"
 err="$(mktemp)"
@@ -67,11 +72,21 @@ view() {
 }
 
 if [ "${REPO_PRIVATE}" = false ]; then
-  rc=0
-  npmjs="$(view "${NPMJS_REGISTRY}" "${spec}" dist.integrity)" || rc=$?
-  if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 3 ]; then exit "${rc}"; fi
-  if [ -z "${npmjs}" ]; then
-    echo "::notice::${spec} is not on npmjs.com; nothing to compare. GitHub Packages gets this build."
+  # npmjs's CDN caches package data for up to 5 minutes, so a version just
+  # published can look missing: retry for a bit over that before failing.
+  # Only an explicit npm_publish: false means "not on npmjs by design".
+  npmjs=""
+  for attempt in $(seq 1 "${NPMJS_ATTEMPTS}"); do
+    rc=0
+    npmjs="$(view "${NPMJS_REGISTRY}" "${spec}" dist.integrity)" || rc=$?
+    if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 3 ]; then exit "${rc}"; fi
+    if [ -n "${npmjs}" ] || [ "${NPM_PUBLISH}" = false ]; then break; fi
+    [ "${attempt}" -eq "${NPMJS_ATTEMPTS}" ] || { echo "${spec} is not on npmjs.com yet (attempt ${attempt}/${NPMJS_ATTEMPTS}); waiting ${NPMJS_DELAY}s."; sleep "${NPMJS_DELAY}"; }
+  done
+  if [ -z "${npmjs}" ] && [ "${NPM_PUBLISH}" = false ]; then
+    echo "::notice::${spec} is not on npmjs.com and npm_publish is false; nothing to compare. GitHub Packages gets this build."
+  elif [ -z "${npmjs}" ]; then
+    fail "${spec} is not on npmjs.com yet, so this build can't be compared with it. Re-run failed jobs once the npm job has published it (or pass npm_publish: false if this repo doesn't publish to npmjs)."
   elif [ "${npmjs}" != "${integrity}" ]; then
     fail "${spec} on npmjs.com has integrity ${npmjs}, this build packed ${integrity}. The two registries would serve different contents: make the build reproducible, then release a new version."
   else

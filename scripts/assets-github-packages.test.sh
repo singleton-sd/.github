@@ -56,7 +56,8 @@ run() {
   local rc=0
   (cd "${T}" && env PATH="${T}/bin:${PATH}" NPM_LOG="${T}/log" NAME="${name}" VERSION=1.2.0 \
     ARTIFACT_DIR="${T}/art" REPO_PRIVATE="${private}" GITHUB_OUTPUT="${T}/gho" \
-    NPMJS_VIEW="${npmjs}" GH_VIEW="${gh}" GH_LATEST="${latest}" bash "${script}") > "${T}/out" 2>&1 || rc=$?
+    NPMJS_VIEW="${npmjs}" GH_VIEW="${gh}" GH_LATEST="${latest}" NPM_PUBLISH="${NPM_PUBLISH_IN:-true}" \
+    NPMJS_ATTEMPTS=3 NPMJS_DELAY=0 bash "${script}") > "${T}/out" 2>&1 || rc=$?
   if { [ "${expect}" = ok ] && [ "${rc}" -ne 0 ]; } || { [ "${expect}" = fail ] && [ "${rc}" -eq 0 ]; }; then
     echo "not ok - ${case}: exit ${rc}, expected ${expect}"; cat "${T}/out"; exit 1
   fi
@@ -86,13 +87,17 @@ run public-differs fail false sha512-other E404 E404
 check "public repo, other bytes on npmjs: fails, publishes nothing" \
   '[ "$(published)" = 0 ] && grep -q "would serve different contents" "${T}/out"'
 
-run public-no-package ok false E404 E404 E404
-check "public repo, package not on npmjs: notice, publishes" \
-  '[ "$(published)" = 1 ] && grep -q "::notice::.*not on npmjs.com" "${T}/out"'
+run public-no-package fail false E404 E404 E404
+check "public repo, package still not on npmjs after the retries: fails, publishes nothing" \
+  '[ "$(published)" = 0 ] && [ "$(grep -c "^view .*registry.npmjs.org" "${T}/log")" = 3 ] && grep -q "not on npmjs.com yet" "${T}/out"'
 
-run public-no-version ok false "" E404 E404
-check "public repo, version not on npmjs: notice, publishes" \
-  '[ "$(published)" = 1 ] && grep -q "::notice::.*not on npmjs.com" "${T}/out"'
+run public-no-version fail false "" E404 E404
+check "public repo, version still not on npmjs (stale CDN): fails, publishes nothing" \
+  '[ "$(published)" = 0 ] && grep -q "Re-run failed jobs" "${T}/out"'
+
+NPM_PUBLISH_IN=false run public-opt-out ok false "" E404 E404
+check "public repo with npm_publish false: one lookup, notice, publishes" \
+  '[ "$(published)" = 1 ] && [ "$(grep -c "^view .*registry.npmjs.org" "${T}/log")" = 1 ] && grep -q "::notice::.*npm_publish is false" "${T}/out"'
 
 run public-npmjs-error fail false ERR E404 E404
 check "public repo, npmjs lookup error: fails, publishes nothing" \

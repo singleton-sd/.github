@@ -191,6 +191,13 @@ jobs:
           default_branch: ${{ github.event.repository.default_branch || 'main' }}
           artifact: assets-publish-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.dry_run && '-dry-run' || '' }}
 
+      # The npm job skips a private repo (or an unknown visibility) silently
+      # by its if:, so say why here (.github#270).
+      - name: Note the npmjs skip
+        if: ${{ !inputs.dry_run && inputs.npm_publish && format('{0}', github.event.repository.private) != 'false' }}
+        run: |
+          echo "::notice::Private repo: npmjs is skipped. To publish the package, add assets-publish-github-packages.yml (docs/assets.md#github-packages)."
+
       - name: Job summary
         if: ${{ always() }}
         env:

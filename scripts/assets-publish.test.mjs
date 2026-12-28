@@ -519,3 +519,20 @@ test('docs: the GitHub Packages caller job grants what the workflow asks for (#2
   const granted = lines.slice(lines.indexOf('permissions:') + 1, lines.indexOf('permissions:') + 3);
   assert.deepEqual(granted, ['contents: read', 'packages: write']);
 });
+
+test('a private repo is told why npmjs was skipped (#270)', () => {
+  const build = workflowJob('build');
+  const step = build.slice(build.indexOf('- name: Note the npmjs skip'));
+  const expr = /\n {8}if: \$\{\{ (.*) \}\}\n/.exec(step)[1];
+  const run = (privateRepo, inputs = {}) =>
+    evalExpr(expr, {
+      github: { event: { repository: privateRepo === undefined ? {} : { private: privateRepo } } },
+      inputs: { dry_run: false, npm_publish: true, ...inputs },
+    });
+  assert.equal(run(true), true);
+  assert.equal(run(undefined), true, 'unknown visibility is skipped too, so say so');
+  assert.equal(run(false), false, 'a public repo publishes to npmjs');
+  assert.equal(run(true, { dry_run: true }), false);
+  assert.equal(run(true, { npm_publish: false }), false);
+  assert.match(step, /::notice::Private repo: npmjs is skipped\..*docs\/assets\.md#github-packages/);
+});
