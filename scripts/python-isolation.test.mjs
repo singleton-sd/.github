@@ -164,14 +164,16 @@ function tokenJobs() {
   return jobs;
 }
 
-// A checkout of the caller's repository: no repository:, or an expression
-// naming it (github.repository, github.event.repository.*).
-// Fails closed: any expression but this repository's own counts as the
-// caller's (a fork head, inputs.repo, github.repository_owner/x, .github#368).
-const namesCaller = (repo) =>
-  !repo ||
-  (String(repo).includes("${{") &&
-    !/^\$\{\{\s*job\.workflow_repository\s*\}\}$/.test(String(repo).trim()));
+// A checkout that may be the caller's repository. Fails closed (.github#368):
+// everything but this repository counts, whether no repository:, any
+// expression but job.workflow_repository (github.repository, a fork head,
+// inputs.repo, github.repository_owner/x), or a literal owner/name (the
+// caller could be that repository) other than singleton-sd/.github.
+const namesCaller = (repo) => {
+  const r = String(repo ?? "").trim();
+  if (r === "singleton-sd/.github") return false;
+  return !/^\$\{\{\s*job\.workflow_repository\s*\}\}$/.test(r);
+};
 // A path that stays a folder below the workspace (`./`, `caller/..` don't).
 const underWorkspace = (p) => {
   // An expression could name the workspace itself.
@@ -208,6 +210,7 @@ test("the token-job helpers catch the forms a job could hide behind (.github#345
     "${{ github.repository_owner }}/site",
     "${{ inputs.repo }}",
     "${{ inputs.repo || job.workflow_repository }}",
+    "singleton-sd/kit-ui",
   ])
     assert.ok(namesCaller(repo), String(repo));
   assert.ok(!namesCaller("${{ job.workflow_repository }}"));

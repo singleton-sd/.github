@@ -6,4 +6,6 @@
   name holds a newline (its resolved path is checked too). The root-checkout
   check in `scripts/python-isolation.test.mjs` now fails closed: any
   `repository:` expression but `job.workflow_repository` counts as the
-  caller's (a fork head, `inputs.repo`, `github.repository_owner/<name>`).
+  caller's (a fork head, `inputs.repo`, `github.repository_owner/<name>`),
+  and so does a literal `owner/name` other than `singleton-sd/.github`.
+  docs/lib.md's `working_directory` row lists the refusal.

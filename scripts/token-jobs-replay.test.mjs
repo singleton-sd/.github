@@ -540,6 +540,12 @@ test("plan's Validate inputs writes one line and refuses option-like or multi-li
       assert.notEqual(r.status, 0, input);
       assert.match(r.stderr, /must not start with '-'/, input);
     }
+    // A leading '-' with a newline: refused by the character check first,
+    // so the input is never quoted into a workflow command.
+    r = validateInputs(ws, "-x\n::warning title=injected::hello");
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /may only contain/);
+    assert.doesNotMatch(r.stderr, /injected/);
     // A symlink whose target folder name holds a newline: the resolved path
     // is checked too, so no second output line (.github#368).
     mkdirSync(join(ws, "evil\nworking_directory=", "etc"), { recursive: true });
