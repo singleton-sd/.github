@@ -39,7 +39,7 @@ id_json="$(curl -sSf --max-time 30 \
   -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
   "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://AzureADTokenExchange")" \
   || fail "Could not get a GitHub OIDC token."
-jwt="$(printf '%s' "$id_json" | python3 -c 'import json,sys; sys.stdout.write(json.load(sys.stdin).get("value",""))')"
+jwt="$(printf '%s' "$id_json" | python3 -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin).get("value",""))')"
 [ -n "$jwt" ] || fail "GitHub OIDC response had no token."
 echo "::add-mask::${jwt}"
 
@@ -56,7 +56,7 @@ set -e
 [ "$curl_status" -eq 0 ] || fail "Token exchange request failed (curl exit ${curl_status})."
 
 # Prints "ok" when an access token came back, else "err <codes>\t<description>".
-verdict="$(printf '%s' "$resp" | python3 -c '
+verdict="$(printf '%s' "$resp" | python3 -I -c '
 import json, sys
 try:
     body = json.load(sys.stdin)

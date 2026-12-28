@@ -101,6 +101,13 @@ See the README for inputs, secrets, and caller shape.
   fixed one such as 4321) and must not reuse a server that is already
   running (`reuseExistingServer: false`): another job's server could
   otherwise answer its tests.
+- **Regular files only** (.github#341): before "Upload dist", any symlink in
+  `dist_path`, even one that stays inside the workspace, fails the job, and
+  so does a `dist_path` that resolves to the workspace root (for example a
+  symlink to `..`). upload-artifact would upload the symlink's target, such
+  as the caller's source or `.git`. Copy files into the output instead of
+  linking them. `dist_path` may otherwise be a symlink inside the
+  workspace.
 - **Outputs `site_url` and `site_title`**, read from the built
   `index.html`. `site_url` is the `<link rel="canonical">` href; a missing
   link gives an empty output, and an href that is not an absolute `http(s)`
@@ -694,8 +701,9 @@ Two jobs, neither runs caller code:
    integrity from the lockfile) **before** any token exists, downloads the
    artifact and checks it with
    [`scripts/pages-app-output-check.sh`](../scripts/pages-app-output-check.sh):
-   `index.html` at its root, and no `_worker.js` (static files only, ADR-026
-   D1) unless `functions: true` (below). It then reads the Cloudflare token from
+   `index.html` at its root, no symlink inside it (.github#323; a backstop,
+   since a downloaded artifact holds none), and no `_worker.js` (static files
+   only, ADR-026 D1) unless `functions: true` (below). It then reads the Cloudflare token from
    Key Vault over OIDC (`actions/azure-oidc-login`) and runs
    `wrangler pages deploy` from an empty directory, so no `wrangler.toml` or
    `.env` is read. Before wrangler runs, the job logs out of Azure and
@@ -777,7 +785,10 @@ an opt-in `functions` input that is off by default:
   in `working_directory`. It then requires `_routes.json` to include exactly
   `["/api/bff/*"]`, so every other path stays a static file. The build fails
   if `functions/` is missing, or if the caller's build already wrote
-  `_worker.js` or `_routes.json`.
+  `_worker.js` or `_routes.json`. It also fails if the build output contains
+  a symlink, even one that points inside it (.github#323). With
+  `functions: false`, that check isn't run yet (.github#341);
+  pages-build.yml and pages-build-app-config.yml run their own.
 - **`pages-deploy-app.yml` with `functions: true`.** It accepts a
   `_worker.js` directory (with `index.js`) only together with that
   `_routes.json`. Anything else is refused: a single-file `_worker.js`, a
