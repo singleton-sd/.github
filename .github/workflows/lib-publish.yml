@@ -276,6 +276,8 @@ jobs:
       needs_bump_commit: ${{ steps.plan.outputs.needs_bump_commit }}
       needs_tag: ${{ steps.plan.outputs.needs_tag }}
       publish_count: ${{ steps.plan.outputs.publish_count }}
+      # Relative to the workspace: tag may run on another runner (.github#345).
+      working_directory: ${{ steps.inputs.outputs.working_directory }}
       publish_names: ${{ steps.plan.outputs.publish_names }}
       artifact: ${{ steps.plan.outputs.artifact }}
       members: ${{ steps.plan.outputs.members }}
@@ -308,6 +310,7 @@ jobs:
           path: .github-workflows-src
 
       - name: Validate inputs
+        id: inputs
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           BUILD_SCRIPT: ${{ inputs.build_script }}
@@ -317,6 +320,8 @@ jobs:
           # shellcheck source=/dev/null
           source "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/workspace-path.sh"
           check_workspace_path working_directory "${WORKING_DIRECTORY}"
+          rel="$(workspace_relative_path "${WORKING_DIRECTORY}")"
+          echo "working_directory=${rel}" >> "${GITHUB_OUTPUT}"
           for pair in "build_script=${BUILD_SCRIPT}" "test_script=${TEST_SCRIPT}"; do
             value="${pair#*=}"
             if [ -n "${value}" ] && [[ ! "${value}" =~ ^[A-Za-z0-9:_-]+$ ]]; then
@@ -725,7 +730,9 @@ jobs:
           # Reaches git through a 0600 include file only, never argv or
           # .git/config (scripts/git-auth-include.sh, .github#177).
           GIT_AUTH_TOKEN: ${{ steps.app-token.outputs.token }}
-          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          # plan's workspace-relative path, not the input: an absolute input
+          # names plan's runner (.github#345).
+          WORKING_DIRECTORY: ${{ needs.plan.outputs.working_directory }}
           PACKAGES: ${{ inputs.packages }}
           TAG_PREFIX: ${{ inputs.tag_prefix }}
           VERSION: ${{ needs.plan.outputs.version }}
@@ -743,18 +750,21 @@ jobs:
           set -euo pipefail
           # Appends the include after GIT_CONFIG_KEY_0/1 above, which stay.
           . "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/git-auth-include.sh"
-          # plan accepts an absolute path that resolves inside the workspace
-          # (scripts/workspace-path.sh); the same path is under caller/ here.
+          # Checked again against caller/ itself: a symlink in the caller's
+          # commit (pkg -> ../..) must not lead out of it (.github#345).
           if ! wd="$(python3 -I -c '
           import os, sys
           base = os.path.realpath(sys.argv[1])
-          rel = os.path.relpath(os.path.realpath(os.path.join(base, sys.argv[2])), base)
-          sys.exit(1) if rel == os.pardir or rel.startswith(os.pardir + os.sep) else print(rel)
-          ' "${GITHUB_WORKSPACE}" "${WORKING_DIRECTORY}")"; then
-            echo "::error::working_directory is not inside this job's workspace." >&2
+          rel = sys.argv[2]
+          if not rel or os.path.isabs(rel):
+              sys.exit(1)
+          path = os.path.realpath(os.path.join(base, rel))
+          sys.exit(1) if path != base and not path.startswith(base + os.sep) else print(path)
+          ' "${GITHUB_WORKSPACE}/caller" "${WORKING_DIRECTORY}")"; then
+            echo "::error::working_directory is not inside the caller checkout." >&2
             exit 1
           fi
-          cd "${GITHUB_WORKSPACE}/caller/${wd}"
+          cd "${wd}"
           node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-release.mjs" tag
 
       # Nothing writes the header to .git/config any more; the workspace is
