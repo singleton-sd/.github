@@ -15,7 +15,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { runDirectly } from './run-directly.mjs';
 
 export const REGISTRY = 'https://npm.pkg.github.com';
 // Keys pnpm leaves in a packed manifest that cannot redirect where or how
@@ -106,7 +106,7 @@ function readManifest(file) {
   return JSON.parse(raw);
 }
 
-const isCli = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+const isCli = runDirectly(import.meta.url);
 if (isCli) {
   const dir = process.argv[2];
   if (!dir) throw new Error('usage: lib-publish-verify.mjs <dir>');
