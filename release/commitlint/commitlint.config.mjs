@@ -99,11 +99,12 @@ export default {
           subject || MERGE_REVERT.test(raw) ? [true] : [false, 'subject may not be empty'],
         // header-max-length, except for a merge revert: git writes its
         // header from the merge commit's, which a long branch name can push
-        // past 100.
-        'header-length': ({ header = '', raw = '' }) =>
-          header.length <= 100 || MERGE_REVERT.test(raw)
+        // past 100. The parser gives a null header when it drops the first
+        // line (a gpg: line, .github#348).
+        'header-length': ({ header, raw = '' }) =>
+          (header ?? '').length <= 100 || MERGE_REVERT.test(raw)
             ? [true]
-            : [false, `header must not be longer than 100 characters, current length is ${header.length}`],
+            : [false, `header must not be longer than 100 characters, current length is ${(header ?? '').length}`],
       },
     },
   ],
