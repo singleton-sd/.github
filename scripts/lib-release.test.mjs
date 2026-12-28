@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -17,6 +17,7 @@ import {
   parsePackageDirs,
   planRelease,
   readPackages,
+  readRecordPackages,
   releaseNotes,
   resolveIncrement,
   sharedVersion,
@@ -173,6 +174,49 @@ test('readPackages refuses non-@singleton-sd and private packages', () => {
     JSON.stringify({ name: A, version: '1.0.0', private: true }),
   );
   assert.throws(() => readPackages(dir, ['packages/a']), /private/);
+});
+
+// .github#368: no symlink in a package path, inside or out.
+test('readPackages refuses a package path that goes through a symlink', () => {
+  const outer = fixtureRepo();
+  const dir = path.join(outer, 'work');
+  mkdirSync(path.join(dir, 'packages/c'), { recursive: true });
+  mkdirSync(path.join(dir, 'packages/d'), { recursive: true });
+  writeFileSync(path.join(dir, 'packages/d/package.json'), JSON.stringify({ name: A, version: '0.1.0' }));
+  symlinkSync('../../packages/a', path.join(dir, 'packages/out'));
+  symlinkSync('../../../packages/b/package.json', path.join(dir, 'packages/c/package.json'));
+  symlinkSync('d', path.join(dir, 'packages/e'));
+  for (const pkg of ['packages/out', 'packages/c', 'packages/e']) {
+    assert.throws(() => readPackages(dir, [pkg]), /goes through a symlink/, pkg);
+  }
+  // A symlink in a middle folder, not only the last part.
+  symlinkSync('../packages', path.join(dir, 'mid'));
+  assert.throws(() => readPackages(dir, ['mid/a']), /goes through a symlink/);
+  // package.json linked to a file in the same folder: git would stage the
+  // unchanged link and leave the version out.
+  mkdirSync(path.join(dir, 'packages/f'));
+  writeFileSync(path.join(dir, 'packages/f/real.json'), JSON.stringify({ name: A, version: '0.1.0' }));
+  symlinkSync('real.json', path.join(dir, 'packages/f/package.json'));
+  assert.throws(() => readPackages(dir, ['packages/f']), /goes through a symlink/);
+  // '.' with a symlinked root package.json.
+  symlinkSync('packages/d/package.json', path.join(dir, 'package.json'));
+  assert.throws(() => readPackages(dir, ['.']), /goes through a symlink/);
+  assert.equal(readPackages(dir, ['packages/d'])[0].name, A);
+  // The working directory itself may be reached through a symlink.
+  symlinkSync(dir, path.join(outer, 'work-link'));
+  assert.equal(readPackages(path.join(outer, 'work-link'), ['packages/d'])[0].name, A);
+});
+
+test('a resume names the record, not the packages input, for a symlinked folder', () => {
+  const dir = fixtureRepo();
+  symlinkSync('packages', path.join(dir, 'pkgs'));
+  const record = { packages: [{ dir: 'pkgs/a' }] };
+  assert.throws(
+    () => readRecordPackages(dir, record, 'v1.4.0'),
+    (error) =>
+      error.message === "v1.4.0's lib-publish.json lists pkgs/a, which goes through a symlink. Publish it by hand from the tag.",
+  );
+  assert.equal(readRecordPackages(dir, { packages: [{ dir: 'packages/a' }] }, 'v1.4.0')[0].name, A);
 });
 
 test('apply writes one version to every package.json; plan refuses non-main without dry_run', () => {

@@ -5,6 +5,7 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { errorText, escapeData } from "./workflow-command.mjs";
 
 const KIND = /^[A-Za-z0-9_-]+$/;
 
@@ -86,11 +87,19 @@ export function writeActionlintResult(dest, result) {
 }
 
 if (isMain()) {
-  const code = Number(process.argv[2]);
-  const output = readFileSync(process.argv[3], "utf8");
-  const dest = process.argv[4];
-  const result = summarizeActionlint(code, output);
-  writeActionlintResult(dest, result);
+  // .github#311: a read or write failure is one encoded ::error:: line, not
+  // Node's raw report.
+  let result;
+  try {
+    const code = Number(process.argv[2]);
+    const output = readFileSync(process.argv[3], "utf8");
+    const dest = process.argv[4];
+    result = summarizeActionlint(code, output);
+    writeActionlintResult(dest, result);
+  } catch (error) {
+    process.stdout.write(`::error::${escapeData(`summarize-actionlint: ${errorText(error)}`)}\n`);
+    process.exit(1);
+  }
   for (const line of result.printed) {
     process.stdout.write(`${line}\n`);
   }

@@ -18,6 +18,7 @@
  */
 
 import { setTimeout as delay } from "node:timers/promises";
+import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const CSS_TYPES = ["text/css"];
 const JS_TYPES = [
@@ -238,7 +239,7 @@ async function main() {
   try {
     args = parseArgs(process.argv.slice(2));
   } catch (err) {
-    console.error(err.message);
+    console.error(`::error::${escapeData(errorText(err))}`);
     process.exit(2);
   }
   if (args.help) {
@@ -270,7 +271,7 @@ async function main() {
     try {
       lastFailures = await runOnce(args);
     } catch (err) {
-      lastFailures = [`fetch error: ${err.name}: ${err.message}`];
+      lastFailures = [printable(`fetch error: ${err.name}: ${err.message}`)];
       console.error(lastFailures[0]);
     }
     if (lastFailures.length === 0) {
@@ -288,4 +289,11 @@ async function main() {
   process.exit(1);
 }
 
-await main();
+// .github#311: anything main does not catch is one encoded ::error:: line,
+// not Node's raw report.
+try {
+  await main();
+} catch (err) {
+  console.error(`::error::${escapeData(`smoke-live: ${errorText(err)}`)}`);
+  process.exit(2);
+}
