@@ -14,7 +14,7 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   `gh actions-lock --verify-local`).
 - Reusable Pages workflows are `pages-build.yml`, `pages-build-app-config.yml`,
   `pages-deploy.yml`, `pages-deploy-production.yml`, `pages-smoke.yml`,
-  `pages-visual.yml` and `pages-visual-images.yml`. Org starters are
+  `pages-visual.yml`, `pages-visual-deps.yml` and `pages-visual-images.yml`. Org starters are
   `pages-production.yml` and `pages-visual.yml`. Reusable security workflow
   is `security-scan.yml`. Reusable config workflow is `config-read.yml`;
   composite is `actions/app-config-read`. Reusable app workflow is

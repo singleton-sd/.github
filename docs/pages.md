@@ -8,7 +8,7 @@ Reusable marketing GitHub Pages pipeline. Callers pin `@v1`.
 | [`pages-build-app-config.yml`](../.github/workflows/pages-build-app-config.yml) | Same as `pages-build.yml`, then read public prefixes from Azure App Configuration (`id-token: write`) |
 | [`pages-build-app.yml`](../.github/workflows/pages-build-app.yml) | React app frontends (ADR-026 D3): install with GitHub Packages read, App Configuration `PUBLIC_*`, build, the app's own e2e, upload artifact for the Cloudflare Pages deploy (#32). No marketing checks, no `.nojekyll`. |
 | [`pages-deploy-app.yml`](../.github/workflows/pages-deploy-app.yml) | Deploy one or more `pages-build-app.yml` outputs to Cloudflare Pages with pinned wrangler (ADR-026 D4, #32): production on the production branch. Callers only build on pull requests and run this deploy on `main` only: no pull request run deploys ([below](#app-deploys-pages-deploy-appyml)) |
-| [`pages-deploy.yml`](../.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production. `mode: preview` is retired: no new callers ([No deployed previews](#no-deployed-pull-request-previews)). `dry_run: true` skips the token and push. |
+| [`pages-deploy.yml`](../.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production. `mode: preview` is retired: it still works on `@v1`, but do not use it ([No deployed previews](#no-deployed-pull-request-previews)). `dry_run: true` skips the token and push. |
 | [`pages-deploy-production.yml`](../.github/workflows/pages-deploy-production.yml) | Production deploy with the App key from Key Vault over main-only OIDC (no repo secret). Keeps the preview folder; an empty one fails before any push. Deploys queue per repository. See [below](#production-deploys-pages-deploy-productionyml). |
 | [`pages-smoke.yml`](../.github/workflows/pages-smoke.yml) | Check out this reusable workflow's own repo and SHA and run [`scripts/smoke-live.mjs`](../scripts/smoke-live.mjs) against the live URL |
 
@@ -32,8 +32,13 @@ it and its base and gates on the report, and `pages-visual-images.yml` puts
 the desktop and mobile screenshots on the pull request. Neither logs in to a
 cloud or gets a deploy key. Start from the
 [`pages-visual.yml` starter](../workflow-templates/pages-visual.yml). The
-`pages-preview.yml` starter is gone; `pages-deploy.yml`'s `mode: preview`
-stays only for callers that still use it and takes no new ones. How an app
+`pages-preview.yml` starter is gone. The `@v1` preview code paths
+(`pages-deploy.yml`'s `mode: preview`, `preview_base_path` in the build
+workflows, `pages-visual.yml`'s `preview_url`) still work for any `@v1`
+caller: nothing refuses them yet. Do not use them. leasemate-marketing's
+`preview.yml` still deploys pull request previews through them; moving it to
+the starter is .github#301, and the next major removes them (.github#283).
+How an app
 frontend's production deploy gets the Cloudflare token is
 singleton-sd/engineering#577.
 
@@ -258,23 +263,70 @@ inputs differ from a marketing site:
 - **`build_script`** (default `build`): the package.json script that builds
   the pull request and its base. Pass the same value as
   `pages-build-app.yml`'s `build_script`. Checked like `visual_script`.
-- **`node_auth_token`** (optional secret): a token with `packages: read` for
-  private `@singleton-sd` packages. Unlike `pages-build-app.yml` there is
-  no `GITHUB_TOKEN` fallback: the capture job has no `packages: read`
-  (adding it would stop every `@v1` caller that does not grant it), so an
-  app with private packages must pass a `NODE_AUTH_TOKEN` secret. When it is
-  set, both installs run in two steps: a fetch with the token,
-  `--ignore-scripts` and `--ignore-pnpmfile`, then `pnpm install --offline`
-  without it, so no install script, `.pnpmfile.cjs` hook, build or
-  `visual_script` sees it. A project with a `.pnpmfile.cjs` cannot use it:
-  the fetch fails because the lockfile's `pnpmfileChecksum` no longer
-  matches. It is never used on a fork's pull request (#61): install fails
-  there if the app needs a private package. Without it, installs run as
-  before.
+- **Private `@singleton-sd` packages**: run
+  [`pages-visual-deps.yml`](../.github/workflows/pages-visual-deps.yml)
+  first and pass its `artifact_name` output as `dependency_store`. Its one
+  job asks for `contents: read` and `packages: read` and uses the run's own
+  `GITHUB_TOKEN`, so **the calling job must grant `packages: read`** (a
+  called job can only keep or narrow the caller's permissions). It runs no
+  pull request code. It checks out only `package.json` (for the pnpm version)
+  and `pnpm-lock.yaml` of the pull request and the base. It copies each
+  lockfile alone into an empty folder with its own `.npmrc`, which sends the
+  token to `npm.pkg.github.com` only, and runs `pnpm fetch --ignore-scripts
+  --ignore-pnpmfile`. Then it uploads the filled pnpm store as an artifact
+  for seven days (a re-run of a failed visual job reuses it), as a tar so
+  executable bits survive. `pages-visual.yml`
+  downloads and unpacks it, and both builds run
+  `pnpm install --frozen-lockfile --offline` from it. So the `capture` job,
+  which runs the pull request's install scripts, build and `visual_script`,
+  holds no token at all.
+  - Only `@singleton-sd` from GitHub Packages and public packages from the
+    default registry are fetched. Another private scope or registry needs a
+    change here.
+  - Inputs: `working_directory` (`.` or a plain relative path like
+    `apps/web`), `base_sha`, `report_name`, `node_version` and `runs_on`.
+    Give the same values as to `pages-visual.yml`. `runs_on` matters most:
+    `pnpm fetch` downloads the optional platform packages (esbuild, rollup,
+    swc) for the runner it runs on, so both jobs need the same OS and
+    architecture. A project's `supportedArchitectures` setting is not
+    applied.
+  - `package.json` must name `packageManager: pnpm@X.Y.Z` (optionally with a
+    `+sha256`/`+sha512` hash). The pull request picks the pnpm that runs
+    with the token, so a URL, tarball or git spec is refused.
+  - Dependabot pull requests: their `GITHUB_TOKEN` is read-only, and
+    `packages: read` is read access, so the fetch runs there too. No secret
+    is involved. The package must grant the repository read access (the
+    package's **Manage Actions access** setting), as for
+    `pages-build-app.yml`.
+  - A fork's pull request skips the fetch (#61): its lockfile could name
+    any private package, and its author can download the run's artifacts.
+    `visual` then installs from the registry, which fails if the app needs a
+    private package.
+  - Private repositories only: in a public one anyone can download the
+    store artifact, so there the fetch writes no token into its `.npmrc` at
+    all and refuses a lockfile with `@singleton-sd` packages.
+  - The lockfile is the one beside the nearest `pnpm-workspace.yaml` (the
+    workspace root), otherwise the nearest `pnpm-lock.yaml` in
+    `working_directory` or a parent, as `pnpm install` picks it.
+  - The `visual` job needs `if: ${{ !cancelled() && needs.deps.result !=
+    'failure' }}`: `deps` is skipped on label and close events, and without
+    the `if:` that would skip `visual` too, so `visual-review` would never
+    re-decide after `visual-accepted`.
+  - Without `dependency_store`, installs run from the registry as before.
 
 ```yaml
 jobs:
+  deps:
+    permissions:
+      contents: read
+      packages: read
+    uses: singleton-sd/.github/.github/workflows/pages-visual-deps.yml@v1
+
   visual:
+    needs: deps
+    # deps is skipped on label and close events (and on a fork's pull
+    # request); visual must still run then.
+    if: ${{ !cancelled() && needs.deps.result != 'failure' }}
     permissions:
       contents: read
       actions: read
@@ -282,8 +334,7 @@ jobs:
     uses: singleton-sd/.github/.github/workflows/pages-visual.yml@v1
     with:
       build_script: build
-    secrets:
-      node_auth_token: ${{ secrets.NODE_AUTH_TOKEN }}
+      dependency_store: ${{ needs.deps.outputs.artifact_name }}
 ```
 
 Add the `screenshots` job from [Screenshots](#screenshots-pages-visual-imagesyml)
@@ -291,9 +342,13 @@ for the desktop and mobile images. The build sees no store values, so the
 app must build without them (as on a `pages-build-app.yml` pull request).
 `self-test` runs it on
 [`tests/fixtures/pages-visual-app/`](../tests/fixtures/pages-visual-app/)
-with `build_script: build:app` and a token (`pages-visual-app-dry-run`,
-`-check` and the two images jobs); its build and screenshot scripts fail if
-`NODE_AUTH_TOKEN` or an OIDC request token reaches them.
+with `build_script: build:app` through `pages-visual-app-deps`
+(`pages-visual-app-dry-run`, `-check` and the two images jobs). Its one
+dependency (`is-number`, public) is installed offline from the fetched
+store, so the fetch-then-offline path is proven. No private package grants
+this repository access, so a GitHub Packages install is not exercised in
+self-test. Its build and screenshot scripts fail if `NODE_AUTH_TOKEN`,
+`GITHUB_TOKEN`, `GH_TOKEN` or an OIDC request token reaches them.
 
 The report comes from the pull request's own code, so the gate is a review
 aid, not a security boundary: code review still covers changes to the

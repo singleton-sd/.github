@@ -7,9 +7,11 @@
 #
 # Make "visual / visual-review" the required check. The site's
 # test:visual script writes the report (docs/pages.md in singleton-sd/.github).
-# App frontend: set build_script as in pages-build-app.yml, and pass a
-# NODE_AUTH_TOKEN secret (packages: read) if the app installs private
-# @singleton-sd packages: there is no GITHUB_TOKEN fallback here.
+# App frontend: set build_script as in pages-build-app.yml. If it installs
+# private @singleton-sd packages from GitHub Packages, uncomment the deps job:
+# it fetches them with this run's GITHUB_TOKEN (packages: read) in a job that
+# runs no pull request code, and visual installs offline from its store. No
+# secret is needed, and Dependabot pull requests work too.
 name: Visual review
 
 on:
@@ -25,7 +27,19 @@ permissions:
   contents: read
 
 jobs:
+  # App frontend with private @singleton-sd packages:
+  # deps:
+  #   permissions:
+  #     contents: read
+  #     packages: read
+  #   uses: singleton-sd/.github/.github/workflows/pages-visual-deps.yml@v1
+  #   # Give deps the same runs_on (and working_directory) as visual: the
+  #   # store holds native packages for the runner it was fetched on.
+
   visual:
+    # needs: deps
+    # Label and close events skip deps; visual must still run on them.
+    # if: ${{ !cancelled() && needs.deps.result != 'failure' }}
     permissions:
       contents: read
       actions: read
@@ -34,8 +48,7 @@ jobs:
     # App frontend:
     # with:
     #   build_script: build
-    # secrets:
-    #   node_auth_token: ${{ secrets.NODE_AUTH_TOKEN }}
+    #   dependency_store: ${{ needs.deps.outputs.artifact_name }}
 
   screenshots:
     needs: visual

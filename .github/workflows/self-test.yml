@@ -160,8 +160,28 @@ jobs:
   # its build and screenshot scripts fail if NODE_AUTH_TOKEN or an OIDC
   # request token reaches them. The token is this job's read-only
   # GITHUB_TOKEN, so the fetch step runs.
+  # The app path (.github#277): pages-visual-deps.yml fetches with the run's
+  # token in its own job; the capture installs offline from that store and
+  # holds no token. The fixture's one dependency is public (is-number): no
+  # private package grants this repository read access, so a GitHub
+  # Packages install is not exercised here.
+  pages-visual-app-deps:
+    name: pages-visual-app-deps
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/pages-visual-deps.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: tests/fixtures/pages-visual-app
+      report_name: self-test-visual-app
+      base_sha: ${{ github.sha }}
+
   pages-visual-app-dry-run:
     name: pages-visual-app-dry-run
+    needs: pages-visual-app-deps
+    # deps is skipped on a fork's pull request; capture then installs from
+    # the registry (the fixture's dependency is public).
+    if: ${{ !cancelled() && needs.pages-visual-app-deps.result != 'failure' }}
     permissions:
       contents: read
       actions: read
@@ -172,9 +192,8 @@ jobs:
       build_script: build:app
       report_name: self-test-visual-app
       base_sha: ${{ github.sha }}
+      dependency_store: ${{ needs.pages-visual-app-deps.outputs.artifact_name }}
       dry_run: true
-    secrets:
-      node_auth_token: ${{ secrets.GITHUB_TOKEN }}
 
   pages-visual-app-dry-run-check:
     name: pages-visual-app-dry-run-check
@@ -2897,6 +2916,7 @@ jobs:
         pages-visual-dry-run-check,
         pages-visual-images-dry-run,
         pages-visual-images-dry-run-check,
+        pages-visual-app-deps,
         pages-visual-app-dry-run,
         pages-visual-app-dry-run-check,
         pages-visual-app-images-dry-run,
@@ -3051,6 +3071,8 @@ jobs:
           VISUAL_DRY_CHECK: ${{ needs.pages-visual-dry-run-check.result }}
           VISUAL_IMAGES: ${{ needs.pages-visual-images-dry-run.result }}
           VISUAL_IMAGES_CHECK: ${{ needs.pages-visual-images-dry-run-check.result }}
+          VISUAL_APP_DEPS: ${{ needs.pages-visual-app-deps.result }}
+          IS_FORK_PR: ${{ github.event.pull_request != null && github.event.pull_request.head.repo.full_name != github.repository }}
           VISUAL_APP_DRY: ${{ needs.pages-visual-app-dry-run.result }}
           VISUAL_APP_DRY_CHECK: ${{ needs.pages-visual-app-dry-run-check.result }}
           VISUAL_APP_IMAGES: ${{ needs.pages-visual-app-images-dry-run.result }}
@@ -3068,6 +3090,14 @@ jobs:
               echo "OK ${name} success"
             fi
           done
+          # pages-visual-deps.yml skips a fork's pull request (#61); the app
+          # capture then installs its public dependency from the registry.
+          if [ "${VISUAL_APP_DEPS}" = success ] || { [ "${VISUAL_APP_DEPS}" = skipped ] && [ "${IS_FORK_PR}" = true ]; }; then
+            echo "OK pages-visual-app-deps ${VISUAL_APP_DEPS}"
+          else
+            echo "::error::pages-visual-app-deps result is ${VISUAL_APP_DEPS}"
+            failed=1
+          fi
           if [ "$failed" -ne 0 ]; then
             exit 1
           fi

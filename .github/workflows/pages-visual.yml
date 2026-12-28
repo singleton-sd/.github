@@ -1,6 +1,8 @@
 # Reusable visual review for marketing sites (.github#127) and React app
-# frontends (.github#277). Callers pin @v1, never @main. One optional secret,
-# node_auth_token, for app frontends with private @singleton-sd packages.
+# frontends (.github#277). Callers pin @v1, never @main. No secrets. An app
+# frontend with private @singleton-sd packages runs pages-visual-deps.yml
+# first and passes its artifact as dependency_store, so the job that builds
+# and runs pull request code holds no token.
 #
 # On opened, reopened and synchronize it builds the pull request (its merge
 # commit) and its base, runs the caller's screenshot script, uploads the report as an
@@ -102,6 +104,14 @@ on:
           runner.
         type: number
         default: 30
+      dependency_store:
+        description: >-
+          Name of the artifact pages-visual-deps.yml uploaded in this run (its
+          artifact_name output). Given, both builds install offline from that
+          pnpm store; nothing is fetched with a token here. Empty (the
+          default): install from the registry, as before.
+        type: string
+        default: ""
       dry_run:
         description: >-
           Capture and decide, but post no comment, change no label and do
@@ -109,17 +119,6 @@ on:
           event; self-test uses it.
         type: boolean
         default: false
-    secrets:
-      node_auth_token:
-        description: >-
-          Optional token for private @singleton-sd packages (packages: read).
-          No GITHUB_TOKEN fallback. Given, dependencies are fetched with it,
-          --ignore-scripts and --ignore-pnpmfile (a project with a
-          .pnpmfile.cjs fails), then installed offline without it, so no
-          install script, pnpmfile, build or visual_script sees it. Never on
-          a fork's pull request. Callers pass it through the secrets: map;
-          secrets: inherit is forbidden.
-        required: false
     outputs:
       verdict:
         description: pass or fail, the visual-review decision for the head commit
@@ -148,9 +147,7 @@ jobs:
     env:
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       BASE_INPUT: ${{ inputs.base_sha }}
-      # true or false only, never the token. No token on a fork's pull
-      # request (#61): its .npmrc could send it to another registry host.
-      USE_PACKAGE_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && secrets.node_auth_token != '' }}
+      DEPENDENCY_STORE: ${{ inputs.dependency_store }}
     steps:
       # The pull request's merge commit (github.sha), so only this pull
       # request's changes differ from the base; the report is still tied to
@@ -224,6 +221,10 @@ jobs:
             echo "::error::report_name may only contain letters, digits, '.', '_' and '-' (at most 61), starting with a letter or digit."
             exit 1
           fi
+          if [ -n "${DEPENDENCY_STORE}" ] && [[ ! "${DEPENDENCY_STORE}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$ ]]; then
+            echo "::error::dependency_store must be an artifact name: letters, digits, '.', '_' and '-', starting with a letter or digit."
+            exit 1
+          fi
           for url in "${PREVIEW_URL}" "${REPORT_URL}"; do
             if [ -n "$url" ] && [[ ! "$url" =~ ^https://[A-Za-z0-9._~:/?#@+,=%-]+$ ]]; then
               echo "::error::preview_url and report_url must be https URLs without spaces, quotes, brackets or parentheses."
@@ -286,33 +287,36 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node_version }}
-          cache: pnpm
+          # With dependency_store the installs use that store, not pnpm's
+          # default one, so there is nothing to cache.
+          cache: ${{ inputs.dependency_store == '' && 'pnpm' || '' }}
           cache-dependency-path: ${{ inputs.working_directory }}/pnpm-lock.yaml
 
       # A base that no longer builds (main broken, or the pull request moves
       # Node or pnpm) must not block the fix: every page then counts as new,
       # so visual-accepted is still needed.
-      # With node_auth_token: fetch with the token but run no lifecycle
-      # scripts and no .pnpmfile.cjs hooks; the build steps then install
-      # offline without it, so no install script, pnpmfile, build or
-      # visual_script can read it. A project with a pnpmfile fails here: its
-      # lockfile's pnpmfileChecksum no longer matches.
-      - name: Fetch the base dependencies
-        id: base_fetch
-        if: ${{ steps.base.outputs.present == 'true' && env.USE_PACKAGE_TOKEN == 'true' }}
-        continue-on-error: true
-        working-directory: ${{ steps.base.outputs.dir }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
+      # The pnpm store pages-visual-deps.yml filled (no token in this job),
+      # as a tar so executable bits survive.
+      - name: Download the dependency store
+        if: ${{ inputs.dependency_store != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.dependency_store }}
+          path: ${{ runner.temp }}/visual-deps-download
+
+      - name: Unpack the dependency store
+        if: ${{ inputs.dependency_store != '' }}
         run: |
           set -euo pipefail
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          # One retry for a passing registry or network failure.
-          pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile || { sleep 15; pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile; }
+          store="${RUNNER_TEMP}/visual-deps-store"
+          rm -rf "${store}"
+          mkdir -p "${store}"
+          tar -xf "${RUNNER_TEMP}/visual-deps-download/visual-deps-store.tar" -C "${store}" --no-same-owner
+          rm -rf "${RUNNER_TEMP}/visual-deps-download"
 
       - name: Build the base
         id: base_build
-        if: ${{ steps.base.outputs.present == 'true' && steps.base_fetch.outcome != 'failure' }}
+        if: ${{ steps.base.outputs.present == 'true' }}
         continue-on-error: true
         working-directory: ${{ steps.base.outputs.dir }}
         env:
@@ -323,23 +327,13 @@ jobs:
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          if [ "${USE_PACKAGE_TOKEN}" = true ]; then
-            pnpm install --frozen-lockfile --offline
+          if [ -n "${DEPENDENCY_STORE}" ]; then
+            pnpm install --frozen-lockfile --offline --store-dir "${RUNNER_TEMP}/visual-deps-store"
           else
             # One retry for a passing registry or network failure.
             pnpm install --frozen-lockfile || { sleep 15; pnpm install --frozen-lockfile; }
           fi
           pnpm run "${BUILD_SCRIPT}"
-
-      - name: Fetch the pull request dependencies
-        if: ${{ env.USE_PACKAGE_TOKEN == 'true' }}
-        working-directory: ${{ inputs.working_directory }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.node_auth_token }}
-        run: |
-          set -euo pipefail
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
 
       - name: Build the pull request
         working-directory: ${{ inputs.working_directory }}
@@ -351,15 +345,15 @@ jobs:
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          if [ "${USE_PACKAGE_TOKEN}" = true ]; then
-            pnpm install --frozen-lockfile --offline
+          if [ -n "${DEPENDENCY_STORE}" ]; then
+            pnpm install --frozen-lockfile --offline --store-dir "${RUNNER_TEMP}/visual-deps-store"
           else
             pnpm install --frozen-lockfile
           fi
           pnpm run "${BUILD_SCRIPT}"
 
       - name: Warn that the base did not build
-        if: ${{ steps.base_fetch.outcome == 'failure' || steps.base_build.outcome == 'failure' }}
+        if: ${{ steps.base_build.outcome == 'failure' }}
         run: echo "::warning::The base did not build; every page counts as new, so visual-accepted is needed after review."
 
       - name: Install Playwright browsers

@@ -141,7 +141,8 @@ export function removeBlock(body, m = DEFAULT) {
 
 export function linkLines({ previewUrl, reportUrl, runUrl }) {
   const lines = [];
-  if (previewUrl) lines.push(`🔗 **[Open live preview](${previewUrl})**`);
+  // preview_url is retired (.github#277); kept for @v1 callers that pass it.
+  if (previewUrl) lines.push(`🔗 **[Open the page](${previewUrl})**`);
   if (reportUrl) lines.push(`🖼️ **[Open visual report](${reportUrl})** (base vs pull request vs diff)`);
   lines.push(`📦 Report artifact: [workflow run](${runUrl})`);
   return lines;
@@ -149,7 +150,7 @@ export function linkLines({ previewUrl, reportUrl, runUrl }) {
 
 export function upsertBlock(body, links, m = DEFAULT) {
   const rest = removeBlock(body, m);
-  const block = [m.start, "## Preview", "", ...links.flatMap((l) => [l, ""]).slice(0, -1), m.end].join("\n");
+  const block = [m.start, "## Visual review", "", ...links.flatMap((l) => [l, ""]).slice(0, -1), m.end].join("\n");
   return rest ? `${block}\n\n${rest}` : block;
 }
 
@@ -166,7 +167,7 @@ export function commentBody({ summary, headSha, links, label, artifactName, base
   const list = (routes) => (routes.length ? routes.map((r) => `\`${r}\``).join(", ") : "none");
   return [
     m.comment,
-    "## Preview",
+    "## Visual review",
     "",
     ...(baseNote ? [baseNote, ""] : []),
     ...links.flatMap((l) => [l, ""]),

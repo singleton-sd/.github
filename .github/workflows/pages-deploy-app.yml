@@ -5,8 +5,9 @@
 # One run deploys one or more Pages projects (a matrix; one failure fails
 # the run). Production only from a push or dispatch on production_branch; a
 # same-repo pull request would get previews on branch pr-<number>; a fork
-# pull request is skipped. Callers only build on pull requests and skip this
-# workflow there until #129: no pull request run may get the token.
+# pull request is skipped. Deployed previews are retired (.github#277): callers
+# only build on pull requests and never call this workflow there, so no pull
+# request run gets the token. The preview plan goes in the next major (#283).
 #
 # A real deploy logs in as ssd-gha-pages-deploy-prod (pass its client_id),
 # whose credentials are for refs/heads/main only, never pull_request
@@ -37,8 +38,8 @@
 # pages-build-app (a _worker.js directory and a _routes.json that routes only
 # /api/bff/*; ADR-026 Amendment 19 Dec 2026, rules/ci.md, #66). The worker is
 # uploaded, never run here. Its secret and BFF origin go on the Pages
-# Production environment only, never Preview: pr-<n> previews run the PR's
-# own Function code.
+# Production environment only, never Preview: a pr-<n> preview (retired,
+# .github#277) would run the PR's own Function code.
 #
 # Callers grant contents: read and id-token: write.
 name: Pages deploy for apps
