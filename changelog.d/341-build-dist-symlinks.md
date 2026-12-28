@@ -6,7 +6,8 @@
   the workspace. Any symlink in `dist_path`, at any depth and dangling or
   not, now fails the job, and so does a `dist_path` that resolves to the
   workspace root through a symlink such as `dist -> ..` (it would upload
-  `.git`; upload-artifact already refuses `.` and `..` in the path).
+  `.git`; upload-artifact already refuses `.` or `..` segments such as
+  `./.` or `site/..`).
   `dist_path` may otherwise be a symlink inside the workspace. A build that
   links files into its output must copy them instead. pages-build-app's
   `functions: false` upload gets the same check after .github#313.

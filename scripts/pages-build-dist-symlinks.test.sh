@@ -57,10 +57,23 @@ ln -s x "$WS/site/dist/a%0Ab"
 if run "$WS/site" dist; then fail "a symlink named with % must be refused"; fi
 grep -q 'a%250Ab' "$T/out" || fail "% must be encoded: $(cat "$T/out")"
 rm "$WS/site/dist/a%0Ab"
+# A newline and a carriage return in the name are encoded too.
+ln -s x "$WS/site/dist/a"$'\n'"b"$'\r'"c"
+if run "$WS/site" dist; then fail "a symlink named with a newline must be refused"; fi
+grep -q 'a%0Ab%0Dc' "$T/out" || fail "CR and LF must be encoded: $(cat "$T/out")"
+rm "$WS/site/dist/a"$'\n'"b"$'\r'"c"
 # The dist folder itself may be a symlink inside the workspace.
 mkdir -p "$WS/site/build" && echo x > "$WS/site/build/index.html"
 ln -s build "$WS/site/out"
 run "$WS/site" out || fail "a symlinked dist folder must pass: $(cat "$T/out")"
+# find must enter a symlinked dist folder (the trailing / in "${DIST_PATH}/"):
+# without it, GNU find stops at the link and a link inside is uploaded.
+ln -s ../src "$WS/site/build/s"
+run "$WS/site" out && fail "a symlink inside a symlinked dist folder must be refused"
+grep -q 'symlink (s)' "$T/out" || fail "symlinked dist error: $(cat "$T/out")"
+run "$WS/site" out/ && fail "a symlink inside a symlinked dist folder (out/) must be refused"
+grep -q 'symlink (s)' "$T/out" || fail "symlinked dist/ error: $(cat "$T/out")"
+rm "$WS/site/build/s"
 # dist_path at the workspace root would upload .git.
 run "$WS" . && fail "dist_path . at the workspace root must be refused"
 grep -q 'workspace root' "$T/out" || fail "workspace root error: $(cat "$T/out")"

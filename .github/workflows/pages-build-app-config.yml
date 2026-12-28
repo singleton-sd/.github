@@ -602,7 +602,8 @@ jobs:
       # check above allows those) would publish that file, such as the
       # caller's source or .git. A dist_path that resolves to the workspace
       # root, through a symlink such as dist -> .., would upload .git itself
-      # (upload-artifact already refuses a path with . or .. in it). The
+      # (upload-artifact already refuses . or .. segments such as ./. or
+      # site/..). The
       # dist folder may otherwise be a symlink. Same rule as
       # scripts/pages-app-output-check.sh, inline: no helper checkout here.
       - name: Refuse symlinks in dist
