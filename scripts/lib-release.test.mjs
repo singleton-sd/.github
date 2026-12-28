@@ -188,6 +188,18 @@ test('readPackages refuses a package path that goes through a symlink', () => {
   for (const pkg of ['packages/out', 'packages/c', 'packages/e']) {
     assert.throws(() => readPackages(dir, [pkg]), /goes through a symlink/, pkg);
   }
+  // A symlink in a middle folder, not only the last part.
+  symlinkSync('../packages', path.join(dir, 'mid'));
+  assert.throws(() => readPackages(dir, ['mid/a']), /goes through a symlink/);
+  // package.json linked to a file in the same folder: git would stage the
+  // unchanged link and leave the version out.
+  mkdirSync(path.join(dir, 'packages/f'));
+  writeFileSync(path.join(dir, 'packages/f/real.json'), JSON.stringify({ name: A, version: '0.1.0' }));
+  symlinkSync('real.json', path.join(dir, 'packages/f/package.json'));
+  assert.throws(() => readPackages(dir, ['packages/f']), /goes through a symlink/);
+  // '.' with a symlinked root package.json.
+  symlinkSync('packages/d/package.json', path.join(dir, 'package.json'));
+  assert.throws(() => readPackages(dir, ['.']), /goes through a symlink/);
   assert.equal(readPackages(dir, ['packages/d'])[0].name, A);
   // The working directory itself may be reached through a symlink.
   symlinkSync(dir, path.join(outer, 'work-link'));
