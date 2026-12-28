@@ -147,20 +147,23 @@ jobs:
           # header length in UTF-16 units, as commitlint counts (an emoji is
           # 2). A semver header such as "chore: 1.2.3" is ignored here but
           # not with " (#N)" after it, so the landed form is what counts.
-          # The message goes on stdin: a long body could pass the argv limit.
+          # The message goes on stdin, and node takes the header from it: a
+          # long body or header could pass the argv limit.
           length="$(cd "${tool}" && printf '%s' "${message}" | node --input-type=module -e '
             const { default: load } = await import("@commitlint/load");
             const { default: isIgnored } = await import("@commitlint/is-ignored");
-            const [file, header, suffix] = process.argv.slice(1);
+            const [file, suffix] = process.argv.slice(1);
             const chunks = [];
             for await (const chunk of process.stdin) chunks.push(chunk);
             const message = Buffer.concat(chunks).toString("utf8");
             const config = await load({}, { file });
-            const rest = message.includes("\n") ? message.slice(message.indexOf("\n")) : "";
+            const nl = message.indexOf("\n");
+            const header = (nl < 0 ? message : message.slice(0, nl)).replace(/\r$/, "");
+            const rest = nl < 0 ? "" : message.slice(nl);
             const landed = header + suffix + rest;
             const ignored = isIgnored(landed, { defaults: config.defaultIgnores, ignores: config.ignores });
             process.stdout.write(ignored ? "ignored" : String(header.length));
-          ' -- "${tool}/commitlint.config.mjs" "${header}" "${suffix}")"
+          ' -- "${tool}/commitlint.config.mjs" "${suffix}")"
           if [ "${length}" = "ignored" ]; then
             echo "The shared commitlint config ignores this commit message as it lands on main; header length not checked."
             exit 0

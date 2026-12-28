@@ -18,9 +18,12 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   dependencies of release/commitlint. Multi-commit PRs are unchanged (the
   title check, #252). **Caller impact:** a one-commit PR with a 96–100 character header
   now fails; shorten the header. Like the title check (#252), this assumes
-  squash merges with `COMMIT_OR_PR_TITLE` (as leasemate-assets has). A
-  repo that rebase-merges would see this failure for a header that lands
-  unchanged; there is no opt-out input yet.
+  squash merges with `COMMIT_OR_PR_TITLE` (as leasemate-assets has),
+  because nothing at PR time says which merge button will be used. A PR
+  landed with a merge commit or a rebase keeps its header unchanged (the
+  push lint allows 100), so for it the check is stricter than needed: this
+  repo, which lands PRs with merge commits, is one. There is no opt-out
+  input yet (.github#315).
   `scripts/commitlint-pr-title.test.sh` runs the step on a temp repo.
 
 - **docs/assets.md: a planning milestone stays out of the release queue**

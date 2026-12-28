@@ -195,6 +195,18 @@ run_squash "100-character one-commit header fails" 1 "::error::The commit header
 # PR #1234: " (#1234)" is 8 characters, so 92 is the limit.
 run_squash "93-character header on PR #1234 fails" 1 "must be at most 92" \
   "fix: $(printf 'x%.0s' $(seq 88))" PR_NUMBER=1234
+run_squash "92-character header on PR #1234 passes" 0 "One-commit squash header is 92 characters; at most 92" \
+  "fix: $(printf 'x%.0s' $(seq 87))" PR_NUMBER=1234
+# A lone CR in a failing header is encoded, so no line starts a command.
+run_squash "lone CR in a long header is encoded" 1 "%0D::add-mask::x" \
+  "fix: $(printf 'x%.0s' $(seq 91))"$'\r'"::add-mask::x"
+if grep -q $'\r' "$T/out" || grep -qE '^[[:space:]]*::add-mask' "$T/out"; then
+  bad "lone CR in a long header: a raw command line in: $(cat -A "$T/out")"
+fi
+# A header past the 128 KiB argv limit still gives the error: node reads
+# the header from stdin, not argv.
+run_squash "140,000-character header fails with the error" 1 "::error::The commit header is 140000 characters" \
+  "fix: $(head -c 139995 /dev/zero | tr '\0' x)"
 # UTF-16 units: the emoji counts 2, so this 95-code-point header is 96.
 run_squash "emoji header counted in UTF-16 units" 1 "The commit header is 96 characters" \
   "fix: 🚀$(printf 'x%.0s' $(seq 89))"
