@@ -301,6 +301,13 @@ call, because artifact names must be unique within a run.
 - A `main`-only federated credential for the repo on the release app
   (Server, .github#110). No repository variable: the App ID and vault come
   from App Configuration (.github#275, [release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)).
+  GitHub's `use_immutable_subject` is on for releasing repositories, so the
+  OIDC subject names the owner and repository by numeric ID too:
+  `repo:singleton-sd@275041854/<repo>@<repo id>:ref:refs/heads/main`, not
+  `repo:singleton-sd/<repo>:ref:refs/heads/main`. Get the ID with
+  `gh api repos/singleton-sd/<repo> --jq .id`. Renaming the repository, or
+  deleting and re-creating it, breaks the match and needs a new credential
+  ([release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)).
 - **Public repos only** (a private repo never publishes to npmjs,
   .github#270): a GitHub environment named `npm` (**Settings → Environments → New
   environment**), with **Deployment branches and tags** set to **Selected
@@ -322,7 +329,23 @@ call, because artifact names must be unique within a run.
   first or recover with a new release. A new repo that starts on that
   version can set it straight away. Order: the `npm` environment, then that
   release, then the npm setting (singleton-sd/engineering#571).
+  - **Allowed actions:** tick `npm publish`. A configuration created after
+    3 Sep 2026 allows only `npm stage publish` by default, and
+    `assets-publish.yml` runs `npm publish`, so without it npm refuses the
+    release ([npm: GitHub Actions](https://docs.npmjs.com/trusted-publishers#for-github-actions)).
+  - **First publish within 2 days:** a new configuration must complete its
+    first successful publish within 2 days, or it expires and can no longer
+    be used or edited: delete it, create a new one and publish within 2 days
+    ([npm: configuration expiry](https://docs.npmjs.com/trusted-publishers#trusted-publisher-configuration-expiry)).
+    Create it only when a release is ready to run.
 - gh-pages served from the `gh-pages` branch root (Settings → Pages).
+- A custom domain, if the catalog has one: add it under **Settings → Pages →
+  Custom domain** first, and only then create the DNS record. A DNS record
+  that points at GitHub Pages before the domain is on the repository lets
+  someone else host a site on that host
+  ([GitHub: custom domain configuration](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site#about-custom-domain-configuration)).
+  The DNS record is a Server change (a `needs-grok` handoff in
+  singleton-sd/engineering), never part of the repo setup PR.
 - **With the GitHub Packages job:** nothing before the first release; the
   first publish creates the package, linked to the repo through
   `package.json`'s `repository` and with the repo's visibility. Repos that

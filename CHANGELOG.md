@@ -17,6 +17,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `@v1` callers that grant only `id-token: write` starting. Callers opt in
   with the job in docs/assets.md.
 
+- **docs/assets.md: three more one-time setup steps** (.github#267). The
+  npm Trusted Publisher must allow `npm publish` (configurations made after
+  3 Sep 2026 allow only `npm stage publish`) and must publish within 2 days
+  or expire; the release app's federated credential uses the immutable
+  subject (`repo:<owner>@<owner id>/<repo>@<repo id>:...`); and a custom
+  domain goes on GitHub Pages before its DNS record. Docs only.
+
 - **docs/assets.md: a planning milestone stays out of the release queue**
   (.github#219). The documented asset caller's workflow-level
   `concurrency` group is now `release-noop-<run_id>` for a closed milestone
