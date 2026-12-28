@@ -141,6 +141,7 @@ for line in 'PUBLIC_TURNSTILE_SITE_KEY=' "PUBLIC_TURNSTILE_SITE_KEY=''" 'PUBLIC_
 done
 # A parser that crashes (exit 1, as Python does) fails rather than passing.
 mkdir -p "$T/crash"
+# shellcheck disable=SC2016 # the stub expands these, not this script
 printf '#!/bin/sh\n[ -n "${KEY:-}" ] && exit 1\nexec %s "$@"\n' "$(command -v python3)" >"$T/crash/python3"
 chmod +x "$T/crash/python3"
 PATH="$T/crash:$PATH" run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled
