@@ -65,6 +65,13 @@ run "$WS/site" out || fail "a symlinked dist folder must pass: $(cat "$T/out")"
 run "$WS" . && fail "dist_path . at the workspace root must be refused"
 grep -q 'workspace root' "$T/out" || fail "workspace root error: $(cat "$T/out")"
 run "$WS/site" .. && fail "a dist_path that resolves to the workspace root must be refused"
+# The one form upload-artifact accepts (it refuses . and .. segments): a
+# symlinked dist_path that resolves to the workspace root (.github#341).
+ln -s .. "$WS/site/up"
+run "$WS/site" up && fail "a symlinked dist_path that resolves to the workspace root must be refused"
+grep -q 'workspace root' "$T/out" || fail "symlinked root error: $(cat "$T/out")"
+run "$WS/site" up/ && fail "a symlinked dist_path with a trailing slash must be refused"
+rm "$WS/site/up"
 # A working directory's own "." is fine when it isn't the workspace root.
 run "$WS/site/dist" . || fail "dist_path . below the workspace root must pass: $(cat "$T/out")"
 echo "pages-build-dist-symlinks tests passed"
