@@ -1,12 +1,13 @@
 import { strict as assert } from 'node:assert';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkEntries, checkManifest, checkSet } from './lib-publish-verify.mjs';
+import { checkEntries, checkFileName, checkManifest, checkSet } from './lib-publish-verify.mjs';
+import { runnerCommands } from './workflow-command.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./lib-publish-verify.mjs', import.meta.url));
 
@@ -101,4 +102,60 @@ test('CLI reads real tarballs', () => {
       stdio: 'pipe',
     }),
   );
+});
+
+// .github#311: a thrown message holds caller data (a manifest's version, a
+// tarball's name). It comes out as one encoded ::error:: line.
+test('CLI errors are one encoded ::error:: line, and odd tarball names are refused', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lib-verify-err-'));
+  const pack = (out, file, manifest) => {
+    const src = path.join(dir, `src-${out}`, 'package');
+    mkdirSync(src, { recursive: true });
+    mkdirSync(path.join(dir, out), { recursive: true });
+    writeFileSync(path.join(src, 'package.json'), JSON.stringify(manifest));
+    execFileSync('tar', ['-czf', path.join(dir, out, file), '-C', path.dirname(src), 'package']);
+  };
+  const run = (out) =>
+    spawnSync(process.execPath, [SCRIPT, path.join(dir, out)], {
+      env: { PATH: process.env.PATH, EXPECTED_NAMES: '@singleton-sd/a', VERSION: '0.1.0' },
+      encoding: 'utf8',
+    });
+  const payload = 'x\r\n::stop-commands::y%';
+  pack('v', 'a.tgz', { name: '@singleton-sd/a', version: `1.0.0${payload}` });
+  let r = run('v');
+  assert.equal(r.status, 1);
+  assert.deepEqual(runnerCommands(r.stderr), ['error']);
+  assert.match(r.stderr, /%0D%0A::stop-commands::y%25/);
+  assert.doesNotMatch(r.stderr, /\n\s+at /, 'no raw stack');
+  for (const name of ['a\tb.tgz', `a${payload.replace('%', '')}.tgz`, '-a.tgz']) {
+    const out = `n${name.length}${name.charCodeAt(1)}`;
+    pack(out, name, { name: '@singleton-sd/a', version: '0.1.0' });
+    r = run(out);
+    assert.equal(r.status, 1, JSON.stringify(name));
+    assert.equal(r.stdout, '', JSON.stringify(name));
+    assert.match(r.stderr, /not a plain file name/);
+    assert.deepEqual(runnerCommands(r.stderr), ['error']);
+  }
+  assert.equal(checkFileName('singleton-sd-kit-ui-1.2.3.tgz'), 'singleton-sd-kit-ui-1.2.3.tgz');
+});
+
+test("tar's warnings about caller archive text never reach the log raw", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lib-verify-pax-'));
+  mkdirSync(path.join(dir, 'out'));
+  // A pax header keyword holding a newline and a command (GNU tar warns
+  // about unknown keywords and quotes them unescaped).
+  const py = [
+    'import io, sys, tarfile',
+    'data = b\'{"name":"@singleton-sd/a","version":"0.1.0"}\'',
+    'info = tarfile.TarInfo("package/package.json"); info.size = len(data)',
+    'info.pax_headers = {"weird\\n::warning::pwned": "x"}',
+    'with tarfile.open(sys.argv[1], "w:gz", format=tarfile.PAX_FORMAT) as t: t.addfile(info, io.BytesIO(data))',
+  ].join('\n');
+  execFileSync('python3', ['-I', '-c', py, path.join(dir, 'out', 'a.tgz')]);
+  const r = spawnSync(process.execPath, [SCRIPT, path.join(dir, 'out')], {
+    env: { PATH: process.env.PATH, EXPECTED_NAMES: '@singleton-sd/a', VERSION: '0.1.0' },
+    encoding: 'utf8',
+  });
+  assert.deepEqual(runnerCommands(r.stderr), []);
+  assert.doesNotMatch(r.stderr, /pwned/);
 });

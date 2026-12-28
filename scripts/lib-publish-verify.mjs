@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { runDirectly } from './run-directly.mjs';
+import { errorText, escapeData } from './workflow-command.mjs';
 
 export const REGISTRY = 'https://npm.pkg.github.com';
 // Keys pnpm leaves in a packed manifest that cannot redirect where or how
@@ -99,18 +100,35 @@ export function checkEntries(entries, file) {
 
 export const tarballIntegrity = (bytes) => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
 
+// tar's own warnings quote archive text (a pax header keyword): captured,
+// never written raw to the log. On failure they are part of the thrown
+// message, which the top-level catch encodes (.github#311).
+const TAR = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
+
 function readManifest(file) {
-  const list = execFileSync('tar', ['-tzf', file], { encoding: 'utf8' }).split('\n').filter(Boolean);
+  const list = execFileSync('tar', ['-tzf', file], TAR).split('\n').filter(Boolean);
   checkEntries(list, path.basename(file));
-  const raw = execFileSync('tar', ['-xOzf', file, 'package/package.json'], { encoding: 'utf8' });
+  const raw = execFileSync('tar', ['-xOzf', file, 'package/package.json'], TAR);
   return JSON.parse(raw);
 }
 
-const isCli = runDirectly(import.meta.url);
-if (isCli) {
+// Each output line is "<file>\t<spec>\t<integrity>", read by the publish
+// loop: a tab, CR or LF in a caller-made file name would add a column or a
+// row (.github#311). pnpm pack names look like singleton-sd-ui-1.2.3.tgz.
+export function checkFileName(name) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._@+-]*\.tgz$/.test(name)) {
+    throw new Error(`tarball name ${JSON.stringify(name)} is not a plain file name (letters, digits, '.', '_', '@', '+', '-').`);
+  }
+  return name;
+}
+
+function main() {
   const dir = process.argv[2];
   if (!dir) throw new Error('usage: lib-publish-verify.mjs <dir>');
-  const files = readdirSync(dir).filter((name) => name.endsWith('.tgz')).sort();
+  const files = readdirSync(dir)
+    .filter((name) => name.endsWith('.tgz'))
+    .map(checkFileName)
+    .sort();
   const entries = files.map((name) => {
     const file = path.join(dir, name);
     return { file: name, ...checkManifest(readManifest(file), name), path: file };
@@ -118,5 +136,16 @@ if (isCli) {
   checkSet(entries, process.env.EXPECTED_NAMES, process.env.VERSION);
   for (const entry of entries) {
     process.stdout.write(`${entry.path}\t${entry.name}@${entry.version}\t${tarballIntegrity(readFileSync(entry.path))}\n`);
+  }
+}
+
+if (runDirectly(import.meta.url)) {
+  try {
+    main();
+  } catch (error) {
+    // Caller-made manifests and names end up in these messages: one encoded
+    // line, so a CR or LF can't start a workflow command (.github#311).
+    console.error(`::error::${escapeData(errorText(error))}`);
+    process.exit(1);
   }
 }
