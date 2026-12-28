@@ -1,32 +1,15 @@
 #!/usr/bin/env bash
-# Mirror npmjs releases to GitHub Packages byte for byte (.github#281; Pato,
-# 27 Dec 2026: "public to both if possible"). Step script of
-# npm-mirror-github-packages.yml, after setup-node's GitHub Packages .npmrc.
-# No checkout, no install, no package scripts: the file npmjs serves is the
-# file published.
-#
-# Env: PACKAGES (npm names, separated by spaces, commas or newlines),
-# VERSION (X.Y.Z, or empty for each package's npmjs latest), DRY_RUN
-# ('true': download and check from npmjs only; GitHub Packages is not
-# contacted, so a caller whose token can't read the package can test it, and
-# npm 11's dry run, which refuses a published version, never runs),
-# GITHUB_OUTPUT.
-#
-# Per package:
-# 1. npm pack NAME@VERSION from npmjs; its sha512 must equal npmjs's
-#    dist.integrity. lib-publish-verify.mjs then checks the tarball (an
-#    @singleton-sd/ name, this version, plain entries, publishConfig only
-#    pointing at GitHub Packages or provenance).
-# 2. Already on GitHub Packages with the same integrity: skip. With other
-#    contents: fail.
-# 3. Older than GitHub Packages' latest: --tag backport (.github#188).
-# 4. npm publish --provenance=false (no id-token here, and GitHub Packages
-#    takes none; npm 11 lets the flag win over a packed publishConfig).
+# Mirror npmjs releases to GitHub Packages byte for byte (.github#281). Step
+# script of npm-mirror-github-packages.yml; docs/npm-mirror.md says what it
+# does. Env: PACKAGES, VERSION, DRY_RUN, GITHUB_OUTPUT; NPMJS_ATTEMPTS and
+# NPMJS_DELAY (7 x 60 s, npmjs's CDN caches package data for 5 minutes).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH_REGISTRY=https://npm.pkg.github.com
 NPMJS_REGISTRY=https://registry.npmjs.org/
 SEMVER='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+NAME_RE='^@singleton-sd/[a-z0-9][a-z0-9._-]*$' # as lib-publish-verify.mjs
+INTEGRITY_RE='^sha512-[A-Za-z0-9+/]+=*$'
 
 # Encode %, CR and LF for the workflow command (.github#197).
 encode() {
@@ -42,12 +25,21 @@ fail() {
 : "${GITHUB_OUTPUT:?}"
 VERSION="${VERSION:-}"
 DRY_RUN="${DRY_RUN:-false}"
+NPMJS_ATTEMPTS="${NPMJS_ATTEMPTS:-7}"
+NPMJS_DELAY="${NPMJS_DELAY:-60}"
 [ -z "${VERSION}" ] || [[ "${VERSION}" =~ ${SEMVER} ]] || fail "version must be X.Y.Z or empty (got '${VERSION}')."
 read -r -a names <<<"${PACKAGES//[,$'\n']/ }"
 [ "${#names[@]}" -gt 0 ] || fail "packages is empty."
+# Names only, before any npm call: a spec such as name@file:dir would make
+# npm read (and run) something that isn't on npmjs.
+for name in "${names[@]}"; do
+  [[ "${name}" =~ ${NAME_RE} ]] || fail "'${name}' is not an @singleton-sd/ package name."
+done
 
 work="$(mktemp -d)"
-trap 'rm -rf "${work}"' EXIT
+published=()
+# Written on every exit, so a later package's failure keeps what went out.
+trap 'echo "published=${published[*]}" >> "${GITHUB_OUTPUT}"; rm -rf "${work}"' EXIT
 
 # view REGISTRY ARGS...: npm view against one registry, for the package's
 # scope too (setup-node maps @singleton-sd to GitHub Packages, which would win
@@ -64,22 +56,36 @@ view() {
   fail "npm view $* on ${registry} failed. Its error output: $(cat "${work}/err")"
 }
 
-published=()
 for name in "${names[@]}"; do
-  [[ "${name}" == @singleton-sd/* ]] || fail "${name} is not an @singleton-sd/ package."
   scope="${name%%/*}"
   version="${VERSION}"
   if [ -z "${version}" ]; then
-    version="$(view "${NPMJS_REGISTRY}" "${name}" dist-tags.latest)" || fail "${name} is not on npmjs.com."
-    [[ "${version}" =~ ${SEMVER} ]] || fail "npmjs latest for ${name} is '${version}', not X.Y.Z. Pass version."
+    # Backfill only: right after a release, npmjs's cached latest can still
+    # be the previous version, so callers pass the version they published.
+    rc=0
+    version="$(view "${NPMJS_REGISTRY}" "${name}" dist-tags.latest)" || rc=$?
+    if [ "${rc}" -eq 3 ]; then fail "${name} is not on npmjs.com."; elif [ "${rc}" -ne 0 ]; then exit "${rc}"; fi
+    [[ "${version}" =~ ${SEMVER} ]] || fail "npmjs latest for ${name} is '${version}', not X.Y.Z. Pre-releases are not mirrored."
   fi
   spec="${name}@${version}"
-  expected="$(view "${NPMJS_REGISTRY}" "${spec}" dist.integrity)" || fail "${spec} is not on npmjs.com."
-  [ -n "${expected}" ] || fail "${spec} is not on npmjs.com."
+  # Missing (E404 or empty) can be npmjs's CDN cache: wait, then fail.
+  expected=""
+  for attempt in $(seq 1 "${NPMJS_ATTEMPTS}"); do
+    rc=0
+    expected="$(view "${NPMJS_REGISTRY}" "${spec}" dist.integrity)" || rc=$?
+    if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 3 ]; then exit "${rc}"; fi
+    [ -z "${expected}" ] || break
+    if [ "${attempt}" -lt "${NPMJS_ATTEMPTS}" ]; then
+      echo "${spec} is not on npmjs.com yet (attempt ${attempt}/${NPMJS_ATTEMPTS}); waiting ${NPMJS_DELAY}s."
+      sleep "${NPMJS_DELAY}"
+    fi
+  done
+  [ -n "${expected}" ] || fail "${spec} is not on npmjs.com after ${NPMJS_ATTEMPTS} attempts. Re-run failed jobs once it is."
+  [[ "${expected}" =~ ${INTEGRITY_RE} ]] || fail "npmjs records integrity '${expected}' for ${spec}, not sha512."
 
   dir="${work}/${name//\//-}"
   mkdir -p "${dir}"
-  tarball="$(cd "${dir}" && npm pack "${spec}" --registry "${NPMJS_REGISTRY}" "--${scope}:registry=${NPMJS_REGISTRY}" --silent)" \
+  tarball="$(cd "${dir}" && npm pack "${spec}" --ignore-scripts --registry "${NPMJS_REGISTRY}" "--${scope}:registry=${NPMJS_REGISTRY}" --silent)" \
     || fail "npm pack ${spec} from npmjs.com failed."
   tarball="${dir}/${tarball}"
   actual="sha512-$(openssl dgst -sha512 -binary "${tarball}" | base64 -w0)"
@@ -120,5 +126,5 @@ for name in "${names[@]}"; do
   npm publish "${tarball}" --ignore-scripts --provenance=false \
     --registry "${GH_REGISTRY}" "--${scope}:registry=${GH_REGISTRY}" "${tag_args[@]}"
   published+=("${spec}")
+  echo "published ${spec}"
 done
-echo "published=${published[*]}" >> "${GITHUB_OUTPUT}"

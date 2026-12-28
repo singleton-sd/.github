@@ -27,7 +27,11 @@ answer() {
 case "$1" in
   view)
     if [ "${registry}" = https://registry.npmjs.org/ ]; then
-      if [ "$3" = dist-tags.latest ]; then answer "${NPMJS_LATEST}"; else answer "${NPMJS_INTEGRITY}"; fi
+      if [ "$3" = dist-tags.latest ]; then answer "${NPMJS_LATEST}"; exit 0; fi
+      # NPMJS_MISS=N: the first N integrity lookups miss (npmjs's CDN cache).
+      n=$(( $(cat "${NPM_LOG}.miss" 2>/dev/null || echo 0) + 1 )); echo "${n}" > "${NPM_LOG}.miss"
+      if [ "${n}" -le "${NPMJS_MISS:-0}" ]; then answer E404; fi
+      answer "${NPMJS_INTEGRITY}"
     elif [ "$3" = dist-tags.latest ]; then answer "${GH_LATEST}"
     else answer "${GH_VIEW}"; fi ;;
   pack) cp "${TGZ}" "./$(basename "${TGZ}")"; basename "${TGZ}" ;;
@@ -51,10 +55,10 @@ make_tarball() {
 # SAME in an integrity argument stands for the tarball's own integrity.
 run() {
   local case="$1" expect="$2" rc=0
-  : > "${T}/log"; : > "${T}/gho"
+  : > "${T}/log"; : > "${T}/gho"; rm -f "${T}/log.miss"
   (cd "${T}" && env PATH="${T}/bin:${PATH}" NPM_LOG="${T}/log" TGZ="${TGZ}" GITHUB_OUTPUT="${T}/gho" \
     PACKAGES="$3" VERSION="$4" NPMJS_LATEST="$5" NPMJS_INTEGRITY="${6//SAME/${INTEGRITY}}" \
-    GH_VIEW="${7//SAME/${INTEGRITY}}" GH_LATEST="$8" DRY_RUN="${9:-false}" bash "${script}") > "${T}/out" 2>&1 || rc=$?
+    GH_VIEW="${7//SAME/${INTEGRITY}}" GH_LATEST="$8" DRY_RUN="${9:-false}" NPMJS_ATTEMPTS=3 NPMJS_DELAY=0 bash "${script}") > "${T}/out" 2>&1 || rc=$?
   if { [ "${expect}" = ok ] && [ "${rc}" -ne 0 ]; } || { [ "${expect}" = fail ] && [ "${rc}" -eq 0 ]; }; then
     echo "not ok - ${case}: exit ${rc}, expected ${expect}"; cat "${T}/out"; exit 1
   fi
@@ -69,7 +73,7 @@ make_tarball "${P}" 1.2.0 ',"publishConfig":{"access":"public","provenance":true
 
 run new ok "${P}" "" 1.2.0 SAME E404 E404
 check "npmjs latest, not on GitHub Packages: publishes that exact file, provenance off" \
-  'grep -q "^publish .*demo-kit-1.2.0.tgz --ignore-scripts --provenance=false --registry https://npm.pkg.github.com --@singleton-sd:registry=https://npm.pkg.github.com$" "${T}/log" && grep -qx "published=${P}@1.2.0" "${T}/gho"'
+  'grep -q "^pack ${P}@1.2.0 --ignore-scripts " "${T}/log" && grep -q "^publish .*demo-kit-1.2.0.tgz --ignore-scripts --provenance=false --registry https://npm.pkg.github.com --@singleton-sd:registry=https://npm.pkg.github.com$" "${T}/log" && grep -qx "published=${P}@1.2.0" "${T}/gho"'
 
 run scope ok "${P}" "" 1.2.0 SAME E404 E404
 check "npmjs calls override the scope registry (setup-node maps it to GitHub Packages)" \
@@ -84,7 +88,27 @@ check "download does not match npmjs dist.integrity: fails, publishes nothing" \
   '[ "$(published)" = 0 ] && grep -q "npmjs records sha512-other" "${T}/out"'
 
 run missing fail "${P}" 1.2.0 1.2.0 E404 E404 E404
-check "version not on npmjs: fails" '[ "$(published)" = 0 ] && grep -q "is not on npmjs.com" "${T}/out"'
+check "version still not on npmjs after the retries: fails" \
+  '[ "$(published)" = 0 ] && [ "$(grep -c "^view ${P}@1.2.0 dist.integrity --registry https://registry.npmjs.org/" "${T}/log")" = 3 ] && grep -q "not on npmjs.com after 3 attempts" "${T}/out"'
+
+NPMJS_MISS=2 run cdn-stale ok "${P}" 1.2.0 1.2.0 SAME E404 E404
+check "missing on npmjs, then present (CDN cache): waits and publishes" \
+  '[ "$(published)" = 1 ] && grep -q "not on npmjs.com yet (attempt 2/3)" "${T}/out"'
+
+run npmjs-error fail "${P}" 1.2.0 1.2.0 ERR E404 E404
+check "npmjs lookup error: one error, not 'not on npmjs'" \
+  '[ "$(grep -c "::error::" "${T}/out")" = 1 ] && ! grep -q "not on npmjs" "${T}/out"'
+
+run not-sha512 fail "${P}" 1.2.0 1.2.0 null E404 E404
+check "npmjs integrity not sha512 (null from a non-registry spec): fails before npm pack" \
+  '! grep -q "^pack " "${T}/log"'
+
+run file-spec fail "${P}@file:/tmp/x" "" 1.2.0 SAME E404 E404
+check "a name with a spec (name@file:dir): fails before any npm call" '[ ! -s "${T}/log" ]'
+
+run partial fail "${P} @singleton-sd/other-kit" 1.2.0 1.2.0 SAME E404 E404
+check "a later package fails: published still names the one that went out" \
+  '[ "$(published)" = 1 ] && grep -qx "published=${P}@1.2.0" "${T}/gho"'
 
 run same ok "${P}" "" 1.2.0 SAME SAME 1.2.0
 check "already on GitHub Packages, same integrity: skipped" \
@@ -101,7 +125,7 @@ run backport ok "${P}" 1.2.0 1.3.0 SAME "" 1.3.0
 check "older than GitHub Packages latest: backport dist-tag" 'grep -q "^publish .* --tag backport$" "${T}/log"'
 
 run prerelease fail "${P}" "" 2.0.0-rc.1 SAME E404 E404
-check "npmjs latest not X.Y.Z: fails, asks for version" '[ "$(published)" = 0 ] && grep -q "Pass version" "${T}/out"'
+check "npmjs latest not X.Y.Z: fails, pre-releases are not mirrored" '[ "$(published)" = 0 ] && grep -q "Pre-releases are not mirrored" "${T}/out"'
 
 run dry ok "${P}" "" 1.2.0 SAME ERR ERR true
 check "dry run: npmjs download and checks only, GitHub Packages never contacted, nothing published" \

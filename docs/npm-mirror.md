@@ -21,12 +21,19 @@ Add a job after the npm publish job of the release workflow:
     uses: singleton-sd/.github/.github/workflows/npm-mirror-github-packages.yml@v1
     with:
       packages: "@singleton-sd/<name>"
+      version: ${{ needs.publish.outputs.version }} # the version just published
 ```
+
+Pass the version the release published. npmjs's CDN caches package data
+for up to 5 minutes, so a version just published can look missing: the
+lookup is retried for about 6 minutes, then fails. An empty `version`
+mirrors npmjs's `latest` and is for backfill only: right after a release it
+can't tell a stale `latest` from the new one.
 
 | Input | Default | What |
 | --- | --- | --- |
 | `packages` | required | package names, separated by spaces, commas or newlines |
-| `version` | `""` | `X.Y.Z` to mirror for every package; empty: each package's npmjs `latest` |
+| `version` | `""` | `X.Y.Z` to mirror for every package (pass it); empty: each package's npmjs `latest`, for backfill |
 | `runs_on` | `""` | runner labels; empty: `ubuntu-latest` for public repos, `[self-hosted, linux, amd64, singleton-home-1]` for private ones |
 | `dry_run` | `false` | download and check from npmjs only; GitHub Packages is not contacted, nothing published |
 
@@ -49,8 +56,8 @@ Output `published`: `name@version` of each package the run published.
 - Publishes with `--ignore-scripts --provenance=false`: GitHub Packages takes
   no provenance (npmjs keeps it), and the flag wins over a packed
   `publishConfig.provenance`.
-- An npmjs `latest` that is not `X.Y.Z` (a pre-release) fails: pass
-  `version`.
+- Pre-releases are not mirrored. An npmjs `latest` that is not `X.Y.Z`
+  fails; pass an `X.Y.Z` `version` to mirror a release instead.
 
 The first publish creates the package on GitHub Packages, linked to the
 repo through `package.json`'s `repository`. Repos that install it from their
