@@ -15,7 +15,7 @@ AEDT). It runs semantic-release on every merge to the default branch.
 | `docs:`, `chore:`, `ci:`, `test:`, `refactor:`, `style:`, `build:` only | none |
 | `feat!:` or a `BREAKING CHANGE:` footer | **fails the run**, unless a milestone or `release_type: major` asks for the major |
 | Milestone `vX.Y.Z ...` closed | exactly `X.Y.Z`; it must be the next patch, minor or major after the latest tag, or the run fails. Re-closing a released milestone does nothing. |
-| Milestone closed whose title does not start with `v<digit>` (`Visual polish`) | nothing: a planning milestone, `released=false`. A `v…` title that is malformed (`v1.2`) or not the next version still fails. |
+| Milestone closed whose title does not start with `v<digit>` (`Visual polish`) | nothing: a planning milestone, `released=false`. A `v…` title that is malformed (`v1.2`) or not the next version still fails. Don't start a planning title with `V<digit>` or whitespace: the documented caller's group would queue it (or run a release outside the queue), and the run warns (.github#328, .github#307). |
 | `workflow_dispatch` with `release_type` | that type (`major` included) |
 
 A release is one commit `chore(release): vX.Y.Z [skip ci]` on the default
@@ -47,23 +47,45 @@ default branch needs a revert commit that matches the breaking commit **on
 both** (.github#268):
 
 - header exactly `Revert "<the breaking commit's header>"`, and
-- body line `This reverts commit <its SHA, as it is on the default branch>.`
+- body line `This reverts commit <its full 40-character SHA, as it is on the
+  default branch>.`
 
 The conventionalcommits parser compares a revert on header and hash
-together; either one off and nothing is dropped.
+together; either one off (a short SHA included) and nothing is dropped. It
+also reads a typed `revert: <the breaking commit's header>` with that body
+line, but lint only warns on that form (see [Commit types](#commit-types)),
+and a squash breaks it too (.github#351), so keep git's.
 
 ```bash
-# Find the breaking commit (all three forms):
-git log --format='%H %s' -E --grep='^[a-z]+(\(.*\))?!:' --grep='BREAKING[ -]CHANGE:'
+# On an up-to-date default branch, find the breaking commit (all three
+# forms) since the last release tag, or in all history before the first
+# release. Callers keep tag_prefix v; with another prefix, match that
+# instead of v:
+range="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null)..HEAD" || range=HEAD
+git log --format='%H %s' -E --grep='^[a-z]+(\(.*\))?!:' --grep='BREAKING[ -]CHANGE:' "${range}"
 git revert <sha>   # keep git's message: Revert "<header>" + This reverts commit <sha>.
 ```
 
 Land it as a one-commit pull request with **Rebase and merge** or **Create
 a merge commit**, so the commit reaches the default branch unchanged. A
 **squash merge** appends ` (#N)` to the title, so the header no longer
-matches and the release stays blocked; if you squash, delete the ` (#N)`
-from the squash title first. Do not retype the header or edit out the
-`This reverts commit` line.
+matches and the release stays blocked, unless the merger edits the squash
+commit back to git's message (below). commitlint fails such a PR at PR
+time while its caller keeps `squash_merge` true (the default), because it
+may be squashed, and the check stays red whichever button is used
+(.github#314). A repo that lands PRs with merge commits or rebases sets
+`squash_merge: false` and turns squash merging off; then the revert PR
+passes. A repo that keeps squash merging has no green path that still
+cancels: a typed `revert:` header or an extra commit turns the check green,
+but the squash then lands a header that cancels nothing (.github#351). A
+repo admin, or
+anyone with bypass rights, merges past the red check: with a merge commit
+or **Rebase and merge** where enabled, or else a squash merge after editing
+the commit in the merge dialog back to the revert commit's own message,
+copied unchanged: delete ` (#N)` from the title, and replace the body with
+that commit's body (it starts `This reverts commit <full sha>`, with
+nothing above it). Do not retype
+the header or edit out the `This reverts commit` line.
 
 GitHub's **Revert** button writes the same git message, so its commit works
 when the breaking pull request was squash-merged (its squash commit is the
@@ -71,7 +93,10 @@ breaking commit) and the revert pull request is landed as above. It does
 not work when the breaking pull request was merged with a merge commit: the
 button reverts the merge commit (`This reverts commit <merge sha>,
 reversing changes made to …`), which does not name the breaking commit.
-Then run `git revert <breaking sha>` yourself instead.
+Then run `git revert <breaking sha>` yourself instead. When the breaking
+pull request was rebase-merged, its commits landed with new SHAs: check
+that the button's commit has the breaking commit's header and its SHA on
+the default branch, and if not, run `git revert <breaking sha>` yourself.
 
 Once the major is tagged, the breaking commit is behind the tag: a revert
 of it ships as a patch on that major (2.0.0, then 2.0.1); it does not take
@@ -103,9 +128,24 @@ jobs:
     # Templates only: copies made from the template never release.
     if: github.repository == 'singleton-sd/react-app-template'
     # On the job, not the workflow: a run skipped by the `if` above then
-    # never holds or queues the group.
+    # never holds or queues the group. A closed planning milestone (title
+    # not v<digit>) gets a group of its own: GitHub keeps only the newest
+    # waiting run in a group, so its no-op run could otherwise replace a
+    # waiting push run (.github#303). Same rule as assets.md's caller. A
+    # title with a leading space stays in the queue (release-version trims
+    # it); other leading whitespace (a tab) can't be tested here, so start
+    # release titles with v<digit> (release-version warns, .github#307).
     concurrency:
-      group: release-version
+      group: >-
+        ${{ github.event_name == 'milestone'
+        && !(startsWith(github.event.milestone.title, ' ')
+        || startsWith(github.event.milestone.title, 'v0') || startsWith(github.event.milestone.title, 'v1')
+        || startsWith(github.event.milestone.title, 'v2') || startsWith(github.event.milestone.title, 'v3')
+        || startsWith(github.event.milestone.title, 'v4') || startsWith(github.event.milestone.title, 'v5')
+        || startsWith(github.event.milestone.title, 'v6') || startsWith(github.event.milestone.title, 'v7')
+        || startsWith(github.event.milestone.title, 'v8') || startsWith(github.event.milestone.title, 'v9'))
+        && format('release-noop-{0}', github.run_id)
+        || 'release-version' }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -325,9 +365,11 @@ with two differences:
   a one-commit PR lands under its commit, not its title, and the commit
   lint checks that commit. Land it with a merge commit or **Rebase and
   merge**: a squash adds ` (#N)` to its header, which then cancels nothing
-  and fails the push lint. With more than one commit the title lands
-  instead, without git's revert line, so it must have a type; to cancel a
-  commit, revert it in a one-commit PR as above.
+  unless the merger edits it back (see
+  [Backing out a breaking change](#backing-out-a-breaking-change)). So with `squash_merge` true (the default) such a PR fails at PR time
+  (.github#314); with `false` it passes. With more than one commit the
+  title lands instead, without git's revert line, so it must have a type;
+  to cancel a commit, revert it in a one-commit PR as above.
 - The 100-character header limit (in UTF-16 units, as commitlint counts)
   applies only to a PR with more than one commit, less the ` (#N)` a squash
   merge adds. A one-commit PR lands under its commit header, and Dependabot
@@ -335,9 +377,11 @@ with two differences:
   holds the commit header to 100 less ` (#N)` instead (.github#257), so a
   96–100 character header fails on the PR, not in the push lint on main.
   Both checks assume squash merges with `COMMIT_OR_PR_TITLE`, since
-  nothing at PR time says which merge button will be used, except for git's
-  revert forms, which are not length-checked: land them with a merge commit
-  or a rebase (see [Backing out a breaking change](#backing-out-a-breaking-change), .github#314).
+  nothing at PR time says which merge button will be used. Git's revert
+  forms are the exception: a one-commit revert PR fails when `squash_merge`
+  is true and passes when it is false; land it as
+  [Backing out a breaking change](#backing-out-a-breaking-change) says
+  (.github#314).
   A PR landed with a merge commit or a rebase keeps its header as written,
   so for it they are stricter than needed. A caller whose repo lands every
   PR that way sets `squash_merge: false` (.github#315): the one-commit
