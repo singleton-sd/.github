@@ -393,7 +393,8 @@ jobs:
               # counts when it is non-empty once trimmed, as the site reads
               # it. Only the production files of the checkout root are read:
               # a build with --mode or Vite's envDir reads others (no caller
-              # does). Output: line 1 is a warning when the files name the
+              # does). Variables only `pnpm build` sets (npm_*, INIT_CWD)
+              # expand empty here; NODE_ENV is production, as the build sets it. Output: line 1 is a warning when the files name the
               # key but the build's Vite is older than 8 (it reads them with
               # dotenv, which this does not model) or Node has no parseEnv;
               # line 2 is the file whose value would be lost, with exit 3.
@@ -448,6 +449,12 @@ jobs:
           }
           const processEnv = { ...process.env };
           for (const k of ["TURNSTILE_POLICY", "TURNSTILE_KEY_WHERE", "EMPTY_KEYS"]) delete processEnv[k];
+          // A Vite build (astro build too) sets NODE_ENV before loadEnv.
+          if (!processEnv.NODE_ENV) processEnv.NODE_ENV = "production";
+          // loadEnv copies these from the files into process.env first.
+          if (parsed.NODE_ENV && processEnv.VITE_USER_NODE_ENV === undefined) processEnv.VITE_USER_NODE_ENV = parsed.NODE_ENV;
+          if (parsed.BROWSER && processEnv.BROWSER === undefined) processEnv.BROWSER = parsed.BROWSER;
+          if (parsed.BROWSER_ARGS && processEnv.BROWSER_ARGS === undefined) processEnv.BROWSER_ARGS = parsed.BROWSER_ARGS;
           for (const k of (process.env.EMPTY_KEYS || "").split(" ")) {
             if (k && k !== key) processEnv[k] = "";
           }

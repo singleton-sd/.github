@@ -142,7 +142,7 @@ appcfg() {
 K=PUBLIC_TURNSTILE_SITE_KEY
 # Values Vite keeps (non-empty once trimmed, as the site reads them).
 for f in .env .env.local .env.production .env.production.local; do
-  for content in "$K=0xabc"$'\n' "$K='0xabc'" "  $K = 0xabc " "$K=0xabc # c" "export $K=0xabc" "$K=0xabc"$'\r\n' "$K=\"a"$'\n'"b\"" "$K="$'\xc2\x85' $'\r'"$K=0xabc" "PUBLIC_TURNSTILE_"$'\r'"SITE_KEY=0xabc" "export PUBLIC_TURNSTILE_SITE"$'\r'"_KEY=\"0xabc\"" "$K=\${UNSET:-0xabc}" "OTHER=y"$'\n'"$K=\$OTHER" "$K=\${LATER}"$'\n'"LATER=0xabc" "$K=\\\$x"; do
+  for content in "$K=0xabc"$'\n' "$K='0xabc'" "  $K = 0xabc " "$K=0xabc # c" "export $K=0xabc" "$K=0xabc"$'\r\n' "$K=\"a"$'\n'"b\"" "$K="$'\xc2\x85' $'\r'"$K=0xabc" "PUBLIC_TURNSTILE_"$'\r'"SITE_KEY=0xabc" "export PUBLIC_TURNSTILE_SITE"$'\r'"_KEY=\"0xabc\"" "$K=\${UNSET:-0xabc}" "OTHER=y"$'\n'"$K=\$OTHER" "$K=\${LATER}"$'\n'"LATER=0xabc" "NODE_ENV=production"$'\n'"$K=\$VITE_USER_NODE_ENV" "BROWSER=x"$'\n'"$K=\$BROWSER" "BROWSER_ARGS=x"$'\n'"$K=\$BROWSER_ARGS" "$K=\\\$x"; do
     appcfg "$f" "$content"
     if [ "$got" != 1 ] || ! grep -qx "::error::$f sets $K, which this workflow does not read. Set $K in Azure App Configuration or the workflow input, and remove it from $f." "$T/out"; then
       echo "FAIL: $f with $(printf '%q' "$content") must fail: $(cat "$T/out")"; exit 1
@@ -204,11 +204,20 @@ printf '{"name":"astro","version":"7.4.12"}\n' >"$T/ws/node_modules/astro/packag
 printf '{"version":"8.3.8"}\n' >"$T/ws/node_modules/astro/node_modules/vite/package.json"
 appcfg .env "$K="
 if [ "$got" != 0 ] || grep -q '::warning::' "$T/out"; then echo "FAIL: Astro's Vite 8 must be found: $(cat "$T/out")"; exit 1; fi
+# A Vite build (astro build too) sets NODE_ENV=production before loadEnv.
+appcfg .env "$K=\${NODE_ENV:+0xabc}"
+grep -q "^::error::.env sets $K," "$T/out" || { echo "FAIL: NODE_ENV is production under astro: $(cat "$T/out")"; exit 1; }
+appcfg .env "NODE_ENV=development"$'\n'"$K=\${NODE_ENV:+0xabc}"
+grep -q "^::error::.env sets $K," "$T/out" || { echo "FAIL: a NODE_ENV in .env still expands: $(cat "$T/out")"; exit 1; }
 printf '{"version":"8.3.8"}\n' >"$T/ws/node_modules/vite/package.json"
 printf '{"version":"7.3.0"}\n' >"$T/ws/node_modules/astro/node_modules/vite/package.json"
 appcfg .env "$K="
 vite_warned 7.3.0 0
 rm -rf "${T:?}/ws/node_modules/astro"
+appcfg .env "$K=\${NODE_ENV:+0xabc}"
+grep -q "^::error::.env sets $K," "$T/out" || { echo "FAIL: NODE_ENV is production in a plain Vite build too: $(cat "$T/out")"; exit 1; }
+run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled NODE_ENV=test
+grep -q "^::error::.env sets $K," "$T/out" || { echo "FAIL: a runner NODE_ENV is kept: $(cat "$T/out")"; exit 1; }
 # The other unset key is empty in the build, so $VAR sees it empty here too.
 appcfg .env "PUBLIC_LEAD_INTAKE_ENABLED=true"$'\n'"$K=\${PUBLIC_LEAD_INTAKE_ENABLED:+0xabc}"
 if [ "$(grep -c '^::error::' "$T/out")" != 1 ] || ! grep -q "^::error::.env sets PUBLIC_LEAD_INTAKE_ENABLED," "$T/out"; then echo "FAIL: only the flag is lost; the key expands against an empty flag: $(cat "$T/out")"; exit 1; fi
