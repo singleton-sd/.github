@@ -448,6 +448,24 @@ test('a revert with a retyped header still fails, even when it names the SHA', a
   await assert.rejects(release(f), /needs a major release/);
 });
 
+test('a revert with a 12-character SHA still fails: the hash must match in full', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: drop the old API');
+  const breaking = git(f.work, 'rev-parse', 'HEAD');
+  commit(f.work, `Revert "feat!: drop the old API"\n\nThis reverts commit ${breaking.slice(0, 12)}.`);
+  commit(f.work, 'fix: a bug');
+  await assert.rejects(release(f), /needs a major release/);
+});
+
+test('a typed revert: <header> with the full SHA unblocks the release', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: drop the old API');
+  const breaking = git(f.work, 'rev-parse', 'HEAD');
+  commit(f.work, `revert: feat!: drop the old API\n\nThis reverts commit ${breaking}.`);
+  commit(f.work, 'fix: a bug');
+  assert.equal((await release(f)).version, '1.0.1');
+});
+
 test('reverting the merge commit of a merge-committed feat! PR still fails: the feat! commit is not named', async () => {
   const f = fixture({ tags: ['v1.0.0'] });
   git(f.work, 'checkout', '--quiet', '-b', 'topic');
@@ -462,6 +480,21 @@ test('reverting the merge commit of a merge-committed feat! PR still fails: the 
   assert.match(git(f.work, 'log', '-1', '--format=%B'), new RegExp(`This reverts commit ${merge}, reversing`));
   commit(f.work, 'fix: a bug');
   await assert.rejects(release(f), /needs a major release/);
+});
+
+// The doc's own "find the breaking commit" lines, run in a fixture.
+test("docs/release.md's breaking-commit search starts at the last release tag, not a prerelease tag", () => {
+  const doc = readFileSync(new URL('../../../docs/release.md', import.meta.url), 'utf8');
+  const block = doc.split('### Backing out a breaking change')[1].split('```bash\n')[1].split('```')[0];
+  const lines = block.split('\n').filter((l) => /^(range=|git log )/.test(l));
+  assert.equal(lines.length, 2, block);
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: drop the old API');
+  const breaking = git(f.work, 'rev-parse', 'HEAD');
+  git(f.work, 'tag', 'v2.0.0-rc.1');
+  commit(f.work, 'fix: a bug');
+  const out = execFileSync('bash', ['-euo', 'pipefail', '-c', lines.join('\n')], { cwd: f.work, encoding: 'utf8' });
+  assert.equal(out.trim(), `${breaking} feat!: drop the old API`);
 });
 
 test('once the major is tagged, a revert of its feat! ships as a patch on that major', async () => {
