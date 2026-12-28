@@ -20,6 +20,7 @@ import {
   reportTime,
   pickArtifact,
   removeBlock,
+  summaryText,
   transient,
   safeRoute,
   upsertBlock,
@@ -1004,4 +1005,35 @@ test("plain lines print the head, the moved head, the artifact and a request pat
     assert.ok(logged.some((l) => l.startsWith(text)), `${text} not in:\n${logged.join("\n")}`);
   }
   assert.deepEqual(runnerCommands(logged.join("\n")), []);
+});
+
+// .github#388: caller text in the job summary is shown as written.
+test("summaryText escapes every ASCII punctuation character, joins lines and breaks e-mail links", () => {
+  assert.equal(summaryText("[x](https://e.invalid) <b>\n# h\r\n`c` a@b.c"), "\\[x\\]\\(https\\:\\/\\/e\\.invalid\\) \\<b\\> \\# h \\`c\\` a\\@\u2060b\\.c");
+  assert.equal(summaryText("No changed or new pages against the base"), "No changed or new pages against the base");
+  // Every ASCII punctuation character is escaped; letters, digits, spaces and others are not.
+  for (let c = 0x21; c <= 0x7e; c += 1) {
+    const ch = String.fromCharCode(c);
+    const expected = /[A-Za-z0-9]/.test(ch) ? ch : ch === "@" ? "\\@\u2060" : `\\${ch}`;
+    assert.equal(summaryText(ch), expected, JSON.stringify(ch));
+  }
+  assert.equal(summaryText("a\u2028b\u0085c\u2029d"), "a b c d");
+});
+
+test("the gate's job summary shows a label as written, not as markdown", async () => {
+  const MD = "[x](https://e.invalid) <img src=x>\n# h www.e.invalid a@e.invalid";
+  const dir = mkdtempSync(join(tmpdir(), "pv-summary-"));
+  const summary = join(dir, "summary.md");
+  writeFileSync(summary, "");
+  const labels = fakeApi({ "GET /repos/o/r/issues/7/labels": [], "GET /repos/o/r/issues/7/events": [] });
+  const env = baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()), VISUAL_ACCEPT_LABEL: MD, VISUAL_REPORT_RUN_ID: "42", GITHUB_STEP_SUMMARY: summary });
+  assert.equal(await quiet(() => main(["gate"], env, labels, noWait)), 1);
+  const text = readFileSync(summary, "utf8");
+  const [heading, blank, line, end] = text.split("\n");
+  assert.deepEqual([heading, blank, end], ["## visual-review", "", ""], text);
+  assert.ok(line.startsWith("❌ Changed or new pages need review\\. Open the report\\, then add "), text);
+  assert.ok(line.includes(summaryText(MD)), text);
+  assert.ok(line.endsWith(" \\(report from run 42\\)"), text);
+  // No markdown can start: with escape pairs removed, no ASCII punctuation is left.
+  assert.doesNotMatch(line.replace(/\\[!-/:-@[-`{-~]/g, ""), /[!-/:-@[-`{-~]/, line);
 });

@@ -294,6 +294,18 @@ function out(env, name, value) {
 function summaryLine(env, text) {
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${text}\n`);
 }
+/**
+ * Text for one markdown line of the job summary, shown as written: line
+ * breaks become spaces and every ASCII punctuation character is
+ * backslash-escaped (CommonMark allows that for all of them), so a head,
+ * label or base status cannot add a link, image, HTML, emphasis or a bare
+ * URL that GitHub links (.github#388). GitHub (cmark-gfm) still links an
+ * escaped e-mail address, so a word joiner (U+2060, invisible) follows @.
+ */
+export const summaryText = (text) =>
+  String(text)
+    .replace(/[\r\n\u0085\u2028\u2029]+/g, " ")
+    .replace(/[!-/:-@[-`{-~]/g, (ch) => (ch === "@" ? "\\@\u2060" : `\\${ch}`));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function need(env, name) {
@@ -583,7 +595,7 @@ export async function gate(env, api, wait = sleep) {
   out(env, "accepted", verdict.accepted);
   out(env, "reason", verdict.reason);
   const from = env.VISUAL_REPORT_RUN_ID ? ` (report from run ${String(env.VISUAL_REPORT_RUN_ID).replace(/[^0-9]/g, "")})` : "";
-  summaryLine(env, `## visual-review\n\n${verdict.pass ? "✅" : "❌"} ${verdict.reason}${from}`);
+  summaryLine(env, `## visual-review\n\n${verdict.pass ? "✅" : "❌"} ${summaryText(verdict.reason)}${summaryText(from)}`);
   return verdict;
 }
 
