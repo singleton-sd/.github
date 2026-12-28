@@ -48,6 +48,15 @@ test('a revert naming the reverted commit is a patch; a bare revert: is not', as
   assert.equal(await classifyAfter(['revert: feat: x']), 'none');
 });
 
+// .github#259: commitlint fails the reverts below, because none releases.
+test('a revert without its "This reverts commit <sha>." line, or of a merge commit, releases nothing', async () => {
+  assert.equal(await classifyAfter(['Revert "fix: x"']), 'none');
+  assert.equal(
+    await classifyAfter(['Revert "Merge pull request #3 from o/x"\n\nThis reverts commit abc1234, reversing\nchanges made to def5678.']),
+    'none',
+  );
+});
+
 test('other types and release commits release nothing', async () => {
   assert.equal(await classifyAfter(['docs: readme', 'chore: x', 'ci: y', 'test: z']), 'none');
   assert.equal(await classifyAfter(['chore(release): v1.0.1']), 'none');
