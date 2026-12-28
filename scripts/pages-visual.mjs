@@ -231,7 +231,7 @@ export function githubClient({
         if (res.ok) text = await res.text();
       } catch (cause) {
         if (idempotent && left) {
-          console.log(`${what}: network error; retrying.`);
+          console.log(printable(`${what}: network error; retrying.`));
           await sleep(backoff[attempt] ?? 3000);
           continue;
         }
@@ -270,7 +270,7 @@ export function githubClient({
         }
         rateWaited += ms;
       }
-      console.log(`${what} returned ${res.status}${limited ? " (rate limit)" : ""}; retrying in ${Math.ceil(ms / 1000)}s.`);
+      console.log(printable(`${what} returned ${res.status}${limited ? " (rate limit)" : ""}; retrying in ${Math.ceil(ms / 1000)}s.`));
       await sleep(ms);
     }
   }
@@ -421,7 +421,7 @@ export async function lastVerdict(env, api) {
     const describe = (err) => (err.network ? "a network error" : err.rateLimited ? "a rate limit" : `HTTP ${Number(err.status)}`);
     let mergedHead = env.VISUAL_EVENT_MERGED === "true";
     if (mergedHead) {
-      console.log(`The event says pull request #${pr} is merged at ${head}.`);
+      console.log(printable(`The event says pull request #${pr} is merged at ${head}.`));
     } else {
       try {
         const { data: pull } = await api.request("GET", `/repos/${repo}/pulls/${pr}`);
@@ -597,7 +597,7 @@ export async function comment(env, api, wait = sleep) {
     return "closed";
   }
   if (pull.head?.sha !== head) {
-    console.log(`The pull request head moved to ${pull.head?.sha}; that run posts the comment.`);
+    console.log(printable(`The pull request head moved to ${pull.head?.sha}; that run posts the comment.`));
     return "moved";
   }
   const m = markers(env.VISUAL_REPORT_NAME || undefined);
@@ -679,7 +679,7 @@ export async function main(argv = process.argv.slice(2), env = process.env, api 
         out(env, "artifact_id", found.id);
         out(env, "run_id", found.workflow_run.id);
         out(env, "created_at", reportTime(found));
-        console.log(`Report artifact ${found.id} from run ${found.workflow_run.id}, finished ${reportTime(found)}.`);
+        console.log(printable(`Report artifact ${found.id} from run ${found.workflow_run.id}, finished ${reportTime(found)}.`));
         return 0;
       }
       case "gate": {

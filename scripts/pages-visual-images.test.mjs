@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { runnerCommands } from "./workflow-command.mjs";
 
 import { imagesRef, main, marker, MAX_FILE_BYTES, readPng, selectPages, settings } from "./pages-visual-images.mjs";
 
@@ -313,4 +314,24 @@ test("inputs that go into the ref are checked", async () => {
   const { dir } = report(page("/", "changed"));
   for (const max of ["0", "31", "1.5", "x"]) assert.equal(await main(["post"], env(dir, { VISUAL_MAX_PAGES: max }), fakeApi()), 1);
   assert.equal(await main(["other"], env("."), fakeApi()), 2);
+});
+
+// .github#311: a thrown error is one encoded ::error:: line, never a raw report.
+test("a thrown error prints one encoded ::error:: line", async (t) => {
+  const BAD = "x\r\n::stop-commands::y%";
+  const lines = [];
+  t.mock.method(console, "error", (line) => lines.push(String(line)));
+  t.mock.method(console, "log", (line) => lines.push(String(line)));
+  for (const thrown of [new Error(`HTTP 500: ${BAD}`), `HTTP 500: ${BAD}`]) {
+    lines.length = 0;
+    const api = fakeApi({ state: "closed", refs: [REF] });
+    const { request } = api;
+    api.request = async (method, ...rest) => {
+      if (method === "DELETE") throw thrown;
+      return request(method, ...rest);
+    };
+    assert.equal(await main(["cleanup"], env("."), api), 1);
+    assert.deepEqual(runnerCommands(lines.join("\n")), ["error"], lines.join("\n"));
+    assert.ok(lines.includes("::error::pages-visual-images cleanup: HTTP 500: x%0D%0A::stop-commands::y%25"), lines.join("\n"));
+  }
 });
