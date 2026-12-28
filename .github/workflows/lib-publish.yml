@@ -798,6 +798,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      # As in tag: start from an empty workspace, so setup-node never runs
+      # among files a reused workspace kept (.github#334).
+      - name: Clear the workspace
+        run: |
+          set -euo pipefail
+          ws="$(cd -P "${GITHUB_WORKSPACE:?}" && pwd)"
+          [ "${ws}" != / ] || { echo "::error::GITHUB_WORKSPACE is /: refusing to clear it." >&2; exit 1; }
+          if ! find "${ws}/" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; then
+            echo "::error::Could not clear the workspace: a file in it is not writable by the runner user. Remove it on the runner; this job does not run among leftover files." >&2
+            exit 1
+          fi
+
       - name: Check out shared helpers
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -808,7 +820,10 @@ jobs:
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        env:
+          YARN_IGNORE_PATH: "1"
         with:
+          package-manager-cache: false
           node-version: 24
 
       - name: Attach the recovery record
@@ -845,6 +860,18 @@ jobs:
       contents: read
       packages: write
     steps:
+      # As in tag: start from an empty workspace, so setup-node never runs
+      # among files a reused workspace kept (.github#334).
+      - name: Clear the workspace
+        run: |
+          set -euo pipefail
+          ws="$(cd -P "${GITHUB_WORKSPACE:?}" && pwd)"
+          [ "${ws}" != / ] || { echo "::error::GITHUB_WORKSPACE is /: refusing to clear it." >&2; exit 1; }
+          if ! find "${ws}/" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; then
+            echo "::error::Could not clear the workspace: a file in it is not writable by the runner user. Remove it on the runner; this job does not run among leftover files." >&2
+            exit 1
+          fi
+
       # No caller code runs in this job, so this repository's helper is safe
       # to check out here.
       - name: Check out shared helpers
@@ -863,7 +890,10 @@ jobs:
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        env:
+          YARN_IGNORE_PATH: "1"
         with:
+          package-manager-cache: false
           node-version: 24
           registry-url: https://npm.pkg.github.com
           scope: "@singleton-sd"
@@ -880,6 +910,12 @@ jobs:
           checked="${RUNNER_TEMP}/lib-publish-checked.tsv"
           node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-publish-verify.mjs" \
             "${RUNNER_TEMP}/lib-pack" > "${checked}"
+          # The job runs only when plan counted packages to publish: no line
+          # here means verify didn't run, never "nothing to do" (.github#334).
+          if [ ! -s "${checked}" ]; then
+            echo "::error::lib-publish-verify printed no tarballs; refusing to report a publish." >&2
+            exit 1
+          fi
           while IFS=$'\t' read -r file spec integrity; do
             existing="$(npm view "${spec}" dist.integrity --registry https://npm.pkg.github.com 2>/dev/null || true)"
             if [ -n "${existing}" ]; then

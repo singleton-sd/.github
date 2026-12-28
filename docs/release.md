@@ -128,9 +128,21 @@ jobs:
     # Templates only: copies made from the template never release.
     if: github.repository == 'singleton-sd/react-app-template'
     # On the job, not the workflow: a run skipped by the `if` above then
-    # never holds or queues the group.
+    # never holds or queues the group. A closed planning milestone (title
+    # not v<digit>) gets a group of its own: GitHub keeps only the newest
+    # waiting run in a group, so its no-op run could otherwise replace a
+    # waiting push run (.github#303). Same rule as assets.md's caller.
     concurrency:
-      group: release-version
+      group: >-
+        ${{ github.event_name == 'milestone'
+        && !(startsWith(github.event.milestone.title, ' ')
+        || startsWith(github.event.milestone.title, 'v0') || startsWith(github.event.milestone.title, 'v1')
+        || startsWith(github.event.milestone.title, 'v2') || startsWith(github.event.milestone.title, 'v3')
+        || startsWith(github.event.milestone.title, 'v4') || startsWith(github.event.milestone.title, 'v5')
+        || startsWith(github.event.milestone.title, 'v6') || startsWith(github.event.milestone.title, 'v7')
+        || startsWith(github.event.milestone.title, 'v8') || startsWith(github.event.milestone.title, 'v9'))
+        && format('release-noop-{0}', github.run_id)
+        || 'release-version' }}
       cancel-in-progress: false
     permissions:
       contents: read

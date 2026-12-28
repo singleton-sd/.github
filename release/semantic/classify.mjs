@@ -12,11 +12,10 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { errorText, escapeData, withCommandsStopped } from '../../scripts/workflow-command.mjs';
 import { hardenGitEnv } from './git-env.mjs';
+import { runDirectly } from '../../scripts/run-directly.mjs';
 
 const TAG_PREFIX_RE = /^(?:[a-z0-9][a-z0-9-]*-)?v$/;
 const PRESET = { preset: 'conventionalcommits' };
@@ -121,7 +120,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   throw new Error(`Unknown command '${argv[0] ?? ''}'. Use classify or notes.`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (runDirectly(import.meta.url)) {
   main().catch((error) => {
     console.error(`::error::${escapeData(errorText(error))}`);
     process.exit(1);
