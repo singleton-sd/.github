@@ -1,0 +1,263 @@
+# GitHub Packages publish for brand asset repos (.github#270; Pato, 27 Dec
+# 2026: "we are not paying for private npmjs so private go to github, public
+# to both if possible"). Callers pin @v1, never @main. Opt-in: a caller adds
+# a job that calls this after assets-publish.yml (docs/assets.md). A
+# separate workflow, not a job in assets-publish.yml: GitHub checks every
+# called job's permissions when the run starts, so a packages: write job
+# there would stop every v1 caller that grants only id-token: write.
+# Naming: ADR-011 (Singleton SD reusable workflow naming). Docs: docs/assets.md.
+#
+#   build            (contents: read, no token) checks out the release tag,
+#                    refuses anything but release-version's commit for it on
+#                    the default branch, installs, runs validate / test /
+#                    build and packs (actions/assets-build, the same steps as
+#                    assets-publish.yml). The only job that runs caller or
+#                    npm code.
+#   github-packages  (contents: read, packages: write; no id-token) verifies
+#                    the artifact and publishes the tarball to
+#                    npm.pkg.github.com with --ignore-scripts. For a public
+#                    repo it first checks the tarball against the one on
+#                    npmjs.com, so both registries hold the same bytes.
+name: Assets publish to GitHub Packages
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: >-
+          Release tag vX.Y.Z, normally release-version.yml's tag output. It
+          must be release-version's commit on the default branch and match
+          package.json. Ignored on a dry run.
+        type: string
+        default: ""
+      working_directory:
+        description: Package directory relative to the repository root
+        type: string
+        default: "."
+      dist_path:
+        description: Built catalog directory, relative to working_directory
+        type: string
+        default: dist
+      runs_on:
+        description: >-
+          JSON list of runner labels for both jobs, for example
+          '["ubuntu-latest"]'. Empty (the default) picks the singleton-home-1
+          amd64 runners ([self-hosted, linux, amd64, singleton-home-1]) when
+          the event says the repo is private, and ubuntu-latest otherwise
+          (.github#70). GitHub Packages needs no GitHub-hosted runner.
+        type: string
+        default: ""
+      npm_publish:
+        description: >-
+          Set it to what the caller passes to assets-publish.yml (default
+          true). For a public repo with true, the version must reach npmjs.com
+          (retried for about 6 minutes) and match this build's integrity;
+          false publishes to GitHub Packages with nothing to compare.
+        type: boolean
+        default: true
+      dry_run:
+        description: >-
+          Build, pack and verify only, on any ref. Nothing is published and
+          the github-packages job is skipped (its packages: write is still
+          checked when the run starts).
+        type: boolean
+        default: false
+    outputs:
+      version:
+        description: Package version that was built
+        value: ${{ jobs.build.outputs.version }}
+      published:
+        description: "'true' when this run published a new version to GitHub Packages"
+        value: ${{ jobs.github-packages.outputs.published }}
+
+permissions: {}
+
+jobs:
+  build:
+    name: build
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      name: ${{ steps.plan.outputs.name }}
+      version: ${{ steps.plan.outputs.version }}
+      tarball: ${{ steps.plan.outputs.tarball }}
+      archive: ${{ steps.plan.outputs.archive }}
+      artifact: assets-github-packages-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.dry_run && '-dry-run' || '' }}
+    steps:
+      # Fail closed: only the default branch and a vX.Y.Z tag get this far;
+      # actions/assets-build then refuses a tag that is not release-version's
+      # commit for package.json's version on the default branch.
+      - name: Check the event
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          TAG: ${{ inputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ "${DRY_RUN}" = "true" ]; then
+            echo "dry_run: build and verify only; nothing is published."
+            exit 0
+          fi
+          if [ -z "${DEFAULT_BRANCH}" ] || [ "${GITHUB_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]; then
+            echo "::error::assets-publish-github-packages publishes from the default branch only (ref is ${GITHUB_REF})."
+            exit 1
+          fi
+          if ! [[ "${TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            # Encode %, CR and LF for the workflow command (.github#197).
+            shown="${TAG//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
+            echo "::error::tag must be vX.Y.Z (got '${shown}'). Pass release-version's tag output."
+            exit 1
+          fi
+
+      - name: Check out the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ !inputs.dry_run && format('refs/tags/{0}', inputs.tag) || '' }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out shared tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      # BEGIN generated-nested-pins
+      # Generated by: node scripts/lint-contract.mjs --write-lock. Do not edit.
+      # Nested composite pins so this workflow's actions.lock list covers
+      # GitHub job-setup expansion. if: github.run_attempt == 0 never runs.
+      - name: Lock nested pin actions/setup-node
+        if: ${{ github.run_attempt == 0 }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Lock nested pin actions/upload-artifact
+        if: ${{ github.run_attempt == 0 }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Lock nested pin pnpm/action-setup
+        if: ${{ github.run_attempt == 0 }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: package.json
+          run_install: false
+      # END generated-nested-pins
+
+      - name: Build, pack and verify
+        id: plan
+        uses: ./.github-workflows-src/actions/assets-build # zizmor: ignore[self-repository]
+        with:
+          dry_run: ${{ inputs.dry_run }}
+          tag: ${{ inputs.tag }}
+          working_directory: ${{ inputs.working_directory }}
+          dist_path: ${{ inputs.dist_path }}
+          default_branch: ${{ github.event.repository.default_branch || 'main' }}
+          artifact: assets-github-packages-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.dry_run && '-dry-run' || '' }}
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          TAG: ${{ inputs.tag }}
+          NAME: ${{ steps.plan.outputs.name }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## assets-publish-github-packages: build"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- Dry run: ${DRY_RUN}"
+            echo "- Tag: \`${TAG:-none}\`"
+            echo "- Package: \`${NAME}@${VERSION}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  github-packages:
+    name: github-packages
+    needs: build
+    if: ${{ !inputs.dry_run }}
+    # Holds a packages: write token. Private repos run it on the self-hosted
+    # runners like every other shared write-token job (.github#70; the runner
+    # wipes HOME, tokens and _work after every job). No caller checkout, no
+    # install: the tarball is verified and published with --ignore-scripts.
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    # Up to about 6 minutes waiting for npmjs's CDN, plus the publish.
+    timeout-minutes: 15
+    # One GitHub Packages publish per repository at a time, across every
+    # caller workflow, so the latest read and the publish never interleave
+    # with another release's (as assets-publish.yml's npm job, .github#188).
+    concurrency:
+      group: assets-github-packages-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
+    steps:
+      - name: Check out shared tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Download the artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/assets-github-packages
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: "@singleton-sd"
+
+      - name: Verify the artifact
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/assets-github-packages
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TARBALL: ${{ needs.build.outputs.tarball }}
+          ARCHIVE: ${{ needs.build.outputs.archive }}
+        run: node .github-workflows-src/scripts/assets-publish.mjs verify
+
+      - name: Publish to GitHub Packages
+        id: publish
+        working-directory: ${{ runner.temp }}
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          ARTIFACT_DIR: ${{ runner.temp }}/assets-github-packages
+          REPO_PRIVATE: ${{ format('{0}', github.event.repository.private) }}
+          NPM_PUBLISH: ${{ inputs.npm_publish }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/assets-github-packages.sh"
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PUBLISHED: ${{ steps.publish.outputs.published }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## assets-publish-github-packages: publish"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- \`${NAME}@${VERSION}\` published: ${PUBLISHED:-not reached}"
+          } >> "${GITHUB_STEP_SUMMARY}"

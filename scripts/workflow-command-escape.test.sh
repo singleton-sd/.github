@@ -141,6 +141,8 @@ step "pages-deploy-production.yml artifact_name" 1 "$W/pages-deploy-production.y
   "(got '${enc}')." DRY_RUN=true ARTIFACT_NAME="$v"
 step "assets-publish.yml tag" 1 "$W/assets-publish.yml" "tag must be vX.Y.Z" \
   "::error::tag must be vX.Y.Z (got '${enc}')." DRY_RUN=false DEFAULT_BRANCH=main TAG="$v"
+step "assets-publish-github-packages.yml tag" 1 "$W/assets-publish-github-packages.yml" "tag must be vX.Y.Z" \
+  "::error::tag must be vX.Y.Z (got '${enc}')." DRY_RUN=false DEFAULT_BRANCH=main TAG="$v"
 step "assets-build action dist_path (absolute)" 1 actions/assets-build/action.yml "dist_path must stay inside" \
   "::error::dist_path must stay inside working_directory (got '/${enc}')." DIST_PATH="/$v"
 step "assets-build action dist_path (missing)" 1 actions/assets-build/action.yml "dist_path must stay inside" \

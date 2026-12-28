@@ -2647,6 +2647,37 @@ jobs:
           fi
           echo "OK ${VERSION}, npm job skipped"
 
+  assets-github-packages-dry-run:
+    name: assets-github-packages-dry-run
+    # The github-packages job's packages: write is checked at parse time,
+    # even on a dry run that skips it (.github#270).
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/assets-publish-github-packages.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: tests/fixtures/assets-ok
+      dry_run: true
+
+  assets-github-packages-dry-run-check:
+    name: assets-github-packages-dry-run-check
+    needs: assets-github-packages-dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The fixture was built and verified, nothing published
+        env:
+          VERSION: ${{ needs.assets-github-packages-dry-run.outputs.version }}
+          PUBLISHED: ${{ needs.assets-github-packages-dry-run.outputs.published }}
+        run: |
+          set -euo pipefail
+          if [ "${VERSION}" != "0.0.1" ] || [ -n "${PUBLISHED}" ]; then
+            echo "::error::unexpected dry run: version=${VERSION} published=${PUBLISHED}"
+            exit 1
+          fi
+          echo "OK ${VERSION}, github-packages job skipped"
+
   # The gated asset caller (.github#196): release-version releases only the
   # commit assets-build built (.github#195). A failed build skips this job through needs.
   # After release-version-dry-run-check: both dry runs upload the plan
@@ -2985,6 +3016,8 @@ jobs:
         release-oidc-subject,
         assets-publish-dry-run,
         assets-publish-dry-run-check,
+        assets-github-packages-dry-run,
+        assets-github-packages-dry-run-check,
         assets-build,
         assets-build-check,
         assets-gated-release,
@@ -3062,6 +3095,8 @@ jobs:
           RELEASE_OIDC: ${{ needs.release-oidc-subject.result }}
           ASSETS_DRY: ${{ needs.assets-publish-dry-run.result }}
           ASSETS_DRY_CHECK: ${{ needs.assets-publish-dry-run-check.result }}
+          ASSETS_GHP_DRY: ${{ needs.assets-github-packages-dry-run.result }}
+          ASSETS_GHP_DRY_CHECK: ${{ needs.assets-github-packages-dry-run-check.result }}
           ASSETS_BUILD: ${{ needs.assets-build.result }}
           ASSETS_BUILD_CHECK: ${{ needs.assets-build-check.result }}
           ASSETS_GATED: ${{ needs.assets-gated-release.result }}
@@ -3080,7 +3115,7 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          for pair in "pages-build:${BUILD}" "pages-build-check:${BUILD_CHECK}" "pages-deploy:${DEPLOY}" "pages-deploy-production-dry-run:${DEPLOY_PRODUCTION_DRY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "app-verify-docs-only:${APP_VERIFY_DOCS_ONLY}" "app-verify-docs-only-check:${APP_VERIFY_DOCS_ONLY_CHECK}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}" "lib-publish-storybook-dry-run:${LIB_STORYBOOK_DRY}" "lib-publish-storybook-dry-run-check:${LIB_STORYBOOK_DRY_CHECK}" "db-migrate-dry-run:${DB_MIGRATE_DRY}" "db-migrate-dry-run-digest:${DB_MIGRATE_DIGEST}" "db-migrate-dry-run-check:${DB_MIGRATE_CHECK}" "pages-deploy-app-site:${PAGES_DEPLOY_SITE}" "pages-deploy-app-dry-run:${PAGES_DEPLOY_DRY}" "pages-deploy-app-live:${PAGES_DEPLOY_LIVE}" "pages-deploy-app-live-check:${PAGES_DEPLOY_LIVE_CHECK}" "autofix-dirty:${AUTOFIX_DIRTY}" "autofix-clean:${AUTOFIX_CLEAN}" "autofix-check:${AUTOFIX_CHECK}" "autofix-no-dispatch:${AUTOFIX_NO_DISPATCH}" "token-write-probe:${TOKEN_PROBE}" "db-template-sync-skip:${DB_SYNC_SKIP}" "db-template-sync-dry-run:${DB_SYNC_DRY}" "db-template-sync-check:${DB_SYNC_CHECK}" "pages-build-app-functions:${PAGES_FN_BUILD}" "pages-build-app-functions-check:${PAGES_FN_CHECK}" "pages-deploy-app-functions-dry-run:${PAGES_FN_DEPLOY}" "release-version-dry-run:${RV_DRY}" "release-version-dry-run-check:${RV_DRY_CHECK}" "release-version-scenarios:${RV_SCENARIOS}" "commitlint:${COMMITLINT}" "release-oidc-subject:${RELEASE_OIDC}" "assets-publish-dry-run:${ASSETS_DRY}" "assets-publish-dry-run-check:${ASSETS_DRY_CHECK}" "assets-build:${ASSETS_BUILD}" "assets-build-check:${ASSETS_BUILD_CHECK}" "assets-gated-release:${ASSETS_GATED}" "assets-gated-release-stale:${ASSETS_GATED_STALE}" "assets-gated-release-check:${ASSETS_GATED_CHECK}" "pages-visual-dry-run:${VISUAL_DRY}" "pages-visual-dry-run-check:${VISUAL_DRY_CHECK}" "pages-visual-images-dry-run:${VISUAL_IMAGES}" "pages-visual-images-dry-run-check:${VISUAL_IMAGES_CHECK}" "pages-visual-app-dry-run:${VISUAL_APP_DRY}" "pages-visual-app-dry-run-check:${VISUAL_APP_DRY_CHECK}" "pages-visual-app-images-dry-run:${VISUAL_APP_IMAGES}" "pages-visual-app-images-dry-run-check:${VISUAL_APP_IMAGES_CHECK}"; do
+          for pair in "pages-build:${BUILD}" "pages-build-check:${BUILD_CHECK}" "pages-deploy:${DEPLOY}" "pages-deploy-production-dry-run:${DEPLOY_PRODUCTION_DRY}" "pages-smoke:${SMOKE}" "setup-pnpm-node-ok:${SETUP_OK}" "setup-pnpm-node-default-node:${SETUP_DEFAULT}" "setup-pnpm-node-cache-false:${SETUP_CACHE_FALSE}" "setup-pnpm-node-workspace:${SETUP_WORKSPACE}" "setup-pnpm-node-fail:${SETUP_FAIL}" "security-scan-clean:${SCAN_CLEAN}" "security-scan-fail:${SCAN_FAIL}" "security-scan-gitleaks-runtime:${SCAN_GITLEAKS}" "npm-publish-ok:${NPM_OK}" "npm-publish-fail:${NPM_FAIL}" "app-config-read:${APPCONFIG_OK}" "app-config-read-caller-context:${APPCONFIG_CALLER}" "app-config-read-fail:${APPCONFIG_FAIL}" "app-verify-full:${APP_VERIFY_FULL}" "app-verify-min:${APP_VERIFY_MIN}" "app-verify-postgres:${APP_VERIFY_POSTGRES}" "app-verify-postgres-redis:${APP_VERIFY_POSTGRES_REDIS}" "app-verify-dot:${APP_VERIFY_DOT}" "app-verify-fail:${APP_VERIFY_FAIL}" "lib-publish-dry-run:${LIB_DRY}" "app-verify-docs-only:${APP_VERIFY_DOCS_ONLY}" "app-verify-docs-only-check:${APP_VERIFY_DOCS_ONLY_CHECK}" "lib-publish-dry-run-check:${LIB_DRY_CHECK}" "lib-publish-fail:${LIB_FAIL}" "pages-build-app:${PAGES_APP}" "pages-build-app-check:${PAGES_APP_CHECK}" "pages-build-app-fail:${PAGES_APP_FAIL}" "app-image-dry-run:${APP_IMAGE_DRY}" "app-image-fail:${APP_IMAGE_FAIL}" "deploy-spool-dry-run:${DEPLOY_SPOOL_DRY}" "app-verify-secret:${APP_VERIFY_SECRET}" "lib-publish-redis:${LIB_REDIS}" "lib-publish-storybook-dry-run:${LIB_STORYBOOK_DRY}" "lib-publish-storybook-dry-run-check:${LIB_STORYBOOK_DRY_CHECK}" "db-migrate-dry-run:${DB_MIGRATE_DRY}" "db-migrate-dry-run-digest:${DB_MIGRATE_DIGEST}" "db-migrate-dry-run-check:${DB_MIGRATE_CHECK}" "pages-deploy-app-site:${PAGES_DEPLOY_SITE}" "pages-deploy-app-dry-run:${PAGES_DEPLOY_DRY}" "pages-deploy-app-live:${PAGES_DEPLOY_LIVE}" "pages-deploy-app-live-check:${PAGES_DEPLOY_LIVE_CHECK}" "autofix-dirty:${AUTOFIX_DIRTY}" "autofix-clean:${AUTOFIX_CLEAN}" "autofix-check:${AUTOFIX_CHECK}" "autofix-no-dispatch:${AUTOFIX_NO_DISPATCH}" "token-write-probe:${TOKEN_PROBE}" "db-template-sync-skip:${DB_SYNC_SKIP}" "db-template-sync-dry-run:${DB_SYNC_DRY}" "db-template-sync-check:${DB_SYNC_CHECK}" "pages-build-app-functions:${PAGES_FN_BUILD}" "pages-build-app-functions-check:${PAGES_FN_CHECK}" "pages-deploy-app-functions-dry-run:${PAGES_FN_DEPLOY}" "release-version-dry-run:${RV_DRY}" "release-version-dry-run-check:${RV_DRY_CHECK}" "release-version-scenarios:${RV_SCENARIOS}" "commitlint:${COMMITLINT}" "release-oidc-subject:${RELEASE_OIDC}" "assets-publish-dry-run:${ASSETS_DRY}" "assets-publish-dry-run-check:${ASSETS_DRY_CHECK}" "assets-github-packages-dry-run:${ASSETS_GHP_DRY}" "assets-github-packages-dry-run-check:${ASSETS_GHP_DRY_CHECK}" "assets-build:${ASSETS_BUILD}" "assets-build-check:${ASSETS_BUILD_CHECK}" "assets-gated-release:${ASSETS_GATED}" "assets-gated-release-stale:${ASSETS_GATED_STALE}" "assets-gated-release-check:${ASSETS_GATED_CHECK}" "pages-visual-dry-run:${VISUAL_DRY}" "pages-visual-dry-run-check:${VISUAL_DRY_CHECK}" "pages-visual-images-dry-run:${VISUAL_IMAGES}" "pages-visual-images-dry-run-check:${VISUAL_IMAGES_CHECK}" "pages-visual-app-dry-run:${VISUAL_APP_DRY}" "pages-visual-app-dry-run-check:${VISUAL_APP_DRY_CHECK}" "pages-visual-app-images-dry-run:${VISUAL_APP_IMAGES}" "pages-visual-app-images-dry-run-check:${VISUAL_APP_IMAGES_CHECK}"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != success ]; then
