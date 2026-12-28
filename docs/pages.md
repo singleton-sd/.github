@@ -8,7 +8,7 @@ Reusable marketing GitHub Pages pipeline. Callers pin `@v1`.
 | [`pages-build-app-config.yml`](../.github/workflows/pages-build-app-config.yml) | Same as `pages-build.yml`, then read public prefixes from Azure App Configuration (`id-token: write`) |
 | [`pages-build-app.yml`](../.github/workflows/pages-build-app.yml) | React app frontends (ADR-026 D3): install with GitHub Packages read, App Configuration `PUBLIC_*`, build, the app's own e2e, upload artifact for the Cloudflare Pages deploy (#32). No marketing checks, no `.nojekyll`. |
 | [`pages-deploy-app.yml`](../.github/workflows/pages-deploy-app.yml) | Deploy one or more `pages-build-app.yml` outputs to Cloudflare Pages with pinned wrangler (ADR-026 D4, #32): production on the production branch. Callers only build on pull requests and run this deploy on `main` only: no pull request run deploys ([below](#app-deploys-pages-deploy-appyml)) |
-| [`pages-deploy.yml`](../.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production. `mode: preview` is retired: it still works on `@v1`, but do not use it ([No deployed previews](#no-deployed-pull-request-previews)). `dry_run: true` skips the token and push. |
+| [`pages-deploy.yml`](../.github/workflows/pages-deploy.yml) | **Deprecated** (.github#360): use `pages-deploy-production.yml`. Download artifact, rewrite `.nojekyll`, mint singleton-release App token from the caller's `vars.RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY`, deploy production; `mode: production` runs warn. Removed in the next major (.github#283). `mode: preview` is retired: it still works on `@v1`, but do not use it ([No deployed previews](#no-deployed-pull-request-previews)). `dry_run: true` skips the token and push. |
 | [`pages-deploy-production.yml`](../.github/workflows/pages-deploy-production.yml) | Production deploy with the App key from Key Vault over main-only OIDC (no repo secret). Keeps the preview folder; an empty one fails before any push. Deploys queue per repository. See [below](#production-deploys-pages-deploy-productionyml). |
 | [`pages-smoke.yml`](../.github/workflows/pages-smoke.yml) | Check out this reusable workflow's own repo and SHA and run [`scripts/smoke-live.mjs`](../scripts/smoke-live.mjs) against the live URL |
 
@@ -454,8 +454,10 @@ the singleton-release App key comes from Key Vault through
 a separate file from `pages-deploy.yml` because GitHub checks a reusable
 workflow's job permissions against the caller's grant when the run starts:
 adding `id-token: write` to `pages-deploy.yml` would stop every `@v1` caller
-that grants `contents: read` and `actions: read`. `pages-deploy.yml` is
-unchanged and keeps its repository secret until its callers move.
+that grants `contents: read` and `actions: read`. So `pages-deploy.yml` keeps
+its repository secret on `@v1`: it is the one shared workflow that still
+reads the App key that way. It is deprecated (.github#360), warns on every
+`mode: production` run, and goes in the next major (.github#283).
 
 One job (`contents: read`, `id-token: write`) that runs no caller code. It
 checks out only this repository's tooling, downloads the built site, then

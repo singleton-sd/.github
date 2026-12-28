@@ -48,7 +48,10 @@ for ((try = 1; try <= tries; try++)); do
     if [ -z "$missing" ]; then
       exit 0
     fi
-    echo "::warning::npm skipped optional packages it could not download: ${missing//$'\n'/, }"
+    # The paths come from the caller's package-lock.json: encode % and CR
+    # for the workflow command, and join lines with ", " (.github#365).
+    shown="${missing//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/, }"
+    echo "::warning::npm skipped optional packages it could not download: ${shown}"
   elif [ "$try" -lt "$tries" ] && { [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; }; then
     echo "::warning::npm did not finish in ${limit}s"
   elif ! grep -qE '^npm (error|ERR!) code (ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|EIDLETIMEOUT|ECONNECTIONTIMEOUT|ERESPONSETIMEOUT|ETRANSFERTIMEOUT|FETCH_ERROR|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|E408|E429|E5[0-9][0-9])$' "$log"; then

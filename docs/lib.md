@@ -81,7 +81,7 @@ only those `package.json` files).
 
 | Input | Default | Notes |
 | --- | --- | --- |
-| `working_directory` | `.` | Workspace root holding `pnpm-lock.yaml` |
+| `working_directory` | `.` | Workspace root holding `pnpm-lock.yaml`. Must not start with `-` (write `./-name`) |
 | `packages` | `.` | Package folders relative to `working_directory`, one per line or comma separated. No `..`, no absolute paths |
 | `build_script` | `build` | Root script run before packing; empty skips |
 | `test_script` | `test` | Root script run before packing; empty skips |

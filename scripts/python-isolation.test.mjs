@@ -164,10 +164,16 @@ function tokenJobs() {
   return jobs;
 }
 
-// A checkout of the caller's repository: no repository:, or an expression
-// naming it (github.repository, github.event.repository.*).
-const namesCaller = (repo) =>
-  !repo || /\bgithub\.(?:repository\b|event\.repository\.)/.test(String(repo));
+// A checkout that may be the caller's repository. Fails closed (.github#368):
+// everything but this repository counts, whether no repository:, any
+// expression but job.workflow_repository (github.repository, a fork head,
+// inputs.repo, github.repository_owner/x), or a literal owner/name (the
+// caller could be that repository) other than singleton-sd/.github.
+const namesCaller = (repo) => {
+  const r = String(repo ?? "").trim();
+  if (r === "singleton-sd/.github") return false;
+  return !/^\$\{\{\s*job\.workflow_repository\s*\}\}$/.test(r);
+};
 // A path that stays a folder below the workspace (`./`, `caller/..` don't).
 const underWorkspace = (p) => {
   // An expression could name the workspace itself.
@@ -200,9 +206,15 @@ test("the token-job helpers catch the forms a job could hide behind (.github#345
     "",
     "${{ github.repository }}",
     "${{ github.event.repository.full_name }}",
+    "${{ github.event.pull_request.head.repo.full_name }}",
+    "${{ github.repository_owner }}/site",
+    "${{ inputs.repo }}",
+    "${{ inputs.repo || job.workflow_repository }}",
+    "singleton-sd/kit-ui",
   ])
     assert.ok(namesCaller(repo), String(repo));
   assert.ok(!namesCaller("${{ job.workflow_repository }}"));
+  assert.ok(!namesCaller("${{job.workflow_repository}}"));
   assert.ok(!namesCaller("singleton-sd/.github"));
   for (const p of [
     undefined,
@@ -264,6 +276,11 @@ test("the root-checkout check catches each form in a job (.github#345)", () => {
     [{ path: "caller/.." }, true],
     [{ path: "${{ github.workspace }}" }, true],
     [{ repository: "${{ github.event.repository.full_name }}" }, true],
+    [
+      { repository: "${{ github.event.pull_request.head.repo.full_name }}" },
+      true,
+    ],
+    [{ repository: "${{ inputs.repo }}", path: "./" }, true],
     [{ repository: "${{ github.repository }}", path: "caller" }, false],
     [{ path: "caller" }, false],
     [{ repository: "${{ job.workflow_repository }}" }, false],
@@ -286,7 +303,9 @@ test("the root-checkout check catches each form in a job (.github#345)", () => {
 const EXEMPT_SNAPSHOTS = new Map([
   [
     ".github/workflows/pages-deploy.yml:deploy",
-    "444feee4aadfba486aa780ed6fccce17f53f177251b29c4d2bd1e4efd7ae3a9e",
+    // Re-checked for .github#360 (with its needs, .github#345): the added
+    // first step only echoes a warning.
+    "056355a7529952e4c809acdb49c5ad2de309022bc2ab0876e3c472640b36f24e",
   ],
   [
     ".github/workflows/db-template-sync.yml:sync",

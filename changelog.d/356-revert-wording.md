@@ -1,0 +1,6 @@
+- **docs/release.md: backing out a breaking change** (.github#356).
+  - The "find the breaking commit" lines skip a hand-pushed prerelease tag (`git describe --exclude 'v*-*'`), which semantic-release does not count as a release either. Before, a `v2.0.0-rc.1` tag started the search too late.
+  - Names `conventional-commits-filter`'s exact `isMatch` comparison as the reason a short SHA cancels nothing.
+  - Restores the example of a revert PR with an extra commit and a non-revert title: it passes every check, and it still cancels when landed with a merge commit or Rebase and merge, but a squash leaves the revert in the body list, where it cancels nothing.
+  - Commit types: the analyzer drops a reverted commit only when a revert names its header and full SHA exactly. That covers git's form, which passes lint, and a typed `revert: <header>`, quoted or not, on which lint only warns. Other spellings its pattern reads fail lint, and a short SHA never matches.
+  - Tests cover the 12-character SHA, the typed `revert:` with the full SHA, the extra-commit revert PR landed with a merge commit, and the doc's own search lines.

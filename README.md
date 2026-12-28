@@ -42,8 +42,8 @@ Releases are cut by [`.github/workflows/self-release.yml`](.github/workflows/sel
 | pages | [`pages-build-app-config.yml`](.github/workflows/pages-build-app-config.yml) | Same as `pages-build.yml`, then read public prefixes from Azure App Configuration | `contents: read`, `id-token: write` | none | active | leasemate-marketing |
 | pages | [`pages-build-app.yml`](.github/workflows/pages-build-app.yml) | React app frontends (ADR-026 D3): GitHub Packages install, App Configuration `PUBLIC_*`, build, app e2e, upload artifact for the Cloudflare Pages deploy; opt-in `functions` compiles only the ADR-033 `/api/bff` proxy Function with pinned wrangler (#66) | `contents: read`, `packages: read`, `id-token: write` | `node_auth_token` (optional) | active (CTO approved 18 Dec 2026, ADR-026 D3) | none yet (planned: `react-app-template`, `leasemate-fe`) |
 | pages | [`pages-deploy-app.yml`](.github/workflows/pages-deploy-app.yml) | React app outputs to Cloudflare Pages with pinned wrangler (ADR-026 D4): production on the production branch; callers only build on pull requests and never deploy there, and log in as `ssd-gha-pages-deploy-prod` on `main` only (the default `client_id` must never get the token; [docs](docs/pages.md#app-deploys-pages-deploy-appyml)); token from Key Vault over OIDC after wrangler is installed; static only unless opt-in `functions` (the `/api/bff` proxy only, #66) | `contents: read`, `id-token: write` | none (OIDC, Key Vault) | active (live self-test on throwaway projects, #51) | none yet (planned: `backoffice-fe`) |
-| pages | [`pages-deploy.yml`](.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production (`mode: preview` is retired, .github#277; `dry_run` skips the push) | `contents: read`, `actions: read` | `RELEASE_APP_PRIVATE_KEY` (not required when `dry_run: true`) | active | org starter `pages-production.yml` |
-| pages | [`pages-deploy-production.yml`](.github/workflows/pages-deploy-production.yml) | Production deploy to the `gh-pages` root with the App key from Key Vault over main-only OIDC; keeps the preview folder (empty fails before any push, #94); deploys queue per repository (`queue: max`) ([docs](docs/pages.md#production-deploys-pages-deploy-productionyml)) | `contents: read`, `id-token: write` | none (OIDC, Key Vault) | active (dry-run self-test; live deploy waits for a caller) | none yet |
+| pages | [`pages-deploy.yml`](.github/workflows/pages-deploy.yml) | Download artifact, rewrite `.nojekyll`, mint singleton-release App token, deploy production (`mode: preview` is retired, .github#277; `dry_run` skips the push) | `contents: read`, `actions: read` | `RELEASE_APP_PRIVATE_KEY` (not required when `dry_run: true`) | deprecated (.github#360): use `pages-deploy-production.yml`; removed in the next major (.github#283) | none |
+| pages | [`pages-deploy-production.yml`](.github/workflows/pages-deploy-production.yml) | Production deploy to the `gh-pages` root with the App key from Key Vault over main-only OIDC; keeps the preview folder (empty fails before any push, #94); deploys queue per repository (`queue: max`) ([docs](docs/pages.md#production-deploys-pages-deploy-productionyml)) | `contents: read`, `id-token: write` | none (OIDC, Key Vault) | active (dry-run self-test; live deploy waits for a caller) | org starter `pages-production.yml` |
 | pages | [`pages-smoke.yml`](.github/workflows/pages-smoke.yml) | Live Pages smoke: HTTP 200, title/root needle, CSS/JS content-types | `contents: read` | none | active | org starter `pages-production.yml` |
 | pages | [`pages-visual-deps.yml`](.github/workflows/pages-visual-deps.yml) | For app frontends with private `@singleton-sd` packages: fetch them with the run's `GITHUB_TOKEN` in a job that runs no pull request code, and hand the pnpm store to `pages-visual.yml` (`dependency_store`) ([docs](docs/pages.md#app-frontends-github277)) | `contents: read`, `packages: read` | none | active (self-test) | none yet (react-app-template planned) |
 | pages | [`pages-visual-images.yml`](.github/workflows/pages-visual-images.yml) | Desktop and mobile screenshots of the changed pages in a pull request comment, from the report of `pages-visual.yml` ([docs](docs/pages.md#screenshots-pages-visual-imagesyml)) | `contents: write`, `pull-requests: write` (one job, no pull request code) | none | active | none yet (marketing-template#23 planned) |
@@ -168,6 +168,8 @@ jobs:
 
 ### `pages-deploy.yml`
 
+Deprecated (.github#360): use `pages-deploy-production.yml`. A `mode: production` run warns, and the file goes in the next major (.github#283).
+
 | Input | Default | Notes |
 | --- | --- | --- |
 | `mode` | required | `production`. `preview` is retired (.github#277): it still works on `@v1`, with a deprecation warning (.github#322) and goes in the next major (.github#283); do not use it |
@@ -182,7 +184,7 @@ jobs:
 
 | Secret | Required | Notes |
 | --- | --- | --- |
-| `RELEASE_APP_PRIVATE_KEY` | unless `dry_run` | Passed by the caller. App ID is `vars.RELEASE_APP_ID` |
+| `RELEASE_APP_PRIVATE_KEY` | unless `dry_run` | Passed by the caller. App ID is `vars.RELEASE_APP_ID`. The last shared workflow that reads the App key this way (.github#360); the others read it from Key Vault |
 
 The App token is minted as the last setup step and is the only credential
 used to push `gh-pages`. Jobs never use `GITHUB_TOKEN` for deploy.
@@ -257,7 +259,9 @@ the caller pinned. It does not hard-code `v1`.
 
 ## Caller shape
 
-Production (`pages.yml`):
+Production (`pages.yml`), on `main` only (the release app's federated
+credential accepts `main`; see
+[docs/pages.md](docs/pages.md#production-deploys-pages-deploy-productionyml)):
 
 ```yaml
 jobs:
@@ -271,18 +275,14 @@ jobs:
 
   deploy:
     needs: build
-    uses: singleton-sd/.github/.github/workflows/pages-deploy.yml@v1
+    uses: singleton-sd/.github/.github/workflows/pages-deploy-production.yml@v1
     permissions:
       contents: read
-      actions: read
-    with:
-      mode: production
-      repository: ${{ github.event.repository.name }}
-    secrets:
-      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      id-token: write # Key Vault read of the App key (.github#110)
 
   smoke:
     needs: deploy
+    if: ${{ needs.deploy.outputs.skipped != 'true' }}
     uses: singleton-sd/.github/.github/workflows/pages-smoke.yml@v1
     permissions:
       contents: read
