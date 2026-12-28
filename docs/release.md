@@ -118,8 +118,8 @@ jobs:
 No repository variable is needed for releases: the repository needs only
 its `main`-only federated credential on the release app (below), and the App
 key comes from Key Vault. Keep `RELEASE_APP_ID` where `pages-deploy.yml`
-still mints (with the repository secret, in production and preview mode), and `AZURE_RELEASE_CLIENT_ID` and `AZURE_TENANT_ID`
-where `lib-publish.yml`'s `storybook-deploy` runs. `id-token: write` is
+still mints (with the repository secret, in production and preview mode).
+`lib-publish.yml`'s Storybook deploy reads no variable (.github#173). `id-token: write` is
 required even though only the push job uses it: GitHub checks a reusable
 workflow's job permissions against the caller's grant when the run starts,
 so a caller without it fails before any job runs. Outputs `released`,
@@ -254,18 +254,10 @@ it `app-id`, `key-vault-name` or the retired `RELEASE_APP_ID`,
 `AZURE_RELEASE_*` and `AZURE_TENANT_ID` variables (.github#275), and in the
 release workflows only the token job holds `id-token: write`. The one other
 job allowed it is `lib-publish.yml`'s optional `storybook-deploy`
-(.github#125, [lib.md](lib.md#storybook-on-cloudflare-pages-github125)): it
-is written to read the Cloudflare Pages token from `ssd-global-kv-prod-ae`
-over a main-only identity, and refuses pull request events and refs other
-than the default branch. It stays off until #173 ships. The policy checks
-that it never mints the App token or checks out caller code, and that it
-uses only an exact allow-list of actions and `run:` steps (a reviewed step id, or exactly one
-`.github-workflows-src/scripts/` helper). The whole job is pinned by the
-sha256 of its canonical JSON (`DEPLOY_JOB_SHA256`), so any edit to it, a
-step's `with:`, `env:`, `shell` or `working-directory`, `container` or
-`defaults` included, fails `self-ci` until it is reviewed and the hash is
-updated (the error prints the new one). `lib-publish.yml` may not have a
-workflow-level `env:` or `defaults:`.
+(.github#125, .github#173, [lib.md](lib.md#storybook-on-cloudflare-pages-github125)):
+it must be exactly a call to `./.github/workflows/pages-deploy-app.yml`, the
+one job allowed to read the Cloudflare Pages token (`rules/ci.md`), with
+`contents: read` and `id-token: write`, no `secrets:` and no steps of its own.
 `self-test`'s `release-oidc-subject` job checks, on pushes to `main` and on
 same-repository pull requests, that `main` is accepted and a pull_request
 subject is refused (`AADSTS70021x`).
@@ -339,7 +331,13 @@ with two differences:
 - The 100-character header limit (in UTF-16 units, as commitlint counts)
   applies only to a PR with more than one commit, less the ` (#N)` a squash
   merge adds. A one-commit PR lands under its commit header, and Dependabot
-  shortens that header but not its PR title.
+  shortens that header but not its PR title. For a one-commit PR the check
+  holds the commit header to 100 less ` (#N)` instead (.github#257), so a
+  96–100 character header fails on the PR, not in the push lint on main.
+  Both checks assume squash merges with `COMMIT_OR_PR_TITLE`, since
+  nothing at PR time says which merge button will be used. A PR landed
+  with a merge commit or a rebase keeps its header as written, so for it
+  they are stricter than needed (an opt-out input is .github#315).
 
 The check reads the title from the event, so a re-run after a retitle still
 sees the old title (reading it live would need `pull-requests: read`, which

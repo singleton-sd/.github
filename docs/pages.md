@@ -637,7 +637,8 @@ it says in the caller what the build gets.
 
 Read the [credential rules](#app-deploys-pages-deploy-appyml) before you
 copy it: today no caller repo outside this one can use it. Do not copy it
-to `kit-ui`: its credential is only for the Storybook deploy of #173, under
+to `kit-ui`: its credential is only for the Storybook deploy that
+`lib-publish.yml` makes through `pages-deploy-app.yml` (#173), under
 the condition in `rules/ci.md`.
 
 `self-test.yml` builds [`tests/fixtures/pages-app/`](../tests/fixtures/pages-app/)
@@ -707,8 +708,13 @@ Pinned wrangler running with the token is the one stated exception in
 | `tenant_id`, `subscription_id` | Singleton tenant and subscription | As `app-config-read`; not secrets |
 | `dry_run` | `false` | Plan, download, check, install wrangler, print the commands; no Azure login, no token, nothing deployed |
 | `functions` | `false` | Accept the ADR-033 `/api/bff` proxy Function in every listed output (see below) |
+| `newest_release_tag` | `""` | Optional release tag. Set, each project deploys only while it is still the highest `<tag_prefix>X.Y.Z` tag, checked before wrangler or any token; an older one deploys nothing and passes with a notice. Skipped on a `dry_run`, which deploys nothing. `lib-publish.yml`'s Storybook uses it (#173) |
+| `tag_prefix` | `v` | Prefix of the tags compared with `newest_release_tag` |
+| `commit_hash` | `""` | Full commit SHA for `wrangler --commit-hash`. Empty: `github.sha` |
 
-Callers grant `contents: read` and `id-token: write`.
+Callers grant `contents: read` and `id-token: write`. Output `url`: the `*.pages.dev` deployment URL (empty on a dry run or
+when `newest_release_tag` was not the newest; with several projects, the
+last one to finish).
 
 **Credential.** A real deploy logs in as the Entra app
 `ssd-gha-pages-deploy-prod` (`client_id: 12e5d608-a6c7-4a4a-8aaf-c068e14daa48`,
@@ -740,11 +746,11 @@ runs no caller code.) That is why no new credential is created for another
 caller repo until singleton-sd/engineering#577 settles it, so a new app repo cannot deploy
 with this workflow yet. Today the app trusts `main` of this
 repository (self-test) and of `kit-ui` only. The `kit-ui` credential
-(engineering#462) is for its Storybook deploy through this workflow
-(#173) and is not in use until #173 and singleton-sd/kit-ui#130 ship; it
+(engineering#462) is for its Storybook deploy, which `lib-publish.yml`
+makes through this workflow (#173), and is not in use until
+singleton-sd/kit-ui#130 turns it on; it
 stays only under the condition in `rules/ci.md` (the exception for
-`singleton-sd/kit-ui`), and until #173 ships the `storybook-deploy` job of
-`lib-publish.yml` stays off. Do
+`singleton-sd/kit-ui`). Do
 not give the default `client_id` (`ssd-appconfig-gha-oidc-prod`) access to
 the token instead.
 

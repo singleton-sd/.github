@@ -8,7 +8,9 @@
   },
   "dependencies": {
     "@commitlint/cli": "21.3.0",
-    "@commitlint/config-conventional": "21.3.0"
+    "@commitlint/config-conventional": "21.3.0",
+    "@commitlint/is-ignored": "21.3.0",
+    "@commitlint/load": "21.3.0"
   },
   "engines": {
     "node": ">=24"

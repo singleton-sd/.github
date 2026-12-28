@@ -31,6 +31,57 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   singleton-sd/engineering#577. Tests in `scripts/pages-visual-inputs.test.sh`
   and the `pages-visual-app-*` self-test jobs.
 
+- **lib-publish: the Storybook deploys through `pages-deploy-app.yml`**
+  (.github#173). `storybook-deploy` is now a nested call to
+  `pages-deploy-app.yml`, the one job allowed to run wrangler with the
+  Cloudflare Pages token (rules/ci.md, engineering#462); no job in
+  `lib-publish.yml` runs wrangler or reads the token. It logs in as
+  `ssd-gha-pages-deploy-prod`: `storybook_azure_client_id` now defaults to
+  it, and the `vars.AZURE_RELEASE_CLIENT_ID` and `vars.AZURE_TENANT_ID`
+  fallbacks are gone. The other `storybook_*` inputs and the `storybook_url`
+  output are unchanged; no caller has the deploy on, so no caller changes.
+  A dry run calls it with `dry_run: true` in its own concurrency group; a live deploy runs only on `push` or `workflow_dispatch` from the
+  default branch, and `storybook-build` fails any other live event, or a
+  default branch name `pages-deploy-app.yml` would refuse, loudly before the
+  deploy (the packages are already published). `pages-deploy-app.yml` gains
+  optional `newest_release_tag`, `tag_prefix` and `commit_hash` inputs (the
+  newest-release check now runs there, before wrangler or any token, and is
+  skipped on a dry run) and a `url` output; its deploy concurrency group now
+  ends in `-dry-run-<run id>` or `-live`. `check-release-app-token-policy.sh` now
+  requires `storybook-deploy` to be exactly that call, with exactly the
+  pinned `needs`, `if`, `concurrency` and `with:` (no secrets, no steps, no
+  functions).
+  Tests in `scripts/lib-publish-jobs.test.mjs`,
+  `scripts/check-release-app-token-policy.test.sh` and the
+  `lib-publish-storybook-dry-run-check` self-test job.
+
+- **commitlint: a one-commit PR's header must leave room for ` (#N)`**
+  (.github#257). A squash merge lands a one-commit PR under its commit
+  header plus ` (#N)`, and the push lint on main holds that to 100
+  characters. The commit lint allowed 100 before the suffix, so a header of
+  96–100 characters passed every PR check and then failed on main. A new
+  "Check one-commit squash header" step, on PRs with exactly one commit,
+  fails when the header plus ` (#N)` would pass 100 (UTF-16 units, as
+  commitlint counts). A message the shared config ignores as it lands
+  (`fixup!`, `Merge …`) is skipped, because main skips it too. Git's
+  revert forms (`Revert "…"` plus `This reverts commit <sha>.`, or a
+  merge revert's `…, reversing changes made to <sha>.`) are skipped
+  as well, with a note to land them with a merge commit or a rebase: their
+  length never matters there, and a squashed revert fails on main anyway
+  (.github#259; #314 adds a PR-time error for that);
+  the step asks commitlint's own `isIgnored`, so `@commitlint/load` and
+  `@commitlint/is-ignored` (21.3.0, already in the lockfile) are now direct
+  dependencies of release/commitlint. Multi-commit PRs are unchanged (the
+  title check, #252). **Caller impact:** a one-commit PR with a 96–100 character header
+  now fails; shorten the header. Like the title check (#252), this assumes
+  squash merges with `COMMIT_OR_PR_TITLE` (as leasemate-assets has),
+  because nothing at PR time says which merge button will be used. A PR
+  landed with a merge commit or a rebase keeps its header unchanged (the
+  push lint allows 100), so for it the check is stricter than needed: this
+  repo, which lands PRs with merge commits, is one. There is no opt-out
+  input yet (.github#315).
+  `scripts/commitlint-pr-title.test.sh` runs the step on a temp repo.
+
 - **check-node-setup: no warning when the followed path may not be the
   script that runs** (.github#189). The script follower no longer follows
   a sibling path after a `cd`/`pushd`, unless it was made absolute with
@@ -206,9 +257,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `check-release-app-token-policy.sh` refuses them. A releasing repository
   now needs only its federated credential, except that `pages-deploy.yml`
   still mints with `vars.RELEASE_APP_ID` and its repository secret in
-  either mode (production and preview),
-  and `lib-publish.yml`'s `storybook-deploy` still reads
-  `vars.AZURE_RELEASE_CLIENT_ID` and `vars.AZURE_TENANT_ID`. Needs the role
+  either mode (production and preview); `lib-publish.yml`'s Storybook
+  deploy reads no variable since .github#173. Needs the role
   and keys from engineering#578 before it ships.
 
 - **assets-publish: the npm job runs in the `npm` GitHub environment**
@@ -1101,12 +1151,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `storybook_token_secret_name` and `storybook_azure_client_id`. After a
   successful publish, `storybook-build` (read tokens only) builds the
   Storybook from the release commit and `storybook-deploy` deploys it with
-  pinned wrangler, reading the Cloudflare token from Key Vault over the
-  main-only release identity. The deploy never runs on a dry run, a pull
+  pinned wrangler, reading the Cloudflare token from Key Vault over a
+  main-only identity. The deploy never runs on a dry run, a pull
   request event or a ref other than the default branch (engineering#434),
   and a failure there reports that the packages are already published.
-  New outputs `storybook_artifact` and `storybook_url`. The release identity
-  needs *get* on `cloudflare-pages-api-token` before a caller turns it on.
+  New outputs `storybook_artifact` and `storybook_url`. Since .github#173
+  the deploy goes through `pages-deploy-app.yml` as
+  `ssd-gha-pages-deploy-prod`; the release identity never gets the token.
   Docs: `docs/lib.md`.
 
 - **New `pages-deploy-production.yml`** (.github#126): production deploy for

@@ -2005,15 +2005,16 @@ jobs:
   # .github#125: with storybook_pages_project set, a dry run builds and
   # checks the Storybook (the fixture's build-storybook fails if
   # NODE_AUTH_TOKEN reaches it) and never deploys: no Azure login, no
-  # Cloudflare token. The account id is a format-valid placeholder.
+  # Cloudflare token. .github#173: storybook-deploy calls pages-deploy-app.yml
+  # nested, with dry_run: true. The account id is a format-valid placeholder.
   lib-publish-storybook-dry-run:
     name: lib-publish-storybook-dry-run
     permissions:
       contents: write
       packages: write
       actions: read
-      # The tag and storybook-deploy jobs' Key Vault reads, checked at
-      # parse time; both are skipped on a dry run.
+      # The tag job's Key Vault read and the nested pages-deploy-app deploy
+      # job, checked at parse time; neither logs in on a dry run.
       id-token: write
     uses: ./.github/workflows/lib-publish.yml # zizmor: ignore[self-repository]
     with:
@@ -2080,6 +2081,26 @@ jobs:
           test -f "${SITE}/assets/stories.json"
           grep -q 'lib-publish-two Storybook' "${SITE}/index.html"
           echo "OK index.html and assets in the artifact"
+
+      # .github#173: the deploy went through pages-deploy-app.yml (its plan
+      # and deploy jobs ran, in dry run), not a job of lib-publish.yml.
+      - name: The deploy ran through pages-deploy-app.yml
+        if: ${{ steps.built.outputs.fork != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # This run has more than 100 jobs: read every page.
+          jobs=""
+          for page in 1 2 3 4 5; do
+            jobs+="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100&page=${page}" --jq '.jobs[] | select(.name | startswith("lib-publish-storybook-dry-run / storybook-deploy / ")) | "\(.name)=\(.conclusion)"')"$'\n'
+          done
+          echo "${jobs}"
+          failed=0
+          for want in "lib-publish-storybook-dry-run / storybook-deploy / plan=success" "lib-publish-storybook-dry-run / storybook-deploy / deploy ssd-selftest-a=success"; do
+            if grep -qxF "${want}" <<<"${jobs}"; then echo "OK ${want}"; else echo "::error::missing ${want}"; failed=1; fi
+          done
+          exit "${failed}"
 
   lib-publish-fail:
     name: lib-publish-fail
