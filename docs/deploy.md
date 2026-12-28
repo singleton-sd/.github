@@ -1,7 +1,8 @@
 # Deploy
 
 GitHub Pages deploys live under [`docs/pages.md`](pages.md)
-(`pages-deploy.yml`).
+(`pages-deploy-production.yml`; `pages-deploy.yml` is deprecated,
+.github#360).
 
 ## actions/deploy-spool
 

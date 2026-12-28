@@ -81,7 +81,7 @@ only those `package.json` files).
 
 | Input | Default | Notes |
 | --- | --- | --- |
-| `working_directory` | `.` | Workspace root holding `pnpm-lock.yaml` |
+| `working_directory` | `.` | Workspace root holding `pnpm-lock.yaml`. Must not start with `-` (write `./-name`) |
 | `packages` | `.` | Package folders relative to `working_directory`, one per line or comma separated. No `..`, no absolute paths |
 | `build_script` | `build` | Root script run before packing; empty skips |
 | `test_script` | `test` | Root script run before packing; empty skips |
@@ -110,6 +110,27 @@ only those `package.json` files).
 Outputs: `version`, `tag`, `packed` (empty / `0` when nothing was released),
 `storybook_artifact` and `storybook_url` (empty unless the Storybook was
 built / deployed).
+
+The read token reaches pnpm through a user config, not your project
+`.npmrc` (.github#318). Each job that installs writes the scope and an
+auth line that reads `${NODE_AUTH_TOKEN}` into a file under `RUNNER_TEMP`
+and points `NPM_CONFIG_USERCONFIG` at it, so your project `.npmrc` needs
+no auth line here (a scope line is fine). Newer pnpm releases ignore
+`${VAR}` auth lines in a project `.npmrc` ("Ignored project-level auth
+setting"). Measured in December 2026 with a local registry that logs the
+Authorization header, and a fresh store, cache and home directory per run:
+
+| pnpm | `${NODE_AUTH_TOKEN}` auth in the project `.npmrc` | The same in the user config |
+| --- | --- | --- |
+| 9.15.0, 10.33.4, 10.34.0, 10.34.1 | token sent | token sent |
+| 10.34.2 to 10.34.10 | ignored, 401 | token sent |
+| 11.0.0 | token sent | not read (falls back to registry.npmjs.org) |
+| 11.1.0 to 11.5.0 | token sent | token sent |
+| 11.6.0, 11.22.0, 11.29.1 | ignored, 401 | token sent |
+| 12.31.0 | ignored, 401 | token sent |
+
+Don't pin pnpm 11.0.0: it ignores `NPM_CONFIG_USERCONFIG`, so lib-publish's
+installs get no token.
 
 ### Caller (`release.yml`)
 

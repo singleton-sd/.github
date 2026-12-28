@@ -95,6 +95,17 @@ jobs:
         working-directory: .github-workflows-src/release/commitlint
         run: bash ../../scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund
 
+      # .github#308: setup-node registers the tsc and eslint problem
+      # matchers, and ::stop-commands:: does not turn matchers off, so a
+      # commit body line such as "src/a.ts(1,1): error TS1: x", echoed by
+      # commitlint --verbose, would still make an annotation. Nothing after
+      # this step needs them.
+      - name: Remove setup-node problem matchers
+        run: |
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
+
       - name: Lint commits
         working-directory: ${{ inputs.working_directory }}
         env:
@@ -138,7 +149,9 @@ jobs:
           lint 2>&1
           code=$?
           set -e
-          echo "::${token}::"
+          # On its own line even when the output ends without a LF
+          # (.github#308): "partial::<token>::" would not resume commands.
+          printf '\n::%s::\n' "${token}"
           if [ "${code}" -ne 0 ]; then
             echo "::error::commitlint failed (exit ${code}; see the report above). If it lists problems, a commit message does not follow the shared commit types, which pick the release in release-version.yml: reword it as type(scope): summary, for example 'fix: update lockup' (docs/release.md#commit-types)."
           fi
@@ -367,7 +380,9 @@ jobs:
             node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.title.config.mjs" --verbose 2>&1
           code=$?
           set -e
-          echo "::${token}::"
+          # On its own line even when the output ends without a LF
+          # (.github#308): "partial::<token>::" would not resume commands.
+          printf '\n::%s::\n' "${token}"
           if [ "${code}" -ne 0 ]; then
             if [ "${SQUASH_MERGE:-true}" = "false" ]; then
               why="The merge commit carries it and the shared rules hold every PR title to them"
