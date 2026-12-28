@@ -1,7 +1,6 @@
 - **docs/release.md: backing out a breaking change, review nits from #289** (.github#317).
   - The "find the breaking commit" command now searches only since the last release tag, or all history before the first release.
   - The revert's body line needs the full 40-character SHA.
-  - A typed `revert: <header>` with that line also cancels, but lint only warns on it.
-  - A squash keeps the `This reverts commit` line only with `squash_merge_commit_message: COMMIT_MESSAGES`, not `PR_BODY` or `BLANK`.
+  - A typed `revert: <header>` with that line also cancels, but lint only warns on it, and a squash breaks it too (.github#351).
   - For a rebase-merged breaking pull request, check what GitHub's Revert button wrote.
   - The release tests' negative cases now assert "needs a major release", the analyzer's own error, instead of the looser "breaking change".

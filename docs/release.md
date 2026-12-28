@@ -54,7 +54,7 @@ The conventionalcommits parser compares a revert on header and hash
 together; either one off (a short SHA included) and nothing is dropped. It
 also reads a typed `revert: <the breaking commit's header>` with that body
 line, but lint only warns on that form (see [Commit types](#commit-types)),
-so keep git's.
+and a squash breaks it too (.github#351), so keep git's.
 
 ```bash
 # On an up-to-date default branch, find the breaking commit (all three
@@ -69,12 +69,9 @@ git revert <sha>   # keep git's message: Revert "<header>" + This reverts commit
 Land it as a one-commit pull request with **Rebase and merge** or **Create
 a merge commit**, so the commit reaches the default branch unchanged. A
 **squash merge** appends ` (#N)` to the title, so the header no longer
-matches and the release stays blocked. If you squash anyway, delete the
-` (#N)` from the squash title, and check that the squash body still has
-the `This reverts commit <sha>.` line: it does when the repository's
-`squash_merge_commit_message` is `COMMIT_MESSAGES`, not with `PR_BODY` or
-`BLANK` unless you paste it back. Do not retype the header or edit
-out the `This reverts commit` line.
+matches and the release stays blocked; if you squash, delete the ` (#N)`
+from the squash title first. Do not retype the header or edit out the
+`This reverts commit` line.
 
 GitHub's **Revert** button writes the same git message, so its commit works
 when the breaking pull request was squash-merged (its squash commit is the
