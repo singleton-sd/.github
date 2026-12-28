@@ -28,8 +28,14 @@ trap 'rm -rf "$T"' EXIT
 failures=0
 bad() { echo "FAIL: $1" >&2; failures=$((failures + 1)); }
 
-python3 -I - "$ROOT/.github/workflows/commitlint.yml" "$T/step.sh" <<'PY'
+python3 -I - "$ROOT/.github/workflows/commitlint.yml" "$T/step.sh" "$ROOT/.github/workflows/self-test.yml" <<'PY'
 import sys, yaml
+# This repo lands PRs with merge commits only, so its self-test passes
+# squash_merge: false (decided on .github#315); keep that from slipping.
+selftest = yaml.safe_load(open(sys.argv[3], encoding="utf-8"))
+callers = [j for j in selftest["jobs"].values() if str(j.get("uses", "")).startswith("./.github/workflows/commitlint.yml")]
+if len(callers) != 1 or (callers[0].get("with") or {}).get("squash_merge") is not False:
+    sys.exit(f"self-test.yml must call commitlint.yml once with squash_merge: false, got {[c.get('with') for c in callers]!r}")
 doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 steps = [s for s in doc["jobs"]["commitlint"]["steps"] if s.get("name") == "Lint pull request title"]
 if len(steps) != 1:
@@ -347,11 +353,16 @@ run_squash "long header with % is encoded" 1 "(got 'fix: 100%25 $(printf 'x%.0s'
 # Messages the shared config ignores are not linted on main either.
 # GitHub's Revert button writes 'Revert "<header>"' and a "This reverts
 # commit <sha>." line.
-# Git's revert form is skipped with a note: length never matters for it
-# (.github#259, #314). Without the This-reverts line it is checked.
-run_squash "long GitHub Revert header is skipped with a note" 0 "Git's revert form: header length not checked" \
+# Git's revert form fails while the repo may squash, whatever its length
+# (.github#259, #314), and passes with squash_merge false. Without the
+# This-reverts line it is length-checked like any header.
+revert_msg="Revert \"fix: x\""$'\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567.'
+run_squash "short GitHub Revert fails while the repo may squash" 1 \
+  "::error::This one-commit PR is git's revert form, and this repo may squash-merge it" "$revert_msg"
+run_squash "GitHub Revert passes with squash_merge false" 0 "squash_merge is false" "$revert_msg" SQUASH_MERGE=false
+run_squash "long GitHub Revert fails while the repo may squash" 1 "git's revert form" \
   "Revert \"fix: $(printf 'x%.0s' $(seq 88))\""$'\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567.'
-run_squash "long merge-revert header is skipped with a note" 0 "Git's revert form: header length not checked" \
+run_squash "long merge-revert fails while the repo may squash" 1 "git's revert form" \
   "Revert \"Merge pull request #12 from singleton-sd/fix/$(printf 'x%.0s' $(seq 60))\""$'\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567, reversing\nchanges made to 89abcdef0123456789abcdef0123456789abcdef.'
 run_squash "long Revert header without 'This reverts commit' is checked" 1 "::error::The commit header is 102 characters" \
   "Revert \"fix: $(printf 'x%.0s' $(seq 88))\""

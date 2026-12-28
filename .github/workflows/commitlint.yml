@@ -211,8 +211,12 @@ jobs:
             process.stdout.write(ignored ? "ignored" : String(header.length));
           ' -- "${tool}/commitlint.config.mjs" "${suffix}")"
           if [ "${length}" = "revert" ]; then
-            echo "Git's revert form: header length not checked. Land it with a merge commit or Rebase and merge, not a squash (docs/release.md#backing-out-a-breaking-change)."
-            exit 0
+            # .github#314: squash_merge is true here (false exits above), so
+            # this PR may land with a squash, which adds " (#N)" to the
+            # revert header: the push lint on main then fails it, as it
+            # cancels nothing. Fail now, while it can still land otherwise.
+            echo "::error::This one-commit PR is git's revert form, and this repo may squash-merge it: a squash adds ' (#N)' to the header, so it cancels nothing and fails the push lint on main. This check reads only the squash_merge input, so it stays red whichever button is used: a repo that lands PRs with merge commits or rebases sets squash_merge: false (and turns squash merging off), then lands this with a merge commit or Rebase and merge (docs/release.md#backing-out-a-breaking-change)."
+            exit 1
           fi
           if [ "${length}" = "ignored" ]; then
             echo "The shared commitlint config ignores this commit message as it lands on main; header length not checked."
