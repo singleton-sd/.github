@@ -7,6 +7,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { computeGitleaksLogOpts } from "./gitleaks-log-opts.mjs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runnerCommands } from "./workflow-command.mjs";
 
 const ZERO = "0000000000000000000000000000000000000000";
 
@@ -62,4 +65,19 @@ test("ordinary push keeps before..after", () => {
     pushAfter: "b".repeat(40),
   });
   assert.equal(opts, `${"a".repeat(40)}..${"b".repeat(40)}`);
+});
+
+// .github#311: a thrown error (git rev-parse on a ref carrying a command)
+// is one encoded ::error:: line.
+test("a thrown error is one encoded ::error:: line", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gitleaks-log-opts-"));
+  spawnSync("git", ["init", "-q"], { cwd: dir });
+  const script = join(dirname(fileURLToPath(import.meta.url)), "gitleaks-log-opts.mjs");
+  const run = spawnSync(process.execPath, [script], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, EVENT_NAME: "push", PUSH_AFTER: "x\r\n::stop-commands::y%" },
+  });
+  assert.equal(run.status, 1);
+  assert.deepEqual(runnerCommands(run.stdout + run.stderr), ["error"], run.stdout + run.stderr);
 });

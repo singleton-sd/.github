@@ -13,9 +13,29 @@ continuation lines indented two or more spaces, LF line endings, no headings.
 
 A fragment already on main is another PR's pending entry: self-ci fails a PR
 that modifies, renames or deletes it without folding it. A fragment whose
-number is wrong still folds correctly, so leave it. The one rename allowed
-is a repair: from a name that fails the naming rule to a valid one, with the
-same text.
+number is wrong still folds correctly, so leave it. The one exception is a
+repair of a fragment that fails the rules (pushed to main directly, or valid
+under an older rule), which no PR could otherwise pass:
+
+- **A name that fails the naming rule:** rename it to a valid name, with the
+  same text.
+- **Contents that fail the rules** (.github#338): edit it in place to valid
+  text. If its name fails the naming rule too, delete it and add a validly
+  named fragment with valid text and the same issue number. The new
+  fragment must carry the old entry, not the PR's own: the check can't tell
+  them apart. A name with no issue number (or 0) ties to nothing, so an
+  admin fixes that one on main. A validly named fragment can't be repaired
+  by renaming: two PRs that delete one file merge without a conflict, so a
+  stale fold PR could land its entry twice.
+- **A link or directory**: an admin replaces it with a regular file on main.
+  No PR can repair it.
+
+Two PRs that repair one fragment under different new names can both pass
+and merge, and the fold keeps both, so the entry is listed twice. Check for
+an open repair first. The same holds for a fold PR opened before the rule
+change that broke the fragment: it folds the old file while a repair keeps
+its entry pending. After a rule change, re-run the checks of open fold PRs;
+the fold then fails on the old fragment.
 
 **Corrections.** Entries are never edited in place, whether pending or
 already in `CHANGELOG.md`. To correct one, add a new fragment that says what

@@ -3,6 +3,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { summarizeActionlint } from "./summarize-actionlint.mjs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runnerCommands } from "./workflow-command.mjs";
 
 test("structured JSON diagnostics are counted as file:line:kind", () => {
   const output = JSON.stringify([
@@ -40,4 +46,14 @@ test("source snippets never reach the summary", () => {
   const fromText = summarizeActionlint(1, defaultish);
   const textBlob = `${fromText.printed.join("\n")}\n${fromText.rules.join(",")}`;
   assert.doesNotMatch(textBlob, new RegExp(marker));
+});
+
+// .github#311: a read failure (an output file path carrying a command) is
+// one encoded ::error:: line.
+test("a read failure is one encoded ::error:: line", () => {
+  const dir = mkdtempSync(join(tmpdir(), "summarize-actionlint-"));
+  const script = join(dirname(fileURLToPath(import.meta.url)), "summarize-actionlint.mjs");
+  const run = spawnSync(process.execPath, [script, "1", join(dir, "x\r\n::stop-commands::y%"), join(dir, "dest")], { encoding: "utf8" });
+  assert.equal(run.status, 1);
+  assert.deepEqual(runnerCommands(run.stdout + run.stderr), ["error"], run.stdout + run.stderr);
 });
