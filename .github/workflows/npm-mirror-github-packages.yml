@@ -36,8 +36,8 @@ on:
         default: ""
       dry_run:
         description: >-
-          Download and check the npmjs tarballs, look them up on GitHub
-          Packages and run npm publish --dry-run; nothing is published.
+          Download and check the npmjs tarballs only. GitHub Packages is not
+          contacted and nothing is published.
         type: boolean
         default: false
     outputs:

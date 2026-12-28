@@ -2553,8 +2553,9 @@ jobs:
   npm-mirror-github-packages-dry-run:
     name: npm-mirror-github-packages-dry-run
     # A real npmjs download of a published public package, checked against
-    # npmjs's dist.integrity; npm publish --dry-run, nothing published
-    # (.github#281). packages: write is checked when the run starts.
+    # npmjs's dist.integrity; GitHub Packages is not contacted (this repo's
+    # token can't read analytics-kit there), nothing published (.github#281).
+    # packages: write is checked when the run starts.
     permissions:
       contents: read
       packages: write

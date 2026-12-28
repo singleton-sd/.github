@@ -7,8 +7,9 @@
 #
 # Env: PACKAGES (npm names, separated by spaces, commas or newlines),
 # VERSION (X.Y.Z, or empty for each package's npmjs latest), DRY_RUN
-# ('true': every check and lookup, then npm publish --dry-run; npm 11's dry
-# run refuses a version that is already there, so the skip runs first),
+# ('true': download and check from npmjs only; GitHub Packages is not
+# contacted, so a caller whose token can't read the package can test it, and
+# npm 11's dry run, which refuses a published version, never runs),
 # GITHUB_OUTPUT.
 #
 # Per package:
@@ -86,6 +87,10 @@ for name in "${names[@]}"; do
   EXPECTED_NAMES="${name}" VERSION="${version}" node "${here}/lib-publish-verify.mjs" "${dir}" >/dev/null \
     || fail "${spec} failed the GitHub Packages checks (see the error above)."
 
+  if [ "${DRY_RUN}" = true ]; then
+    echo "dry run: ${spec} downloaded from npmjs.com and checked (${expected}); GitHub Packages not contacted."
+    continue
+  fi
   tag_args=()
   rc=0
   existing="$(view "${GH_REGISTRY}" "${spec}" dist.integrity)" || rc=$?
@@ -111,10 +116,9 @@ for name in "${names[@]}"; do
   elif [ -n "${tag}" ]; then
     fail "npm-backport-tag.sh printed an unexpected decision for ${spec}."
   fi
-  [ "${DRY_RUN}" != true ] || tag_args+=(--dry-run)
   # GitHub Packages has no Trusted Publishing; GITHUB_TOKEN is the only option (D-ST-3).
   npm publish "${tarball}" --ignore-scripts --provenance=false \
     --registry "${GH_REGISTRY}" "--${scope}:registry=${GH_REGISTRY}" "${tag_args[@]}"
-  [ "${DRY_RUN}" = true ] || published+=("${spec}")
+  published+=("${spec}")
 done
 echo "published=${published[*]}" >> "${GITHUB_OUTPUT}"
