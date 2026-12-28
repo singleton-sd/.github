@@ -12,6 +12,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   or install). A version already there with the same contents is skipped;
   other contents fail. Docs: docs/npm-mirror.md.
 
+- **release-version: first-release link; backing out a `feat!`**
+  (.github#268). The first release of a repository with no tags no longer
+  links its notes and CHANGELOG heading to `compare/v0.0.0...v0.1.0` (that
+  tag never exists); it links to `commits/<tag>`. docs/release.md gets a
+  "Backing out a breaking change" section: the revert must match the
+  breaking commit on header (`Revert "<header>"`) and SHA
+  (`This reverts commit <sha>.`), so use `git revert` with git's message and
+  land it by rebase or merge commit (a squash title's ` (#N)` breaks the
+  match), or releases stay blocked with `EMAJORNOTFORCED`. It covers the
+  Revert button on a merge-committed pull request, finding all three
+  breaking forms, and a revert after a tagged major (a patch). Tests in
+  `release/semantic/test/release.test.mjs`.
+
 - **Asset packages: npmjs for public repos only, GitHub Packages opt-in**
   (.github#270; Pato, 27 Dec 2026). `assets-publish.yml`'s `npm` job now
   runs only when the event says the repo is public, never by an input, and
