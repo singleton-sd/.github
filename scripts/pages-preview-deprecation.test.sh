@@ -40,7 +40,7 @@ st = w["jobs"]["capture"]["steps"]
 s = st[0]
 assert s.get("name") == "Warn that preview_url is deprecated", s.get("name")
 assert s.get("if") == "${{ inputs.preview_url != '' }}", s.get("if")
-assert s["run"].startswith('echo "::warning title=preview_url is deprecated::') and ".github#277" in s["run"] and ".github#283" in s["run"], s["run"]
+assert s["run"] == 'echo "::warning title=preview_url is deprecated::Deployed pull request previews are retired (.github#277). @v1 still links preview_url in the pull request comment, but v2 removes it (.github#283). Stop passing it; the report and the run are linked already."', s["run"]
 PY
 
 v() {
