@@ -361,7 +361,7 @@ jobs:
             [ "${d}" = "${root}" ] || [ "${d}" = . ] && break
             case "${d}" in */*) d="${d%/*}" ;; *) d=. ;; esac
           done
-          if grep -Eq '(directory: |tarball: file:)' "${lockfile}"; then
+          if grep -Eq 'resolution: \{[^}]*(type: directory|tarball: file:)' "${lockfile}"; then
             echo "::error file=${lockfile}::pages-build-app's token fetch sees only the lockfile, so it cannot fetch local file: or directory dependencies (.github#282)."
             exit 1
           fi

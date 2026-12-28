@@ -12,7 +12,9 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   only) and runs `pnpm fetch --ignore-scripts --ignore-pnpmfile`. The
   install then runs offline from that store without the token, so hooks and
   install scripts run there. setup-pnpm-node's cache is off in this job
-  (its `pnpm store path` loads `.pnpmfile.cjs` before the fetch). The fetch
+  (its `pnpm store path` loads `.pnpmfile.cjs` before the fetch), and
+  setup-pnpm-node's `pnpm --version` now runs in `RUNNER_TEMP`, outside the
+  checkout, because pnpm loads `.pnpmfile.cjs` for that too. The fetch
   uses pnpm's default store, which persists on self-hosted runners;
   GitHub-hosted (public repo) builds lose the setup-node store cache.
   Later steps get the store through `npm_config_store_dir`. A project with

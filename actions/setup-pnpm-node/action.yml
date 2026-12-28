@@ -124,9 +124,13 @@ runs:
         store="$(pnpm store path --silent)"
         mkdir -p "$store"
 
+    # Outside the caller's checkout: pnpm loads a project's .pnpmfile.cjs
+    # even for --version, and pages-build-app runs no caller code before
+    # its token fetch (.github#282).
     - name: Record resolved Node version
       id: record-node
       shell: bash
+      working-directory: ${{ runner.temp }}
       run: |
         set -euo pipefail
         ver="$(node -v)"

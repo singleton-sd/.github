@@ -10,7 +10,7 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
-python3 -I - "$ROOT/.github/workflows/pages-build-app.yml" "$T/fetch.sh" <<'PY' || fail "pages-build-app.yml fetch steps"
+python3 -I - "$ROOT/.github/workflows/pages-build-app.yml" "$T/fetch.sh" "$ROOT/actions/setup-pnpm-node/action.yml" <<'PY' || fail "pages-build-app.yml fetch steps"
 import re, sys, yaml
 text = open(sys.argv[1]).read()
 wf = yaml.safe_load(text)
@@ -32,6 +32,18 @@ assert names.index("Set up pnpm and Node") < names.index("Fetch dependencies")
 # No step before the fetch runs pnpm in the caller's folder.
 for st in steps[:names.index("Fetch dependencies")]:
     assert "pnpm" not in str(st.get("run", "")), st.get("name")
+# Nor does setup-pnpm-node with cache "false": pnpm loads .pnpmfile.cjs
+# even for --version. Every step it runs then either runs no pnpm or runs
+# outside the checkout, and no setup-node pnpm cache runs.
+action = yaml.safe_load(open(sys.argv[3]))
+for st in action["runs"]["steps"]:
+    cond = str(st.get("if", ""))
+    if "inputs.cache == 'true'" in cond:
+        continue
+    assert st.get("with", {}).get("cache") != "pnpm", st.get("name")
+    # pnpm in command position: line start, $( or after ; & |.
+    if re.search(r"(^\s*|\$\(|[;&|]\s*)pnpm\b", str(st.get("run", "")), re.M):
+        assert st.get("working-directory") == "${{ runner.temp }}", f"setup-pnpm-node step runs pnpm in the checkout: {st.get('name')}"
 run = fetch["run"]
 assert "pnpm install" not in run and "pnpm run" not in run and "pnpm exec" not in run, "the fetch runs no install"
 m = re.search(r"# BEGIN pages-build-app-fetch\n(.*?)\n *# END pages-build-app-fetch", run, re.S)
@@ -95,6 +107,8 @@ if run app 'mkdir -p app && echo lock > pnpm-lock.yaml && printf "packages: [app
 if run app 'mkdir -p app && printf "packages:\n  x@1.0.0:\n    resolution: {tarball: file:vendor/x.tgz}\n" > app/pnpm-lock.yaml'; then fail "a file: tarball must fail"; fi
 grep -q 'local file: or directory' "$T/out" || fail "file: error: $(cat "$T/out")"
 if run app 'mkdir -p app && printf "packages:\n  ui@file:packages/ui:\n    resolution: {directory: packages/ui, type: directory}\n" > app/pnpm-lock.yaml'; then fail "a directory dependency must fail"; fi
+# A package named *-directory is an ordinary registry dependency.
+run app 'mkdir -p app && printf "snapshots:\n  yargs@17.7.2:\n    dependencies:\n      require-directory: 2.1.1\n" > app/pnpm-lock.yaml' || fail "require-directory must pass: $(cat "$T/out")"
 # A symlinked working_directory walks its target's parents.
 run site 'mkdir -p apps/site && ln -s apps/site site && echo ws > apps/pnpm-lock.yaml && echo "packages: [site]" > apps/pnpm-workspace.yaml && echo root > pnpm-lock.yaml' || fail "symlink: $(cat "$T/out")"
 [ "$(cat "$T/tmp/pages-build-app-fetch/pnpm-lock.yaml")" = ws ] || fail "a symlinked working_directory must use its target's workspace lockfile"
