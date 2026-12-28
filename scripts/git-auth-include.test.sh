@@ -182,11 +182,6 @@ BAD = [
     re.compile(r"--config-env|GIT_CONFIG_PARAMETERS"),
 ]
 ENV_ONLY = re.compile(r"^export\s+\"?GIT_CONFIG_(KEY|VALUE)_\w+=")
-# lib-publish.yml's `tag` job moves to env-only auth in .github#172 (open
-# when this check landed). Remove this entry once it merges (.github#177).
-PENDING = {
-    ("lib-publish.yml", 'git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ${encoded}"'),
-}
 
 def runs(doc):
     jobs = (doc or {}).get("jobs") or {}
@@ -204,12 +199,11 @@ files += sorted(glob.glob(os.path.join(root, "workflow-templates/*.yml")))
 for path in files:
     with open(path, encoding="utf-8") as f:
         doc = yaml.safe_load(f)
-    name = os.path.basename(path)
     for job_id, step in runs(doc):
         # Backslash-continued lines are joined, so a split git command is one line.
         for line in re.sub(r"\\\n\s*", " ", step.get("run") or "").splitlines():
             line = line.strip()
-            if ENV_ONLY.match(line) or (name, line) in PENDING:
+            if ENV_ONLY.match(line):
                 continue
             # One command at a time, so an `--unset` elsewhere on the line hides nothing.
             if any(p.search(part) for part in re.split(r";|&&|\|\|", line) for p in BAD):
@@ -227,6 +221,7 @@ def step_by(path, job, pred):
 for path, job, pred in (
     (".github/workflows/release-version.yml", "push", lambda s: s.get("id") == "push"),
     (".github/workflows/assets-publish.yml", "pages", lambda s: s.get("name") == "Update gh-pages"),
+    (".github/workflows/lib-publish.yml", "tag", lambda s: s.get("id") == "tag"),
 ):
     step = step_by(path, job, pred)
     if step is None:
@@ -235,7 +230,7 @@ for path, job, pred in (
     run = step.get("run") or ""
     if env.get("GIT_AUTH_TOKEN") != "${{ steps.app-token.outputs.token }}":
         errors.append(f"{path}: {step.get('name')} does not pass the App token as GIT_AUTH_TOKEN")
-    if ". .github-workflows-src/scripts/git-auth-include.sh" not in run:
+    if not re.search(r'^\s*\. "?(\$\{GITHUB_WORKSPACE\}/)?\.github-workflows-src/scripts/git-auth-include\.sh"?\s*$', run, re.M):
         errors.append(f"{path}: {step.get('name')} does not source scripts/git-auth-include.sh")
     for bad in ("GH_TOKEN", "x-access-token", "AUTHORIZATION", "extraheader"):
         if bad in run or bad in env:
