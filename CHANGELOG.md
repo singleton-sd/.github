@@ -4,6 +4,27 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **check-node-setup: no warning when the followed path may not be the
+  script that runs** (.github#189). The script follower no longer follows
+  a sibling path after a `cd`/`pushd`, unless it was made absolute with
+  `$(cd … && pwd)`, `$0` forms in a script sourced from a workflow step
+  (or from a script that changes directory; a script sourced from one run
+  with `bash`/`sh` keeps its caller's `$0`, so it is still followed),
+  `BASH_SOURCE` and `source` under `sh` (including a `#!/bin/sh` script
+  run as `./PATH`), a relative `.github-workflows-src/scripts/X.sh` after
+  a `cd` or under a `working-directory` (step, job or workflow
+  `defaults.run`), or any script in a step whose `shell:` is not bash or
+  sh (or with no `shell:` on a Windows runner, where pwsh is the default,
+  or in a job `container:`, which may have no bash),
+  even a `bash PATH` line, since that shell may expand or resolve its path
+  differently. `shell: /usr/bin/env bash {0}` counts as bash, and a
+  `./PATH` script with no `#!` line is read under the step's shell. A
+  `runs-on` it cannot resolve (an input, a `vars` value, `fromJSON`, a
+  runner group, an expression matrix) is read as Linux, so a Windows runner
+  picked that way is still followed as bash (a known gap, listed in the
+  script's header). `>|` is no
+  longer read as a pipe. Direct hits are unchanged.
+
 - **Thrown errors and the storybook `TAG_PREFIX` are encoded or checked**
   (.github#261). `assets-publish.mjs` prints every thrown error, not only a
   `PublishError`, as one encoded `::error::` line. `check-caller-contract.mjs`
