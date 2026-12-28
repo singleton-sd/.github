@@ -11,9 +11,13 @@
  * reads the legacy `##[name]` form anywhere in a line. The command's stdout
  * and stderr both go to this process's stdout, so the runner sees them
  * between the two lines, in order. Exits with the command's status.
+ *
+ * Env: COMMANDS_STOPPED_RAN, optional: a file written once the command has
+ * run, so a caller can tell "ran and passed" from "this script did nothing"
+ * (as lib-publish's publish step does for verify, .github#334).
  */
 import { spawnSync } from 'node:child_process';
-import { writeSync } from 'node:fs';
+import { writeFileSync, writeSync } from 'node:fs';
 import { runDirectly } from './run-directly.mjs';
 import { errorText, escapeData, withCommandsStopped } from './workflow-command.mjs';
 
@@ -34,6 +38,7 @@ export function runStopped(argv, { write = (line) => writeSync(1, line), spawn =
 if (runDirectly(import.meta.url)) {
   try {
     process.exitCode = runStopped(process.argv.slice(2));
+    if (process.env.COMMANDS_STOPPED_RAN) writeFileSync(process.env.COMMANDS_STOPPED_RAN, `${process.exitCode}\n`);
   } catch (error) {
     console.error(`::error::${escapeData(errorText(error))}`);
     process.exitCode = 1;

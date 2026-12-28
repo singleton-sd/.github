@@ -963,9 +963,16 @@ jobs:
             # GitHub Packages has no Trusted Publishing; GITHUB_TOKEN is the only option (D-ST-3).
             # Workflow commands are stopped while npm runs: its warnings quote
             # caller manifest values, which may hold `##[` (.github#387).
-            if ! node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/commands-stopped.mjs" \
+            ran="${RUNNER_TEMP}/lib-publish-ran"
+            rm -f "${ran}"
+            if ! COMMANDS_STOPPED_RAN="${ran}" node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/commands-stopped.mjs" \
               npm publish "${file}" --ignore-scripts --registry https://npm.pkg.github.com; then
               echo "::error::npm publish failed for ${spec}; its output above is shown without workflow commands."
+              exit 1
+            fi
+            # Exit 0 with no marker: the wrapper didn't run npm (.github#334).
+            if [ ! -f "${ran}" ]; then
+              echo "::error::npm publish did not run for ${spec}; refusing to report it published."
               exit 1
             fi
             echo "- \`${spec}\` published" >> "${RUNNER_TEMP}/published.md"

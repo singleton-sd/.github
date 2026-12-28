@@ -1,5 +1,8 @@
 // Tests for scripts/commands-stopped.mjs (.github#387).
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,6 +42,16 @@ test('output without a final newline still lets commands resume', () => {
   const r = run(process.execPath, '-e', "process.stdout.write('abc')");
   assert.equal(r.status, 0);
   assert.deepEqual(runnerCommands(r.stdout), ['stop-commands', 'resume']);
+});
+
+test('COMMANDS_STOPPED_RAN gets the status once the command has run', () => {
+  const ran = join(mkdtempSync(join(tmpdir(), 'cs-ran-')), 'ran');
+  const r = spawnSync(process.execPath, [SCRIPT, process.execPath, '-e', 'process.exit(4)'], {
+    encoding: 'utf8',
+    env: { ...process.env, COMMANDS_STOPPED_RAN: ran },
+  });
+  assert.equal(r.status, 4);
+  assert.equal(readFileSync(ran, 'utf8'), '4\n');
 });
 
 test('a fresh token each run', () => {

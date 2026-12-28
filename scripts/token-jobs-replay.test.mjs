@@ -564,7 +564,7 @@ test("plan's Validate inputs writes one line and refuses option-like or multi-li
 // values (a warning quotes `bin`), so it runs with workflow commands stopped;
 // and the registry's integrity is echoed only if it is one. Runs the step as
 // written, with a stub verify and a stub npm.
-function publishStep(npmBody) {
+function publishStep(npmBody, tweak = () => {}) {
   const job = loadJob("lib-publish.yml", "publish");
   const step = job.steps.find((s) => s.name === "Publish to GitHub Packages");
   const { dir, runnerTemp } = workspace();
@@ -581,11 +581,13 @@ function publishStep(npmBody) {
   mkdirSync(bin);
   writeFileSync(join(bin, "npm"), `#!/bin/sh\n${npmBody}\n`);
   chmodSync(join(bin, "npm"), 0o755);
-  return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+  tweak(src);
+  const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
     cwd: dir,
     env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_WORKSPACE: dir, RUNNER_TEMP: runnerTemp, HOME: dir },
     encoding: "utf8",
   });
+  return { ...r, runnerTemp };
 }
 
 test("lib-publish publish: npm publish output runs no workflow command", () => {
@@ -615,6 +617,16 @@ test("lib-publish publish: a failed npm publish resumes commands, then errors", 
   assert.equal(r.status, 1);
   assert.deepEqual(runnerCommands(r.stdout).slice(3), ["stop-commands", "resume", "error"], r.stdout);
   assert.match(r.stdout, /::error::npm publish failed for @singleton-sd\/a@1\.0\.0/);
+});
+
+test("lib-publish publish: a wrapper that exits 0 without running npm fails the step", () => {
+  const r = publishStep('case "$1" in view) exit 1;; esac', (src) => {
+    rmSync(join(src, "commands-stopped.mjs"));
+    writeFileSync(join(src, "commands-stopped.mjs"), "// does nothing\n");
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /::error::npm publish did not run for @singleton-sd\/a@1\.0\.0/);
+  assert.doesNotMatch(readFileSync(join(r.runnerTemp, "published.md"), { encoding: "utf8", flag: "a+" }), /published/);
 });
 
 test("lib-publish publish: a registry integrity that isn't one is not echoed", () => {
