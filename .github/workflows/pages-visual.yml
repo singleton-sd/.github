@@ -512,6 +512,8 @@ jobs:
           VISUAL_DRY_RUN: ${{ inputs.dry_run }}
           VISUAL_EVENT_ACTION: ${{ github.event.action }}
           VISUAL_EVENT_LABEL: ${{ github.event.label.name }}
+          # A backup for when the pull request read fails (.github#190).
+          VISUAL_EVENT_MERGED: ${{ github.event.pull_request.merged }}
           VISUAL_REPORT_RUN_ID: ${{ steps.report.outputs.run_id }}
           VISUAL_KEEP_LAST: ${{ steps.report.outputs.keep_last }}
           VISUAL_JOB_ID: ${{ job.check_run_id }}
