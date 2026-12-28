@@ -4,6 +4,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { evalGroup, foldedGroup } from "./concurrency-expr.mjs";
+// release-version's own rules (no dependencies, unlike run.mjs).
+import {
+  isReleaseMilestone,
+  milestoneQueueWarning,
+} from "../release/semantic/milestone-title.mjs";
 
 const read = (doc) =>
   readFileSync(new URL(`../docs/${doc}`, import.meta.url), "utf8");
@@ -54,36 +59,24 @@ test("release.md and assets.md callers use the same group", () => {
   assert.equal(releaseExpr(), foldedGroup(callerBlock("assets.md"), 2));
 });
 
-// release-version's own rule, read from release/semantic/run.mjs (importing
-// it would need semantic-release installed).
-function isReleaseMilestone() {
-  const src = readFileSync(
-    new URL("../release/semantic/run.mjs", import.meta.url),
-    "utf8",
-  );
-  const line =
-    "export const isReleaseMilestone = (title) => /^v\\d/.test(String(title ?? '').trim());";
-  assert.ok(
-    src.includes(line),
-    "run.mjs's isReleaseMilestone changed: update this test and the callers' group",
-  );
-  return (title) => /^v\d/.test(String(title ?? "").trim());
-}
-
-// Where the group and run.mjs disagree today, each tracked: startsWith
-// ignores case (.github#328); the group keeps any title with a leading space
-// in the queue, while run.mjs trims every kind of leading whitespace
-// (.github#307).
+// Where the group and run.mjs disagree: startsWith ignores case (#328); the
+// group keeps any title with a leading space in the queue, while run.mjs
+// trims every kind of leading whitespace (#307). Accepted until the next
+// major (option 1B); run.mjs warns on each (milestoneQueueWarning).
+const ACCEPTED = "accepted until the next major (1B); run.mjs warns";
 const KNOWN_GAPS = new Map([
-  ["V1.2.0", "#328"],
-  ["V2 roadmap", "#328"],
-  ["\tv1.2.0", "#307"],
-  ["\u00a0v1.2.0", "#307"],
-  [" Visual polish", "#307"],
+  ["V1.2.0", `#328, ${ACCEPTED}`],
+  ["V2 roadmap", `#328, ${ACCEPTED}`],
+  ["\tv1.2.0", `#307, ${ACCEPTED}`],
+  ["\u00a0v1.2.0", `#307, ${ACCEPTED}`],
+  [" Visual polish", `#307, ${ACCEPTED}`],
+  [" V1", `#307, ${ACCEPTED}`],
+  ["\n v1", `#307, ${ACCEPTED}`],
+  ["\ufeffv1", `#307, ${ACCEPTED}`],
 ]);
 
 test("the callers' group agrees with run.mjs's release-title rule, except the tracked gaps", () => {
-  const release = isReleaseMilestone();
+  const release = isReleaseMilestone;
   const titles = [
     "v1.2.0",
     "v0",
@@ -94,6 +87,7 @@ test("the callers' group agrees with run.mjs's release-title rule, except the tr
     " Visual polish",
     "",
     "1.2.0",
+    "  v1",
     ...KNOWN_GAPS.keys(),
   ];
   for (const [doc, indent, queue] of [
@@ -110,11 +104,18 @@ test("the callers' group agrees with run.mjs's release-title rule, except the tr
       });
       const queued = group === queue;
       const want = release(title);
+      // run.mjs's warning fires exactly where the documented group and its
+      // rule disagree, so a change to either side fails here (.github#328).
+      assert.equal(
+        milestoneQueueWarning(title) !== "",
+        queued !== want,
+        `${doc} ${JSON.stringify(title)}: milestoneQueueWarning and the group disagree`,
+      );
       if (KNOWN_GAPS.has(title)) {
         assert.notEqual(
           queued,
           want,
-          `${doc} ${JSON.stringify(title)}: ${KNOWN_GAPS.get(title)} is fixed? drop it from KNOWN_GAPS`,
+          `${doc} ${JSON.stringify(title)}: no longer a gap (${KNOWN_GAPS.get(title)}): drop it from KNOWN_GAPS`,
         );
       } else {
         assert.equal(queued, want, `${doc} ${JSON.stringify(title)}`);
