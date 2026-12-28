@@ -327,9 +327,10 @@ run_squash "96-character one-commit header, squash_merge true, fails" 1 "must be
 run_squash "96-character one-commit header, squash_merge false, not checked" 0 \
   "squash_merge is false: PRs land with a merge commit or a rebase" "$h96" SQUASH_MERGE=false
 run_squash "95-character header with CRLF passes" 0 "One-commit squash header is 95 characters" "$h95"$'\r'
-# .github#329: the header is git's subject (the first paragraph after
-# blank lines, lines trimmed and joined with a space: the squash title);
-# the raw first line would read as 0 characters. A
+# .github#329: the header is the longer of git's subject (the first
+# paragraph after blank lines, lines trimmed and joined with a space: the
+# squash title) and the first line as written; the raw first line alone
+# would read "\n\nfix: ..." as 0 characters. A
 # "gpg:" first line fails: commitlint drops it, but a squash lands it.
 # Round 1's repro: a short first line with a long second line in the same
 # paragraph lands as a 111-character subject.
@@ -338,8 +339,9 @@ run_squash "multi-line first paragraph is measured as git's subject" 1 "The comm
 # git trims each line's end and joins with one space: "fix: a  " / "  b"
 # lands as "fix: a   b" (10), as git log --format=%s prints it.
 run_squash "subject joins trimmed lines with a space" 0 "One-commit squash header is 10 characters" "fix: a  "$'\n'"  b"
-# Trailing spaces never land (git trims them): 95 + a space passes at 95.
-run_squash "trailing spaces on the header do not count" 0 "One-commit squash header is 95 characters" "$h95 "$'\t'
+# git trims trailing spaces, but a title taken from the first line as
+# written may keep them, so they count (fail safe): 95 + 2 is 97.
+run_squash "trailing spaces on the first line count" 1 "The commit header is 97 characters" "$h95 "$'\t'
 # Only space, tab and CR are blank to git: a no-break-space line stays in
 # the first paragraph, so it lands in the title.
 run_squash "a no-break-space line is not blank" 1 "The commit header is 108 characters" \

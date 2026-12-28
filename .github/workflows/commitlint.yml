@@ -202,12 +202,13 @@ jobs:
               process.stdout.write("revert");
               process.exit(0);
             }
-            // .github#329: the header measured is the git subject, which a
-            // squash uses as the title: the whole first paragraph after any
-            // blank lines, each line trimmed at the end and joined with one
-            // space, as `git log --format=%s` prints it. It is never shorter
-            // than the first line (trimmed), so it also covers a title taken
-            // from that line alone. Blank and trim use the git notion of
+            // .github#329: the header measured is the longer of two views
+            // (fail safe). The git subject, which a squash uses as the title,
+            // is the whole first paragraph after any blank lines, each line
+            // trimmed at the end and joined with one space, as
+            // `git log --format=%s` prints it. The first line as written
+            // (less a final CR) covers a title taken from that line alone,
+            // trailing spaces included. Blank and trim use the git notion of
             // space (space, tab, CR), not every Unicode space. A raw first
             // line would measure "\n\nfix: ..." as 0. commitlint drops
             // "gpg:" lines but git does not, so such a title would land and
@@ -227,9 +228,10 @@ jobs:
               process.stdout.write("gpg");
               process.exit(0);
             }
-            const header = lines.slice(at, end).map((line) => line.replace(/[ \t\r]+$/, "")).join(" ");
+            const subject = lines.slice(at, end).map((line) => line.replace(/[ \t\r]+$/, "")).join(" ");
+            const header = subject.length >= firstLine.length ? subject : firstLine;
             const rest = end < lines.length ? "\n" + lines.slice(end).join("\n") : "";
-            const landed = header + suffix + rest;
+            const landed = subject + suffix + rest;
             const ignored = isIgnored(landed, { defaults: config.defaultIgnores, ignores: config.ignores });
             // The length, a tab, then the header (one line) for the error.
             process.stdout.write(ignored ? "ignored" : `${header.length}\t${header}`);
