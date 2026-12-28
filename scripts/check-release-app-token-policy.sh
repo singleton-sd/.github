@@ -7,14 +7,10 @@
 #     private-key input (the transition fallback), never an env or run line;
 #   - a job that uses release-app-token requests id-token: write, and in the
 #     release workflows no other job does, except lib-publish's optional
-#     storybook-deploy (.github#125), which reads the Cloudflare Pages token
-#     over OIDC: it may not mint the App token, check out anything but this
-#     repository at the workflow's own SHA, use an action other than
-#     checkout, setup-node, download-artifact and azure/login, or have a
-#     run: step other than a reviewed id or exactly
-#     `bash|node .github-workflows-src/scripts/<file>`. The whole job is
-#     pinned by sha256 (DEPLOY_JOB_SHA256), and its workflow has no
-#     workflow-level env: or defaults:.
+#     storybook-deploy (.github#125, .github#173): exactly a call to
+#     ./.github/workflows/pages-deploy-app.yml, the one job allowed to read
+#     the Cloudflare Pages token (rules/ci.md), with contents: read and
+#     id-token: write, no secrets: and no steps.
 #   - no release-app-token step passes app-id, key-vault-name or
 #     azure-subscription-id, or any of vars.RELEASE_APP_ID,
 #     vars.AZURE_RELEASE_KEY_VAULT_NAME, vars.AZURE_RELEASE_CLIENT_ID and
@@ -26,8 +22,6 @@ set -euo pipefail
 ROOT="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 
 python3 - "$ROOT" <<'PY'
-import hashlib
-import json
 import re
 import sys
 from pathlib import Path
@@ -38,29 +32,45 @@ ROOT = Path(sys.argv[1])
 WORKFLOWS = ROOT / ".github" / "workflows"
 # Different Apps (db-template read App, per-copy write App), not singleton-release.
 DIRECT_TOKEN_ALLOWED = {"db-template-sync.yml"}
-# Marketing Pages deploys: previews run on pull requests, which the main-only
-# credential can never serve, and the callers are not on Key Vault yet. Moves
-# with the marketing preview issues (.github#110 follow-up).
+# Marketing Pages deploys: the retired preview mode (.github#277, still on @v1
+# until .github#301 and #283) runs on pull requests, which the main-only
+# credential can never serve, and the callers are not on Key Vault yet.
 DEFERRED = {"pages-deploy.yml"}
 # Jobs here may hold id-token: write only to mint the App token.
 RELEASE_WORKFLOWS = {"release-version.yml", "lib-publish.yml"}
-# The only other jobs in RELEASE_WORKFLOWS that may hold id-token: write.
+# The only other jobs in RELEASE_WORKFLOWS that may hold id-token: write:
+# each must be exactly a call to pages-deploy-app.yml (.github#173).
 CLOUDFLARE_DEPLOY_JOBS = {("lib-publish.yml", "storybook-deploy")}
-WORKFLOW_REPO = "${{ job.workflow_repository }}"
-WORKFLOW_SHA = "${{ job.workflow_sha }}"
-# Actions the Cloudflare deploy job may use (pinned by SHA elsewhere).
-DEPLOY_ACTIONS = ("actions/checkout@", "actions/setup-node@", "actions/download-artifact@", "azure/login@")
-# The deploy job is pinned whole: the sha256 of its canonical JSON (every
-# key: steps with their run, with, env and if; container, services,
-# defaults, env...). Any edit fails self-ci until it is reviewed and this
-# hash updated (the error prints the new one). The checks below keep clear
-# messages for the common mistakes: inline run: steps only under these ids,
-# otherwise exactly one helper of this repository (no '..', no arguments).
-DEPLOY_JOB_SHA256 = {
-    ("lib-publish.yml", "storybook-deploy"): "62b0f30dcbf2ac685a7f6ff672221a10f35c74b2bb96c40fea769a4ab36cc2a8",
+DEPLOY_CALL = "./.github/workflows/pages-deploy-app.yml"
+DEPLOY_CALL_KEYS = {"name", "needs", "if", "permissions", "concurrency", "uses", "with"}
+DEPLOY_CALL_PERMISSIONS = {"contents": "read", "id-token": "write"}
+# The gate that keeps a live, token-reading deploy off pull requests and
+# other refs, and its queue: pinned exactly too.
+DEPLOY_CALL_NEEDS = ["plan", "storybook-build"]
+DEPLOY_CALL_IF = (
+    "${{ !cancelled() && needs.storybook-build.result == 'success' && (inputs.dry_run || "
+    "((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && "
+    "github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) }}"
+)
+DEPLOY_CALL_CONCURRENCY = {
+    "group": "lib-publish-storybook-${{ github.repository }}-${{ inputs.storybook_pages_project }}-${{ inputs.dry_run && format('dry-run-{0}', github.run_id) || 'live' }}",
+    "cancel-in-progress": False,
 }
-DEPLOY_RUN_IDS = {"clear-helper", "install-wrangler", "check-output", "logout", "deploy", "summary"}
-HELPER_RUN = re.compile(r"^(bash \.github-workflows-src/scripts/[A-Za-z0-9_-]+\.sh|node \.github-workflows-src/scripts/[A-Za-z0-9_-]+\.mjs)$")
+# Exactly what lib-publish passes: no functions, the deploy app by default,
+# dry_run from the caller. Any change here is a policy change.
+DEPLOY_CALL_WITH = {
+    "runs_on": "${{ inputs.runs_on }}",
+    "projects": "${{ inputs.storybook_pages_project }}=${{ needs.storybook-build.outputs.artifact }}",
+    "production_branch": "${{ github.event.repository.default_branch }}",
+    "account_id": "${{ inputs.storybook_cloudflare_account_id }}",
+    "key_vault_name": "${{ inputs.storybook_key_vault_name }}",
+    "token_secret_name": "${{ inputs.storybook_token_secret_name }}",
+    "client_id": "${{ inputs.storybook_azure_client_id || '12e5d608-a6c7-4a4a-8aaf-c068e14daa48' }}",
+    "newest_release_tag": "${{ needs.plan.outputs.tag }}",
+    "tag_prefix": "${{ inputs.tag_prefix }}",
+    "commit_hash": "${{ needs.storybook-build.outputs.sha }}",
+    "dry_run": "${{ inputs.dry_run }}",
+}
 TOKEN_ACTION = re.compile(r"(^|/)actions/release-app-token(@|$)")
 SECRET = re.compile(r"secrets\.RELEASE_APP_PRIVATE_KEY")
 # Settings the action reads itself since .github#275.
@@ -134,29 +144,18 @@ for path in sorted(WORKFLOWS.glob("*.yml")):
         if uses_token_action and not id_token:
             errors.append(f"{name}: job '{job_id}' uses release-app-token but does not request id-token: write")
         if (name, job_id) in CLOUDFLARE_DEPLOY_JOBS:
-            if uses_token_action:
-                errors.append(f"{name}: job '{job_id}' is the Cloudflare deploy job; it must not mint the App token")
-            for index, step in enumerate(steps_of(job)):
-                if not isinstance(step, dict):
-                    continue
-                where = f"{name}: job '{job_id}' step {index + 1} ({step.get('name', 'unnamed')})"
-                uses = step.get("uses") if isinstance(step.get("uses"), str) else ""
-                with_block = step.get("with") if isinstance(step.get("with"), dict) else {}
-                if "actions/checkout@" in uses and (with_block.get("repository") != WORKFLOW_REPO or with_block.get("ref") != WORKFLOW_SHA):
-                    errors.append(f"{where}: the Cloudflare deploy job checks out this repository only (repository: {WORKFLOW_REPO}, ref: {WORKFLOW_SHA})")
-                if uses and not uses.startswith(DEPLOY_ACTIONS):
-                    errors.append(f"{where}: the Cloudflare deploy job may use only {', '.join(a.rstrip('@') for a in DEPLOY_ACTIONS)}")
-                if "run" in step:
-                    run = str(step.get("run", "")).strip()
-                    if step.get("id") not in DEPLOY_RUN_IDS and not HELPER_RUN.fullmatch(run):
-                        errors.append(f"{where}: the Cloudflare deploy job allows a run: step only under a reviewed id ({', '.join(sorted(DEPLOY_RUN_IDS))}) or as exactly 'bash|node .github-workflows-src/scripts/<file>'")
-            canonical = json.dumps(job, sort_keys=True, separators=(",", ":"), default=str)
-            digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-            if digest != DEPLOY_JOB_SHA256.get((name, job_id)):
-                errors.append(f"{name}: job '{job_id}' changed (sha256 {digest}); the Cloudflare deploy job is pinned whole: review the change, then update DEPLOY_JOB_SHA256")
-            for key in ("env", "defaults"):
-                if key in loaded:
-                    errors.append(f"{name}: workflow-level {key}: would reach the Cloudflare deploy job '{job_id}'; set it per job")
+            where = f"{name}: job '{job_id}'"
+            if job.get("uses") != DEPLOY_CALL:
+                errors.append(f"{where} holds id-token: write only to call {DEPLOY_CALL} (rules/ci.md, .github#173); it may not run steps or call another workflow")
+            extra = sorted(set(job) - DEPLOY_CALL_KEYS)
+            if extra:
+                errors.append(f"{where}: the pages-deploy-app call may set only {', '.join(sorted(DEPLOY_CALL_KEYS))}; found {', '.join(extra)}")
+            if job.get("permissions") != DEPLOY_CALL_PERMISSIONS:
+                errors.append(f"{where}: the pages-deploy-app call grants exactly contents: read and id-token: write")
+            if job.get("needs") != DEPLOY_CALL_NEEDS or job.get("if") != DEPLOY_CALL_IF or job.get("concurrency") != DEPLOY_CALL_CONCURRENCY:
+                errors.append(f"{where}: the pages-deploy-app call's needs, if and concurrency must be exactly DEPLOY_CALL_NEEDS, DEPLOY_CALL_IF and DEPLOY_CALL_CONCURRENCY in scripts/check-release-app-token-policy.sh (live only on push or workflow_dispatch from the default branch)")
+            if job.get("with") != DEPLOY_CALL_WITH:
+                errors.append(f"{where}: the pages-deploy-app call's with: must be exactly DEPLOY_CALL_WITH in scripts/check-release-app-token-policy.sh (no functions, the deploy app's client id by default)")
             continue
         if name in RELEASE_WORKFLOWS and id_token and not uses_token_action:
             errors.append(f"{name}: job '{job_id}' requests id-token: write but does not mint the App token; keep id-token in the token job only")

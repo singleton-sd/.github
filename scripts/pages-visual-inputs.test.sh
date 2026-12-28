@@ -19,7 +19,7 @@ mkdir -p "$T/ws"
 run() {
   # event dry_run script report_name preview_url report_url (DIST_PATH from the caller, default dist)
   WORKSPACE_PATH_SH="$ROOT/scripts/workspace-path.sh" GITHUB_WORKSPACE="$T/ws" WORKING_DIRECTORY=. REPORT_PATH=test-results/visual \
-    DIST_PATH="${DIST_PATH-dist}" EVENT_NAME="$1" DRY_RUN="$2" VISUAL_SCRIPT="$3" REPORT_NAME="$4" PREVIEW_URL="${5:-}" REPORT_URL="${6:-}" \
+    DIST_PATH="${DIST_PATH-dist}" BUILD_SCRIPT="${BUILD_SCRIPT-build}" DEPENDENCY_STORE="${DEPENDENCY_STORE-}" EVENT_NAME="$1" DRY_RUN="$2" VISUAL_SCRIPT="$3" REPORT_NAME="$4" PREVIEW_URL="${5:-}" REPORT_URL="${6:-}" \
     bash "$T/inputs.sh" >"$T/out" 2>&1
 }
 run pull_request false test:visual visual-report || fail "defaults should pass: $(cat "$T/out")"
@@ -32,9 +32,44 @@ for bad in 'test;id' 'test $(id)' '-x' ':x' "a'b" ''; do
   if run pull_request false "$bad" visual-report; then fail "visual_script '${bad}' should fail"; fi
   grep -q 'visual_script must be one package.json script name' "$T/out" || fail "no error for visual_script '${bad}'"
 done
+# build_script (.github#277): one package.json script name, like visual_script.
+BUILD_SCRIPT=build:app run pull_request false test:visual visual-report || fail "build_script build:app should pass: $(cat "$T/out")"
+# shellcheck disable=SC2016 # literal shell characters
+for bad in 'build;id' 'build $(id)' '-x' ':x' "a'b" ''; do
+  if BUILD_SCRIPT="$bad" run pull_request false test:visual visual-report; then fail "build_script '${bad}' should fail"; fi
+  grep -q 'build_script must be one package.json script name' "$T/out" || fail "no error for build_script '${bad}'"
+done
 for bad in 'a/b' '-a' '' 'a b' "$(printf 'a%.0s' $(seq 1 62))"; do
   if run pull_request false test:visual "$bad"; then fail "report_name '${bad}' should fail"; fi
 done
+# dependency_store (.github#277): an artifact name from pages-visual-deps.yml.
+DEPENDENCY_STORE=visual-deps-run-1-1 run pull_request false test:visual visual-report || fail "dependency_store should pass: $(cat "$T/out")"
+# shellcheck disable=SC2016 # literal shell characters
+for bad in 'a/b' '../x' '-a' 'a b' 'a;id' '$(id)'; do
+  if DEPENDENCY_STORE="$bad" run pull_request false test:visual visual-report; then fail "dependency_store '${bad}' should fail"; fi
+  grep -q 'dependency_store must be an artifact name' "$T/out" || fail "no error for dependency_store '${bad}'"
+done
+
+# pages-visual-deps.yml's input checks (BEGIN/END pages-visual-deps-inputs).
+python3 -I - "$ROOT/.github/workflows/pages-visual-deps.yml" "$T/deps.sh" <<'PY' || fail "could not extract pages-visual-deps-inputs"
+import sys, yaml
+wf = yaml.safe_load(open(sys.argv[1]))
+step = [s for s in wf["jobs"]["fetch"]["steps"] if s.get("name") == "Validate inputs"][0]
+assert wf["jobs"]["fetch"]["steps"][0] is step, "Validate inputs must run first"
+open(sys.argv[2], "w").write(step["run"])
+PY
+deps() { GITHUB_OUTPUT="$T/deps-out" GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1 WORKING_DIRECTORY="$1" REPORT_NAME="${2-visual}" BASE_INPUT="${3-}" bash "$T/deps.sh" >"$T/out" 2>&1; }
+for good in . apps/web site tests/fixtures/pages-visual-app a.b/c_d-1; do
+  deps "$good" || fail "deps working_directory '${good}' should pass: $(cat "$T/out")"
+done
+grep -qx 'artifact_name=visual-deps-run-1-1' "$T/deps-out" || fail "deps artifact name: $(cat "$T/deps-out")"
+# shellcheck disable=SC2016 # literal shell characters
+for bad in '' './site' 'site/' '/site' '../x' 'a/../b' 'a//b' 'a b' '$(id)' '..'; do
+  if deps "$bad"; then fail "deps working_directory '${bad}' should fail"; fi
+done
+if deps . 'a/b'; then fail "deps report_name 'a/b' should fail"; fi
+if deps . visual abc; then fail "deps base_sha 'abc' should fail"; fi
+deps . visual "$(printf 'a%.0s' $(seq 1 40))" || fail "deps 40-hex base_sha should pass"
 for bad in 'http://x.example/' 'https://x.example/a b' 'https://x.example/)(' 'javascript:alert(1)' 'https://x.example/"'; do
   if run pull_request false test:visual visual-report "$bad"; then fail "preview_url '${bad}' should fail"; fi
   if run pull_request false test:visual visual-report "" "$bad"; then fail "report_url '${bad}' should fail"; fi
@@ -56,6 +91,191 @@ import re, sys
 m = re.search(r"\n      dist_path:\n(?:        .*\n)*?        default: (\S+)\n", open(sys.argv[1]).read())
 sys.exit(0 if m and m.group(1) == "dist" else 1)
 PY
+
+# Both builds run build_script. pages-visual.yml holds no secret and no
+# token in the job that runs pull request code; with dependency_store both
+# builds install offline from the pages-visual-deps.yml store (.github#277).
+python3 -I - "$ROOT/.github/workflows/pages-visual.yml" <<'PY' || fail "pages-visual.yml build or token steps"
+import re, sys, yaml
+text = open(sys.argv[1]).read()
+wf = yaml.safe_load(text)
+on = wf.get("on", wf.get(True))
+call = on["workflow_call"]
+assert call["inputs"]["build_script"]["default"] == "build", "build_script must default to build"
+assert "secrets" not in call, "pages-visual.yml takes no secrets"
+assert call["inputs"]["dependency_store"]["default"] == "", "dependency_store must default to empty"
+capture = wf["jobs"]["capture"]
+assert capture["permissions"] == {"contents": "read"}, capture["permissions"]
+code = yaml.safe_dump(capture)
+for word in ("secrets.", "github.token", "GITHUB_TOKEN", "NODE_AUTH_TOKEN"):
+    assert word not in code, f"capture mentions {word}"
+assert capture["env"]["DEPENDENCY_STORE"] == "${{ inputs.dependency_store }}", capture["env"]
+steps = {s.get("name"): s for s in capture["steps"]}
+dl = steps["Download the dependency store"]
+assert dl["if"] == "${{ inputs.dependency_store != '' }}", dl["if"]
+assert dl["with"] == {"name": "${{ inputs.dependency_store }}", "path": "${{ runner.temp }}/visual-deps-download"}, dl["with"]
+unpack = steps["Unpack the dependency store"]
+assert unpack["if"] == dl["if"], unpack["if"]
+assert 'tar -xf "${RUNNER_TEMP}/visual-deps-download/visual-deps-store.tar" -C "${store}" --no-same-owner' in unpack["run"], unpack["run"]
+offline = 'pnpm install --frozen-lockfile --offline --store-dir "${RUNNER_TEMP}/visual-deps-store"'
+names = [s.get("name") for s in capture["steps"]]
+for name in ("Build the base", "Build the pull request"):
+    assert names.index("Unpack the dependency store") < names.index(name), name
+    run = steps[name]["run"]
+    assert 'pnpm run "${BUILD_SCRIPT}"' in run, f"{name} must run build_script"
+    assert not re.search(r"^\s*pnpm build\s*$", run, re.M), f"{name} still runs pnpm build"
+    assert steps[name]["env"]["BUILD_SCRIPT"] == "${{ inputs.build_script }}", name
+    m = re.search(r'if \[ -n "\$\{DEPENDENCY_STORE\}" \]; then\n\s*(.+)\n', run)
+    assert m and m.group(1).strip() == offline, f"{name} must install offline from the store: {m and m.group(1)}"
+assert not [n for n in names if n and n.startswith("Fetch")], names
+PY
+
+# pages-visual-deps.yml: the only token is the run's own, in one step that
+# runs no project code, on every pull request (Dependabot and forks too).
+python3 -I - "$ROOT/.github/workflows/pages-visual-deps.yml" "$T/fetch.sh" "$T/pm.sh" <<'PY' || fail "pages-visual-deps.yml token step"
+import re, sys, yaml
+text = open(sys.argv[1]).read()
+wf = yaml.safe_load(text)
+on = wf.get("on", wf.get(True))
+assert "secrets" not in on["workflow_call"], "pages-visual-deps.yml takes no secrets"
+assert "secrets." not in text, "pages-visual-deps.yml reads no secret"
+assert wf["permissions"] == {}, wf["permissions"]
+assert list(wf["jobs"]) == ["fetch"], list(wf["jobs"])
+job = wf["jobs"]["fetch"]
+assert job["permissions"] == {"contents": "read", "packages": "read"}, job["permissions"]
+# Exactly this: skipped on a fork's pull request (#61), and no actor or
+# Dependabot condition, so Dependabot pull requests are not skipped.
+want = ("(github.event_name != 'pull_request' || "
+        "contains(fromJSON('[\"opened\",\"reopened\",\"synchronize\"]'), github.event.action)) && "
+        "(github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)")
+assert " ".join(job["if"].split()) == want, job["if"]
+assert "actor" not in job["if"] and "dependabot" not in job["if"].lower(), job["if"]
+token_steps = [s for s in job["steps"] if "token" in yaml.safe_dump(s.get("env", {})).lower()]
+assert [s["name"] for s in token_steps] == ["Fetch the dependencies"], [s.get("name") for s in token_steps]
+fetch = token_steps[0]
+assert fetch["env"]["NODE_AUTH_TOKEN"] == "${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token || '' }}", fetch["env"]
+names = [s.get("name") for s in job["steps"]]
+assert names.index("Set up Node.js") < names.index("Check the pnpm version") < names.index("Set up pnpm") < names.index("Fetch the dependencies"), names
+open(sys.argv[3], "w").write([s for s in job["steps"] if s.get("name") == "Check the pnpm version"][0]["run"])
+run = fetch["run"]
+for bad in ("pnpm install", "pnpm run", "pnpm exec", "pnpm build", "npx", "node "):
+    assert bad not in run, f"the fetch step must not run {bad}"
+fetches = re.findall(r"pnpm fetch[^\n)]*", run)
+assert fetches and all("--ignore-scripts" in f and "--ignore-pnpmfile" in f for f in fetches), fetches
+assert re.findall(r"\bcp [^\n]*", run) == ['cp "${lockfile}" "${dir}/pnpm-lock.yaml"'], "only the lockfile is copied"
+assert "'@singleton-sd:registry=https://npm.pkg.github.com/' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' > \"${dir}/.npmrc\"" in run, "the fetch .npmrc sends the token to npm.pkg.github.com only"
+for s in job["steps"]:
+    if "actions/checkout@" in s.get("uses", ""):
+        assert s["with"]["persist-credentials"] is False, s["name"]
+        assert s["with"]["sparse-checkout-cone-mode"] is False and "sparse-checkout" in s["with"], s["name"]
+        # Each file pattern has a !name/ line, so a folder of that name
+        # (and its contents) stays out (.github#332).
+        pats = [l.strip() for l in s["with"]["sparse-checkout"].splitlines() if l.strip()]
+        files = [p for p in pats if not p.startswith("!")]
+        for p in files:
+            assert "!" + re.search(r"[^/}]+$", p).group(0) + "/" in pats, (s["name"], p, pats)
+# pnpm/action-setup gets the checked version, so devEngines cannot pick
+# another pnpm (.github#332).
+check = [s for s in job["steps"] if s.get("name") == "Check the pnpm version"][0]
+setup = [s for s in job["steps"] if s.get("name") == "Set up pnpm"][0]
+assert check.get("id") == "pnpm", check.get("id")
+assert setup["with"].get("version") == "${{ steps.pnpm.outputs.version }}", setup["with"]
+assert "artifact_name" in on["workflow_call"]["outputs"]
+up = [s for s in job["steps"] if "actions/upload-artifact@" in s.get("uses", "")]
+assert len(up) == 1 and up[0]["with"]["path"] == "${{ env.DEPS_TAR }}", up
+open(sys.argv[2], "w").write(run)
+PY
+
+# The fetch step's behaviour, with a stub pnpm that records what it sees.
+mkdir -p "$T/bin" "$T/fe"
+cat >"$T/bin/pnpm" <<'SH'
+#!/usr/bin/env bash
+{ echo "pwd=$(pwd)"; echo "args=$*"; echo "files=$(ls -A | tr '\n' ' ')"; echo "token=${NODE_AUTH_TOKEN:-}"; } >>"$PNPM_LOG"
+store=""; while [ $# -gt 0 ]; do [ "$1" = --store-dir ] && store="$2"; shift; done
+mkdir -p "$store/v10/files/00" && printf '#!/bin/sh\n' >"$store/v10/files/00/bin-exec" && chmod +x "$store/v10/files/00/bin-exec"
+[ -z "${PNPM_FAIL:-}" ]
+SH
+chmod +x "$T/bin/pnpm"
+fetch_run() {
+  # repo_private working_directory [base]
+  rm -rf "$T/fe/ws" "$T/fe/tmp" "$T/fe/log" "$T/fe/env"; mkdir -p "$T/fe/ws" "$T/fe/tmp"
+  (cd "$T/fe/ws" && eval "$4" && PATH="$T/bin:$PATH" PNPM_LOG="$T/fe/log" NODE_AUTH_TOKEN=tok RUNNER_TEMP="$T/fe/tmp" GITHUB_ENV="$T/fe/env" \
+    REPO_PRIVATE="$1" WORKING_DIRECTORY="$2" BASE_SHA="$3" bash "$T/fetch.sh") >"$T/out" 2>&1
+}
+lock_pub='lockfileVersion: 9.0'
+lock_priv="  '@singleton-sd/kit-ui@1.0.0':"
+fetch_run true apps/web "" "mkdir -p apps/web && echo '${lock_priv}' > apps/web/pnpm-lock.yaml" || fail "private repo fetch should pass: $(cat "$T/out")"
+grep -qx "files=.npmrc pnpm-lock.yaml " "$T/fe/log" || fail "the fetch folder must hold only the lockfile and the .npmrc: $(cat "$T/fe/log")"
+grep -qx "args=fetch --store-dir $T/fe/tmp/visual-deps-store --ignore-scripts --ignore-pnpmfile" "$T/fe/log" || fail "fetch args: $(cat "$T/fe/log")"
+grep -qx "token=tok" "$T/fe/log" || fail "the fetch should see the token"
+# shellcheck disable=SC2016 # literal ${NODE_AUTH_TOKEN}
+[ "$(cat "$T/fe/tmp/visual-deps-pr/.npmrc")" = "$(printf '%s\n' '@singleton-sd:registry=https://npm.pkg.github.com/' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}')" ] || fail "fetch .npmrc"
+tar -tvf "$T/fe/tmp/visual-deps-store.tar" | grep -q '^-rwx.*bin-exec$' || fail "the store tar must keep executable bits"
+grep -qx "DEPS_TAR=$T/fe/tmp/visual-deps-store.tar" "$T/fe/env" || fail "DEPS_TAR"
+if fetch_run false apps/web "" "mkdir -p apps/web && echo '${lock_priv}' > apps/web/pnpm-lock.yaml"; then fail "a public repo with @singleton-sd packages must be refused"; fi
+grep -q 'This repository is public' "$T/out" || fail "no public-repo error: $(cat "$T/out")"
+[ ! -e "$T/fe/log" ] || fail "pnpm must not run in a public repo with @singleton-sd packages"
+fetch_run false . "" "echo '${lock_pub}' > pnpm-lock.yaml" || fail "a public repo with public packages should pass: $(cat "$T/out")"
+[ ! -s "$T/fe/tmp/visual-deps-pr/.npmrc" ] || fail "a public repo's fetch .npmrc must hold no token line: $(cat "$T/fe/tmp/visual-deps-pr/.npmrc")"
+# Workspace: the nearest parent's lockfile.
+fetch_run true apps/web "" "mkdir -p apps/web && echo '${lock_pub}' > pnpm-lock.yaml" || fail "workspace root lockfile should pass: $(cat "$T/out")"
+grep -qx "pwd=$T/fe/tmp/visual-deps-pr" "$T/fe/log" || fail "workspace fetch dir"
+if fetch_run true apps/web "" "mkdir -p apps/web"; then fail "no lockfile must fail"; fi
+# A symlinked lockfile is refused, and pnpm never runs (.github#332).
+if fetch_run true . "" "echo '${lock_pub}' > real.yaml && ln -s real.yaml pnpm-lock.yaml"; then fail "a symlinked lockfile must be refused"; fi
+grep -q 'pnpm-lock.yaml is a symlink' "$T/out" || fail "no lockfile symlink error: $(cat "$T/out")"
+[ ! -e "$T/fe/log" ] || fail "pnpm must not run on a symlinked lockfile"
+# A stale lockfile inside a workspace: the workspace root's wins, as pnpm.
+fetch_run true apps/web "" "mkdir -p apps/web && echo '${lock_pub}' > pnpm-lock.yaml && echo 'packages: [apps/*]' > pnpm-workspace.yaml && echo stale > apps/web/pnpm-lock.yaml" || fail "workspace with stale lockfile: $(cat "$T/out")"
+[ "$(cat "$T/fe/tmp/visual-deps-pr/pnpm-lock.yaml")" = "${lock_pub}" ] || fail "the workspace root lockfile must win over a stale nested one"
+# No workspace: the nearest lockfile.
+fetch_run true apps/web "" "mkdir -p apps/web && echo root > pnpm-lock.yaml && echo '${lock_pub}' > apps/web/pnpm-lock.yaml" || fail "nearest lockfile: $(cat "$T/out")"
+[ "$(cat "$T/fe/tmp/visual-deps-pr/pnpm-lock.yaml")" = "${lock_pub}" ] || fail "without a workspace the nearest lockfile wins"
+
+# The pnpm version the pull request names must be a plain release.
+pm() { printf '%s' "$1" > "$T/pkg.json"; : > "$T/pm.out"; PACKAGE_JSON="$T/pkg.json" GITHUB_OUTPUT="$T/pm.out" bash "$T/pm.sh" >"$T/out" 2>&1; }
+for good in '{"packageManager":"pnpm@10.33.4"}' '{"packageManager":"pnpm@10.0.0+sha512.abc123"}' '{"packageManager":"pnpm@11.2.0"}'; do
+  pm "$good" || fail "packageManager ${good} should pass: $(cat "$T/out")"
+done
+# The version output is the plain X.Y.Z, without the hash (.github#332).
+pm '{"packageManager":"pnpm@10.0.0+sha512.abc123"}' && [ "$(cat "$T/pm.out")" = "version=10.0.0" ] || fail "version output: $(cat "$T/pm.out")"
+pm '{"packageManager":"pnpm@11.2.0","devEngines":{"packageManager":{"name":"pnpm","version":"11.2.0"}}}' || fail "a matching devEngines should pass: $(cat "$T/out")"
+[ "$(cat "$T/pm.out")" = "version=11.2.0" ] || fail "version output with devEngines: $(cat "$T/pm.out")"
+pm '{"packageManager":"pnpm@10.0.0","devEngines":{"runtime":{"name":"node"}}}' || fail "devEngines without packageManager should pass: $(cat "$T/out")"
+# A symlinked package.json is refused before it is read (.github#332).
+printf '{"packageManager":"pnpm@10.0.0"}' > "$T/real.json"; ln -sf "$T/real.json" "$T/link.json"
+if PACKAGE_JSON="$T/link.json" GITHUB_OUTPUT="$T/pm.out" bash "$T/pm.sh" >"$T/out" 2>&1; then fail "a symlinked package.json must be refused"; fi
+grep -q 'package.json is a symlink' "$T/out" || fail "no symlink error: $(cat "$T/out")"
+# A devEngines.packageManager that differs in any way is refused: version,
+# a range, a number, another name, an array or null.
+for bad in '{"packageManager":"pnpm@10.0.0","devEngines":{"packageManager":{"name":"pnpm","version":"7.0.0"}}}' \
+  '{"packageManager":"pnpm@10.0.0","devEngines":{"packageManager":{"name":"pnpm","version":"^10.0.0"}}}' \
+  '{"packageManager":"pnpm@10.0.0","devEngines":{"packageManager":{"name":"pnpm","version":7}}}' \
+  '{"packageManager":"pnpm@10.0.0","devEngines":{"packageManager":{"name":"yarn","version":"10.0.0"}}}' \
+  '{"packageManager":"pnpm@10.0.0","devEngines":{"packageManager":[{"name":"pnpm","version":"7.0.0"}]}}' \
+  '{"packageManager":"pnpm@10.0.0","devEngines":{"packageManager":null}}'; do
+  if pm "$bad"; then fail "devEngines ${bad} should fail"; fi
+  grep -q 'devEngines.packageManager must be' "$T/out" || fail "no devEngines error for ${bad}: $(cat "$T/out")"
+  [ ! -s "$T/pm.out" ] || fail "a refused devEngines must output no version"
+done
+for bad in '{}' '{"packageManager":"pnpm@https://x.example/p.tgz"}' '{"packageManager":"pnpm@github:a/b"}' '{"packageManager":"npm@10.0.0"}' '{"packageManager":"pnpm@10.0.0","packageManag\u0065r":"pnpm@file:../x"}' '{"packageManager":"pnpm@latest"}' '{"packageManager":"pnpm@9.15.0"}' '{"packageManager":"pnpm@8.6.0+sha512.abc123"}'; do
+  if pm "$bad"; then fail "packageManager ${bad} should fail"; fi
+done
+# The base is fetched too; a base that fails only warns.
+fetch_run true . abc "echo '${lock_pub}' > pnpm-lock.yaml && mkdir -p .visual-deps-base && echo '${lock_pub}' > .visual-deps-base/pnpm-lock.yaml" || fail "base fetch should pass: $(cat "$T/out")"
+[ "$(grep -c '^args=fetch' "$T/fe/log")" = 2 ] || fail "base and pull request should both be fetched"
+
+# The app fixture refuses a token in its build and screenshot scripts.
+cp -R "$ROOT/tests/fixtures" "$T/fx"
+# Stand-in for the fixture's one dependency (installed offline in CI).
+mkdir -p "$T/fx/pages-visual-app/node_modules/is-number"
+printf '%s\n' '{"name":"is-number","version":"7.0.0","main":"index.js"}' > "$T/fx/pages-visual-app/node_modules/is-number/package.json"
+printf '%s\n' 'module.exports = (n) => typeof n === "number";' > "$T/fx/pages-visual-app/node_modules/is-number/index.js"
+(cd "$T/fx/pages-visual-app" && env -u GITHUB_TOKEN -u GH_TOKEN -u NODE_AUTH_TOKEN node ./build-app.mjs) || fail "app fixture build without a token should pass"
+if (cd "$T/fx/pages-visual-app" && NODE_AUTH_TOKEN=x node ./build-app.mjs 2>/dev/null); then fail "app fixture build should refuse NODE_AUTH_TOKEN"; fi
+if (cd "$T/fx/pages-visual-app" && GITHUB_TOKEN=x node ./build-app.mjs 2>/dev/null); then fail "app fixture build should refuse GITHUB_TOKEN"; fi
+if (cd "$T/fx/pages-visual-app" && ACTIONS_ID_TOKEN_REQUEST_TOKEN=x VISUAL_SKIP_BASE=1 VISUAL_HEAD_SHA=abc node ./visual-app.mjs >/dev/null 2>&1); then fail "app fixture visual script should refuse an OIDC token"; fi
+(cd "$T/fx/pages-visual-app" && env -u GITHUB_TOKEN -u GH_TOKEN -u NODE_AUTH_TOKEN VISUAL_SKIP_BASE=1 VISUAL_HEAD_SHA=abc node ./visual-app.mjs >/dev/null) || fail "app fixture visual script should pass"
 
 # The fixture: one changed and one unchanged page against a base build.
 cp -R "$ROOT/tests/fixtures/pages-visual" "$T/head"

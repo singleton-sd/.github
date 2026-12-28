@@ -2,6 +2,9 @@
 # (GitHub job context, Sep 2026). pages-smoke.yml checks out this reusable
 # workflow's own repo and SHA; it must not pin self-checkout at v1.
 paths:
+  .github/workflows/pages-visual-deps.yml:
+    ignore:
+      - 'property "workflow_sha" is not defined'
   .github/workflows/pages-smoke.yml:
     ignore:
       - 'property "workflow_repository" is not defined'
@@ -84,6 +87,13 @@ paths:
       - 'unexpected key "queue" for "concurrency" section'
   # pages-visual.yml (.github#127): job.workflow_* and queue: max, as above.
   .github/workflows/pages-visual.yml:
+    ignore:
+      - 'property "workflow_repository" is not defined'
+      - 'property "workflow_sha" is not defined'
+      - 'unexpected key "queue" for "concurrency" section'
+  # assets-publish-github-packages.yml (.github#270): job.workflow_* and
+  # queue: max on the github-packages job, as above.
+  .github/workflows/assets-publish-github-packages.yml:
     ignore:
       - 'property "workflow_repository" is not defined'
       - 'property "workflow_sha" is not defined'

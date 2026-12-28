@@ -10,7 +10,8 @@
 #          installs, runs validate / test / build, packs the npm tarball and
 #          the catalog archive. The only job that runs caller or npm code.
 #   npm    (id-token: write for npm Trusted Publishing, in the caller's `npm`
-#          environment) verifies the artifact and publishes the tarball with
+#          environment; public repos only, on ubuntu-latest, .github#270)
+#          verifies the artifact and publishes the tarball with
 #          --provenance --ignore-scripts. No checkout of the caller, no install.
 #   pages  (id-token: write for the main-only Key Vault read of the
 #          singleton-release App key, .github#110) verifies the artifact,
@@ -29,7 +30,9 @@ on:
           '["ubuntu-latest"]'. Empty (the default) picks the singleton-home-1 amd64 runners
           ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
           repo is private, and ubuntu-latest otherwise (public repos)
-          (.github#70).
+          (.github#70). Not the npm job: it runs only for public repos, on
+          ubuntu-latest, because npm Trusted Publishing needs a
+          GitHub-hosted runner (.github#270).
         type: string
         default: ""
       tag:
@@ -48,7 +51,9 @@ on:
         type: string
         default: dist
       npm_publish:
-        description: Publish the package to npmjs.com with Trusted Publishing
+        description: >-
+          Publish the package to npmjs.com with Trusted Publishing. Public
+          repos only: a private repo never publishes to npmjs (.github#270).
         type: boolean
         default: true
       pages:
@@ -186,6 +191,13 @@ jobs:
           default_branch: ${{ github.event.repository.default_branch || 'main' }}
           artifact: assets-publish-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.dry_run && '-dry-run' || '' }}
 
+      # The npm job skips a private repo (or an unknown visibility) silently
+      # by its if:, so say why here (.github#270).
+      - name: Note the npmjs skip
+        if: ${{ !inputs.dry_run && inputs.npm_publish && format('{0}', github.event.repository.private) != 'false' }}
+        run: |
+          echo "::notice::Private repo: npmjs is skipped. To publish the package, add assets-publish-github-packages.yml (docs/assets.md#github-packages)."
+
       - name: Job summary
         if: ${{ always() }}
         env:
@@ -210,10 +222,17 @@ jobs:
   npm:
     name: npm
     needs: build
-    if: ${{ !inputs.dry_run && inputs.npm_publish }}
+    # npmjs only for a public caller repo, by the event's visibility, never an
+    # input: a private repo (or an unknown visibility) never reaches npmjs
+    # (Pato, 27 Dec 2026: "we are not paying for private npmjs so private go
+    # to github", .github#270).
+    if: ${{ !inputs.dry_run && inputs.npm_publish && format('{0}', github.event.repository.private) == 'false' }}
     # id-token: write for npm Trusted Publishing only. No caller checkout, no
     # install: the tarball is verified and published with --ignore-scripts.
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    # GitHub-hosted whatever runs_on says: npm Trusted Publishing and
+    # --provenance support only cloud-hosted runners
+    # (docs.npmjs.com/trusted-publishers, .github#270).
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     # Runs in the caller repo's `npm` environment, limited to the default
     # branch (docs/assets.md, singleton-sd/engineering#571). Only this job:
@@ -320,6 +339,10 @@ jobs:
             tag=""
           elif [ "${tag_rc}" -ne 0 ]; then
             fail "npm-backport-tag.sh failed (exit ${tag_rc}) for ${VERSION} against npm latest."
+          elif [ -n "${tag}" ] && [ "${tag}" != backport ]; then
+            # Exit 0 decides only "backport" or nothing; anything else would
+            # publish with no --tag and make this version latest (.github#250).
+            fail "npm-backport-tag.sh printed an unexpected decision for ${VERSION}."
           fi
           if [ "${tag}" = backport ]; then
             echo "::notice::npm latest is ${latest}; publishing ${VERSION} under the backport dist-tag."

@@ -38,7 +38,8 @@ on:
         type: string
         default: when-lead-intake-enabled
       preview_base_path:
-        description: Optional Astro/base path for PR preview builds (e.g. /pr-preview/pr-12/)
+        description: >-
+          Optional Astro/base path for PR preview builds (e.g. /pr-preview/pr-12/). Retired with deployed pull request previews (.github#277): still works on @v1, removed in the next major (.github#283); do not use.
         type: string
         default: ""
       run_a11y:
@@ -62,7 +63,7 @@ on:
         description: >-
           Optional override for App Configuration PUBLIC_TURNSTILE_SITE_KEY
           (public site key only). Non-empty values win over the store.
-          Preview callers may pass the Cloudflare dummy key.
+          Retired preview callers (.github#277) may pass the Cloudflare dummy key.
         type: string
         default: ""
       public_lead_intake_enabled:
@@ -218,6 +219,13 @@ jobs:
       run:
         working-directory: ${{ inputs.working_directory }}
     steps:
+      # Deprecated (.github#322): @v1 still builds under the preview base
+      # path, and v2 removes it (#283).
+      - name: Warn that preview_base_path is deprecated
+        if: ${{ inputs.preview_base_path != '' }}
+        # Before the checkout, so not in the job's working_directory.
+        working-directory: ${{ runner.temp }}
+        run: echo "::warning title=preview_base_path is deprecated::Deployed pull request previews are retired (.github#277). @v1 still builds under preview_base_path, but v2 removes it (.github#283). Build on pull requests without it and deploy only from the default branch."
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
