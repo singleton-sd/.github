@@ -83,9 +83,21 @@ export function readInputs(env) {
   };
 }
 
+/**
+ * working_directory as git prints paths under it: `packages//web`,
+ * `packages/./web` and `./packages/web/` all give `packages/web`, and the
+ * repository root gives `.` (.github#245). readInputs() and checkInputs()
+ * already refuse absolute paths and `..`.
+ */
+export function normalizeWorkingDirectory(workingDirectory) {
+  const wd = path.posix.normalize(workingDirectory || '.').replace(/\/+$/, '');
+  return wd === '' || wd === '.' ? '.' : wd;
+}
+
 /** Repo-relative paths the release commit may touch. */
 export function allowedFiles({ workingDirectory, bumpPackageJson }) {
-  const wd = workingDirectory === '.' ? '' : `${workingDirectory.replace(/^\.\/+/, '').replace(/\/+$/, '')}/`;
+  const dir = normalizeWorkingDirectory(workingDirectory);
+  const wd = dir === '.' ? '' : `${dir}/`;
   const files = [`${wd}CHANGELOG.md`];
   if (bumpPackageJson) files.push(`${wd}package.json`, ...LOCK_FILES.map((f) => `${wd}${f}`));
   return files;
