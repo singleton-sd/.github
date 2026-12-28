@@ -32,9 +32,9 @@ ROOT = Path(sys.argv[1])
 WORKFLOWS = ROOT / ".github" / "workflows"
 # Different Apps (db-template read App, per-copy write App), not singleton-release.
 DIRECT_TOKEN_ALLOWED = {"db-template-sync.yml"}
-# Marketing Pages deploys: previews run on pull requests, which the main-only
-# credential can never serve, and the callers are not on Key Vault yet. Moves
-# with the marketing preview issues (.github#110 follow-up).
+# Marketing Pages deploys: the retired preview mode (.github#277, still on @v1
+# until .github#301 and #283) runs on pull requests, which the main-only
+# credential can never serve, and the callers are not on Key Vault yet.
 DEFERRED = {"pages-deploy.yml"}
 # Jobs here may hold id-token: write only to mint the App token.
 RELEASE_WORKFLOWS = {"release-version.yml", "lib-publish.yml"}

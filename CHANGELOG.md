@@ -4,6 +4,33 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **No deployed pull request previews; visual checks for app frontends**
+  (.github#277). The `pages-preview.yml` org starter is removed: it deployed
+  each pull request with the release App key. The new `pages-visual.yml`
+  starter calls `pages-visual.yml` and `pages-visual-images.yml` for
+  Playwright checks and desktop and mobile screenshots on the pull request.
+  `pages-visual.yml` gains `build_script` (default `build`, so marketing
+  callers are unchanged) and `dependency_store`. The new reusable
+  `pages-visual-deps.yml` is for app frontends with private packages. It
+  fetches them with the run's `GITHUB_TOKEN` (`packages: read`, which the
+  caller grants) in its own job, which runs no pull request code (only the
+  lockfile, in an empty folder, with an `.npmrc` that sends the token to
+  npm.pkg.github.com only). It uploads the pnpm store, and `pages-visual.yml`
+  installs offline from it, so the job that runs pull request code holds no
+  token. No secret, so Dependabot pull requests work. A fork's pull request
+  skips the fetch (#61), a public repository refuses `@singleton-sd`
+  packages (its artifacts are public), the pull request's `packageManager`
+  must be a plain `pnpm@X.Y.Z` at 10.0.0 or later, and the store goes through the artifact as a
+  tar so executable bits survive.
+  `preview_url` and the `@v1` preview inputs (`mode: preview`,
+  `preview_base_path`) are marked retired. They still work on `@v1`:
+  leasemate-marketing moves off them in .github#301, and the next major
+  removes them (.github#283). The visual comment heading is now "Visual
+  review". docs/pages.md and the README drop the preview deploy
+  instructions and point the production credential question at
+  singleton-sd/engineering#577. Tests in `scripts/pages-visual-inputs.test.sh`
+  and the `pages-visual-app-*` self-test jobs.
+
 - **lib-publish: the Storybook deploys through `pages-deploy-app.yml`**
   (.github#173). `storybook-deploy` is now a nested call to
   `pages-deploy-app.yml`, the one job allowed to run wrangler with the

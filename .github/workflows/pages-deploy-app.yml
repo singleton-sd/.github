@@ -7,8 +7,9 @@
 # same-repo pull request would get previews on branch pr-<number>; a fork
 # pull request is skipped. Callers never deploy on pull requests: no pull
 # request run may get the token, and deployed pull request previews are
-# retired (.github#277). lib-publish's Storybook dry run calls it on a pull
-# request with dry_run: true (no login, no token).
+# retired (.github#277; the preview plan goes in the next major, #283).
+# lib-publish's Storybook dry run calls it on a pull request with
+# dry_run: true (no login, no token).
 #
 # lib-publish.yml calls it nested for its Storybook (.github#173), with
 # newest_release_tag so an older release never replaces a newer one.
@@ -42,8 +43,8 @@
 # pages-build-app (a _worker.js directory and a _routes.json that routes only
 # /api/bff/*; ADR-026 Amendment 19 Dec 2026, rules/ci.md, #66). The worker is
 # uploaded, never run here. Its secret and BFF origin go on the Pages
-# Production environment only, never Preview: pr-<n> previews run the PR's
-# own Function code.
+# Production environment only, never Preview: a pr-<n> preview (retired,
+# .github#277) would run the PR's own Function code.
 #
 # Callers grant contents: read and id-token: write.
 name: Pages deploy for apps
