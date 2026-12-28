@@ -7,12 +7,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 - **check-node-setup: no warning when the followed path may not be the
   script that runs** (.github#189). The script follower no longer follows
   a sibling path after a `cd`/`pushd`, unless it was made absolute with
-  `$(cd … && pwd)`, `$0` forms in a sourced script, `BASH_SOURCE` and
-  `source` under `sh` (including a `#!/bin/sh` script run as `./PATH`), a
-  relative `.github-workflows-src/scripts/X.sh` after a `cd` or under a
-  `working-directory` (step, job or workflow `defaults.run`), or any
-  script in a step whose `shell:` is not bash or sh. `>|` is no longer
-  read as a pipe. Direct hits are unchanged.
+  `$(cd … && pwd)`, `$0` forms in a script sourced from a workflow step
+  (or from a script that changes directory; a script sourced from one run
+  with `bash`/`sh` keeps its caller's `$0`, so it is still followed),
+  `BASH_SOURCE` and `source` under `sh` (including a `#!/bin/sh` script
+  run as `./PATH`), a relative `.github-workflows-src/scripts/X.sh` after
+  a `cd` or under a `working-directory` (step, job or workflow
+  `defaults.run`), or, in a step whose `shell:` is not bash or sh, any
+  script but one run as `bash PATH` or `sh PATH`. `shell:
+  /usr/bin/env bash {0}` counts as bash. `>|` is no longer read as a
+  pipe. Direct hits are unchanged.
 
 - **release-version: the committer identity is pinned by a test**
   (.github#244). A new test in `scripts/release-version-push.test.mjs`

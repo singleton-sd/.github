@@ -449,11 +449,14 @@ test("a path that may not be the script that runs is not followed (#189)", () =>
     "eval-cd.sh": 'eval "cd /tmp"\nbash "$(dirname "$0")/npm.sh"\n',
     "cd-abs.sh": 'D="$(cd "$(dirname "$0")" && pwd)"\ncd /tmp\nbash "$D/npm.sh"\n',
     "cd-then-abs.sh": 'cd build\nD="$(cd "$(dirname "$0")" && pwd)"\nbash "$D/npm.sh"\n',
-    // 2. $0 forms in a sourced script.
+    // 2. $0 forms in a script sourced from a step, or from a script that
+    // changes directory.
     "zero.sh": 'bash "$(dirname "$0")/npm.sh"\n',
     "zero-var.sh": 'D="$(cd "$(dirname "$0")" && pwd)"\nbash "$D/npm.sh"\n',
     "bash-source.sh": 'bash "$(dirname "${BASH_SOURCE[0]}")/npm.sh"\n',
     "sources-zero.sh": 'source "$(dirname "${BASH_SOURCE[0]}")/zero.sh"\n',
+    "cd-sources-zero.sh": 'D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\ncd /tmp\nsource "$D/zero.sh"\n',
+    "sources-sources-zero.sh": 'source "$(dirname "${BASH_SOURCE[0]}")/sources-zero.sh"\n',
     // 5. BASH_SOURCE and source under sh.
     "sh-source.sh": 'source "$(dirname "$0")/npm.sh"\n',
     "sh-dot.sh": '. "$(dirname "$0")/npm.sh"\n',
@@ -467,12 +470,24 @@ test("a path that may not be the script that runs is not followed (#189)", () =>
   }
   assert.equal(run("cd-abs.sh"), "npm (in scripts/npm.sh) (in scripts/cd-abs.sh)");
   // 2: entered with source or . from a step, $0 is the runner's script.
-  const sourced = { shell: "bash", sourced: true };
+  const sourced = { shell: "bash", zeroOk: false };
   assert.equal(run("zero.sh", sourced), null);
   assert.equal(run("zero-var.sh", sourced), null);
   assert.equal(run("bash-source.sh", sourced), "npm (in scripts/npm.sh) (in scripts/bash-source.sh)");
   assert.equal(run("zero.sh"), "npm (in scripts/npm.sh) (in scripts/zero.sh)");
-  assert.equal(run("sources-zero.sh"), null);
+  // Sourced from a script run with bash, $0 is still that script's path.
+  assert.equal(run("sources-zero.sh"), "npm (in scripts/npm.sh) (in scripts/zero.sh) (in scripts/sources-zero.sh)");
+  assert.equal(
+    run("sources-sources-zero.sh"),
+    "npm (in scripts/npm.sh) (in scripts/zero.sh) (in scripts/sources-zero.sh) (in scripts/sources-sources-zero.sh)",
+  );
+  assert.equal(
+    runNodeCommand("bash .github-workflows-src/scripts/sources-zero.sh", root),
+    "npm (in scripts/npm.sh) (in scripts/zero.sh) (in scripts/sources-zero.sh)",
+  );
+  // ... but not after that script changes directory, nor from a step.
+  assert.equal(run("cd-sources-zero.sh"), null);
+  assert.equal(runNodeCommand("source .github-workflows-src/scripts/sources-zero.sh", root), null);
   assert.equal(runNodeCommand("source .github-workflows-src/scripts/zero.sh", root), null);
   assert.equal(runNodeCommand(". .github-workflows-src/scripts/bash-source.sh", root), "npm (in scripts/npm.sh) (in scripts/bash-source.sh)");
   assert.equal(runNodeCommand("bash .github-workflows-src/scripts/zero.sh", root), "npm (in scripts/npm.sh) (in scripts/zero.sh)");
@@ -482,7 +497,7 @@ test("a path that may not be the script that runs is not followed (#189)", () =>
     "npm (in scripts/npm.sh) (in scripts/zero.sh)",
   );
   // 5: entered with sh, or a #!/bin/sh script run as ./PATH.
-  const sh = { shell: "sh", sourced: false };
+  const sh = { shell: "sh", zeroOk: true };
   assert.equal(run("bash-source.sh", sh), null);
   assert.equal(run("sh-source.sh", sh), null);
   assert.equal(run("sh-dot.sh", sh), "npm (in scripts/npm.sh) (in scripts/sh-dot.sh)");
@@ -513,19 +528,33 @@ test("a path that may not be the script that runs is not followed (#189)", () =>
   assert.deepEqual(nodeBeforeSetup(jobDefaults, root), []);
   const wfDefaults = { ...wf([step]), defaults: { run: { "working-directory": "app" } } };
   assert.deepEqual(nodeBeforeSetup(wfDefaults, root), []);
-  // 5. A step whose shell is not bash or sh: nothing is followed. A direct
-  // node command is still found.
-  assert.deepEqual(nodeBeforeSetup(wf([{ ...step, shell: "pwsh" }]), root), []);
+  // 5. A step whose shell is not bash or sh follows only bash PATH and
+  // sh PATH, which start a shell of their own. A direct node command is
+  // still found.
+  assert.deepEqual(nodeBeforeSetup(wf([{ ...step, shell: "pwsh" }]), root), hit);
+  assert.equal(runNodeCommand("sh .github-workflows-src/scripts/npm.sh", root, false, { shell: "pwsh" }), "npm (in scripts/npm.sh)");
+  for (const run of ["source .github-workflows-src/scripts/npm.sh", ". .github-workflows-src/scripts/npm.sh", "./.github-workflows-src/scripts/npm.sh"]) {
+    assert.equal(runNodeCommand(run, root, false, { shell: "pwsh" }), null, run);
+  }
+  // Entered with sh from a cmd step, BASH_SOURCE is still unset.
+  assert.equal(runNodeCommand("sh .github-workflows-src/scripts/bash-source.sh", root, false, { shell: "cmd" }), null);
+  assert.equal(
+    runNodeCommand("bash .github-workflows-src/scripts/bash-source.sh", root, false, { shell: "cmd" }),
+    "npm (in scripts/npm.sh) (in scripts/bash-source.sh)",
+  );
   assert.deepEqual(nodeBeforeSetup(wf([{ ...step, shell: "bash -e {0}" }]), root), hit);
   const jobShell = wf([step]);
   jobShell.jobs.j.defaults = { run: { shell: "python {0}" } };
-  assert.deepEqual(nodeBeforeSetup(jobShell, root), []);
+  assert.deepEqual(nodeBeforeSetup(jobShell, root), hit);
+  assert.deepEqual(nodeBeforeSetup(wf([{ ...step, run: "source .github-workflows-src/scripts/npm.sh", shell: "python {0}" }]), root), []);
   assert.equal(runNodeCommand("npm ci", root, false, { shell: "pwsh" }), "npm");
   assert.equal(shellKind(undefined), "bash");
   assert.equal(shellKind("sh -e {0}"), "sh");
   assert.equal(shellKind("/usr/bin/bash --noprofile {0}"), "bash");
   assert.equal(shellKind("pwsh"), null);
   assert.equal(shellKind("bashful"), null);
+  assert.equal(shellKind("/usr/bin/env bash {0}"), "bash");
+  assert.equal(shellKind("/usr/bin/env sh -e {0}"), "sh");
 });
 
 test(">| is a redirection, so its target is not read as a command (#189)", () => {

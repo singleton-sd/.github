@@ -84,12 +84,15 @@
  * a sibling through $(dirname "$0"), ${BASH_SOURCE%/*} or a variable set
  * from them, in a script that runs cd or pushd anywhere (unless the
  * variable was made absolute with $(cd ... && pwd) before any); $0 forms in a
- * script entered with source or .; BASH_SOURCE forms and source in a
+ * script entered with source or . from a workflow step (whose $0 is the
+ * runner's script), or from a script that runs cd or pushd, or from one
+ * entered so itself; BASH_SOURCE forms and source in a
  * script entered with sh (or run as ./PATH with a #!/bin/sh line); a
  * relative .github-workflows-src/scripts/X.sh in a workflow step that has
  * a working-directory other than the workspace (step, job or workflow
- * defaults.run) or that runs cd or pushd; and any script in a step whose
- * shell: is not bash or sh. A >| redirection is not read as a pipe. The cd
+ * defaults.run) or that runs cd or pushd; and, in a step whose shell: is
+ * not bash or sh, any script but one run as bash PATH or sh PATH. A >|
+ * redirection is not read as a pipe. The cd
  * and pushd test is coarse: the word anywhere (a comment, a string, an
  * eval, a function or a subshell too) stops following, so it can miss a
  * script but not warn wrongly.
@@ -599,29 +602,33 @@ const ZERO = /\$\{?0\}?(?![\w}])|\$\{0\}/;
 
 /**
  * How a script is entered: shell is "bash" or "sh" (dash: no BASH_SOURCE, no
- * source), and sourced is true for source or . (then $0 is the caller's, not
- * the script's).
+ * source), or null in a workflow step whose shell is neither; zeroOk is true
+ * when $0 still names a file beside the script. bash, sh and ./ set it; a
+ * source or . from a script keeps the script's value unless that script
+ * runs cd or pushd; a source or . from a step clears it, since a step's $0
+ * is the runner's own script.
  */
-const BASH = Object.freeze({ shell: "bash", sourced: false });
+const BASH = Object.freeze({ shell: "bash", zeroOk: true });
 
 /**
- * "bash" or "sh" for a step's shell: (bash when none is set), or null for
- * any other shell, whose scripts are not followed (.github#189).
+ * "bash" or "sh" for a step's shell: (bash when none is set; a path or
+ * /usr/bin/env form too), or null for any other shell, in which only
+ * bash PATH and sh PATH lines are followed (.github#189).
  */
 export function shellKind(shell) {
   if (shell === undefined || shell === null || String(shell).trim() === "") return "bash";
-  return /^(?:\/(?:usr\/)?bin\/)?(bash|sh)(?:\s|$)/.exec(String(shell).trim())?.[1] ?? null;
+  return /^(?:\/usr\/bin\/env[ \t]+)?(?:\/(?:usr\/)?bin\/)?(bash|sh)(?:\s|$)/.exec(String(shell).trim())?.[1] ?? null;
 }
 
 /**
  * Whether a sibling path (or the variable it goes through) can be followed:
- * not $0 in a sourced script, not BASH_SOURCE under sh, and not a relative
+ * not $0 where it no longer names a sibling, not BASH_SOURCE under sh, and not a relative
  * one (not made absolute with cd ... && pwd) in a script that changes
  * directory anywhere (a cd below the call can run first, in a loop or a
  * function called earlier) (.github#189).
  */
 function siblingOk(kind, entry, changesDir) {
-  if (entry.sourced && kind.zero) return false;
+  if (!entry.zeroOk && kind.zero) return false;
   if (entry.shell === "sh" && kind.bashSource) return false;
   return !(kind.relative && changesDir);
 }
@@ -697,7 +704,8 @@ export function scriptCalls(text, mode = "workflow", entry = BASH, workingDir = 
  * scriptCalls with how each script is entered: [{ name, entry }]. entry is
  * how text itself runs. Since .github#189 these are not followed: a sibling
  * path in a text that runs cd or pushd anywhere, unless it was made
- * absolute ($(cd ... && pwd)) before any; $0 forms in a sourced text;
+ * absolute ($(cd ... && pwd)) before any; $0 forms where entry.zeroOk is
+ * false;
  * BASH_SOURCE forms and source under sh; and a workflow step's relative
  * .github-workflows-src/ path in a step that runs cd or pushd or has a
  * working-directory.
@@ -739,19 +747,24 @@ function scriptRuns(text, mode = "workflow", entry = BASH, workingDir = false) {
     let next = null;
     if (runner) {
       const how = runner[0].trim();
-      // sh (dash) has no source.
-      if (how === "source" && entry.shell === "sh") continue;
+      const starts = how === "bash" || how === "sh";
+      // sh (dash) has no source; a step in another shell runs only bash and
+      // sh as commands of their own.
+      if ((how === "source" && entry.shell === "sh") || (!starts && entry.shell === null)) continue;
       const word = firstWord(command.slice(runner[0].length));
       if (word) name = scriptName(word.replace(/["']/g, ""), mode, vars, at);
-      next = how === "bash" || how === "sh" ? { shell: how, sourced: false } : { shell: entry.shell, sourced: true };
-    } else if (mode === "workflow") {
+      // A step's or composite's $0 is the runner's script; a script's $0
+      // stays its own path until it changes directory.
+      const zeroOk = mode === "script" && entry.zeroOk && !changesDir;
+      next = starts ? { shell: how, zeroOk: true } : { shell: entry.shell, zeroOk };
+    } else if (mode === "workflow" && entry.shell !== null) {
       const word = firstWord(command);
       if (word) name = WORKFLOW_DIRECT.exec(word)?.[1] ?? null;
       if (name && (workingDir || changesDir)) name = null;
       // ./PATH runs under its #! line.
-      next = { shell: "shebang", sourced: false };
+      next = { shell: "shebang", zeroOk: true };
     }
-    const same = (run) => run.name === name && run.entry.shell === next.shell && run.entry.sourced === next.sourced;
+    const same = (run) => run.name === name && run.entry.shell === next.shell && run.entry.zeroOk === next.zeroOk;
     if (name && !runs.some(same)) runs.push({ name, entry: next });
   }
   return runs;
@@ -767,9 +780,9 @@ export function scriptNodeCommand(name, root, seen = new Set(), entry = BASH) {
   const source = readFileSync(path, "utf8");
   if (entry.shell === "shebang") {
     const sh = /^#![ \t]*(?:\/usr\/bin\/env[ \t]+)?(?:\/(?:usr\/)?bin\/)?sh(?:\s|$)/.test(source);
-    entry = { shell: sh ? "sh" : "bash", sourced: false };
+    entry = { shell: sh ? "sh" : "bash", zeroOk: true };
   }
-  const key = `${name} ${entry.shell} ${entry.sourced}`;
+  const key = `${name} ${entry.shell} ${entry.zeroOk}`;
   if (seen.has(key)) return null;
   seen.add(key);
   for (const command of commandStarts(source)) {
@@ -777,9 +790,7 @@ export function scriptNodeCommand(name, root, seen = new Set(), entry = BASH) {
     if (m) return `${m[1]} (in scripts/${name})`;
   }
   for (const run of scriptRuns(source, "script", entry)) {
-    // A script sourced from a sourced script is sourced too.
-    const how = run.entry.sourced ? { shell: run.entry.shell, sourced: true } : run.entry;
-    const found = scriptNodeCommand(run.name, root, seen, how);
+    const found = scriptNodeCommand(run.name, root, seen, run.entry);
     if (found) return `${found} (in scripts/${name})`;
   }
   return null;
@@ -792,13 +803,11 @@ export function scriptNodeCommand(name, root, seen = new Set(), entry = BASH) {
 export function runNodeCommand(script, root = null, composite = false, step = {}) {
   const direct = nodeCommand(script);
   if (direct || !root) return direct;
-  // A step whose shell is not bash or sh: its scripts are not followed
-  // (.github#189). A step's $0 is the runner's own script, so a script it
-  // sources is entered as sourced.
+  // A step whose shell is not bash or sh follows only bash PATH and sh PATH
+  // lines (.github#189). A step's $0 is the runner's own script.
   const shell = shellKind(step.shell);
-  if (shell === null) return null;
   const seen = new Set();
-  for (const run of scriptRuns(script, composite ? "composite" : "workflow", { shell, sourced: false }, Boolean(step.workingDir))) {
+  for (const run of scriptRuns(script, composite ? "composite" : "workflow", { shell, zeroOk: false }, Boolean(step.workingDir))) {
     const found = scriptNodeCommand(run.name, root, seen, run.entry);
     if (found) return found;
   }
