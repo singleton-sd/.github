@@ -360,41 +360,53 @@ jobs:
       - name: Require Turnstile site key from App Configuration
         env:
           TURNSTILE_POLICY: ${{ inputs.turnstile_policy }}
+          TURNSTILE_KEY_WHERE: PUBLIC_TURNSTILE_SITE_KEY in Azure App Configuration
         run: |
           set -euo pipefail
-          # Keep in sync with scripts/check-turnstile-policy.sh (tested in self-test).
-          # BEGIN lead-intake-flag
-          # Read the flag as the sites do (.github#306): trim it as JavaScript's
-          # String.prototype.trim() does, whatever the runner's locale, lowercase it,
-          # and take true, 1 or yes as on (leasemate-marketing
-          # src/lib/lead-intake-flag.ts).
-          enabled="$(python3 -I -c '
-          import os
-          ws = "\t\n\v\f\r \u00a0\u1680" + "".join(map(chr, range(0x2000, 0x200B))) + "\u2028\u2029\u202f\u205f\u3000\ufeff"
-          flag = os.environb.get(b"PUBLIC_LEAD_INTAKE_ENABLED", b"").decode("utf-8", "surrogateescape").strip(ws).lower()
-          print(1 if flag in ("true", "1", "yes") else 0)
-          ')"
-          # END lead-intake-flag
-          case "${TURNSTILE_POLICY}" in
-            always)
-              if [ -z "${PUBLIC_TURNSTILE_SITE_KEY:-}" ]; then
-                echo "::error::Set PUBLIC_TURNSTILE_SITE_KEY in Azure App Configuration (public site key only)."
-                exit 1
-              fi
-              ;;
-            when-lead-intake-enabled)
-              if [ "$enabled" = 1 ] && [ -z "${PUBLIC_TURNSTILE_SITE_KEY:-}" ]; then
-                echo "::error::Set PUBLIC_TURNSTILE_SITE_KEY in Azure App Configuration (public site key only) before enabling PUBLIC_LEAD_INTAKE_ENABLED."
-                exit 1
-              fi
-              ;;
-            *)
-              # Encode %, CR and LF for the workflow command (.github#197).
-              shown="${TURNSTILE_POLICY//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
-              echo "::error::Unknown turnstile_policy '${shown}' (expected always or when-lead-intake-enabled)."
-              exit 1
-              ;;
-          esac
+          # Set both keys, empty when App Configuration and the inputs have
+          # none (.github#306). The build reads .env, .env.local,
+          # .env.production and .env.production.local too, and a set
+          # variable wins over them, so a committed file cannot turn the
+          # form on behind this guard. A file that gives one a non-empty
+          # value fails the build rather than losing it without notice.
+          ignored=0
+          for k in PUBLIC_LEAD_INTAKE_ENABLED PUBLIC_TURNSTILE_SITE_KEY; do
+            if [ -z "${!k+set}" ]; then
+              printf '%s=\n' "${k}" >> "$GITHUB_ENV"
+              for f in .env .env.local .env.production .env.production.local; do
+                [ -f "${f}" ] || continue
+                # dotenv's line pattern (Vite reads .env files with dotenv),
+                # with JavaScript's \s; the last line for the key wins. Exit
+                # 3 means a non-empty value, 0 none; anything else fails.
+                rc=0
+                # shellcheck disable=SC2016
+                KEY="${k}" python3 -I -c '
+          import os, re, sys
+          ws = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+          S = f"[{ws}]"
+          text = re.sub(r"\r\n?", "\n", open(sys.argv[1], encoding="utf-8", errors="replace").read())
+          line = re.compile(rf"^{S}*(?:export{S}+)?([\w.-]+)(?:{S}*={S}*?|:{S}+?)({S}*\x27(?:\\\x27|[^\x27])*\x27|{S}*\"(?:\\\"|[^\"])*\"|{S}*`(?:\\`|[^`])*`|[^#\r\n]+)?{S}*(?:#.*)?$", re.M | re.A)
+          value = None
+          for m in line.finditer(text):
+              if m.group(1) == os.environ["KEY"]:
+                  value = (m.group(2) or "").strip(ws.replace("\u2000-\u200a", "".join(map(chr, range(0x2000, 0x200B)))))
+                  if value[:1] in ("\x27", "\"", "`") and value[-1:] == value[:1]:
+                      value = value[1:-1]
+          sys.exit(3 if value else 0)
+          ' "${f}" || rc=$?
+                case "${rc}" in
+                  0) ;;
+                  3)
+                    echo "::error::${f} sets ${k}, which this workflow does not read. Set ${k} in Azure App Configuration or the workflow input, and remove it from ${f}."
+                    ignored=1
+                    ;;
+                  *) echo "::error::Could not read ${f} (exit ${rc})."; exit 1 ;;
+                esac
+              done
+            fi
+          done
+          [ "${ignored}" = 0 ] || exit 1
+          bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/check-turnstile-policy.sh"
 
       - name: Build site with App Configuration
         env:

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Keep in sync with the "Require Turnstile site key" step in
-# .github/workflows/pages-build.yml
+# pages-build-app-config.yml runs this script. Keep the lead-intake-flag
+# block in sync with the "Require Turnstile site key" step in
+# .github/workflows/pages-build.yml (the test checks it).
 set -euo pipefail
+# Where the error tells the user to set the key.
+where="${TURNSTILE_KEY_WHERE:-repository variable PUBLIC_TURNSTILE_SITE_KEY}"
 # BEGIN lead-intake-flag
 # Read the flag as the sites do (.github#306): trim it as JavaScript's
 # String.prototype.trim() does, whatever the runner's locale, lowercase it,
@@ -17,13 +20,13 @@ print(1 if flag in ("true", "1", "yes") else 0)
 case "${TURNSTILE_POLICY}" in
   always)
     if [ -z "${PUBLIC_TURNSTILE_SITE_KEY:-}" ]; then
-      echo "::error::Set repository variable PUBLIC_TURNSTILE_SITE_KEY (public site key only)."
+      echo "::error::Set ${where} (public site key only)."
       exit 1
     fi
     ;;
   when-lead-intake-enabled)
     if [ "$enabled" = 1 ] && [ -z "${PUBLIC_TURNSTILE_SITE_KEY:-}" ]; then
-      echo "::error::Set repository variable PUBLIC_TURNSTILE_SITE_KEY (public site key only) before enabling PUBLIC_LEAD_INTAKE_ENABLED."
+      echo "::error::Set ${where} (public site key only) before enabling PUBLIC_LEAD_INTAKE_ENABLED."
       exit 1
     fi
     ;;
