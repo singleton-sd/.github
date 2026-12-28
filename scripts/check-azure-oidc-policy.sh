@@ -6,7 +6,7 @@ set -euo pipefail
 
 ROOT="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 
-python3 - "$ROOT" <<'PY'
+python3 -I - "$ROOT" <<'PY'
 import sys
 from pathlib import Path
 

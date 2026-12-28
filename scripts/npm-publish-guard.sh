@@ -65,7 +65,7 @@ fi
 errfile="$(mktemp)"
 meta=""
 set +e
-meta="$(python3 -c '
+meta="$(python3 -I -c '
 import json, re, sys
 path = sys.argv[1]
 with open(path, encoding="utf-8") as handle:
