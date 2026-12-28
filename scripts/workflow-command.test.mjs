@@ -62,6 +62,60 @@ test('runnerCommands reads both command forms and stop-commands, as the runner d
   assert.deepEqual(runnerCommands('a::error::x\n#[error]y'), []);
 });
 
+// .github#389: the runner (.NET) splits lines only at CR and LF, and trims only
+// leading whitespace, by its own set. JavaScript's `.` and trim() differ.
+test('runnerCommands treats U+2028, U+2029 and U+0085 as the runner does', () => {
+  // A property or message holding U+2028 or U+2029 is still one command.
+  assert.deepEqual(runnerCommands('::warning file=a\u2028b::m'), ['warning']);
+  assert.deepEqual(runnerCommands('::error title=a\u2029b::m\u2028::stop-commands::x'), ['error']);
+  // U+0085 is leading whitespace to .NET (not to trim()).
+  assert.deepEqual(runnerCommands('\u0085::error::x\n\u00a0\u3000::notice::y'), ['error', 'notice']);
+  // .NET's culture-aware StartsWith/IndexOf may skip format characters and NUL: counted.
+  assert.deepEqual(runnerCommands('\ufeff::error::x\n\u200b::notice::y\n#\u00ad#[warning]z\n:\u0000:debug::d'), ['error', 'notice', 'warning', 'debug']);
+  // ...but a line with any of them starts no stop, so nothing after is hidden.
+  assert.deepEqual(runnerCommands('\u200b::stop-commands::tok\n::error::x'), ['stop-commands', 'error']);
+  assert.deepEqual(runnerCommands('#\u200b#[ ##[stop-commands]tok\n::error::x'), ['stop-commands', 'error']);
+  assert.deepEqual(runnerCommands('::stop-commands x=:\u200b:y::tok\n::error::x'), ['stop-commands', 'error']);
+  // Only leading whitespace is trimmed: a stop token keeps a trailing space.
+  assert.deepEqual(runnerCommands('::stop-commands::t \n::t::\n::error::x'), ['stop-commands']);
+  // A token holding U+2028, U+2029, a tab or a colon resumes on its own line,
+  // in either form; the commands between are not run.
+  for (const token of ['t\u2028x', 'u\u2029v', 't\tx', 'a:b']) {
+    assert.deepEqual(runnerCommands(`::stop-commands::${token}\n::error::x\n::${token}::\n::notice::y`), ['stop-commands', 'resume', 'notice'], JSON.stringify(token));
+    assert.deepEqual(runnerCommands(`##[stop-commands]${token}\n::error::x\nx ##[${token}]\n::notice::y`), ['stop-commands', 'resume', 'notice'], JSON.stringify(token));
+  }
+  // The name is the text before the first space, so properties do not hide it.
+  assert.deepEqual(runnerCommands('::stop-commands::t\n::t x=1::\n::error::x'), ['stop-commands', 'resume', 'error']);
+});
+
+test('runnerCommands follows the runner on stop-commands tokens and the legacy fallback', () => {
+  // The runner refuses an empty token, a command name or pause-logging: nothing stops.
+  // It folds to upper case, so U+017F (long s) matches S.
+  for (const token of ['', 'error', 'WARNING', 'pause-logging', '\u017fet-output', 'add-ma\u017fk']) {
+    assert.deepEqual(runnerCommands(`::stop-commands::${token}\nplain text\n::error::x`), ['stop-commands', 'error'], JSON.stringify(token));
+  }
+  // A V2 name the runner does not know makes it read the legacy form on that line, which can resume.
+  assert.deepEqual(runnerCommands('::stop-commands::t\n::foo:: ##[t]\n::error::x'), ['stop-commands', 'resume', 'error']);
+  // A name known only under a non-ASCII fold (U+212A Kelvin) is unknown to the runner: it falls back.
+  assert.deepEqual(runnerCommands('::stop-commands::tok\n::add-mas\u212a:: ##[tok]\n::error::x'), ['stop-commands', 'resume', 'error']);
+  // ...but a known V2 command on the line wins, so the legacy text does not resume.
+  assert.deepEqual(runnerCommands('::stop-commands::t\n::error:: ##[t]\n::error::x'), ['stop-commands']);
+  // The same fallback outside a stop: an unknown V2 name, then the legacy command.
+  assert.deepEqual(runnerCommands('::foo:: ##[add-mask]x'), ['foo', 'add-mask']);
+  // The token is the data, after any properties; it is unescaped; it matches ignoring case.
+  assert.deepEqual(runnerCommands('::stop-commands x=1::tok\n::tok::\n::error::x'), ['stop-commands', 'resume', 'error']);
+  assert.deepEqual(runnerCommands('::stop-commands::%25x\n::%x::\n::error::x'), ['stop-commands', 'resume', 'error']);
+  assert.deepEqual(runnerCommands('##[stop-commands]a%5Db\n::a]b::\n::error::x'), ['stop-commands', 'resume', 'error']);
+  assert.deepEqual(runnerCommands('::stop-commands::Abc\n::aBC::\n::error::x'), ['stop-commands', 'resume', 'error']);
+  assert.deepEqual(runnerCommands('::stop-commands::abcs\n::abc\u017f::\n::error::x'), ['stop-commands', 'resume', 'error']);
+  // A stop starts only on the exact name: another case is reported but stops nothing.
+  assert.deepEqual(runnerCommands('::Stop-Commands::tok\n::error::x'), ['Stop-Commands', 'error']);
+  // withCommandsStopped's random hex token still holds back what is between.
+  const lines = [];
+  withCommandsStopped((l) => lines.push(l), () => lines.push('::error::x\n'));
+  assert.deepEqual(runnerCommands(lines.join('')), ['stop-commands', 'resume']);
+});
+
 test('withCommandsStopped: a fresh token, and the resume line even on a throw or a rejection (.github#247)', async () => {
   const lines = [];
   const write = (line) => lines.push(line);
