@@ -134,8 +134,8 @@ function holdsToken(job) {
 
 // Token jobs that keep the caller's checkout at the workspace root because a
 // third-party action there hardcodes GITHUB_WORKSPACE as its repository
-// (.github#334). Reviewed: their steps run only bash, coreutils, git, gh
-// and python3 -I there. EXEMPT_SNAPSHOTS below makes any change re-reviewed.
+// (.github#334). Reviewed at the pinned SHAs: their steps and actions run
+// only bash, coreutils, git, gh, rsync, curl and python3 -I there. EXEMPT_SNAPSHOTS below makes any change re-reviewed.
 const ROOT_CHECKOUT_EXEMPT = new Map([
   [
     ".github/workflows/pages-deploy.yml:deploy",
@@ -190,17 +190,17 @@ test("token jobs check the caller out under caller/, never at the workspace root
 });
 
 // An exempt job is pinned by a hash of the whole job and the workflow's
-// env, defaults and permissions. Any change fails here until someone re-checks that the job
-// still runs only git and gh among the caller's files and updates the hash.
+// triggers (input defaults included), env, defaults and permissions. Any change fails here until someone re-checks that the job
+// still runs only the reviewed tools (above) among the caller's files and updates the hash.
 // A deny-list of tool names can't promise that; a re-review can.
 const EXEMPT_SNAPSHOTS = new Map([
   [
     ".github/workflows/pages-deploy.yml:deploy",
-    "689b2445323d1925f2dfb58aaace36d7566f173e1f1841cad11327e605871c0e",
+    "c3184979161bdf20526edc7b92e74acde95b5f7ff7c6cfde935e7fc6eb3a6b67",
   ],
   [
     ".github/workflows/db-template-sync.yml:sync",
-    "f880c3b00c9d55b821be7217012b53541d9270af7c8b1d6ca2857b423e56d93e",
+    "0e1abe95e02089dc7d10a0f4b5eeab8e893aa09092d85cac1b1d7ab3419ca9ad",
   ],
 ]);
 
@@ -209,6 +209,8 @@ function exemptSnapshot(wf, job) {
   // if) and what the workflow adds to every job.
   const body = JSON.stringify({
     workflow: {
+      // PyYAML reads the `on:` key as true; its inputs' defaults feed the job.
+      on: wf.on ?? wf.true ?? null,
       env: wf.env ?? null,
       defaults: wf.defaults ?? null,
       permissions: wf.permissions ?? null,
@@ -235,7 +237,7 @@ test("root-checkout exemptions are re-checked whenever they change", () => {
       exemptSnapshot(wf, job),
       want,
       `${id} changed. It keeps the caller's checkout at the workspace root while holding a token ` +
-        `(${ROOT_CHECKOUT_EXEMPT.get(id)}). Check that every step still runs only git and gh there ` +
+        `(${ROOT_CHECKOUT_EXEMPT.get(id)}). Check that every step still runs only the reviewed tools (bash, coreutils, git, gh, rsync, curl, python3 -I) there ` +
         `(no setup-node, az, node, npm, yarn, pnpm, python without -I, make or checkout scripts), ` +
         `then put the new hash in EXEMPT_SNAPSHOTS.`,
     );

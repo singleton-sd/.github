@@ -103,3 +103,19 @@ test('an old caller Node is refused with a clear message', () => {
   assert.doesNotThrow(() => assertNode('24.1.0'));
   assert.throws(() => assertNode('18.20.0'), /Node 20\.8\.1 or later.*18\.20\.0/);
 });
+
+// lib-publish runs classify.mjs by an absolute path under RUNNER_TEMP; through
+// a symlinked path it used to exit 0 without doing anything (.github#334).
+test('classify.mjs runs when started through a symlinked path', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { symlinkSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const root = fileURLToPath(new URL('../../..', import.meta.url));
+  const link = join(mkdtempSync(join(tmpdir(), 'classify-link-')), 'repo');
+  symlinkSync(root, link);
+  for (const script of [join(root, 'release/semantic/classify.mjs'), join(link, 'release/semantic/classify.mjs')]) {
+    const r = spawnSync(process.execPath, [script, 'no-such-command'], { encoding: 'utf8' });
+    assert.equal(r.status, 1, `${script}: exit ${r.status}\n${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /Unknown command 'no-such-command'/);
+  }
+});

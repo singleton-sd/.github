@@ -910,6 +910,12 @@ jobs:
           checked="${RUNNER_TEMP}/lib-publish-checked.tsv"
           node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-publish-verify.mjs" \
             "${RUNNER_TEMP}/lib-pack" > "${checked}"
+          # The job runs only when plan counted packages to publish: no line
+          # here means verify didn't run, never "nothing to do" (.github#334).
+          if [ ! -s "${checked}" ]; then
+            echo "::error::lib-publish-verify printed no tarballs; refusing to report a publish." >&2
+            exit 1
+          fi
           while IFS=$'\t' read -r file spec integrity; do
             existing="$(npm view "${spec}" dist.integrity --registry https://npm.pkg.github.com 2>/dev/null || true)"
             if [ -n "${existing}" ]; then
