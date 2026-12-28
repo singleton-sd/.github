@@ -23,7 +23,7 @@ test("the command's output on both streams is read as no workflow command", () =
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stderr, '', 'stderr goes to stdout, between the stop and resume lines');
   assert.deepEqual(runnerCommands(r.stdout), ['stop-commands', 'resume']);
-  assert.match(r.stdout, /^::stop-commands::([0-9a-f]{32})\n[\s\S]*\n::\1::\n$/);
+  assert.match(r.stdout, /^::stop-commands::([0-9a-f]{32})\n[\s\S]*\n\n::\1::\n$/);
   // Without the wrapper the same child would run three commands.
   const raw = spawnSync(process.execPath, ['-e', NOISY, '0'], { encoding: 'utf8' });
   assert.deepEqual(runnerCommands(raw.stdout + raw.stderr), ['warning', 'warning', 'error']);
@@ -32,6 +32,12 @@ test("the command's output on both streams is read as no workflow command", () =
 test("the command's exit status is kept, and commands resume after a failure", () => {
   const r = run(process.execPath, '-e', NOISY, '3');
   assert.equal(r.status, 3);
+  assert.deepEqual(runnerCommands(r.stdout), ['stop-commands', 'resume']);
+});
+
+test('output without a final newline still lets commands resume', () => {
+  const r = run(process.execPath, '-e', "process.stdout.write('abc')");
+  assert.equal(r.status, 0);
   assert.deepEqual(runnerCommands(r.stdout), ['stop-commands', 'resume']);
 });
 
@@ -55,6 +61,5 @@ test('runStopped: a command killed by a signal is a failure', () => {
   const lines = [];
   const status = runStopped(['x'], { write: (line) => lines.push(line), spawn: () => ({ status: null, signal: 'SIGKILL' }) });
   assert.equal(status, 1);
-  assert.equal(lines.length, 2);
-  assert.equal(lines[1], `::${lines[0].slice('::stop-commands::'.length, -1)}::\n`);
+  assert.deepEqual(lines.slice(1), ['\n', `::${lines[0].slice('::stop-commands::'.length, -1)}::\n`]);
 });

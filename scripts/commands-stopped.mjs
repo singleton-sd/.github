@@ -19,7 +19,13 @@ import { errorText, escapeData, withCommandsStopped } from './workflow-command.m
 
 export function runStopped(argv, { write = (line) => writeSync(1, line), spawn = spawnSync } = {}) {
   if (argv.length === 0) throw new Error('usage: commands-stopped.mjs <command> [args...]');
-  const result = withCommandsStopped(write, () => spawn(argv[0], argv.slice(1), { stdio: ['ignore', 1, 1] }));
+  const result = withCommandsStopped(write, () => {
+    const child = spawn(argv[0], argv.slice(1), { stdio: ['ignore', 1, 1] });
+    // A last line without a newline would swallow the resume line and leave
+    // commands stopped for the rest of the step: end it first.
+    write('\n');
+    return child;
+  });
   if (result.error) throw result.error;
   // Killed by a signal: no status, still a failure.
   return result.status ?? 1;

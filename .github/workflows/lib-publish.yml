@@ -926,6 +926,13 @@ jobs:
           EXPECTED_NAMES: ${{ needs.plan.outputs.publish_names }}
         run: |
           set -euo pipefail
+          # setup-node's problem matchers stay on for the job and read every
+          # line, even while commands are stopped: a tsc- or eslint-shaped
+          # npm warning quoting a caller's bin would still make an annotation.
+          # No TypeScript or ESLint runs here (.github#387).
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
           # Exactly the planned package set, at VERSION, with no publishConfig
           # that could redirect npm publish (caller pack code made these).
           checked="${RUNNER_TEMP}/lib-publish-checked.tsv"
