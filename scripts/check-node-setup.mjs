@@ -92,7 +92,8 @@
  * a working-directory other than the workspace (step, job or workflow
  * defaults.run) or that runs cd or pushd; and any script in a step whose
  * shell: is not bash or sh (or with no shell: on a Windows runner, where
- * pwsh is the default), even a bash PATH line, whose path that shell may
+ * pwsh is the default, or in a job container, which may have no bash),
+ * even a bash PATH line, whose path that shell may
  * expand or resolve differently. A >| redirection is not read as a pipe. The cd
  * and pushd test is coarse: the word anywhere (a comment, a string, an
  * eval, a function or a subshell too) stops following, so it can miss a
@@ -101,8 +102,9 @@
  * What it can still get wrong, so only as a warning: a path changed in a
  * way none of the above covers (a cd inside a script it sources, a sourced
  * script's own BASH_SOURCE in a deeper nesting, a shell picked by a #!
- * line it does not read, such as #!/bin/dash), and shell its reader
- * misparses.
+ * line it does not read, such as #!/bin/dash), a runs-on expression it
+ * cannot resolve (inputs, vars, a fromJSON matrix: taken as Linux, as every
+ * org runner is), and shell its reader misparses.
  *
  * Usage: node scripts/check-node-setup.mjs [--root DIR] [FILE...]
  * Exit 0 pass (warnings included), 1 a step runs Node before setup
@@ -613,11 +615,12 @@ const BASH = Object.freeze({ shell: "bash", zeroOk: true });
 
 /**
  * "bash" or "sh" for a step's shell: (a path or /usr/bin/env form too; bash
- * when none is set, unless windows is true, where pwsh is the default), or
+ * when none is set, unless noBashDefault: a Windows runner, where pwsh is
+ * the default, or a job container, which may have no bash), or
  * null for any other shell, whose scripts are not followed (.github#189).
  */
-export function shellKind(shell, windows = false) {
-  if (shell === undefined || shell === null || String(shell).trim() === "") return windows ? null : "bash";
+export function shellKind(shell, noBashDefault = false) {
+  if (shell === undefined || shell === null || String(shell).trim() === "") return noBashDefault ? null : "bash";
   return /^(?:\/usr\/bin\/env[ \t]+)?(?:\/(?:usr\/)?bin\/)?(bash|sh)(?:\s|$)/.exec(String(shell).trim())?.[1] ?? null;
 }
 
@@ -762,7 +765,7 @@ function scriptRuns(text, mode = "workflow", entry = BASH, workingDir = false) {
       if (word) name = WORKFLOW_DIRECT.exec(word)?.[1] ?? null;
       if (name && (workingDir || changesDir)) name = null;
       // ./PATH runs under its #! line.
-      next = { shell: "shebang", zeroOk: true };
+      next = { shell: "shebang", zeroOk: true, fallback: entry.shell };
     }
     const same = (run) => run.name === name && run.entry.shell === next.shell && run.entry.zeroOk === next.zeroOk;
     if (name && !runs.some(same)) runs.push({ name, entry: next });
@@ -779,7 +782,10 @@ export function scriptNodeCommand(name, root, seen = new Set(), entry = BASH) {
   if (!existsSync(path)) return null;
   const source = readFileSync(path, "utf8");
   if (entry.shell === "shebang") {
-    const sh = /^#![ \t]*(?:\/usr\/bin\/env[ \t]+)?(?:\/(?:usr\/)?bin\/)?sh(?:\s|$)/.test(source);
+    // With no #! line, exec fails and the calling shell runs the file.
+    const sh = /^#!/.test(source)
+      ? /^#![ \t]*(?:\/usr\/bin\/env[ \t]+)?(?:\/(?:usr\/)?bin\/)?sh(?:\s|$)/.test(source)
+      : entry.fallback === "sh";
     entry = { shell: sh ? "sh" : "bash", zeroOk: true };
   }
   const key = `${name} ${entry.shell} ${entry.zeroOk}`;
@@ -805,7 +811,7 @@ export function runNodeCommand(script, root = null, composite = false, step = {}
   if (direct || !root) return direct;
   // A step whose shell is not bash or sh: its scripts are not followed
   // (.github#189). A step's $0 is the runner's own script.
-  const shell = shellKind(step.shell, step.windows);
+  const shell = shellKind(step.shell, step.noBashDefault);
   if (shell === null) return null;
   const seen = new Set();
   for (const run of scriptRuns(script, composite ? "composite" : "workflow", { shell, zeroOk: false }, Boolean(step.workingDir))) {
@@ -827,8 +833,10 @@ function runContext(step, defaults, runsOn) {
   // A Windows runner's default shell is pwsh. runs-on counts as Windows if
   // it names windows, or is an expression and the job's matrix names it.
   const named = (v) => /windows/i.test(JSON.stringify(v ?? ""));
-  const windows = named(runsOn?.value) || (/\$\{\{/.test(JSON.stringify(runsOn?.value ?? "")) && named(runsOn?.matrix));
-  return { shell: pick("shell"), workingDir: dir !== undefined && !workspace.test(String(dir).trim()), windows };
+  // A job container may have no bash: GitHub then runs a step with no
+  // shell: under sh, so nothing is followed (the same null as Windows).
+  const noBashDefault = named(runsOn?.value) || (/\$\{\{/.test(JSON.stringify(runsOn?.value ?? "")) && named(runsOn?.matrix)) || Boolean(runsOn?.container);
+  return { shell: pick("shell"), workingDir: dir !== undefined && !workspace.test(String(dir).trim()), noBashDefault };
 }
 
 /**
@@ -965,7 +973,7 @@ export function nodeBeforeSetup(workflow, root = null) {
   for (const [job, body] of Object.entries(jobs)) {
     if (!body || !Array.isArray(body.steps)) continue;
     const defaults = [body.defaults?.run, workflow.defaults?.run];
-    const runsOn = { value: body["runs-on"], matrix: body.strategy?.matrix };
+    const runsOn = { value: body["runs-on"], matrix: body.strategy?.matrix, container: body.container };
     for (const v of stepsBeforeSetup(body.steps, root, new Set(), false, defaults, runsOn)) out.push({ job, ...v });
   }
   return out;

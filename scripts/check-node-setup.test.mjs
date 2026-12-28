@@ -548,6 +548,18 @@ test("a path that may not be the script that runs is not followed (#189)", () =>
   assert.deepEqual(nodeBeforeSetup(matrixJob, root), []);
   matrixJob.jobs.j.strategy = { matrix: { os: ["ubuntu-latest", "ubuntu-24.04-arm"] } };
   assert.deepEqual(nodeBeforeSetup(matrixJob, root), hit);
+  // A job container may have no bash (GitHub falls back to sh).
+  const containerJob = wf([step]);
+  containerJob.jobs.j.container = "node:20-alpine";
+  assert.deepEqual(nodeBeforeSetup(containerJob, root), []);
+  containerJob.jobs.j.steps = [{ ...step, shell: "bash" }];
+  assert.deepEqual(nodeBeforeSetup(containerJob, root), hit);
+  // ./PATH with no #! line runs under the calling shell.
+  assert.equal(runNodeCommand("./.github-workflows-src/scripts/bash-source.sh", root, false, { shell: "sh" }), null);
+  assert.equal(
+    runNodeCommand("./.github-workflows-src/scripts/bash-source.sh", root),
+    "npm (in scripts/npm.sh) (in scripts/bash-source.sh)",
+  );
   const linuxJob = wf([step]);
   linuxJob.jobs.j["runs-on"] = ["self-hosted", "linux"];
   assert.deepEqual(nodeBeforeSetup(linuxJob, root), hit);

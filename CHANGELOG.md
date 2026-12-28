@@ -14,9 +14,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   run as `./PATH`), a relative `.github-workflows-src/scripts/X.sh` after
   a `cd` or under a `working-directory` (step, job or workflow
   `defaults.run`), or any script in a step whose `shell:` is not bash or
-  sh (or with no `shell:` on a Windows runner, where pwsh is the default),
+  sh (or with no `shell:` on a Windows runner, where pwsh is the default,
+  or in a job `container:`, which may have no bash),
   even a `bash PATH` line, since that shell may expand or resolve its path
-  differently. `shell: /usr/bin/env bash {0}` counts as bash. `>|` is no
+  differently. `shell: /usr/bin/env bash {0}` counts as bash, and a
+  `./PATH` script with no `#!` line is read under the step's shell. `>|` is no
   longer read as a pipe. Direct hits are unchanged.
 
 - **docs/assets.md: three more one-time setup steps** (.github#267). The
