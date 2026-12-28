@@ -131,7 +131,8 @@ jobs:
     # never holds or queues the group. A closed planning milestone (title
     # not v<digit>) gets a group of its own: GitHub keeps only the newest
     # waiting run in a group, so its no-op run could otherwise replace a
-    # waiting push run (.github#303). Same rule as assets.md's caller. A
+    # waiting push run (.github#303). The same group as assets.md's caller:
+    # see "One Release workflow per repository" below (.github#302). A
     # title with a leading space stays in the queue (release-version trims
     # it); other leading whitespace (a tab) can't be tested here, so start
     # release titles with v<digit> (release-version warns, .github#307).
@@ -145,7 +146,7 @@ jobs:
         || startsWith(github.event.milestone.title, 'v6') || startsWith(github.event.milestone.title, 'v7')
         || startsWith(github.event.milestone.title, 'v8') || startsWith(github.event.milestone.title, 'v9'))
         && format('release-noop-{0}', github.run_id)
-        || 'release-version' }}
+        || format('release-version-{0}', github.ref) }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -154,6 +155,33 @@ jobs:
     with:
       release_type: ${{ inputs.release_type || '' }}
 ```
+
+### One Release workflow per repository
+
+A repository releases from one Release workflow (.github#302). This
+covers release-version callers; a lib-publish repository releases all its
+packages in one lib-publish run, with its own group ([lib.md](lib.md)). Both
+documented callers, this one and [assets.md](assets.md#caller)'s, use the
+same group, `release-version-<ref>` (plus the planning-milestone rule), so
+a second Release workflow would at least queue rather than race to push
+`main`. It would still replace the other's waiting run: GitHub keeps only
+the newest waiting run in a group and cancels the older one. A cancelled
+push run's release waits for the next merge; a cancelled milestone or
+manual run is dropped and must be started again (re-close the milestone or
+start a new manual run).
+
+These callers release one package per repository. A second package isn't
+supported yet. With `source_sha` (assets.md), its release would see the
+first package's release commit as a moved tip (below, .github#217). Either
+way, each package's version would count every commit in the repository, a
+closed `vX.Y.Z` milestone would apply to both, and a job-level group would
+let the next run replace the second job while it waits. No caller
+repository has two packages today; see .github#372 before adding one.
+
+The group used to be a plain `release-version` here. A caller still using
+it doesn't share a queue with the new name, so change the group only while
+no Release run is queued or in progress, and change every copy in the
+repository at once.
 
 No repository variable is needed for releases: the repository needs only
 its `main`-only federated credential on the release app (below), and the App
@@ -170,7 +198,9 @@ To tag only a commit that builds, run the build first in a job that
 [assets.md](assets.md#caller), .github#196). Then move the `concurrency`
 group from the `release` job to the workflow, scoped to the ref
 (`release-version-${{ github.ref }}`), as that caller does: on the job, a
-build that finishes later can cancel the tip's waiting release. Copy that
+build that finishes later can cancel the tip's waiting release. Delete the
+job's `concurrency` when you do: the same group on the workflow and on a
+job is a deadlock, and GitHub cancels every run. Copy that
 caller's group expression as is: it gives a closed planning milestone (title
 not `v<digit>`) a group of its own, so that no-op run can't cancel a
 waiting release run or be cancelled by one (.github#219). It reads
@@ -183,8 +213,8 @@ change only this `working_directory`'s `CHANGELOG.md` and version fields
 (.github#217). A release-looking commit from anyone else, or another
 package's release in the same repository (another `tag_prefix` or
 directory; in a workspace its version bump can change how this package's
-dependencies resolve), counts as a moved tip, so a multi-package repository
-waits for the next run. The committer check keeps out pull request merges
+dependencies resolve), counts as a moved tip: one reason a second package isn't
+supported yet (see "One Release workflow per repository" above, .github#372). The committer check keeps out pull request merges
 (GitHub commits those); it is not proof of origin against someone with push
 access who sets the committer by hand. Otherwise a push run releases
 nothing (`released=false`, with a warning) and the next run on the branch
