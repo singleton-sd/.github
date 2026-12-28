@@ -100,7 +100,7 @@ only those `package.json` files).
 | `storybook_cloudflare_account_id` | `""` | Cloudflare account id (32 hex characters, not a secret). Required with `storybook_pages_project` |
 | `storybook_key_vault_name` | `ssd-global-kv-prod-ae` | Key Vault holding the Cloudflare Pages token |
 | `storybook_token_secret_name` | `cloudflare-pages-api-token` | Key Vault secret name of the token |
-| `storybook_azure_client_id` | `""` | OIDC client id that reads the token. Empty: the caller's `vars.AZURE_RELEASE_CLIENT_ID`, which cannot read the token (tenant `vars.AZURE_TENANT_ID`) |
+| `storybook_azure_client_id` | `12e5d608-a6c7-4a4a-8aaf-c068e14daa48` | Entra client id `pages-deploy-app.yml` logs in as to read the token: `ssd-gha-pages-deploy-prod`, the only identity with access to it. Not a secret. Leave the default |
 
 | Secret | Required | Notes |
 | --- | --- | --- |
@@ -153,12 +153,11 @@ and `id-token: write` by the `tag` job only; GitHub checks nested
 permissions when the run starts, so a caller missing one fails before any
 job runs). The repo needs the `singleton-release` App installed with
 a main-only federated credential on the release app (no repository
-variable, .github#275; only `storybook-deploy` still reads
-`vars.AZURE_RELEASE_CLIENT_ID` and `vars.AZURE_TENANT_ID`) ([docs/release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)),
+variable, .github#275) ([docs/release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)),
 and the App must be allowed to push the release commit to `main`. The `tag`
-job (and, only with `storybook_pages_project` set, `storybook-deploy`) are
-the only ones with `id-token: write`; neither installs caller packages or
-runs package code.
+job (and, only with `storybook_pages_project` set, the `storybook-deploy`
+call to `pages-deploy-app.yml`) are the only ones with `id-token: write`;
+neither installs caller packages or runs package code.
 
 ### Storybook on Cloudflare Pages (.github#125)
 
@@ -168,15 +167,16 @@ one deploy path). Set `storybook_pages_project` and
 `storybook_cloudflare_account_id`; two more jobs then run after the four
 above.
 
-**Do not turn this on yet** (Pato, 23 Dec 2026, engineering#462). The
-`storybook-deploy` job runs wrangler with the Cloudflare token, which the
-handbook allows only in `pages-deploy-app.yml`. Leave `storybook_pages_project`
-unset until #173 ships and moves the deploy there.
+The deploy goes through [`pages-deploy-app.yml`](pages.md#app-deploys-pages-deploy-appyml),
+the one job the handbook allows to run wrangler with the Cloudflare token
+(Pato, 23 Dec 2026, engineering#462; .github#173). No job in
+`lib-publish.yml` runs wrangler or reads the token. Turning it on in kit-ui
+is singleton-sd/kit-ui#130.
 
 | Job | Token | Runs |
 | --- | --- | --- |
 | `storybook-build` | `contents: read`, `packages: read` | After `publish` succeeded (on every `dry_run`, after `plan`, even when no release is planned, except a fork's pull request, which has no read token for private dependencies; a dry run builds its own commit, or with `resume_tag` that tag's commit): check out the release commit, `pnpm install --frozen-lockfile`, run `storybook_script` with no token, check the output (`index.html` at its root, no `_worker.js`, no symlinks) and upload it |
-| `storybook-deploy` | `id-token: write` | Only when not `dry_run`, the event is not a pull request and `github.ref` is the default branch (the job `if:` and [`scripts/lib-publish-storybook-guard.sh`](../scripts/lib-publish-storybook-guard.sh) both check, before anything is installed). Skips the deploy with a notice when a newer release tag exists ([`scripts/lib-publish-storybook-latest.mjs`](../scripts/lib-publish-storybook-latest.mjs)), so a re-run of an old release never puts its Storybook back in production. Installs pinned wrangler from [`tools/wrangler`](../tools/wrangler/package.json) (`npm ci --ignore-scripts`), downloads and re-checks the output, reads `storybook_token_secret_name` from `storybook_key_vault_name` over OIDC as a step output, logs out of Azure, then runs `wrangler pages deploy` from an empty directory on the default branch (the project's production branch). No caller checkout, no install, no caller code |
+| `storybook-deploy` | `contents: read`, `id-token: write` (granted to the nested call) | A call to `pages-deploy-app.yml` with the built Storybook as its one project, on the default branch (the project's production branch), with the release commit as the commit hash. Live only on `push` or `workflow_dispatch` with `github.ref` on the default branch (the job `if:`; `pages-deploy-app.yml` deploys production only for those events, and `storybook-build` fails any other live event so nothing skips silently); on a `dry_run` it calls it with `dry_run: true` (no login, no token, nothing deployed). `newest_release_tag` is this release's tag: `pages-deploy-app.yml` checks it ([`scripts/lib-publish-storybook-latest.mjs`](../scripts/lib-publish-storybook-latest.mjs)) before installing wrangler or reading any token, and deploys nothing, with a notice, when a newer release tag exists, so a re-run of an old release never puts its Storybook back in production. One deploy per project at a time (`concurrency`; each dry run has its own group, so it never replaces a pending live deploy or another dry run) |
 
 - **No pull request run ever reads the Cloudflare token** (engineering#434,
   .github#129): the token can edit every Pages project on the account, and a
@@ -194,20 +194,16 @@ unset until #173 ships and moves the deploy there.
   names no default branch (`schedule`), or that releases from a branch other
   than the default one, fails in `storybook-build` instead of skipping the
   deploy.
-- **Identity.** The token is read over OIDC with the release identity
-  (`vars.AZURE_RELEASE_CLIENT_ID`, main-only federated credentials,
-  [release.md](release.md#the-app-key-key-vault-over-main-only-oidc-github110)),
-  never from a repository secret (ADR-012). That identity cannot
-  read `cloudflare-pages-api-token` in `ssd-global-kv-prod-ae`
-  (engineering#462). `storybook_azure_client_id` takes another main-only
-  identity instead. #173 decides how kit-ui passes
-  `ssd-gha-pages-deploy-prod`, which can read it.
+- **Identity.** `pages-deploy-app.yml` reads the token over OIDC as
+  `ssd-gha-pages-deploy-prod` (the `storybook_azure_client_id` default),
+  whose federated credentials trust `main` only; `kit-ui`'s is
+  engineering#462. The release identity never gets access to the token, and
+  no repository variable is read (ADR-012).
 - The Pages project's production branch must be the repository's default
   branch, and the project must exist (`--force`: a missing project fails,
   it is never created as a Workers deploy).
 
-The inputs as they are today. Do not use them until #173 ships, which may
-change them:
+The caller sets two inputs (kit-ui: singleton-sd/kit-ui#130):
 
 ```yaml
     with:
@@ -217,7 +213,9 @@ change them:
 ```
 
 The calling job already grants `id-token: write` for the `tag` job, which
-covers `storybook-deploy`; no other permission is needed.
+covers the nested `pages-deploy-app.yml` deploy job; no other permission is
+needed. `self-test`'s `lib-publish-storybook-dry-run` runs the nested call
+with `dry_run: true` and checks that its `plan` and `deploy` jobs ran.
 
 Kits that publish to npmjs keep their existing `release.yml` filename. That
 filename is the registered Trusted Publisher; do not rename it.
