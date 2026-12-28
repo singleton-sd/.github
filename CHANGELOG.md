@@ -18,6 +18,18 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   reads a log as the runner does (both forms, stop-commands) for the
   tests, replacing three copies of a parser that saw only `::`.
 
+- **docs/assets.md: a planning milestone stays out of the release queue**
+  (.github#219). The documented asset caller's workflow-level
+  `concurrency` group is now `release-noop-<run_id>` for a closed milestone
+  whose title does not start with `v<digit>`, and
+  `release-version-<ref>` for everything else. Such a milestone releases
+  nothing, so it can no longer cancel a waiting push run or be cancelled by
+  one. docs/release.md now tells every `source_sha` caller to copy that
+  group expression. Callers copy the new group to pick it up; nothing
+  changes in the shared workflows. A title with a leading space stays in
+  the queue; other leading whitespace (a tab) can't be tested in an
+  expression, so release titles start with `v<digit>`.
+
 - **`lib-publish.yml`: the tag job's push token stays off the git command
   line and out of `.git/config`** (.github#177). The `tag` job's "Configure
   git identity and App HTTPS auth" step ran `git config --local
