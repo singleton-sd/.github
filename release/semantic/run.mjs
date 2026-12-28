@@ -63,6 +63,25 @@ export const normalizeReleaseType = (releaseType) => (releaseType === 'auto' ? '
  */
 export const isReleaseMilestone = (title) => /^v\d/.test(String(title ?? '').trim());
 
+// The documented callers' concurrency group (docs/assets.md, docs/release.md)
+// keeps a closed milestone in the release queue when its raw title starts
+// with a space or v<digit>; GitHub's startsWith ignores case. Where that
+// disagrees with isReleaseMilestone, the run warns (.github#307, .github#328).
+const callerQueues = (title) => /^( |v\d)/i.test(String(title ?? ''));
+
+/** A warning when the caller's group and this run disagree about the title, or ''. */
+export function milestoneQueueWarning(title) {
+  if (!title) return '';
+  const shown = printable(String(title));
+  if (callerQueues(title) && !isReleaseMilestone(title)) {
+    return `::warning::Milestone "${shown}" joined the release queue but is not a release milestone (v<digit>, lowercase, after trimming): this run releases nothing, and it may have replaced a waiting push run, whose release then waits for the next push. Rename the milestone so it doesn't start with V<digit> or a space (.github#328).\n`;
+  }
+  if (!callerQueues(title) && isReleaseMilestone(title)) {
+    return `::warning::Milestone "${shown}" releases, but its title starts with whitespace other than a space, so the caller's group ran it outside the release queue, possibly at the same time as another release run. Rename the milestone so it starts with v<version> (.github#307).\n`;
+  }
+  return '';
+}
+
 /** Fail when the caller ships its own semantic-release config. */
 export function refuseCallerConfig(repoRoot, workingDirectory) {
   for (const dir of new Set([repoRoot, resolve(repoRoot, workingDirectory)])) {
@@ -276,6 +295,8 @@ export async function run({
   bumpPackageJson = true,
   releaseType = '',
   milestoneTitle = '',
+  // Only a milestone event's group reads the title; others are always queued.
+  eventName = '',
   expectedSourceSha = '',
   repositoryUrl,
   github = mode === 'release',
@@ -288,6 +309,7 @@ export async function run({
   if (exportDir && mode !== 'local') throw new Error('exportDir needs mode local.');
   refuseCallerConfig(cwd, workingDirectory);
   releaseType = normalizeReleaseType(releaseType);
+  if (eventName === 'milestone') stdout.write(milestoneQueueWarning(milestoneTitle));
   if (milestoneTitle && !isReleaseMilestone(milestoneTitle)) {
     stdout.write(`Milestone "${printable(milestoneTitle)}" does not start with v<version>: not a release milestone, nothing to do.\n`);
     return { released: false, version: '', tag: '', cwd, sourceSha: '', releaseSha: '' };
@@ -398,6 +420,7 @@ async function main() {
     bumpPackageJson: e.BUMP_PACKAGE_JSON !== 'false',
     releaseType: e.RELEASE_TYPE || '',
     milestoneTitle: e.MILESTONE_TITLE || '',
+    eventName: e.GITHUB_EVENT_NAME || '',
     expectedSourceSha: e.EXPECTED_SOURCE_SHA || '',
     repositoryUrl: e.REPOSITORY_URL || undefined,
     exportDir: e.EXPORT_DIR || '',
