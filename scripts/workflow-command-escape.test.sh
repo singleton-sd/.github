@@ -157,11 +157,9 @@ v=$'x\r\n::stop-commands::y%'
 enc='x%0D%0A::stop-commands::y%25'
 W=.github/workflows
 
-# pages-build.yml and pages-build-app-config.yml keep inline copies of
-# check-turnstile-policy.sh.
+# pages-build.yml keeps an inline copy of check-turnstile-policy.sh;
+# pages-build-app-config.yml runs the script, tested above.
 step "pages-build.yml turnstile_policy" 1 "$W/pages-build.yml" "Unknown turnstile_policy" \
-  "::error::Unknown turnstile_policy '${enc}'" TURNSTILE_POLICY="$v"
-step "pages-build-app-config.yml turnstile_policy" 1 "$W/pages-build-app-config.yml" "Unknown turnstile_policy" \
   "::error::Unknown turnstile_policy '${enc}'" TURNSTILE_POLICY="$v"
 step "pages-deploy.yml mode" 1 "$W/pages-deploy.yml" "mode must be production or preview" \
   "::error::mode must be production or preview, got '${enc}'." \
