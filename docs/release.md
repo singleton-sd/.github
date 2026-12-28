@@ -342,7 +342,10 @@ with two differences:
   so for it they are stricter than needed. A caller whose repo lands every
   PR that way sets `squash_merge: false` (.github#315): the one-commit
   squash-header check is skipped, and a multi-commit PR's title gets the
-  full 100 characters. The default, `true`, keeps both allowances.
+  full 100 characters. The default, `true`, keeps both allowances, unless
+  the repo's own `allow_squash_merge` setting reads `false` from the event
+  or the API (the job logs what it could read). Singleton SD repos land PRs
+  with merge commits only, so callers set `false`; this repo's self-test does.
 
 The check reads the title from the event, so a re-run after a retitle still
 sees the old title (reading it live would need `pull-requests: read`, which
