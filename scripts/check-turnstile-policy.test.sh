@@ -142,7 +142,7 @@ appcfg() {
 K=PUBLIC_TURNSTILE_SITE_KEY
 # Values Vite keeps (non-empty once trimmed, as the site reads them).
 for f in .env .env.local .env.production .env.production.local; do
-  for content in "$K=0xabc"$'\n' "$K='0xabc'" "  $K = 0xabc " "$K=0xabc # c" "export $K=0xabc" "$K=0xabc"$'\r\n' "$K=\"a"$'\n'"b\"" "$K="$'\xc2\x85' $'\r'"$K=0xabc" "$K=\${UNSET:-0xabc}" "OTHER=y"$'\n'"$K=\$OTHER" "$K=\${LATER}"$'\n'"LATER=0xabc" "$K=\\\$x"; do
+  for content in "$K=0xabc"$'\n' "$K='0xabc'" "  $K = 0xabc " "$K=0xabc # c" "export $K=0xabc" "$K=0xabc"$'\r\n' "$K=\"a"$'\n'"b\"" "$K="$'\xc2\x85' $'\r'"$K=0xabc" "PUBLIC_TURNSTILE_"$'\r'"SITE_KEY=0xabc" "export PUBLIC_TURNSTILE_SITE"$'\r'"_KEY=\"0xabc\"" "$K=\${UNSET:-0xabc}" "OTHER=y"$'\n'"$K=\$OTHER" "$K=\${LATER}"$'\n'"LATER=0xabc" "$K=\\\$x"; do
     appcfg "$f" "$content"
     if [ "$got" != 1 ] || ! grep -qx "::error::$f sets $K, which this workflow does not read. Set $K in Azure App Configuration or the workflow input, and remove it from $f." "$T/out"; then
       echo "FAIL: $f with $(printf '%q' "$content") must fail: $(cat "$T/out")"; exit 1
@@ -180,6 +180,12 @@ vite_warned() {
     echo "FAIL: Vite $1 must warn (exit $2): $(cat "$T/out")"; exit 1
   fi
 }
+# A version that is not one is not echoed: a bare CR would end the runner's
+# line and start a workflow command.
+printf '%s\n' '{"version":"7\r::notice::x"}' >"$T/ws/node_modules/vite/package.json"
+appcfg .env "$K="
+vite_warned unknown 0
+if grep -q '^::notice::' "$T/out" || grep -q $'\r' "$T/out"; then echo "FAIL: the version must not reach the output raw: $(cat -A "$T/out")"; exit 1; fi
 for v in '{"version":"7.1.0"}' '{}' ''; do
   if [ -n "$v" ]; then printf '%s\n' "$v" >"$T/ws/node_modules/vite/package.json"; else rm -f "$T/ws/node_modules/vite/package.json"; fi
   shown="not installed"; [ "$v" = '{"version":"7.1.0"}' ] && shown=7.1.0

@@ -406,7 +406,8 @@ jobs:
           const { parseEnv } = require("node:util");
           const key = process.argv[1];
           const files = process.argv.slice(2);
-          if (!files.some((f) => fs.readFileSync(f, "utf-8").includes(key))) process.exit(0);
+          // parseEnv drops every CR, even inside a key name.
+          if (!files.some((f) => fs.readFileSync(f, "utf-8").replace(/\r/g, "").includes(key))) process.exit(0);
           // The Vite the build loads: the one astro resolves, else the
           // project one. Only package.json files are read.
           let vite = "";
@@ -425,7 +426,10 @@ jobs:
             } catch {}
           }
           let warn = "";
-          if (!(Number(vite.split(".")[0]) >= 8)) warn = `vite ${vite || "not installed"}`;
+          // The version is caller data: shown only when it looks like one, so
+          // it cannot end the line or add a workflow command.
+          const shown = !vite ? "not installed" : /^[0-9A-Za-z.+-]{1,32}$/.test(vite) ? vite : "unknown";
+          if (!(Number(vite.split(".")[0]) >= 8)) warn = `vite ${shown}`;
           if (typeof parseEnv !== "function") {
             process.stdout.write(`node ${process.version}\n`);
             process.exit(0);

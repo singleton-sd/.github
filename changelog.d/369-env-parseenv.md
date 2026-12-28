@@ -1,6 +1,7 @@
 - **pages-build-app-config: the committed `.env*` check reads the files as Vite 8 does** (.github#369).
   It now parses `.env`, `.env.local`, `.env.production` and `.env.production.local` with `node:util` `parseEnv`, lets the later file win for a key, and expands `$VAR` as Vite's bundled dotenv-expand does. It replaces a Python model of dotenv.
   - The build fails only when the value Vite would have read is non-empty once trimmed, and the error names the file it comes from.
+  - A CR anywhere in a line, even inside the key name, is dropped as parseEnv drops it, so `PUBLIC_TURNSTILE_\rSITE_KEY=0xabc` still fails.
   - Lines Vite never sets no longer fail the build: a BOM before the key, `export<TAB>KEY=`, `KEY: x`, `KEY=""x`, `KEY='' ''`, `KEY=$UNSET`, and a key after a lone CR (parseEnv drops the CR and joins the lines).
   - An empty value in a later file now hides a non-empty one in an earlier file, as it does in the build.
   - Checked against Vite 8.3.8's `loadEnv` on 3000 random `.env` sets, with no mismatches.
