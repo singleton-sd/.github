@@ -2839,10 +2839,12 @@ jobs:
             echo "Event ${GITHUB_EVENT_NAME} on ${GITHUB_REF}: nothing to check."
           fi
 
-  # lib-publish's tag job holds id-token: write and runs setup-node in the
-  # caller's checkout. Yarn 1 runs a .yarnrc yarn-path (or .yarnrc.yml
-  # yarnPath) script even for yarn --version; YARN_IGNORE_PATH stops it
-  # (.github#325). The control step proves the marker fires without it.
+  # lib-publish's tag and release-version's push hold id-token: write. They
+  # check the caller out under caller/ and keep YARN_IGNORE_PATH on
+  # setup-node in case a reused workspace still holds caller files at the
+  # root: Yarn 1 runs a .yarnrc yarn-path (or .yarnrc.yml yarnPath) script
+  # even for yarn --version (.github#325). The control step proves the
+  # markers fire without the guards.
   token-setup-isolation:
     name: token-setup-isolation
     runs-on: ubuntu-latest

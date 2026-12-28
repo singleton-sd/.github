@@ -660,6 +660,9 @@ jobs:
             exit 1
           fi
 
+      # Into caller/, never the workspace root: setup-node, azure/login and
+      # the release-app-token composite's az calls run at the root, so none
+      # of them can read the caller's files there (.github#325).
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -667,6 +670,7 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
+          path: caller
 
       - name: Check out shared actions
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -679,9 +683,8 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         env:
-          # setup-node runs yarn --version in the checkout, and Yarn 1 runs a
-          # script named by .yarnrc yarn-path or .yarnrc.yml yarnPath even
-          # for that: never from the caller's files in this job (.github#325).
+          # Also if a reused workspace still held caller files at the root:
+          # Yarn 1 runs a .yarnrc yarn-path script even for yarn --version.
           YARN_IGNORE_PATH: "1"
         with:
           node-version: 24
@@ -691,6 +694,7 @@ jobs:
         uses: ./.github-workflows-src/actions/release-app-token # zizmor: ignore[self-repository]
 
       - name: Configure git identity
+        working-directory: caller
         env:
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
@@ -723,14 +727,14 @@ jobs:
           set -euo pipefail
           # Appends the include after GIT_CONFIG_KEY_0/1 above, which stay.
           . "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/git-auth-include.sh"
-          cd "${WORKING_DIRECTORY}"
+          cd "${GITHUB_WORKSPACE}/caller/${WORKING_DIRECTORY}"
           node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-release.mjs" tag
 
       # Nothing writes the header to .git/config any more; this clears one a
       # run of an older version may have left in a reused workspace.
       - name: Forget App git credentials
         if: ${{ always() }}
-        run: git config --local --unset-all http.https://github.com/.extraheader || true
+        run: git -C caller config --local --unset-all http.https://github.com/.extraheader || true
 
       - name: Job summary
         if: ${{ always() }}
