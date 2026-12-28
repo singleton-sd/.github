@@ -361,50 +361,151 @@ jobs:
         env:
           TURNSTILE_POLICY: ${{ inputs.turnstile_policy }}
           TURNSTILE_KEY_WHERE: PUBLIC_TURNSTILE_SITE_KEY in Azure App Configuration
+          # As the build step has it, for $VAR in the .env files.
+          PREVIEW_BASE_PATH: ${{ inputs.preview_base_path }}
         run: |
           set -euo pipefail
           # Set both keys, empty when App Configuration and the inputs have
           # none (.github#306). The build reads .env, .env.local,
           # .env.production and .env.production.local too, and a set
           # variable wins over them, so a committed file cannot turn the
-          # form on behind this guard. A file that gives one a non-empty
-          # value fails the build rather than losing it without notice.
-          ignored=0
+          # form on behind this guard. Files that give one a non-empty
+          # value fail the build rather than losing it without notice.
+          files=()
+          for f in .env .env.local .env.production .env.production.local; do
+            if [ -f "${f}" ]; then files+=("${f}"); fi
+          done
+          unset_keys=()
           for k in PUBLIC_LEAD_INTAKE_ENABLED PUBLIC_TURNSTILE_SITE_KEY; do
             if [ -z "${!k+set}" ]; then
+              unset_keys+=("${k}")
               printf '%s=\n' "${k}" >> "$GITHUB_ENV"
-              for f in .env .env.local .env.production .env.production.local; do
-                [ -f "${f}" ] || continue
-                # dotenv's line pattern (Vite reads .env files with dotenv),
-                # with JavaScript's \s; the last line for the key wins. Exit
-                # 3 means a non-empty value, 0 none; anything else fails.
-                rc=0
-                # shellcheck disable=SC2016
-                KEY="${k}" python3 -I -c '
-          import os, re, sys
-          ws = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
-          S = f"[{ws}]"
-          text = re.sub(r"\r\n?", "\n", open(sys.argv[1], encoding="utf-8", errors="replace").read())
-          line = re.compile(rf"^{S}*(?:export{S}+)?([\w.-]+)(?:{S}*={S}*?|:{S}+?)({S}*\x27(?:\\\x27|[^\x27])*\x27|{S}*\"(?:\\\"|[^\"])*\"|{S}*`(?:\\`|[^`])*`|[^#\r\n]+)?{S}*(?:#.*)?$", re.M | re.A)
-          value = None
-          for m in line.finditer(text):
-              if m.group(1) == os.environ["KEY"]:
-                  value = (m.group(2) or "").strip(ws.replace("\u2000-\u200a", "".join(map(chr, range(0x2000, 0x200B)))))
-                  if value[:1] in ("\x27", "\"", "`") and value[-1:] == value[:1]:
-                      value = value[1:-1]
-          sys.exit(3 if value else 0)
-          ' "${f}" || rc=$?
-                case "${rc}" in
-                  0) ;;
-                  3)
-                    echo "::error::${f} sets ${k}, which this workflow does not read. Set ${k} in Azure App Configuration or the workflow input, and remove it from ${f}."
-                    ignored=1
-                    ;;
-                  *) echo "::error::Could not read ${f} (exit ${rc})."; exit 1 ;;
-                esac
-              done
             fi
           done
+          ignored=0
+          if [ "${#files[@]}" -gt 0 ]; then
+            for k in "${unset_keys[@]}"; do
+              # As Vite 8's loadEnv reads them (.github#369): each file with
+              # node:util parseEnv, the later file winning for a key, then
+              # dotenv-expand's expand() (ported below) over the build's
+              # variables: this step's own left out, and the other unset key
+              # empty, as GITHUB_ENV sets it from the next step. The value
+              # counts when it is non-empty once trimmed, as the site reads
+              # it. Only the production files of the checkout root are read:
+              # a build with --mode or Vite's envDir reads others (no caller
+              # does). Output: line 1 is a warning when the files name the
+              # key but the build's Vite is older than 8 (it reads them with
+              # dotenv, which this does not model) or Node has no parseEnv;
+              # line 2 is the file whose value would be lost, with exit 3.
+              # Exit 0 means none; anything else fails.
+              rc=0
+              # shellcheck disable=SC2016
+              out="$(EMPTY_KEYS="${unset_keys[*]}" node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const { parseEnv } = require("node:util");
+          const key = process.argv[1];
+          const files = process.argv.slice(2);
+          if (!files.some((f) => fs.readFileSync(f, "utf-8").includes(key))) process.exit(0);
+          // The Vite the build loads: the one astro resolves, else the
+          // project one. Only package.json files are read.
+          let vite = "";
+          const bases = [];
+          try {
+            bases.push(path.dirname(require.resolve("astro/package.json", { paths: [process.cwd()] })));
+          } catch {}
+          bases.push(process.cwd());
+          for (const base of bases) {
+            try {
+              const v = JSON.parse(fs.readFileSync(require.resolve("vite/package.json", { paths: [base] }), "utf8")).version;
+              if (typeof v === "string") {
+                vite = v;
+                break;
+              }
+            } catch {}
+          }
+          let warn = "";
+          if (!(Number(vite.split(".")[0]) >= 8)) warn = `vite ${vite || "not installed"}`;
+          if (typeof parseEnv !== "function") {
+            process.stdout.write(`node ${process.version}\n`);
+            process.exit(0);
+          }
+          const parsed = {};
+          const from = {};
+          for (const f of files) {
+            for (const [k, v] of Object.entries(parseEnv(fs.readFileSync(f, "utf-8")))) {
+              parsed[k] = v;
+              from[k] = f;
+            }
+          }
+          if (!Object.hasOwn(parsed, key)) {
+            process.stdout.write(`${warn}\n`);
+            process.exit(0);
+          }
+          const processEnv = { ...process.env };
+          for (const k of ["TURNSTILE_POLICY", "TURNSTILE_KEY_WHERE", "EMPTY_KEYS"]) delete processEnv[k];
+          for (const k of (process.env.EMPTY_KEYS || "").split(" ")) {
+            if (k && k !== key) processEnv[k] = "";
+          }
+          const expandValue = (value) => {
+            const env = { ...parsed, ...processEnv };
+            const regex = /(?<!\\)\${([^{}]+)}|(?<!\\)\$([A-Za-z_][A-Za-z0-9_]*)/g;
+            let result = value;
+            let match;
+            const seen = new Set();
+            while ((match = regex.exec(result)) !== null) {
+              seen.add(result);
+              const [template, braced, unbraced] = match;
+              const expression = braced || unbraced;
+              const op = expression.match(/(:\+|\+|:-|-)/);
+              const splitter = op ? op[0] : null;
+              const r = expression.split(splitter);
+              const name = r.shift();
+              let fallback;
+              let found;
+              if ([":+", "+"].includes(splitter)) {
+                fallback = env[name] ? r.join(splitter) : "";
+                found = null;
+              } else {
+                fallback = r.join(splitter);
+                found = env[name];
+              }
+              if (found) result = result.replace(template, seen.has(found) ? fallback : found);
+              else result = result.replace(template, fallback);
+              if (result === parsed[name]) break;
+              regex.lastIndex = 0;
+            }
+            return result;
+          };
+          for (const k in parsed) {
+            let v = parsed[k];
+            if (processEnv[k] && processEnv[k] !== v) v = processEnv[k];
+            else v = expandValue(v);
+            parsed[k] = v.replace(/\\\$/g, "$");
+          }
+          if (parsed[key].trim() === "") {
+            process.stdout.write(`${warn}\n`);
+            process.exit(0);
+          }
+          process.stdout.write(`${warn}\n${from[key]}`);
+          process.exit(3);
+          ' "${k}" "${files[@]}")" || rc=$?
+              warn="${out%%$'\n'*}"
+              case "${warn}" in
+                vite\ *) echo "::warning::${k} appears in ${files[*]}, which this workflow checks as Vite 8 reads them, but the build's Vite is ${warn#vite }. Lines only its dotenv reader takes are not checked." ;;
+                node\ *) echo "::warning::${k} appears in ${files[*]}, but this job's Node (${warn#node }) has no node:util parseEnv (Node 20.12 or later), so the files are not checked." ;;
+              esac
+              case "${rc}" in
+                0) ;;
+                3)
+                  from="${out#*$'\n'}"
+                  echo "::error::${from} sets ${k}, which this workflow does not read. Set ${k} in Azure App Configuration or the workflow input, and remove it from ${from}."
+                  ignored=1
+                  ;;
+                *) echo "::error::Could not read ${files[*]} (exit ${rc})."; exit 1 ;;
+              esac
+            done
+          fi
           [ "${ignored}" = 0 ] || exit 1
           bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/check-turnstile-policy.sh"
 

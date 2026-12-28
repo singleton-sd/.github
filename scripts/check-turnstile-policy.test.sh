@@ -116,6 +116,9 @@ run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled PUB
 [ "$(cat "$T/env")" = "PUBLIC_TURNSTILE_SITE_KEY=" ] || { echo "FAIL: only the unset key is written: $(cat "$T/env")"; exit 1; }
 run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled PUBLIC_LEAD_INTAKE_ENABLED=false PUBLIC_TURNSTILE_SITE_KEY=
 [ ! -s "$T/env" ] || { echo "FAIL: set keys must not be rewritten: $(cat "$T/env")"; exit 1; }
+# The .env check reads node_modules/vite to know the build is on Vite 8.
+mkdir -p "$T/ws/node_modules/vite"
+printf '{"version":"8.3.8"}\n' >"$T/ws/node_modules/vite/package.json"
 # A .env file the build would have read, with a non-empty value for a key it
 # now ignores, fails. Comments, other keys and empty values do not.
 printf 'export PUBLIC_LEAD_INTAKE_ENABLED=true\n' >"$T/ws/.env.local"
@@ -127,24 +130,102 @@ grep -qx '::error::.env.local sets PUBLIC_LEAD_INTAKE_ENABLED, which this workfl
 [ "$(grep -c '::error::' "$T/out")" = 1 ] || { echo "FAIL: a comment or another key must not fail: $(cat "$T/out")"; exit 1; }
 run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled PUBLIC_LEAD_INTAKE_ENABLED=false PUBLIC_TURNSTILE_SITE_KEY=
 if [ "$got" != 0 ] || grep -q '::error::' "$T/out"; then echo "FAIL: a set key must not fail on .env: $(cat "$T/out")"; exit 1; fi
-# dotenv also reads KEY: value, quoted values and a first line behind a BOM.
-# Also a lone CR line end, and a value of U+0085 (not JavaScript whitespace).
-for line in 'PUBLIC_TURNSTILE_SITE_KEY: 0xabc' $'\xef\xbb\xbfPUBLIC_TURNSTILE_SITE_KEY=0xabc' "PUBLIC_TURNSTILE_SITE_KEY='0xabc'" $'PUBLIC_TURNSTILE_SITE_KEY=0xabc\r' $'PUBLIC_TURNSTILE_SITE_KEY=0xabc\rOTHER=1' $'PUBLIC_TURNSTILE_SITE_KEY= \xc2\x85'; do
-  rm -f "$T/ws/.env.local" "$T/ws/.env"; printf '%s\n' "$line" >"$T/ws/.env.production.local"
+# The files are read as Vite 8 reads them (.github#369): node:util parseEnv,
+# the later file winning, then dotenv-expand. Each file alone, with every
+# other file gone, so the case runs for each of the four.
+appcfg() {
+  # appcfg <file> <content>: only <file> exists, holding <content>.
+  rm -f "$T/ws/.env" "$T/ws/.env.local" "$T/ws/.env.production" "$T/ws/.env.production.local"
+  printf '%s' "$2" >"$T/ws/$1"
   run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled
-  if [ "$got" != 1 ] || ! grep -q '^::error::.env.production.local sets PUBLIC_TURNSTILE_SITE_KEY,' "$T/out"; then echo "FAIL: $(printf '%q' "$line") must fail: $(cat "$T/out")"; exit 1; fi
+}
+K=PUBLIC_TURNSTILE_SITE_KEY
+# Values Vite keeps (non-empty once trimmed, as the site reads them).
+for f in .env .env.local .env.production .env.production.local; do
+  for content in "$K=0xabc"$'\n' "$K='0xabc'" "  $K = 0xabc " "$K=0xabc # c" "export $K=0xabc" "$K=0xabc"$'\r\n' "$K=\"a"$'\n'"b\"" "$K="$'\xc2\x85' $'\r'"$K=0xabc" "$K=\${UNSET:-0xabc}" "OTHER=y"$'\n'"$K=\$OTHER" "$K=\${LATER}"$'\n'"LATER=0xabc" "$K=\\\$x"; do
+    appcfg "$f" "$content"
+    if [ "$got" != 1 ] || ! grep -qx "::error::$f sets $K, which this workflow does not read. Set $K in Azure App Configuration or the workflow input, and remove it from $f." "$T/out"; then
+      echo "FAIL: $f with $(printf '%q' "$content") must fail: $(cat "$T/out")"; exit 1
+    fi
+  done
 done
-for line in 'PUBLIC_TURNSTILE_SITE_KEY=' "PUBLIC_TURNSTILE_SITE_KEY=''" 'PUBLIC_TURNSTILE_SITE_KEY= # none'; do
-  printf '%s\n' "$line" >"$T/ws/.env.production.local"
-  run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled
-  [ "$got" = 0 ] || { echo "FAIL: $(printf '%q' "$line") loses nothing and must pass: $(cat "$T/out")"; exit 1; }
+# What Vite does not set, or sets empty once trimmed (#369 lists the ones
+# the old dotenv model got wrong).
+for content in "$K=" "$K=''" "$K= # none" $'\xef\xbb\xbf'"$K=0xabc" "export"$'\t'"$K=0xabc" "$K: 0xabc" "$K=\"\"x" "$K='' ''" "$K=\$UNSET" "$K="$'\xc2\xa0' "$K="$'\xe3\x80\x80' "$K="$'\v' "$K="$'\f' "# $K=0xabc" "OTHER=\${$K}" "$K=\${OTHER:+z}"; do
+  appcfg .env.production.local "$content"
+  [ "$got" = 0 ] || { echo "FAIL: $(printf '%q' "$content") sets nothing and must pass: $(cat "$T/out")"; exit 1; }
 done
-# A parser that crashes (exit 1, as Python does) fails rather than passing.
+# A lone CR does not end a line for parseEnv: it is dropped, so a key after
+# one joins the previous value (OTHER=1K=...) and is not set.
+appcfg .env "OTHER=1"$'\r'"$K=0xabc"
+[ "$got" = 0 ] || { echo "FAIL: a key after a lone CR is not set and must pass: $(cat "$T/out")"; exit 1; }
+# The later file wins: an empty value in .env.production.local hides .env's.
+rm -f "$T/ws/.env.local" "$T/ws/.env.production"
+printf '%s\n' "$K=0xabc" >"$T/ws/.env"
+printf '%s\n' "$K=" >"$T/ws/.env.production.local"
+run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled
+[ "$got" = 0 ] || { echo "FAIL: a later empty value wins and must pass: $(cat "$T/out")"; exit 1; }
+# $VAR sees the build's variables, not this step's own.
+appcfg .env "$K=\${TURNSTILE_POLICY}\${KEY}"
+[ "$got" = 0 ] || { echo "FAIL: the step's own variables must not expand: $(cat "$T/out")"; exit 1; }
+appcfg .env "$K=\${PREVIEW_BASE_PATH}"
+run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled PREVIEW_BASE_PATH=/pr-1/
+[ "$got" = 1 ] || { echo "FAIL: PREVIEW_BASE_PATH must expand as in the build: $(cat "$T/out")"; exit 1; }
+# An older Vite reads the files with dotenv, which the check does not model:
+# a warning, only when a file names the key. A value it would lose still
+# fails.
+vite_warned() {
+  # vite_warned <version shown> <exit wanted>
+  if [ "$got" != "$2" ] || ! grep -qx "::warning::$K appears in .env, which this workflow checks as Vite 8 reads them, but the build's Vite is $1. Lines only its dotenv reader takes are not checked." "$T/out"; then
+    echo "FAIL: Vite $1 must warn (exit $2): $(cat "$T/out")"; exit 1
+  fi
+}
+for v in '{"version":"7.1.0"}' '{}' ''; do
+  if [ -n "$v" ]; then printf '%s\n' "$v" >"$T/ws/node_modules/vite/package.json"; else rm -f "$T/ws/node_modules/vite/package.json"; fi
+  shown="not installed"; [ "$v" = '{"version":"7.1.0"}' ] && shown=7.1.0
+  appcfg .env "$K="
+  vite_warned "$shown" 0
+  appcfg .env "$K=0xabc"
+  vite_warned "$shown" 1
+  grep -q "^::error::.env sets $K," "$T/out" || { echo "FAIL: a lost value must still fail on Vite $shown: $(cat "$T/out")"; exit 1; }
+done
+appcfg .env "PUBLIC_SITE_URL=https://example.test"
+if [ "$got" != 0 ] || [ -s "$T/out" ]; then echo "FAIL: a .env without the key needs no Vite and no warning: $(cat "$T/out")"; exit 1; fi
+# Astro's own Vite is the one the build loads (pnpm keeps it out of the
+# top-level node_modules), ahead of the project's.
+mkdir -p "$T/ws/node_modules/astro/node_modules/vite"
+printf '{"name":"astro","version":"7.4.12"}\n' >"$T/ws/node_modules/astro/package.json"
+printf '{"version":"8.3.8"}\n' >"$T/ws/node_modules/astro/node_modules/vite/package.json"
+appcfg .env "$K="
+if [ "$got" != 0 ] || grep -q '::warning::' "$T/out"; then echo "FAIL: Astro's Vite 8 must be found: $(cat "$T/out")"; exit 1; fi
+printf '{"version":"8.3.8"}\n' >"$T/ws/node_modules/vite/package.json"
+printf '{"version":"7.3.0"}\n' >"$T/ws/node_modules/astro/node_modules/vite/package.json"
+appcfg .env "$K="
+vite_warned 7.3.0 0
+rm -rf "${T:?}/ws/node_modules/astro"
+# The other unset key is empty in the build, so $VAR sees it empty here too.
+appcfg .env "PUBLIC_LEAD_INTAKE_ENABLED=true"$'\n'"$K=\${PUBLIC_LEAD_INTAKE_ENABLED:+0xabc}"
+if [ "$(grep -c '^::error::' "$T/out")" != 1 ] || ! grep -q "^::error::.env sets PUBLIC_LEAD_INTAKE_ENABLED," "$T/out"; then echo "FAIL: only the flag is lost; the key expands against an empty flag: $(cat "$T/out")"; exit 1; fi
+run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled PUBLIC_LEAD_INTAKE_ENABLED=true PUBLIC_TURNSTILE_SITE_KEY=0xkey
+[ "$got" = 0 ] || { echo "FAIL: set keys are not checked: $(cat "$T/out")"; exit 1; }
+# A Node without parseEnv is named in a warning, and the files go unchecked.
+printf 'require("node:util").parseEnv = undefined;\n' >"$T/noparse.js"
+mkdir -p "$T/oldnode"
+printf '#!/bin/sh\nexec %s -r %s "$@"\n' "$(command -v node)" "$T/noparse.js" >"$T/oldnode/node"
+chmod +x "$T/oldnode/node"
+printf '%s\n' "$K=x" >"$T/ws/.env"
+PATH="$T/oldnode:$PATH" run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled
+if [ "$got" != 0 ] || ! grep -q "^::warning::$K appears in .env, but this job's Node (v[0-9.]*) has no node:util parseEnv (Node 20.12 or later), so the files are not checked.$" "$T/out"; then echo "FAIL: a Node without parseEnv must be named: $(cat "$T/out")"; exit 1; fi
+rm -f "$T/ws/.env"
+# A parser that crashes (exit 1, as node does on a throw) fails rather than
+# passing.
 mkdir -p "$T/crash"
 # shellcheck disable=SC2016 # the stub expands these, not this script
-printf '#!/bin/sh\n[ -n "${KEY:-}" ] && exit 1\nexec %s "$@"\n' "$(command -v python3)" >"$T/crash/python3"
-chmod +x "$T/crash/python3"
+printf '#!/bin/sh\n[ "$1" = -e ] && exit 1\nexec %s "$@"\n' "$(command -v node)" >"$T/crash/node"
+chmod +x "$T/crash/node"
+printf '%s\n' "$K=0xabc" >"$T/ws/.env"
+printf '%s\n' "$K=" >"$T/ws/.env.production.local"
 PATH="$T/crash:$PATH" run "$T/pages-build-app-config.sh" TURNSTILE_POLICY=when-lead-intake-enabled
-if [ "$got" != 1 ] || ! grep -q '^::error::Could not read .env[a-z.]* (exit 1)' "$T/out"; then echo "FAIL: a parser crash must fail: $(cat "$T/out")"; exit 1; fi
+if [ "$got" != 1 ] || ! grep -q '^::error::Could not read .env .env.production.local (exit 1)\.$' "$T/out"; then echo "FAIL: a parser crash must fail: $(cat "$T/out")"; exit 1; fi
 rm -f "$T/ws/.env.local" "$T/ws/.env.production" "$T/ws/.env.production.local" "$T/ws/.env"
 echo "check-turnstile-policy: all cases passed"
