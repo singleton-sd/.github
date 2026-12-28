@@ -23,7 +23,8 @@ PY
 
 results="$T/security-scan-results"
 mkdir -p "$results"
-printf '%s\n' pass 0 "" "" >"$results/actionlint"
+# A lone CR, which Python's text mode would turn into a line break.
+printf 'pass\n0\nx\r::stop-commands::tok\rmore\n\n' >"$results/actionlint"
 printf '%s\n' pass 0 "" "enforced=high warn=medium/low/informational" >"$results/zizmor"
 # A rule ID that splitlines() would split (U+2028), and one with markdown,
 # HTML and the legacy ##[ command form.
@@ -49,6 +50,8 @@ grep -qF -- '- **gitleaks**: pass (count 2; rules: z?status forged)' "$T/summary
 if grep -qE '[`<>]|\[|\]|##' <<<"$(grep -F -- '- **caller-contract**' "$T/summary")"; then
   bad "markdown, HTML or ##[ from a result file reached the summary: ${summary}"
 fi
+grep -qF -- '- **actionlint**: pass (count 0; rules: x?::stop-commands::tok?more)' "$T/summary" ||
+  bad "a lone CR in a rule list split the result fields: ${summary}"
 grep -qF -- '- **zizmor**: pass (count 0; enforced=high warn=medium/low/informational)' "$T/summary" ||
   bad "a plain note changed: ${summary}"
 grep -qF -- '- workflow_ref: `o/r/.github/workflows/x.yml@refs/heads/feat??img src=//e.example/x??`' "$T/summary" ||

@@ -504,7 +504,8 @@ jobs:
               path = results_dir / name
               status, count, rules, note = "missing", "0", "", "no result file"
               if path.is_file():
-                  parts = path.read_text(encoding="utf8").split("\n")
+                  # read_text() would turn a lone CR into LF first.
+                  parts = path.read_bytes().decode("utf8").split("\n")
                   status = parts[0] or "missing"
                   count = parts[1] if len(parts) > 1 else "0"
                   rules = parts[2] if len(parts) > 2 else ""

@@ -26,10 +26,12 @@ export const errorText = (error) => (error instanceof Error ? error.message : St
  * The runner also reads the legacy form `##[name]data` anywhere in a line
  * (.github#299), so `##[` is written `#\u0023[`. A leading `::` is left
  * alone: callers start each plain line with fixed text (.github#247).
+ * U+0085, U+2028 and U+2029 are escaped too: the runner does not split on
+ * them, but other line readers do (.github#365).
  */
 export const printable = (text) =>
   String(text)
-    .replace(/[\u0000-\u001f\u007f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    .replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
     .replace(/##\[/g, '#\\u0023[');
 
 /**

@@ -64,20 +64,32 @@ test("a write failure is one encoded ::error:: line", () => {
   assert.deepEqual(runnerCommands(run.stdout + run.stderr), ["error"], run.stdout + run.stderr);
 });
 
-// .github#365: rule IDs come from the scanned repo's .gitleaks.toml. One
-// that is not a plain name is shown as invalid-rule-id, so the printed line
-// runs no command and the results file keeps its four lines.
-test("a rule ID that is not a plain name is replaced", () => {
+// .github#365: rule IDs come from the scanned repo's .gitleaks.toml. Any
+// character that is not plain is shown as "?", so the printed line runs no
+// command and the results file keeps its four lines.
+test("a rule ID's unsafe characters are replaced", () => {
   const dir = mkdtempSync(join(tmpdir(), "summarize-gitleaks-"));
   const report = join(dir, "report.json");
   writeFileSync(
     report,
-    JSON.stringify([{ RuleID: "a\n::stop-commands::tok" }, { RuleID: "z\u2028status forged" }, { RuleID: "##[warning]x" }, { RuleID: "generic-api-key" }]),
+    JSON.stringify([
+      { RuleID: "a\n::stop-commands::tok" },
+      { RuleID: "z\u2028status forged" },
+      { RuleID: "##[warning]x" },
+      { RuleID: "generic-api-key" },
+      { RuleID: "r\r" + "x".repeat(200) },
+    ]),
   );
   const script = join(dirname(fileURLToPath(import.meta.url)), "summarize-gitleaks.mjs");
   const dest = join(dir, "dest");
   const run = spawnSync(process.execPath, [script, String(FINDINGS_EXIT_CODE), report, dest], { encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(runnerCommands(run.stdout + run.stderr), [], run.stdout);
-  assert.deepEqual(readFileSync(dest, "utf8").split("\n"), ["fail", "4", "generic-api-key,invalid-rule-id", "", ""]);
+  assert.deepEqual(readFileSync(dest, "utf8").split("\n"), [
+    "fail",
+    "5",
+    `???warning?x,a???stop-commands??tok,generic-api-key,r?${"x".repeat(98)},z?status?forged`,
+    "",
+    "",
+  ]);
 });

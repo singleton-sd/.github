@@ -7,9 +7,11 @@
     now go through `printable()`;
   - `npm-network-retry.sh`: optional package paths from the lock file are
     encoded in its `::warning::`;
-  - `summarize-gitleaks.mjs`: a rule ID that is not a plain name is shown
-    as `invalid-rule-id`;
+  - `summarize-gitleaks.mjs`: in a rule ID, any character but a letter,
+    digit, `.`, `_` or `-` shows as `?`;
   - `summarize-actionlint.mjs`: file names go through `printable()`;
-  - security-scan's job summary reads result files by LF only, and shows
-    only plain characters in them and in its header lines (`workflow_ref`
-    holds the branch name), so no markdown, HTML or `##[` gets through.
+  - `printable()` also escapes U+0085, U+2028 and U+2029;
+  - security-scan's job summary reads result files by LF only (not CR or
+    U+2028), and shows only plain characters in them and in its header
+    lines (`workflow_ref` holds the branch name), so no markdown, HTML or
+    `##[` gets through.
