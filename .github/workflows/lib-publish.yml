@@ -942,7 +942,11 @@ jobs:
             if [ -n "${existing}" ]; then
               # Only this exact tarball counts as published (#41 part 2).
               if [ "${existing}" != "${integrity}" ]; then
-                echo "::error::${spec} is already on the registry with other contents (${existing}, this run packed ${integrity}). Release a new version instead."
+                # The registry's answer is shown only if it is an integrity:
+                # any other text could hold a newline and a command (.github#387).
+                shown="an unexpected value"
+                if [[ "${existing}" =~ ^sha512-[A-Za-z0-9+/]+=*$ ]]; then shown="${existing}"; fi
+                echo "::error::${spec} is already on the registry with other contents (${shown}, this run packed ${integrity}). Release a new version instead."
                 exit 1
               fi
               echo "Skip ${spec}: already published (same integrity)."
@@ -950,7 +954,13 @@ jobs:
               continue
             fi
             # GitHub Packages has no Trusted Publishing; GITHUB_TOKEN is the only option (D-ST-3).
-            npm publish "${file}" --ignore-scripts --registry https://npm.pkg.github.com
+            # Workflow commands are stopped while npm runs: its warnings quote
+            # caller manifest values, which may hold `##[` (.github#387).
+            if ! node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/commands-stopped.mjs" \
+              npm publish "${file}" --ignore-scripts --registry https://npm.pkg.github.com; then
+              echo "::error::npm publish failed for ${spec}; its output above is shown without workflow commands."
+              exit 1
+            fi
             echo "- \`${spec}\` published" >> "${RUNNER_TEMP}/published.md"
           done < "${checked}"
 

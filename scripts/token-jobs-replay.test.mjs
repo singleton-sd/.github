@@ -29,6 +29,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadYaml } from "./lint-contract.mjs";
+import { runnerCommands } from "./workflow-command.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const GIT_ENV = {
@@ -557,4 +558,63 @@ test("plan's Validate inputs writes one line and refuses option-like or multi-li
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// lib-publish publish (.github#387): npm publish prints caller manifest
+// values (a warning quotes `bin`), so it runs with workflow commands stopped;
+// and the registry's integrity is echoed only if it is one. Runs the step as
+// written, with a stub verify and a stub npm.
+function publishStep(npmBody) {
+  const job = loadJob("lib-publish.yml", "publish");
+  const step = job.steps.find((s) => s.name === "Publish to GitHub Packages");
+  const { dir, runnerTemp } = workspace();
+  const src = join(dir, ".github-workflows-src", "scripts");
+  mkdirSync(src, { recursive: true });
+  for (const name of ["commands-stopped.mjs", "workflow-command.mjs", "run-directly.mjs"]) {
+    symlinkSync(join(ROOT, "scripts", name), join(src, name));
+  }
+  writeFileSync(
+    join(src, "lib-publish-verify.mjs"),
+    "process.stdout.write('/t/a.tgz\\t@singleton-sd/a@1.0.0\\tsha512-AAAA\\n');\n",
+  );
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "npm"), `#!/bin/sh\n${npmBody}\n`);
+  chmodSync(join(bin, "npm"), 0o755);
+  return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+    cwd: dir,
+    env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_WORKSPACE: dir, RUNNER_TEMP: runnerTemp, HOME: dir },
+    encoding: "utf8",
+  });
+}
+
+test("lib-publish publish: npm publish output runs no workflow command", () => {
+  const r = publishStep(
+    [
+      'case "$1" in view) exit 1;; esac',
+      'echo "npm warn package-json No bin file found at ##[warning]pwned" >&2',
+      'echo "::error::spoofed"',
+      'printf "x\\r::warning::cr\\n"',
+    ].join("\n"),
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(runnerCommands(r.stdout), ["stop-commands", "resume"], r.stdout);
+  assert.deepEqual(runnerCommands(r.stderr), [], r.stderr);
+  assert.match(r.stdout, /pwned/, "npm's output is still shown");
+});
+
+test("lib-publish publish: a failed npm publish resumes commands, then errors", () => {
+  const r = publishStep('case "$1" in view) exit 1;; esac\necho "##[error]fake"\nexit 2');
+  assert.equal(r.status, 1);
+  assert.deepEqual(runnerCommands(r.stdout), ["stop-commands", "resume", "error"], r.stdout);
+  assert.match(r.stdout, /::error::npm publish failed for @singleton-sd\/a@1\.0\.0/);
+});
+
+test("lib-publish publish: a registry integrity that isn't one is not echoed", () => {
+  const r = publishStep('case "$1" in view) printf "sha512-x\\n::warning::injected";; *) exit 9;; esac');
+  assert.equal(r.status, 1);
+  assert.deepEqual(runnerCommands(r.stdout + r.stderr), ["error"], r.stdout);
+  assert.match(r.stdout, /other contents \(an unexpected value, this run packed sha512-AAAA\)/);
+  const plain = publishStep('case "$1" in view) echo "sha512-BBBB==";; *) exit 9;; esac');
+  assert.match(plain.stdout, /other contents \(sha512-BBBB==, this run packed/);
 });
