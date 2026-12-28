@@ -2915,6 +2915,10 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/commitlint.yml # zizmor: ignore[self-repository]
+    with:
+      # This repo lands PRs with merge commits only, never squash
+      # (.github#315, decided 28 Dec 2026).
+      squash_merge: false
 
   # .github#110: the release app's federated credentials are main-only. On a
   # push to main the token exchange must succeed; on a same-repo PR (subject
