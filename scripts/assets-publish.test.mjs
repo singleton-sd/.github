@@ -348,6 +348,23 @@ test('npm publish step: registry errors and other script failures still fail (#2
   assert.doesNotMatch(r.log, /::warning::/);
 });
 
+test('npm publish step: unexpected exit-0 output from npm-backport-tag.sh fails with no publish (#250)', () => {
+  for (const out of ['latest', 'backport extra', 'next', 'latest-not-semver', 'backport\\nbackport']) {
+    const r = runPublishStep({ version: '0.9.0', latest: '0.10.0', tagScript: `printf '%b\\n' '${out}'\nexit 0\n` });
+    assert.notEqual(r.status, 0, `${out}: ${r.log}`);
+    assert.ok(r.log.includes('::error::npm-backport-tag.sh printed an unexpected decision for 0.9.0.\n'), r.log);
+    assert.equal(r.published, '', out);
+    assert.doesNotMatch(r.output, /published=true/);
+  }
+  // Exit 0 with "backport" or nothing still publishes.
+  let r = runPublishStep({ version: '0.9.0', latest: '0.10.0', tagScript: 'echo backport\n' });
+  assert.equal(r.status, 0, r.log);
+  assert.match(r.published, / --tag backport$/);
+  r = runPublishStep({ version: '0.11.0', latest: '0.10.0', tagScript: 'exit 0\n' });
+  assert.equal(r.status, 0, r.log);
+  assert.doesNotMatch(r.published, /--tag/);
+});
+
 test('npm publish step: npm view error text is encoded, never raw lines (#251)', () => {
   const r = runPublishStep({ version: '0.9.0', viewErr: 'npm error code E500\r\n::stop-commands::y%\n::add-mask::z' });
   assert.notEqual(r.status, 0);
