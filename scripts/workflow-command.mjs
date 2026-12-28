@@ -24,14 +24,13 @@ export const errorText = (error) => (error instanceof Error ? error.message : St
  * Text for a plain log line: control characters escaped, so a newline in a
  * path or message cannot start a line the runner reads as a command (#242).
  * The runner also reads the legacy form `##[name]data` anywhere in a line
- * (.github#299), so `##[` is written `#\u0023[`; and a leading `::` is
- * written `:\u003a`, for text printed at the start of a line.
+ * (.github#299), so `##[` is written `#\u0023[`. A leading `::` is left
+ * alone: callers start each plain line with fixed text (.github#247).
  */
 export const printable = (text) =>
   String(text)
     .replace(/[\u0000-\u001f\u007f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
-    .replace(/##\[/g, '#\\u0023[')
-    .replace(/^(\s*)::/, '$1:\\u003a');
+    .replace(/##\[/g, '#\\u0023[');
 
 /**
  * The workflow commands the runner would run for a log, for tests. A line

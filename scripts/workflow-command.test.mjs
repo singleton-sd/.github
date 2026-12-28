@@ -48,11 +48,8 @@ test('escapeData, escapeProperty, errorText and printable', () => {
   assert.equal(errorText(new Error('boom')), 'boom');
   assert.equal(errorText('plain'), 'plain');
   assert.equal(printable('a\r\nb\u007f'), 'a\\u000d\\u000ab\\u007f');
-  // .github#299: the legacy ##[name] form counts anywhere in a line, and a
-  // leading :: at the start of one.
+  // .github#299: the legacy ##[name] form counts anywhere in a line.
   assert.equal(printable('a ##[add-mask]b ##[x'), 'a #\\u0023[add-mask]b #\\u0023[x');
-  assert.equal(printable('::warning::x'), ':\\u003awarning::x');
-  assert.equal(printable('  ::x'), '  :\\u003ax');
   assert.equal(printable('a::b'), 'a::b');
   assert.deepEqual(runnerCommands(printable('x ##[add-mask]y\n::set-output name=a::b\r##[error]z')), []);
 });

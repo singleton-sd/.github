@@ -13,8 +13,8 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   with lib-release's `checkTagPrefix` before it reads any tag, so a prefix
   with a newline cannot let `TAG` reach `GITHUB_OUTPUT`. `printable()` in
   `workflow-command.mjs` also writes the legacy `##[` command form as
-  `#\u0023[` and a leading `::` as `:\u003a` (.github#299), since the
-  runner reads `##[name]data` anywhere in a line. `runnerCommands()` there
+  `#\u0023[` (.github#299), since the runner reads `##[name]data` anywhere
+  in a line. `runnerCommands()` there
   reads a log as the runner does (both forms, stop-commands) for the
   tests, replacing three copies of a parser that saw only `::`.
 
