@@ -36,8 +36,8 @@ on:
         default: ""
       dry_run:
         description: >-
-          Download and check the npmjs tarballs and run npm publish
-          --dry-run; no GitHub Packages lookup, nothing published.
+          Download and check the npmjs tarballs, look them up on GitHub
+          Packages and run npm publish --dry-run; nothing is published.
         type: boolean
         default: false
     outputs:
@@ -53,10 +53,12 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 10
     # One mirror per repository at a time, so the latest read and the publish
-    # never interleave with another run's (.github#188).
+    # never interleave with another run's (.github#188). queue: max keeps every
+    # waiting run: without it GitHub cancels an older waiting one.
     concurrency:
       group: npm-mirror-github-packages-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write

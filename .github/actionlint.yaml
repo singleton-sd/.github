@@ -88,8 +88,10 @@ paths:
       - 'property "workflow_repository" is not defined'
       - 'property "workflow_sha" is not defined'
       - 'unexpected key "queue" for "concurrency" section'
-  # npm-mirror-github-packages.yml (.github#281): job.workflow_*, as above.
+  # npm-mirror-github-packages.yml (.github#281): job.workflow_* and
+  # queue: max, as above.
   .github/workflows/npm-mirror-github-packages.yml:
     ignore:
       - 'property "workflow_repository" is not defined'
       - 'property "workflow_sha" is not defined'
+      - 'unexpected key "queue" for "concurrency" section'

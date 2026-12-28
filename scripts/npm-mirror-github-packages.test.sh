@@ -103,9 +103,13 @@ check "older than GitHub Packages latest: backport dist-tag" 'grep -q "^publish 
 run prerelease fail "${P}" "" 2.0.0-rc.1 SAME E404 E404
 check "npmjs latest not X.Y.Z: fails, asks for version" '[ "$(published)" = 0 ] && grep -q "Pass version" "${T}/out"'
 
-run dry ok "${P}" "" 1.2.0 SAME ERR ERR true
-check "dry run: checks the npmjs tarball, no GitHub Packages lookup, publish --dry-run" \
-  '! grep -q "^view .*npm.pkg.github.com" "${T}/log" && grep -q "^publish .* --dry-run$" "${T}/log" && grep -qx "published=" "${T}/gho"'
+run dry ok "${P}" "" 1.2.0 SAME E404 E404 true
+check "dry run: same checks, publish --dry-run, reports nothing published" \
+  'grep -q "^publish .* --dry-run$" "${T}/log" && grep -qx "published=" "${T}/gho"'
+
+run dry-existing ok "${P}" "" 1.2.0 SAME SAME 1.2.0 true
+check "dry run of a version already mirrored: skipped before npm 11's dry run refuses it" \
+  '[ "$(published)" = 0 ]'
 
 run scope-other fail "@other/demo-kit" "" 1.2.0 SAME E404 E404
 check "a name outside @singleton-sd/: fails before any npm call" '[ ! -s "${T}/log" ]'

@@ -28,13 +28,15 @@ Add a job after the npm publish job of the release workflow:
 | `packages` | required | package names, separated by spaces, commas or newlines |
 | `version` | `""` | `X.Y.Z` to mirror for every package; empty: each package's npmjs `latest` |
 | `runs_on` | `""` | runner labels; empty: `ubuntu-latest` for public repos, `[self-hosted, linux, amd64, singleton-home-1]` for private ones |
-| `dry_run` | `false` | download and check only, `npm publish --dry-run` |
+| `dry_run` | `false` | every check and lookup, then `npm publish --dry-run`; nothing published |
 
 Output `published`: `name@version` of each package the run published.
 
 ## What it does
 
-- One job, `contents: read` and `packages: write`, no `id-token`. It checks
+- One job, `contents: read` and `packages: write`, no `id-token`. Runs of
+  one repo wait in a queue (`queue: max`), so back-to-back releases are all
+  mirrored. It checks
   out only this repository's scripts and installs nothing.
 - Per package: `npm pack name@version` from npmjs, whose sha512 must equal
   npmjs's `dist.integrity`; then `scripts/lib-publish-verify.mjs` (an

@@ -7,7 +7,9 @@
 #
 # Env: PACKAGES (npm names, separated by spaces, commas or newlines),
 # VERSION (X.Y.Z, or empty for each package's npmjs latest), DRY_RUN
-# ('true': npm publish --dry-run, no GitHub Packages lookups), GITHUB_OUTPUT.
+# ('true': every check and lookup, then npm publish --dry-run; npm 11's dry
+# run refuses a version that is already there, so the skip runs first),
+# GITHUB_OUTPUT.
 #
 # Per package:
 # 1. npm pack NAME@VERSION from npmjs; its sha512 must equal npmjs's
@@ -85,34 +87,31 @@ for name in "${names[@]}"; do
     || fail "${spec} failed the GitHub Packages checks (see the error above)."
 
   tag_args=()
-  if [ "${DRY_RUN}" != true ]; then
-    rc=0
-    existing="$(view "${GH_REGISTRY}" "${spec}" dist.integrity)" || rc=$?
-    if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 3 ]; then exit "${rc}"; fi
-    if [ -n "${existing}" ]; then
-      [ "${existing}" = "${expected}" ] \
-        || fail "${spec} is already on GitHub Packages with other contents (${existing}; npmjs has ${expected})."
-      echo "${spec} is already on GitHub Packages with these contents; skipped."
-      continue
-    fi
-    rc=0
-    latest="$(view "${GH_REGISTRY}" "${name}" dist-tags.latest)" || rc=$?
-    if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 3 ]; then exit "${rc}"; fi
-    tag_rc=0
-    tag="$(bash "${here}/npm-backport-tag.sh" "${version}" "${latest}")" || tag_rc=$?
-    if [ "${tag_rc}" -eq 2 ] && [ "${tag}" = latest-not-semver ]; then
-      echo "::warning::GitHub Packages latest for ${name} is '$(encode "${latest}")', not X.Y.Z; ${version} becomes latest."
-    elif [ "${tag_rc}" -ne 0 ]; then
-      fail "npm-backport-tag.sh failed (exit ${tag_rc}) for ${spec}."
-    elif [ "${tag}" = backport ]; then
-      echo "::notice::GitHub Packages latest for ${name} is ${latest}; ${version} goes out under the backport dist-tag."
-      tag_args=(--tag backport)
-    elif [ -n "${tag}" ]; then
-      fail "npm-backport-tag.sh printed an unexpected decision for ${spec}."
-    fi
-  else
-    tag_args=(--dry-run)
+  rc=0
+  existing="$(view "${GH_REGISTRY}" "${spec}" dist.integrity)" || rc=$?
+  if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 3 ]; then exit "${rc}"; fi
+  if [ -n "${existing}" ]; then
+    [ "${existing}" = "${expected}" ] \
+      || fail "${spec} is already on GitHub Packages with other contents (${existing}; npmjs has ${expected})."
+    echo "${spec} is already on GitHub Packages with these contents; skipped."
+    continue
   fi
+  rc=0
+  latest="$(view "${GH_REGISTRY}" "${name}" dist-tags.latest)" || rc=$?
+  if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 3 ]; then exit "${rc}"; fi
+  tag_rc=0
+  tag="$(bash "${here}/npm-backport-tag.sh" "${version}" "${latest}")" || tag_rc=$?
+  if [ "${tag_rc}" -eq 2 ] && [ "${tag}" = latest-not-semver ]; then
+    echo "::warning::GitHub Packages latest for ${name} is '$(encode "${latest}")', not X.Y.Z; ${version} becomes latest."
+  elif [ "${tag_rc}" -ne 0 ]; then
+    fail "npm-backport-tag.sh failed (exit ${tag_rc}) for ${spec}."
+  elif [ "${tag}" = backport ]; then
+    echo "::notice::GitHub Packages latest for ${name} is ${latest}; ${version} goes out under the backport dist-tag."
+    tag_args=(--tag backport)
+  elif [ -n "${tag}" ]; then
+    fail "npm-backport-tag.sh printed an unexpected decision for ${spec}."
+  fi
+  [ "${DRY_RUN}" != true ] || tag_args+=(--dry-run)
   # GitHub Packages has no Trusted Publishing; GITHUB_TOKEN is the only option (D-ST-3).
   npm publish "${tarball}" --ignore-scripts --provenance=false \
     --registry "${GH_REGISTRY}" "--${scope}:registry=${GH_REGISTRY}" "${tag_args[@]}"
