@@ -237,8 +237,12 @@ exactly. So a revert of an unreleased commit releases nothing (both drop
 out), and a revert of a released commit releases a patch. A revert with a
 short SHA, with ` (#N)` after the quote (a squash merge adds it), with the
 line removed, or written by hand as `revert crash fix`, fails: it would
-cancel nothing. To back out a commit, keep git's message and land the
-revert with a merge commit or **Rebase and merge**, not a squash; see
+cancel nothing. So does text between the header and that line, and
+`revert(scope):` or `revert!:` with that line. To back out a commit that is
+already on the default branch, keep git's message and land the revert with
+a merge commit or **Rebase and merge**, not a squash. If the reverted commit
+is in the same pull request, use a merge commit: a rebase rewrites its SHA,
+and the revert would name the old one. See
 [Backing out a breaking change](#backing-out-a-breaking-change) (.github#268).
 
 Two forms pass with a warning:
@@ -252,6 +256,11 @@ Two forms pass with a warning:
   the reverted commit only if the header after `revert: ` is that commit's
   header exactly, which lint cannot check. A `revert: …` commit without
   that line passes and releases nothing.
+
+Lint checks the revert's form, not that it names the right commit. git
+builds `Revert "<…>"` from the reverted commit's whole first paragraph, so
+a commit with no blank line after its header (a `body-leading-blank`
+warning) gets a revert that passes lint but cancels nothing.
 
 On `pull_request` and `pull_request_target` events it also lints the pull
 request title (.github#192). A squash merge (with

@@ -13,13 +13,16 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `release-version.yml` matches against the reverted commit: an unreleased
   commit and its revert both drop out (nothing is released), and a revert
   of a released commit releases a patch. A short SHA, a squash's ` (#N)`
-  after the quote, a removed line or a hand-written `revert crash fix`
+  after the quote, text before the SHA line, a removed line, a hand-written
+  `revert crash fix` or a `revert(scope):`/`revert!:` commit with a SHA line
   fails with a `revert-released` message that says why and links
   docs/release.md's back-out section. A revert of a merge commit passes
   with a `revert-merge` warning (Pato, 27 Dec 2026), and a typed
   `revert: …` commit with a SHA line passes with a `revert-typed` warning.
-  `type-empty`/`subject-empty` become `type-required`/`subject-required`,
-  with the same messages, so the merge revert can pass. The version ignore
+  `type-empty`/`subject-empty`/`header-max-length` become
+  `type-required`/`subject-required`/`header-length`, with the same
+  messages, so the merge revert (whose header can be over 100 characters)
+  can pass. The version ignore
   takes only skip-ci tags, as commitlint's default does. The title config
   ignores nothing and turns `revert-released` off. Callers that copy
   `commitlint.config.mjs` for husky get the same check.

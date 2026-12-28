@@ -18,5 +18,5 @@ export default {
   // The commit config's ignores (merge commits, GitHub's revert form) do not
   // apply to a title either.
   ignores: [],
-  rules: { ...base.rules, 'header-max-length': [0], 'revert-released': [0] },
+  rules: { ...base.rules, 'header-length': [0], 'revert-released': [0] },
 };

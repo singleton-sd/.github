@@ -36,10 +36,11 @@ const MERGE_REVERT = `Revert "Merge pull request #3 from o/x"\n\nThis reverts co
 const TYPED_REVERT = `revert: back out drop x\n\nThis reverts commit ${SHA}.`;
 PASS.push(
   `Revert "fix: x"\n\nThis reverts commit ${SHA}.`,
-  `Revert "feat(api): add y"\n\nWhy it went.\n\nThis reverts commit ${SHA}.`,
+  `Revert "feat(api): add y"\n\nThis reverts commit ${SHA}.\n\nWhy it went.`,
   `Revert "fix: x"\r\n\r\nThis reverts commit ${SHA}.`,
   // Passes with a warning (Pato, 27 Dec 2026): see the tests below.
   MERGE_REVERT,
+  `Revert "Merge pull request #3 from o/x"\n\nWhy.\n\nThis reverts commit ${SHA}, reversing\nchanges made to ${SHA}.`,
   TYPED_REVERT,
   'revert: fix: x',
   '1.2.3',
@@ -58,6 +59,11 @@ FAIL.push(
   `Revert "Merge pull request #3 from o/x"\n\nThis reverts commit ${SHA}, reversing\nchanges made to 89abcdef.`,
   // The version ignore takes only skip-ci tags, as commitlint's default does.
   '1.2.3 (hot fix)',
+  // Text before the SHA line becomes part of the header the analyzer reads.
+  `Revert "feat(api): add y"\n\nWhy it went.\n\nThis reverts commit ${SHA}.`,
+  // The analyzer reads only a bare "revert:" as a revert.
+  `revert(api): feat(api): add y\n\nThis reverts commit ${SHA}.`,
+  `revert!: feat: add y\n\nThis reverts commit ${SHA}.`,
 );
 
 const report = (message) =>
@@ -74,11 +80,31 @@ test('a merge revert passes with a warning that links the back-out section, not 
   assert.match(run.stdout, /0 problems, 1 warnings/);
 });
 
+test('a merge revert of a long branch passes; other long headers still fail', () => {
+  const long = `Revert "Merge pull request #301 from singleton-sd/dependabot/npm_and_yarn/release/commitlint/commitlint/cli-21.4.0"`;
+  assert.equal(report(`${long}\n\nThis reverts commit ${SHA}, reversing\nchanges made to ${SHA}.`).status, 0);
+  const run = report(`fix: ${'x'.repeat(96)}`);
+  assert.notEqual(run.status, 0);
+  assert.match(run.stdout, /header must not be longer than 100 characters, current length is 101 \[header-length\]/);
+  assert.equal(report(`fix: ${'x'.repeat(95)}`).status, 0);
+});
+
 test('a typed revert with a SHA line passes with a warning', () => {
   const run = report(TYPED_REVERT);
   assert.equal(run.status, 0, run.stdout);
   assert.match(run.stdout, /\[revert-typed\]/);
   assert.match(run.stdout, /0 problems, 1 warnings/);
+});
+
+test('a typed revert with a short SHA or text before the SHA line still warns', () => {
+  for (const message of [
+    `revert: feat: x\n\nThis reverts commit ${SHA.slice(0, 7)}.`,
+    `revert: feat: x\n\nWhy.\n\nThis reverts commit ${SHA}.`,
+  ]) {
+    const run = report(message);
+    assert.equal(run.status, 0, run.stdout);
+    assert.match(run.stdout, /\[revert-typed\]/, message);
+  }
 });
 
 test('git revert of a commit passes with no warning', () => {
