@@ -930,8 +930,11 @@ jobs:
             exit 1
           fi
           # No --rm: a container that exits at startup must stay, so the
-          # docker logs below can show why (.github#225). The hosted runner
-          # discards it at job end.
+          # docker logs below can show why (.github#225). This job is on
+          # runs-on: ubuntu-latest, which discards it at job end; the rm -f
+          # clears one a reused runner kept (.github#248). Revisit both if
+          # the job moves to another runner.
+          docker rm -f npm-publish-registry >/dev/null 2>&1 || true
           docker run -d --name npm-publish-registry \
             -p 127.0.0.1:4873:4873 \
             -v "${RUNNER_TEMP}/npm-publish-registry:/verdaccio/conf:ro" \
