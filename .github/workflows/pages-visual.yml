@@ -154,7 +154,7 @@ jobs:
       # itself), and v2 removes it (#283).
       - name: Warn that preview_url is deprecated
         if: ${{ inputs.preview_url != '' }}
-        run: echo "::warning title=preview_url is deprecated::Deployed pull request previews are retired (.github#277). @v1 still links preview_url in the pull request comment, but v2 removes it (.github#283). Stop passing it; the report and the run are linked already."
+        run: echo "::warning title=preview_url is deprecated::Deployed pull request previews are retired (.github#277). @v1 still links preview_url in the pull request comment, but v2 removes it (.github#283). Stop passing it; the run's report artifact is linked already."
       # The pull request's merge commit (github.sha), so only this pull
       # request's changes differ from the base; the report is still tied to
       # the head commit (VISUAL_HEAD_SHA).

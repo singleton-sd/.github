@@ -40,7 +40,7 @@ st = w["jobs"]["capture"]["steps"]
 s = st[0]
 assert s.get("name") == "Warn that preview_url is deprecated", s.get("name")
 assert s.get("if") == "${{ inputs.preview_url != '' }}", s.get("if")
-assert s["run"] == 'echo "::warning title=preview_url is deprecated::Deployed pull request previews are retired (.github#277). @v1 still links preview_url in the pull request comment, but v2 removes it (.github#283). Stop passing it; the report and the run are linked already."', s["run"]
+assert s["run"] == "echo \"::warning title=preview_url is deprecated::Deployed pull request previews are retired (.github#277). @v1 still links preview_url in the pull request comment, but v2 removes it (.github#283). Stop passing it; the run's report artifact is linked already.\"", s["run"]
 PY
 
 v() {
@@ -50,9 +50,9 @@ v() {
     PAGES_BASE_URL=https://example.test REPOSITORY="" PREVIEW_UMBRELLA=pr-preview bash "$T/validate.sh") >"$T/out" 2>&1
 }
 v preview deploy || fail "mode: preview must still pass: $(cat "$T/out")"
-grep -q '^::warning title=mode: preview is deprecated::.*\.github#277.*\.github#283' "$T/out" || fail "mode: preview must warn naming .github#277 and .github#283: $(cat "$T/out")"
+grep -qxF '::warning title=mode: preview is deprecated::Deployed pull request previews are retired (.github#277). @v1 still runs mode: preview (deploy or remove), but v2 removes it (.github#283). Build on pull requests and deploy only from the default branch.' "$T/out" || fail "mode: preview must print the full warning: $(cat "$T/out")"
 v preview remove || fail "preview remove must still pass: $(cat "$T/out")"
-grep -q '::warning title=mode: preview is deprecated' "$T/out" || fail "preview remove must warn too"
+grep -qxF '::warning title=mode: preview is deprecated::Deployed pull request previews are retired (.github#277). @v1 still runs mode: preview (deploy or remove), but v2 removes it (.github#283). Build on pull requests and deploy only from the default branch.' "$T/out" || fail "preview remove must print the same warning"
 v production deploy || fail "production must pass: $(cat "$T/out")"
 if grep -q '::warning' "$T/out"; then fail "production must not warn: $(cat "$T/out")"; fi
 echo "pages-preview-deprecation tests passed"
