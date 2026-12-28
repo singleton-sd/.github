@@ -168,6 +168,18 @@ for s in job["steps"]:
     if "actions/checkout@" in s.get("uses", ""):
         assert s["with"]["persist-credentials"] is False, s["name"]
         assert s["with"]["sparse-checkout-cone-mode"] is False and "sparse-checkout" in s["with"], s["name"]
+        # Each file pattern has a !name/ line, so a folder of that name
+        # (and its contents) stays out (.github#332).
+        pats = [l.strip() for l in s["with"]["sparse-checkout"].splitlines() if l.strip()]
+        files = [p for p in pats if not p.startswith("!")]
+        for p in files:
+            assert "!" + re.search(r"[^/}]+$", p).group(0) + "/" in pats, (s["name"], p, pats)
+# pnpm/action-setup gets the checked version, so devEngines cannot pick
+# another pnpm (.github#332).
+check = [s for s in job["steps"] if s.get("name") == "Check the pnpm version"][0]
+setup = [s for s in job["steps"] if s.get("name") == "Set up pnpm"][0]
+assert check.get("id") == "pnpm", check.get("id")
+assert setup["with"].get("version") == "${{ steps.pnpm.outputs.version }}", setup["with"]
 assert "artifact_name" in on["workflow_call"]["outputs"]
 up = [s for s in job["steps"] if "actions/upload-artifact@" in s.get("uses", "")]
 assert len(up) == 1 and up[0]["with"]["path"] == "${{ env.DEPS_TAR }}", up
@@ -209,6 +221,10 @@ fetch_run false . "" "echo '${lock_pub}' > pnpm-lock.yaml" || fail "a public rep
 fetch_run true apps/web "" "mkdir -p apps/web && echo '${lock_pub}' > pnpm-lock.yaml" || fail "workspace root lockfile should pass: $(cat "$T/out")"
 grep -qx "pwd=$T/fe/tmp/visual-deps-pr" "$T/fe/log" || fail "workspace fetch dir"
 if fetch_run true apps/web "" "mkdir -p apps/web"; then fail "no lockfile must fail"; fi
+# A symlinked lockfile is refused, and pnpm never runs (.github#332).
+if fetch_run true . "" "echo '${lock_pub}' > real.yaml && ln -s real.yaml pnpm-lock.yaml"; then fail "a symlinked lockfile must be refused"; fi
+grep -q 'pnpm-lock.yaml is a symlink' "$T/out" || fail "no lockfile symlink error: $(cat "$T/out")"
+[ ! -e "$T/fe/log" ] || fail "pnpm must not run on a symlinked lockfile"
 # A stale lockfile inside a workspace: the workspace root's wins, as pnpm.
 fetch_run true apps/web "" "mkdir -p apps/web && echo '${lock_pub}' > pnpm-lock.yaml && echo 'packages: [apps/*]' > pnpm-workspace.yaml && echo stale > apps/web/pnpm-lock.yaml" || fail "workspace with stale lockfile: $(cat "$T/out")"
 [ "$(cat "$T/fe/tmp/visual-deps-pr/pnpm-lock.yaml")" = "${lock_pub}" ] || fail "the workspace root lockfile must win over a stale nested one"
@@ -217,9 +233,30 @@ fetch_run true apps/web "" "mkdir -p apps/web && echo root > pnpm-lock.yaml && e
 [ "$(cat "$T/fe/tmp/visual-deps-pr/pnpm-lock.yaml")" = "${lock_pub}" ] || fail "without a workspace the nearest lockfile wins"
 
 # The pnpm version the pull request names must be a plain release.
-pm() { printf '%s' "$1" > "$T/pkg.json"; PACKAGE_JSON="$T/pkg.json" bash "$T/pm.sh" >"$T/out" 2>&1; }
+pm() { printf '%s' "$1" > "$T/pkg.json"; : > "$T/pm.out"; PACKAGE_JSON="$T/pkg.json" GITHUB_OUTPUT="$T/pm.out" bash "$T/pm.sh" >"$T/out" 2>&1; }
 for good in '{"packageManager":"pnpm@10.33.4"}' '{"packageManager":"pnpm@10.0.0+sha512.abc123"}' '{"packageManager":"pnpm@11.2.0"}'; do
   pm "$good" || fail "packageManager ${good} should pass: $(cat "$T/out")"
+done
+# The version output is the plain X.Y.Z, without the hash (.github#332).
+pm '{"packageManager":"pnpm@10.0.0+sha512.abc123"}' && [ "$(cat "$T/pm.out")" = "version=10.0.0" ] || fail "version output: $(cat "$T/pm.out")"
+pm '{"packageManager":"pnpm@11.2.0","devEngines":{"packageManager":{"name":"pnpm","version":"11.2.0"}}}' || fail "a matching devEngines should pass: $(cat "$T/out")"
+[ "$(cat "$T/pm.out")" = "version=11.2.0" ] || fail "version output with devEngines: $(cat "$T/pm.out")"
+pm '{"packageManager":"pnpm@10.0.0","devEngines":{"runtime":{"name":"node"}}}' || fail "devEngines without packageManager should pass: $(cat "$T/out")"
+# A symlinked package.json is refused before it is read (.github#332).
+printf '{"packageManager":"pnpm@10.0.0"}' > "$T/real.json"; ln -sf "$T/real.json" "$T/link.json"
+if PACKAGE_JSON="$T/link.json" GITHUB_OUTPUT="$T/pm.out" bash "$T/pm.sh" >"$T/out" 2>&1; then fail "a symlinked package.json must be refused"; fi
+grep -q 'package.json is a symlink' "$T/out" || fail "no symlink error: $(cat "$T/out")"
+# A devEngines.packageManager that differs in any way is refused: version,
+# a range, a number, another name, an array or null.
+for bad in '{"packageManager":"pnpm@10.0.0","devEngines":{"packageManager":{"name":"pnpm","version":"7.0.0"}}}' \
+  '{"packageManager":"pnpm@10.0.0","devEngines":{"packageManager":{"name":"pnpm","version":"^10.0.0"}}}' \
+  '{"packageManager":"pnpm@10.0.0","devEngines":{"packageManager":{"name":"pnpm","version":7}}}' \
+  '{"packageManager":"pnpm@10.0.0","devEngines":{"packageManager":{"name":"yarn","version":"10.0.0"}}}' \
+  '{"packageManager":"pnpm@10.0.0","devEngines":{"packageManager":[{"name":"pnpm","version":"7.0.0"}]}}' \
+  '{"packageManager":"pnpm@10.0.0","devEngines":{"packageManager":null}}'; do
+  if pm "$bad"; then fail "devEngines ${bad} should fail"; fi
+  grep -q 'devEngines.packageManager must be' "$T/out" || fail "no devEngines error for ${bad}: $(cat "$T/out")"
+  [ ! -s "$T/pm.out" ] || fail "a refused devEngines must output no version"
 done
 for bad in '{}' '{"packageManager":"pnpm@https://x.example/p.tgz"}' '{"packageManager":"pnpm@github:a/b"}' '{"packageManager":"npm@10.0.0"}' '{"packageManager":"pnpm@10.0.0","packageManag\u0065r":"pnpm@file:../x"}' '{"packageManager":"pnpm@latest"}' '{"packageManager":"pnpm@9.15.0"}' '{"packageManager":"pnpm@8.6.0+sha512.abc123"}'; do
   if pm "$bad"; then fail "packageManager ${bad} should fail"; fi

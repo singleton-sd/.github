@@ -35,7 +35,8 @@ cloud or gets a deploy key. Start from the
 `pages-preview.yml` starter is gone. The `@v1` preview code paths
 (`pages-deploy.yml`'s `mode: preview`, `preview_base_path` in the build
 workflows, `pages-visual.yml`'s `preview_url`) still work for any `@v1`
-caller: nothing refuses them yet. Do not use them. leasemate-marketing's
+caller, but each run prints a deprecation warning that names .github#277
+and .github#283 (.github#322). Do not use them. leasemate-marketing's
 `preview.yml` still deploys pull request previews through them; moving it to
 the starter is .github#301, and the next major removes them (.github#283).
 How an app
@@ -274,7 +275,10 @@ inputs differ from a marketing site:
   `GITHUB_TOKEN`, so **the calling job must grant `packages: read`** (a
   called job can only keep or narrow the caller's permissions). It runs no
   pull request code. It checks out only `package.json` (for the pnpm version)
-  and `pnpm-lock.yaml` of the pull request and the base. It copies each
+  and `pnpm-lock.yaml` of the pull request and the base. The pnpm that runs
+  the fetch is `packageManager`'s, which must be `pnpm@X.Y.Z`, 10.0.0 or
+  later. A `devEngines.packageManager` must name the same pnpm version or
+  be left out (.github#332). It copies each
   lockfile alone into an empty folder with its own `.npmrc`, which sends the
   token to `npm.pkg.github.com` only, and runs `pnpm fetch --ignore-scripts
   --ignore-pnpmfile`. Then it uploads the filled pnpm store as an artifact

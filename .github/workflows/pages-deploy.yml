@@ -148,6 +148,9 @@ jobs:
               ;;
           esac
           if [ "${MODE}" = preview ]; then
+            # Deprecated (.github#322): @v1 keeps deploying previews, and v2
+            # removes them (#283).
+            echo "::warning title=mode: preview is deprecated::Deployed pull request previews are retired (.github#277). @v1 still runs mode: preview (deploy or remove), but v2 removes it (.github#283). Build on pull requests and deploy only from the default branch."
             case "${PREVIEW_ACTION}" in
               deploy|remove) ;;
               *)
