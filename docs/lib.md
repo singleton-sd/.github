@@ -114,10 +114,11 @@ built / deployed).
 The read token reaches pnpm through a user config, not your project
 `.npmrc` (.github#318). Each job that installs writes the scope and an
 auth line that reads `${NODE_AUTH_TOKEN}` into a file under `RUNNER_TEMP`
-and points `NPM_CONFIG_USERCONFIG` at it. pnpm 10.34 and later (11, 12)
-ignore `${VAR}` auth lines in a project `.npmrc` ("Ignored project-level
-auth setting"); pnpm 10.33 still read them. Measured on 28 Dec 2026, the
-user config sends the token on 10.33.4, 10.34.10, 11.29.1 and 12.31.0, so
+and points `NPM_CONFIG_USERCONFIG` at it. pnpm 10.34 and later,
+including 11.22, ignore `${VAR}` auth lines in a project `.npmrc` ("Ignored
+project-level auth setting"); pnpm 9.15 and 10.33 still read them. Measured
+on 28 Dec 2026, the user config sends the token on 9.15.0, 10.33.4,
+10.34.10, 11.22.0, 11.29.1 and 12.31.0, so
 your project `.npmrc` needs no auth line here (a scope line is fine).
 
 ### Caller (`release.yml`)
