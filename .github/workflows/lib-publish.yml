@@ -685,23 +685,21 @@ jobs:
         id: app-token
         uses: ./.github-workflows-src/actions/release-app-token # zizmor: ignore[self-repository]
 
-      - name: Configure git identity and App HTTPS auth
+      - name: Configure git identity
         env:
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           slug="${APP_SLUG:-singleton-release}"
           git config user.name "${slug}[bot]"
           git config user.email "${slug}[bot]@users.noreply.github.com"
-          encoded="$(printf '%s' "x-access-token:${GH_TOKEN}" | base64 | tr -d '\n')"
-          echo "::add-mask::${encoded}"
-          git config --local --unset-all http.https://github.com/.extraheader || true
-          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ${encoded}"
 
       - name: Commit, tag and push
         id: tag
         env:
+          # Reaches git through a 0600 include file only, never argv or
+          # .git/config (scripts/git-auth-include.sh, .github#177).
+          GIT_AUTH_TOKEN: ${{ steps.app-token.outputs.token }}
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           PACKAGES: ${{ inputs.packages }}
           TAG_PREFIX: ${{ inputs.tag_prefix }}
@@ -718,9 +716,13 @@ jobs:
           GIT_CONFIG_VALUE_1: "false"
         run: |
           set -euo pipefail
+          # Appends the include after GIT_CONFIG_KEY_0/1 above, which stay.
+          . "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/git-auth-include.sh"
           cd "${WORKING_DIRECTORY}"
           node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-release.mjs" tag
 
+      # Nothing writes the header to .git/config any more; this clears one a
+      # run of an older version may have left in a reused workspace.
       - name: Forget App git credentials
         if: ${{ always() }}
         run: git config --local --unset-all http.https://github.com/.extraheader || true
