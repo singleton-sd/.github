@@ -319,6 +319,14 @@ jobs:
           set -euo pipefail
           # shellcheck source=/dev/null
           source "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/workspace-path.sh"
+          # plan's own `cd "${WORKING_DIRECTORY}"` would read "-P" or "-" as
+          # an option (.github#368).
+          case "${WORKING_DIRECTORY}" in
+            -*)
+              echo "::error::working_directory must not start with '-'; write ./${WORKING_DIRECTORY}." >&2
+              exit 1
+              ;;
+          esac
           check_workspace_path working_directory "${WORKING_DIRECTORY}"
           rel="$(workspace_relative_path "${WORKING_DIRECTORY}")"
           # What it resolves to stays one plain output line, too.
