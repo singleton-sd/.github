@@ -69,9 +69,23 @@ git revert <sha>   # keep git's message: Revert "<header>" + This reverts commit
 Land it as a one-commit pull request with **Rebase and merge** or **Create
 a merge commit**, so the commit reaches the default branch unchanged. A
 **squash merge** appends ` (#N)` to the title, so the header no longer
-matches and the release stays blocked; if you squash, delete the ` (#N)`
-from the squash title first. Do not retype the header or edit out the
-`This reverts commit` line.
+matches and the release stays blocked, unless the merger edits the squash
+commit back to git's message (below). commitlint fails such a PR at PR
+time while its caller keeps `squash_merge` true (the default), because it
+may be squashed, and the check stays red whichever button is used
+(.github#314). A repo that lands PRs with merge commits or rebases sets
+`squash_merge: false` and turns squash merging off; then the revert PR
+passes. A repo that keeps squash merging has no green path that still
+cancels: a typed `revert:` header or an extra commit turns the check green,
+but the squash then lands a header that cancels nothing (.github#351). A
+repo admin, or
+anyone with bypass rights, merges past the red check: with a merge commit
+or **Rebase and merge** where enabled, or else a squash merge after editing
+the commit in the merge dialog back to the revert commit's own message,
+copied unchanged: delete ` (#N)` from the title, and replace the body with
+that commit's body (it starts `This reverts commit <full sha>`, with
+nothing above it). Do not retype
+the header or edit out the `This reverts commit` line.
 
 GitHub's **Revert** button writes the same git message, so its commit works
 when the breaking pull request was squash-merged (its squash commit is the
@@ -336,9 +350,11 @@ with two differences:
   a one-commit PR lands under its commit, not its title, and the commit
   lint checks that commit. Land it with a merge commit or **Rebase and
   merge**: a squash adds ` (#N)` to its header, which then cancels nothing
-  and fails the push lint. With more than one commit the title lands
-  instead, without git's revert line, so it must have a type; to cancel a
-  commit, revert it in a one-commit PR as above.
+  unless the merger edits it back (see
+  [Backing out a breaking change](#backing-out-a-breaking-change)). So with `squash_merge` true (the default) such a PR fails at PR time
+  (.github#314); with `false` it passes. With more than one commit the
+  title lands instead, without git's revert line, so it must have a type;
+  to cancel a commit, revert it in a one-commit PR as above.
 - The 100-character header limit (in UTF-16 units, as commitlint counts)
   applies only to a PR with more than one commit, less the ` (#N)` a squash
   merge adds. A one-commit PR lands under its commit header, and Dependabot
@@ -346,9 +362,11 @@ with two differences:
   holds the commit header to 100 less ` (#N)` instead (.github#257), so a
   96–100 character header fails on the PR, not in the push lint on main.
   Both checks assume squash merges with `COMMIT_OR_PR_TITLE`, since
-  nothing at PR time says which merge button will be used, except for git's
-  revert forms, which are not length-checked: land them with a merge commit
-  or a rebase (see [Backing out a breaking change](#backing-out-a-breaking-change), .github#314).
+  nothing at PR time says which merge button will be used. Git's revert
+  forms are the exception: a one-commit revert PR fails when `squash_merge`
+  is true and passes when it is false; land it as
+  [Backing out a breaking change](#backing-out-a-breaking-change) says
+  (.github#314).
   A PR landed with a merge commit or a rebase keeps its header as written,
   so for it they are stricter than needed. A caller whose repo lands every
   PR that way sets `squash_merge: false` (.github#315): the one-commit

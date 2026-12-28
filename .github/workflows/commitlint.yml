@@ -52,9 +52,10 @@ on:
           a multi-commit PR's title must leave room for it. Set false only if
           the repo lands every PR with a merge commit or a rebase: the
           one-commit squash-header check is skipped and the title gets the
-          full 100 characters (.github#315). The repo's own merge settings
-          are not readable with the job's token, so this input is the only
-          signal.
+          full 100 characters (.github#315). With true, a one-commit PR in
+          git's revert form fails, since a squash would make it cancel
+          nothing (.github#314). The repo's own merge settings are not
+          readable with the job's token, so this input is the only signal.
         type: boolean
         default: true
 
@@ -149,10 +150,10 @@ jobs:
       # Multi-commit PRs land under the title, which the title step checks.
       # A message the shared config ignores as it lands (fixup!, Merge ...)
       # is not linted on main either, so it is not checked here. Git's revert
-      # forms (REVERT, MERGE_REVERT in the shared config) are not checked
-      # either: landed with a merge commit or a rebase the header is
-      # unchanged and needs no length check, and squashed it fails on main
-      # whatever its length (.github#259, #314).
+      # forms (REVERT, MERGE_REVERT in the shared config) are not
+      # length-checked. Squashed, they fail on main whatever their length, so
+      # with squash_merge true they fail here (.github#259, #314); with false
+      # the step exits above.
       - name: Check one-commit squash header
         if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event.pull_request.commits == 1 }}
         working-directory: ${{ inputs.working_directory }}
@@ -177,8 +178,6 @@ jobs:
             exit 1
           fi
           message="$(git log -1 --format=%B "${HEAD_SHA}")"
-          # commitlint's header is the first line, without the CR of a CRLF.
-          header="${message%%$'\n'*}"; header="${header%$'\r'}"
           suffix=" (#${PR_NUMBER})"
           max=$((100 - ${#suffix}))
           # Prints "ignored" when the shared config's ignores skip the message
@@ -190,6 +189,7 @@ jobs:
           # MERGE_REVERT).
           # The message goes on stdin, and node takes the header from it: a
           # long body or header could pass the argv limit.
+          # shellcheck disable=SC2016 # JavaScript template literals, not shell
           length="$(cd "${tool}" && printf '%s' "${message}" | node --input-type=module -e '
             const { default: load } = await import("@commitlint/load");
             const { default: isIgnored } = await import("@commitlint/is-ignored");
@@ -203,21 +203,61 @@ jobs:
               process.stdout.write("revert");
               process.exit(0);
             }
-            const nl = message.indexOf("\n");
-            const header = (nl < 0 ? message : message.slice(0, nl)).replace(/\r$/, "");
-            const rest = nl < 0 ? "" : message.slice(nl);
-            const landed = header + suffix + rest;
+            // .github#329: the header measured is the longer of two views
+            // (fail safe). The git subject, which a squash uses as the title,
+            // is the whole first paragraph after any blank lines, each line
+            // trimmed at the end and joined with one space, as
+            // `git log --format=%s` prints it. The first line as written
+            // (less a final CR) covers a title taken from that line alone,
+            // trailing spaces included. Blank and trim use the git notion of
+            // space (space, tab, CR), not every Unicode space. A raw first
+            // line would measure "\n\nfix: ..." as 0. commitlint drops
+            // "gpg:" lines but git does not, so such a title would land and
+            // then vanish.
+            const lines = message.split("\n");
+            const blank = (line) => /^[ \t\r]*$/.test(line);
+            let at = 0;
+            while (at < lines.length && blank(lines[at])) at += 1;
+            if (at === lines.length) {
+              process.stdout.write("empty");
+              process.exit(0);
+            }
+            let end = at;
+            while (end < lines.length && !blank(lines[end])) end += 1;
+            const firstLine = lines[at].replace(/\r$/, "");
+            if (/^\s*gpg:/.test(firstLine)) {
+              process.stdout.write("gpg");
+              process.exit(0);
+            }
+            const subject = lines.slice(at, end).map((line) => line.replace(/[ \t\r]+$/, "")).join(" ");
+            const header = subject.length >= firstLine.length ? subject : firstLine;
+            const rest = end < lines.length ? "\n" + lines.slice(end).join("\n") : "";
+            const landed = subject + suffix + rest;
             const ignored = isIgnored(landed, { defaults: config.defaultIgnores, ignores: config.ignores });
-            process.stdout.write(ignored ? "ignored" : String(header.length));
+            // The length, a tab, then the header (one line) for the error.
+            process.stdout.write(ignored ? "ignored" : `${header.length}\t${header}`);
           ' -- "${tool}/commitlint.config.mjs" "${suffix}")"
           if [ "${length}" = "revert" ]; then
-            echo "Git's revert form: header length not checked. Land it with a merge commit or Rebase and merge, not a squash (docs/release.md#backing-out-a-breaking-change)."
-            exit 0
+            # .github#314: squash_merge is true here (false exits above), so
+            # this PR may land with a squash, which adds " (#N)" to the
+            # revert header: the push lint on main then fails it, as it
+            # cancels nothing. Fail now, while it can still land otherwise.
+            echo "::error::This one-commit PR is git's revert form, and this repo may squash-merge it: a squash adds ' (#N)' to the header, so it cancels nothing and fails the push lint on main. This check reads only the squash_merge input, so it stays red whichever button is used: a repo that lands PRs with merge commits or rebases sets squash_merge: false (and turns squash merging off), then lands this with a merge commit or Rebase and merge. A repo that keeps squash merging has no green path that still cancels: an admin or anyone with bypass rights merges it past this check, with a merge commit or Rebase and merge where enabled, or else a squash merge after editing the commit back to this commit's own message, copied unchanged: no ' (#N)' in the title, and this commit's body as the whole body (docs/release.md#backing-out-a-breaking-change)."
+            exit 1
+          fi
+          if [ "${length}" = "empty" ]; then
+            echo "::error::The commit message is empty or blank, so a squash merge would land it under a title nothing checked. Reword the commit (docs/release.md#commit-types)."
+            exit 1
+          fi
+          if [ "${length}" = "gpg" ]; then
+            echo "::error::The commit message starts with a 'gpg:' line. commitlint drops such lines, but a squash merge lands it as the title, so the push lint on main would read another line as the header. Reword the commit (docs/release.md#commit-types)."
+            exit 1
           fi
           if [ "${length}" = "ignored" ]; then
             echo "The shared commitlint config ignores this commit message as it lands on main; header length not checked."
             exit 0
           fi
+          header="${length#*$'\t'}"; length="${length%%$'\t'*}"
           if [ "${length}" -gt "${max}" ]; then
             # Encode %, CR and LF for the workflow command (.github#197).
             shown="${header//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
