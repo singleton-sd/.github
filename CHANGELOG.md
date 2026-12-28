@@ -4,6 +4,14 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **New `npm-mirror-github-packages.yml`: public libraries on GitHub
+  Packages too** (.github#281; Pato, 27 Dec 2026). Called after a library's
+  own npmjs publish, it downloads each package's exact npmjs tarball, checks
+  it against npmjs's `dist.integrity` and publishes that file to GitHub
+  Packages with `GITHUB_TOKEN` (`packages: write`, no `id-token`, no checkout
+  or install). A version already there with the same contents is skipped;
+  other contents fail. Docs: docs/npm-mirror.md.
+
 - **assets-publish: unexpected npm-backport-tag.sh output fails the npm
   publish** (.github#250). Exit 0 from `scripts/npm-backport-tag.sh` with
   output other than `backport` or nothing now fails the step with an

@@ -1,0 +1,107 @@
+# Mirror npmjs releases to GitHub Packages (.github#281; Pato, 27 Dec 2026:
+# "public to both if possible"). For public libraries that publish to npmjs
+# from their own release workflow: call this after the npm publish, so app
+# frontends that map @singleton-sd to npm.pkg.github.com can install them.
+# Callers pin @v1, never @main. Naming: ADR-011. Docs: docs/npm-mirror.md.
+#
+#   mirror  (contents: read, packages: write; no id-token, no checkout of the
+#           caller, no install, no package scripts) downloads each package's
+#           exact npmjs tarball, checks it against npmjs's dist.integrity and
+#           publishes that file to npm.pkg.github.com
+#           (scripts/npm-mirror-github-packages.sh). Idempotent.
+name: npm mirror to GitHub Packages
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: >-
+          @singleton-sd npm package names to mirror, separated by spaces,
+          commas or newlines.
+        type: string
+        required: true
+      version:
+        description: >-
+          Version to mirror (X.Y.Z, the same for every package). Empty (the
+          default) mirrors each package's npmjs latest.
+        type: string
+        default: ""
+      runs_on:
+        description: >-
+          JSON list of runner labels, for example '["ubuntu-latest"]'. Empty
+          (the default) picks the singleton-home-1 amd64 runners
+          ([self-hosted, linux, amd64, singleton-home-1]) when the event says
+          the repo is private, and ubuntu-latest otherwise (.github#70).
+        type: string
+        default: ""
+      dry_run:
+        description: >-
+          Download and check the npmjs tarballs and run npm publish
+          --dry-run; no GitHub Packages lookup, nothing published.
+        type: boolean
+        default: false
+    outputs:
+      published:
+        description: name@version of each package this run published, space separated
+        value: ${{ jobs.mirror.outputs.published }}
+
+permissions: {}
+
+jobs:
+  mirror:
+    name: mirror
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 10
+    # One mirror per repository at a time, so the latest read and the publish
+    # never interleave with another run's (.github#188).
+    concurrency:
+      group: npm-mirror-github-packages-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      published: ${{ steps.mirror.outputs.published }}
+    steps:
+      - name: Check out shared tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: "@singleton-sd"
+
+      - name: Mirror
+        id: mirror
+        working-directory: ${{ runner.temp }}
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          PACKAGES: ${{ inputs.packages }}
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/npm-mirror-github-packages.sh"
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          PUBLISHED: ${{ steps.mirror.outputs.published }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## npm-mirror-github-packages"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
+            echo "- Dry run: ${DRY_RUN}"
+            echo "- Published: ${PUBLISHED:-none}"
+          } >> "${GITHUB_STEP_SUMMARY}"
