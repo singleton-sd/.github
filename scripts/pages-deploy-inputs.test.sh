@@ -82,9 +82,10 @@ PY
 
 # .github#360: the org starter deploys with pages-deploy-production.yml, from
 # main only, with no secret. Its concurrency is pinned (.github#376): one
-# group per commit, never cancelling, so a newer push cannot cancel a run
-# that is still deploying. No queue key anywhere in it: security-scan.yml's
-# actionlint would fail every repo made from it.
+# group per ref and commit, never cancelling, so a newer push cannot cancel
+# a run that is still deploying; no job sets its own, which could cancel. No
+# queue key: security-scan.yml's actionlint would fail every repo made from
+# it.
 python3 -I - "$ROOT/workflow-templates/pages-production.yml" <<'PY' || fail "pages-production starter"
 import sys, yaml
 text = open(sys.argv[1]).read()
@@ -92,7 +93,7 @@ wf = yaml.safe_load(text)
 on = wf.get("on", wf.get(True))
 assert on["push"] == {"branches": ["main"]}, on["push"]
 assert wf.get("concurrency") == {"group": "pages-${{ github.ref }}-${{ github.sha }}", "cancel-in-progress": False}, wf.get("concurrency")
-assert all("queue" not in (j.get("concurrency") or {}) for j in wf["jobs"].values() if isinstance(j.get("concurrency"), dict))
+assert not [n for n, j in wf["jobs"].items() if "concurrency" in j], "a starter job sets its own concurrency"
 assert "secrets" not in text and "RELEASE_APP" not in text, "the starter passes no secret or release variable"
 jobs = wf["jobs"]
 assert list(jobs) == ["build", "deploy", "smoke"], list(jobs)
