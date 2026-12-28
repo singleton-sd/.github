@@ -115,7 +115,8 @@ on:
       node_auth_token:
         description: >-
           Optional token for private @singleton-sd packages. Defaults to the
-          job's GITHUB_TOKEN (packages: read). Used only on the install step.
+          job's GITHUB_TOKEN (packages: read). Used only by the fetch step,
+          which sees the caller's lockfile and nothing else (.github#282).
           Callers pass it through the secrets: map; secrets: inherit is
           forbidden.
         required: false
@@ -242,10 +243,15 @@ jobs:
           KEY_PREFIXES: ${{ inputs.app_config_key_prefixes }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/pages-build-app-guard.sh"
 
+      # No setup-node pnpm cache: its restore runs `pnpm store path` in the
+      # caller's folder, which loads .pnpmfile.cjs before the token fetch
+      # (and a pnpmfile can write GITHUB_ENV for it). The fetch uses pnpm's
+      # default store, which persists on self-hosted runners (.github#282).
       - name: Set up pnpm and Node
         uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
         with:
           working_directory: ${{ inputs.working_directory }}
+          cache: "false"
 
       # The build only runs after a skipped config job when the skip was on
       # purpose, so this is the caller's app_config: true outside a push or
@@ -295,18 +301,89 @@ jobs:
             exit 1
           fi
 
-      # Fetch with the package token but run no lifecycle scripts, then run
-      # them offline without it, so no install script can read the token.
+      # Fetch with the package token and nothing of the caller's but its
+      # lockfile (.github#282): the lockfile alone in an empty folder, with
+      # an .npmrc written here, so no .pnpmfile.cjs hook, lifecycle script
+      # or project .npmrc runs or decides where the token goes. Then install
+      # offline from that store without the token.
       - name: Fetch dependencies
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          # No token on a fork's pull request (#61): a fork's .npmrc can send
-          # ${NODE_AUTH_TOKEN} to another registry host, even with --ignore-scripts.
+          # No token on a fork's pull request (#61).
           NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
         run: |
           set -euo pipefail
-          cd "$WORKING_DIRECTORY"
-          pnpm install --frozen-lockfile --ignore-scripts
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          # BEGIN pages-build-app-fetch
+          # The lockfile an install would use: beside the nearest
+          # pnpm-workspace.yaml (the workspace root), else the nearest
+          # pnpm-lock.yaml in the working directory or a parent.
+          # Walk real parents (symlinks and .. resolved), as pnpm does.
+          wd="$(realpath -m --relative-to=. "${WORKING_DIRECTORY}")"
+          case "${wd}" in ..|../*|/*) echo "::error::working_directory must stay inside the workspace."; exit 1 ;; esac
+          find_lock() {
+            local d="${wd}" nearest=""
+            while :; do
+              if [ -f "${d}/pnpm-workspace.yaml" ]; then
+                if [ -f "${d}/pnpm-lock.yaml" ]; then echo "${d}/pnpm-lock.yaml"; return 0; fi
+                break
+              fi
+              if [ -z "${nearest}" ] && [ -f "${d}/pnpm-lock.yaml" ]; then nearest="${d}/pnpm-lock.yaml"; fi
+              [ "${d}" = . ] && break
+              case "${d}" in */*) d="${d%/*}" ;; *) d=. ;; esac
+            done
+            [ -n "${nearest}" ] && echo "${nearest}"
+          }
+          if ! lockfile="$(find_lock)"; then
+            echo "::error::No pnpm-lock.yaml in ${WORKING_DIRECTORY} or a parent folder."
+            exit 1
+          fi
+          # The fetch sees no project config, so refuse config it would need
+          # (a fetch without it fails later with no tarball): another
+          # registry or scope or a store-dir in a project .npmrc,
+          # supportedArchitectures, configDependencies or storeDir, or a
+          # local file: or directory dependency in the lockfile.
+          root="$(dirname "${lockfile}")"
+          d="${wd}"
+          while :; do
+            if [ -f "${d}/.npmrc" ] && grep -Ev '^[[:space:]]*(@singleton-sd:registry[[:space:]]*=[[:space:]]*https://npm\.pkg\.github\.com|registry[[:space:]]*=[[:space:]]*https://registry\.npmjs\.org)/?[[:space:]]*$' "${d}/.npmrc" | grep -Eq '^[[:space:]]*((@[^:=]+:)?registry|store-dir)[[:space:]]*='; then
+              echo "::error file=${d}/.npmrc::pages-build-app fetches only @singleton-sd from GitHub Packages and the rest from the default registry (.github#282). Remove the other registry and store-dir lines from ${d}/.npmrc."
+              exit 1
+            fi
+            for f in "${d}/package.json" "${d}/pnpm-workspace.yaml"; do
+              for k in supportedArchitectures configDependencies storeDir; do
+                if [ -f "${f}" ] && grep -q "${k}" "${f}"; then
+                  echo "::error file=${f}::pages-build-app's token fetch does not apply ${k} (.github#282)."
+                  exit 1
+                fi
+              done
+            done
+            [ "${d}" = "${root}" ] || [ "${d}" = . ] && break
+            case "${d}" in */*) d="${d%/*}" ;; *) d=. ;; esac
+          done
+          if grep -Eq '(directory: |tarball: file:)' "${lockfile}"; then
+            echo "::error file=${lockfile}::pages-build-app's token fetch sees only the lockfile, so it cannot fetch local file: or directory dependencies (.github#282)."
+            exit 1
+          fi
+          dir="${RUNNER_TEMP}/pages-build-app-fetch"
+          rm -rf "${dir}"
+          mkdir -p "${dir}"
+          cp "${lockfile}" "${dir}/pnpm-lock.yaml"
+          # Literal ${NODE_AUTH_TOKEN}: pnpm reads it from the environment.
+          # shellcheck disable=SC2016
+          printf '%s\n' '@singleton-sd:registry=https://npm.pkg.github.com/' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' > "${dir}/.npmrc"
+          cd "${dir}"
+          # pnpm's default store, resolved here where no project config is.
+          # It persists on self-hosted runners; pnpm checks each package
+          # against the lockfile's integrity.
+          store="$(pnpm store path --silent)"
+          mkdir -p "${store}"
+          # One retry for a passing registry or network failure.
+          pnpm fetch --store-dir "${store}" --ignore-scripts --ignore-pnpmfile || { sleep 15; pnpm fetch --store-dir "${store}" --ignore-scripts --ignore-pnpmfile; }
+          # Every later step of this job (install, build, e2e) uses this
+          # store, so a script that runs pnpm again finds the same one.
+          echo "npm_config_store_dir=${store}" >> "$GITHUB_ENV"
+          # END pages-build-app-fetch
 
       - name: Run install scripts
         env:

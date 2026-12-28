@@ -4,6 +4,28 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **pages-build-app: the token fetch sees only the lockfile** (.github#282).
+  "Fetch dependencies" no longer runs `pnpm install --ignore-scripts` in the
+  caller's checkout, which still loaded `.pnpmfile.cjs` hooks with the
+  package token set. It copies the lockfile pnpm would use into an empty
+  folder with its own `.npmrc` (the token goes to `npm.pkg.github.com`
+  only) and runs `pnpm fetch --ignore-scripts --ignore-pnpmfile`. The
+  install then runs offline from that store without the token, so hooks and
+  install scripts run there. setup-pnpm-node's cache is off in this job
+  (its `pnpm store path` loads `.pnpmfile.cjs` before the fetch). The fetch
+  uses pnpm's default store, which persists on self-hosted runners;
+  GitHub-hosted (public repo) builds lose the setup-node store cache.
+  Later steps get the store through `npm_config_store_dir`. A project with
+  a `.pnpmfile.cjs` keeps working. A project `.npmrc` that names another
+  registry, scope or store, a `supportedArchitectures`, `configDependencies`
+  or `storeDir` setting, or a local `file:` or directory dependency now
+  fails up front with a clear error.
+  Other token installs
+  (`app-verify.yml`, `lib-publish.yml`, `autofix.yml`) run the caller's
+  install with the job's read token by design and are unchanged. Tests in
+  `scripts/pages-build-app-fetch.test.sh`, and the self-test fixture's
+  `.pnpmfile.cjs` fails if it sees the token.
+
 - **release-version: `working_directory` is normalised** (.github#245).
   `packages//web`, `packages/./web` and `./packages/web/` now all mean
   `packages/web` in the semantic-release config, the push job's `verify`
