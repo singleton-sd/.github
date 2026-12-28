@@ -339,7 +339,13 @@ with two differences:
 - The 100-character header limit (in UTF-16 units, as commitlint counts)
   applies only to a PR with more than one commit, less the ` (#N)` a squash
   merge adds. A one-commit PR lands under its commit header, and Dependabot
-  shortens that header but not its PR title.
+  shortens that header but not its PR title. For a one-commit PR the check
+  holds the commit header to 100 less ` (#N)` instead (.github#257), so a
+  96–100 character header fails on the PR, not in the push lint on main.
+  Both checks assume squash merges with `COMMIT_OR_PR_TITLE`, since
+  nothing at PR time says which merge button will be used. A PR landed
+  with a merge commit or a rebase keeps its header as written, so for it
+  they are stricter than needed (an opt-out input is .github#315).
 
 The check reads the title from the event, so a re-run after a retitle still
 sees the old title (reading it live would need `pull-requests: read`, which

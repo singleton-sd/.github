@@ -47,6 +47,79 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   `scripts/pages-build-app-fetch.test.sh`, and the self-test fixture's
   `.pnpmfile.cjs` fails if it sees the token.
 
+- **commitlint: a one-commit PR's header must leave room for ` (#N)`**
+  (.github#257). A squash merge lands a one-commit PR under its commit
+  header plus ` (#N)`, and the push lint on main holds that to 100
+  characters. The commit lint allowed 100 before the suffix, so a header of
+  96–100 characters passed every PR check and then failed on main. A new
+  "Check one-commit squash header" step, on PRs with exactly one commit,
+  fails when the header plus ` (#N)` would pass 100 (UTF-16 units, as
+  commitlint counts). A message the shared config ignores as it lands
+  (`fixup!`, `Merge …`) is skipped, because main skips it too. Git's
+  revert forms (`Revert "…"` plus `This reverts commit <sha>.`, or a
+  merge revert's `…, reversing changes made to <sha>.`) are skipped
+  as well, with a note to land them with a merge commit or a rebase: their
+  length never matters there, and a squashed revert fails on main anyway
+  (.github#259; #314 adds a PR-time error for that);
+  the step asks commitlint's own `isIgnored`, so `@commitlint/load` and
+  `@commitlint/is-ignored` (21.3.0, already in the lockfile) are now direct
+  dependencies of release/commitlint. Multi-commit PRs are unchanged (the
+  title check, #252). **Caller impact:** a one-commit PR with a 96–100 character header
+  now fails; shorten the header. Like the title check (#252), this assumes
+  squash merges with `COMMIT_OR_PR_TITLE` (as leasemate-assets has),
+  because nothing at PR time says which merge button will be used. A PR
+  landed with a merge commit or a rebase keeps its header unchanged (the
+  push lint allows 100), so for it the check is stricter than needed: this
+  repo, which lands PRs with merge commits, is one. There is no opt-out
+  input yet (.github#315).
+  `scripts/commitlint-pr-title.test.sh` runs the step on a temp repo.
+
+- **check-node-setup: no warning when the followed path may not be the
+  script that runs** (.github#189). The script follower no longer follows
+  a sibling path after a `cd`/`pushd`, unless it was made absolute with
+  `$(cd … && pwd)`, `$0` forms in a script sourced from a workflow step
+  (or from a script that changes directory; a script sourced from one run
+  with `bash`/`sh` keeps its caller's `$0`, so it is still followed),
+  `BASH_SOURCE` and `source` under `sh` (including a `#!/bin/sh` script
+  run as `./PATH`), a relative `.github-workflows-src/scripts/X.sh` after
+  a `cd` or under a `working-directory` (step, job or workflow
+  `defaults.run`), or any script in a step whose `shell:` is not bash or
+  sh (or with no `shell:` on a Windows runner, where pwsh is the default,
+  or in a job `container:`, which may have no bash),
+  even a `bash PATH` line, since that shell may expand or resolve its path
+  differently. `shell: /usr/bin/env bash {0}` counts as bash, and a
+  `./PATH` script with no `#!` line is read under the step's shell. A
+  `runs-on` it cannot resolve (an input, a `vars` value, `fromJSON`, a
+  runner group, an expression matrix) is read as Linux, so a Windows runner
+  picked that way is still followed as bash (a known gap, listed in the
+  script's header). `>|` is no
+  longer read as a pipe. Direct hits are unchanged.
+
+- **Thrown errors and the storybook `TAG_PREFIX` are encoded or checked**
+  (.github#261). `assets-publish.mjs` prints every thrown error, not only a
+  `PublishError`, as one encoded `::error::` line. `check-caller-contract.mjs`
+  and `lint-contract.mjs` get a top-level catch that does the same, so
+  Node's raw report (message and stack, which can hold a caller's path)
+  is not printed. `lib-publish-storybook-latest.mjs` checks `TAG_PREFIX`
+  with lib-release's `checkTagPrefix` before it reads any tag, so a prefix
+  with a newline cannot let `TAG` reach `GITHUB_OUTPUT`. `printable()` in
+  `workflow-command.mjs` also writes the legacy `##[` command form as
+  `#\u0023[` (.github#299), since the runner reads `##[name]data` anywhere
+  in a line. `runnerCommands()` there
+  reads a log as the runner does (both forms, stop-commands) for the
+  tests, replacing three copies of a parser that saw only `::`.
+
+- **commitlint: commit messages and the PR title are printed with workflow
+  commands stopped** (.github#256). `commitlint --verbose` echoes every
+  commit message, body included, so a body line such as
+  `::stop-commands::x` or `::add-mask::x` (also after a lone CR) ran as a
+  workflow command. The title step's `> ` prefix did not help either: the
+  runner reads the legacy `##[cmd]` form anywhere in a line. Both steps now
+  wrap commitlint in `::stop-commands::<random token>` … `::<token>::` and
+  print one `::error::` after it when the lint fails.
+  `scripts/commitlint-pr-title.test.sh` runs both steps on such input and
+  reads the log as the runner does, `##[cmd]` included.
+
 - **commitlint: a `Revert …` commit must be in the form the release
   analyzer cancels** (.github#259). The shared commit config turns off
   commitlint's default ignores and keeps them all except `Revert …`, which
