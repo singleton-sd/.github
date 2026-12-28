@@ -4,6 +4,20 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **Thrown errors and the storybook `TAG_PREFIX` are encoded or checked**
+  (.github#261). `assets-publish.mjs` prints every thrown error, not only a
+  `PublishError`, as one encoded `::error::` line. `check-caller-contract.mjs`
+  and `lint-contract.mjs` get a top-level catch that does the same, so
+  Node's raw report (message and stack, which can hold a caller's path)
+  is not printed. `lib-publish-storybook-latest.mjs` checks `TAG_PREFIX`
+  with lib-release's `checkTagPrefix` before it reads any tag, so a prefix
+  with a newline cannot let `TAG` reach `GITHUB_OUTPUT`. `printable()` in
+  `workflow-command.mjs` also writes the legacy `##[` command form as
+  `#\u0023[` (.github#299), since the runner reads `##[name]data` anywhere
+  in a line. `runnerCommands()` there
+  reads a log as the runner does (both forms, stop-commands) for the
+  tests, replacing three copies of a parser that saw only `::`.
+
 - **commitlint: commit messages and the PR title are printed with workflow
   commands stopped** (.github#256). `commitlint --verbose` echoes every
   commit message, body included, so a body line such as

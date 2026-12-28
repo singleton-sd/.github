@@ -1,6 +1,10 @@
 // .github#125: storybook-deploy deploys only the newest release's Storybook.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { listTags, newestRelease, parseTag } from './lib-publish-storybook-latest.mjs';
 
 test('parseTag accepts prefix + X.Y.Z only', () => {
@@ -55,4 +59,33 @@ test('listTags follows pagination and keeps only tag refs', async () => {
 test('listTags fails on an API error', async () => {
   const fetchImpl = async () => ({ ok: false, status: 404, json: async () => [], headers: { get: () => '' } });
   await assert.rejects(listTags({ api: 'https://api.test', repo: 'o/r', token: 't', prefix: 'v', fetchImpl }), /returned 404/);
+});
+
+// .github#261: TAG_PREFIX gets lib-release's check before any tag is read, so
+// a prefix with a newline never lets a TAG reach GITHUB_OUTPUT.
+test('a TAG_PREFIX that lib-release refuses fails before any API call or output', () => {
+  const out = join(mkdtempSync(join(tmpdir(), 'storybook-latest-')), 'output');
+  writeFileSync(out, '');
+  const cli = spawnSync(process.execPath, [new URL('./lib-publish-storybook-latest.mjs', import.meta.url).pathname], {
+    encoding: 'utf8',
+    env: {
+      PATH: process.env.PATH,
+      TAG: 'v\nlatest=evil\nv1.0.0',
+      TAG_PREFIX: 'v\nlatest=evil\nv',
+      GITHUB_REPOSITORY: 'o/r',
+      GITHUB_API_URL: 'http://127.0.0.1:9',
+      GH_TOKEN: 't',
+      GITHUB_OUTPUT: out,
+    },
+  });
+  assert.equal(cli.status, 1);
+  assert.match(cli.stderr, /^::error::Invalid tag_prefix 'v%0Alatest=evil%0Av'/m);
+  assert.equal(readFileSync(out, 'utf8'), '');
+  for (const prefix of ['V', 'x-', '-v', 'Lib-v']) {
+    const r = spawnSync(process.execPath, [new URL('./lib-publish-storybook-latest.mjs', import.meta.url).pathname], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, TAG: `${prefix}1.0.0`, TAG_PREFIX: prefix, GITHUB_API_URL: 'http://127.0.0.1:9', GITHUB_OUTPUT: out },
+    });
+    assert.match(r.stderr, /Invalid tag_prefix/, prefix);
+  }
 });
