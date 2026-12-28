@@ -460,7 +460,15 @@ sends the token to `npm.pkg.github.com` only, and runs `pnpm fetch
 `.pnpmfile.cjs` hook, lifecycle script or project `.npmrc` runs or picks the
 token's host. No pnpm command runs in the caller's folder before the fetch:
 the job sets `cache: "false"` on setup-pnpm-node, because setup-node's pnpm
-cache runs `pnpm store path` there, which loads `.pnpmfile.cjs`. The fetch
+cache runs `pnpm store path` there, which loads `.pnpmfile.cjs`. Nothing
+else before the fetch runs a checkout file:
+- setup-pnpm-node runs `pnpm --version` in `RUNNER_TEMP`;
+- its Python runs with `-I` (no checkout `json.py`);
+- its setup-node steps set `YARN_IGNORE_PATH=1`, because setup-node runs
+  `yarn --version` in the checkout;
+- the build job's other `node`/`npm` steps run in `RUNNER_TEMP`.
+
+The fetch
 uses pnpm's default store (resolved in the empty folder), which persists
 on the self-hosted runners private repos use. GitHub-hosted runs start cold.
 Later steps get the store through `npm_config_store_dir`. Limits, refused up front with a clear error:

@@ -10,7 +10,7 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
-python3 -I - "$ROOT/.github/workflows/pages-build-app.yml" "$T/fetch.sh" "$ROOT/actions/setup-pnpm-node/action.yml" <<'PY' || fail "pages-build-app.yml fetch steps"
+python3 -I - "$ROOT/.github/workflows/pages-build-app.yml" "$T/fetch.sh" "$ROOT/actions/setup-pnpm-node/action.yml" "$ROOT" <<'PY' || fail "pages-build-app.yml fetch steps"
 import re, sys, yaml
 text = open(sys.argv[1]).read()
 wf = yaml.safe_load(text)
@@ -29,21 +29,57 @@ assert holders == ["Fetch dependencies"], holders
 setup = steps[names.index("Set up pnpm and Node")]
 assert setup.get("with", {}).get("cache") == "false", "setup-pnpm-node's cache runs pnpm in the caller's folder before the fetch"
 assert names.index("Set up pnpm and Node") < names.index("Fetch dependencies")
-# No step before the fetch runs pnpm in the caller's folder.
+# Nothing before the fetch runs caller code (.github#282). pnpm loads
+# .pnpmfile.cjs even for --version, yarn 1 runs a .yarnrc yarn-path, and
+# python3 without -I imports a json.py from its folder. So every step
+# before the fetch, in this job and in setup-pnpm-node with cache "false",
+# and every script those steps run:
+#   - runs node, npm, npx, pnpm, yarn, corepack or wrangler only in a step
+#     with working-directory runner.temp;
+#   - runs python3 only with -I.
+# setup-node itself runs node, npm and yarn --version in the checkout, so
+# each setup-node step sets YARN_IGNORE_PATH.
+import os
+root = sys.argv[4]
+TOOL = re.compile(r"""(^\s*|\$\(|[;&|]\s*)("[^"\s]*/)?(node|npm|npx|pnpm|yarn|corepack|wrangler)\b""", re.M)
+PYTHON = re.compile(r"\bpython3?\b(?! -I\b)")
+# scripts/NAME, or "$(dirname "$0")/NAME" (sourced helpers).
+REF = re.compile(r"(?:scripts/|dirname [^)]*\)/)([A-Za-z0-9_.-]+\.(?:sh|py|mjs))")
+def code(text):
+    return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+def scripts(text, seen):
+    for name in REF.findall(code(text)):
+        if name in seen or name.endswith(".test.sh"):
+            continue
+        seen.add(name)
+        body = open(os.path.join(root, "scripts", name)).read()
+        yield name, body
+        if name.endswith(".sh"):
+            yield from scripts(body, seen)
+def check(where, st):
+    run = code(str(st.get("run", "")))
+    outside = st.get("working-directory") == "${{ runner.temp }}"
+    assert not PYTHON.search(run), f"{where}: python3 without -I"
+    if TOOL.search(run):
+        assert outside, f"{where}: runs a JS tool in the checkout"
+    for name, body in scripts(run, set()):
+        assert not PYTHON.search(code(body)), f"{where}: scripts/{name} runs python3 without -I"
+        if not name.endswith(".sh"):
+            continue
+        if TOOL.search(code(body)):
+            assert outside, f"{where}: scripts/{name} runs a JS tool in the checkout"
 for st in steps[:names.index("Fetch dependencies")]:
-    assert "pnpm" not in str(st.get("run", "")), st.get("name")
-# Nor does setup-pnpm-node with cache "false": pnpm loads .pnpmfile.cjs
-# even for --version. Every step it runs then either runs no pnpm or runs
-# outside the checkout, and no setup-node pnpm cache runs.
+    # Blunter than check(): no pnpm or yarn anywhere in this job's run text.
+    assert not re.search(r"\b(pnpm|yarn)\b", code(str(st.get("run", "")))), st.get("name")
+    check(f"build step {st.get('name')}", st)
 action = yaml.safe_load(open(sys.argv[3]))
 for st in action["runs"]["steps"]:
-    cond = str(st.get("if", ""))
-    if "inputs.cache == 'true'" in cond:
+    if "setup-node@" in str(st.get("uses", "")):
+        assert str(st.get("env", {}).get("YARN_IGNORE_PATH")) == "1", f"setup-pnpm-node {st.get('name')}: YARN_IGNORE_PATH"
+    if "inputs.cache == 'true'" in str(st.get("if", "")):
         continue
     assert st.get("with", {}).get("cache") != "pnpm", st.get("name")
-    # pnpm in command position: line start, $( or after ; & |.
-    if re.search(r"(^\s*|\$\(|[;&|]\s*)pnpm\b", str(st.get("run", "")), re.M):
-        assert st.get("working-directory") == "${{ runner.temp }}", f"setup-pnpm-node step runs pnpm in the checkout: {st.get('name')}"
+    check(f"setup-pnpm-node step {st.get('name')}", st)
 run = fetch["run"]
 assert "pnpm install" not in run and "pnpm run" not in run and "pnpm exec" not in run, "the fetch runs no install"
 m = re.search(r"# BEGIN pages-build-app-fetch\n(.*?)\n *# END pages-build-app-fetch", run, re.S)

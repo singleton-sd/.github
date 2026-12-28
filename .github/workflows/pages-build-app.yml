@@ -267,6 +267,9 @@ jobs:
           APP_CONFIG_APPLIED: ${{ needs.config.outputs.applied }}
           APP_CONFIG_COUNT: ${{ needs.config.outputs.count }}
           APP_CONFIG_KEY_PREFIXES: ${{ inputs.app_config_key_prefixes }}
+        # Every node, npm or pnpm run before the token fetch starts outside
+        # the caller's checkout (.github#282).
+        working-directory: ${{ runner.temp }}
         run: node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/pages-env-apply.mjs"
 
       # Before any caller code runs. The compiled worker is checked again by
@@ -274,13 +277,15 @@ jobs:
       # tampers with these copies only breaks its own output.
       - name: Install pinned wrangler for Functions
         if: ${{ inputs.functions }}
+        working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
+          src="${GITHUB_WORKSPACE}/.github-workflows-src"
           dest="${RUNNER_TEMP}/pages-functions"
           mkdir -p "${dest}/wrangler"
-          cp .github-workflows-src/tools/wrangler/package.json .github-workflows-src/tools/wrangler/package-lock.json "${dest}/wrangler/"
-          cp .github-workflows-src/scripts/pages-app-output-check.sh "${dest}/"
-          bash .github-workflows-src/scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund --prefix "${dest}/wrangler"
+          cp "${src}/tools/wrangler/package.json" "${src}/tools/wrangler/package-lock.json" "${dest}/wrangler/"
+          cp "${src}/scripts/pages-app-output-check.sh" "${dest}/"
+          bash "${src}/scripts/npm-network-retry.sh" npm ci --ignore-scripts --no-audit --no-fund --prefix "${dest}/wrangler"
           "${dest}/wrangler/node_modules/.bin/wrangler" --version
 
       # Install, build and e2e must not see or change this repository's

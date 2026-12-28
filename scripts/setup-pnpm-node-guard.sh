@@ -31,7 +31,9 @@ fi
 errfile="$(mktemp)"
 pm=""
 set +e
-pm="$(python3 -c '
+# -I: this runs in the caller's checkout, so a json.py there must not be
+# imported in place of the standard library (.github#282).
+pm="$(python3 -I -c '
 import json, sys
 path = sys.argv[1]
 with open(path, encoding="utf-8") as handle:

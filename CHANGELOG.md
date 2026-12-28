@@ -14,8 +14,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   install scripts run there. setup-pnpm-node's cache is off in this job
   (its `pnpm store path` loads `.pnpmfile.cjs` before the fetch), and
   setup-pnpm-node's `pnpm --version` now runs in `RUNNER_TEMP`, outside the
-  checkout, because pnpm loads `.pnpmfile.cjs` for that too (self-test's
-  `setup-pnpm-node-cache-false` job plants a marker pnpmfile to check it). The fetch
+  checkout, because pnpm loads `.pnpmfile.cjs` for that too. Nothing else
+  before the fetch runs a checkout file either:
+  - setup-pnpm-node's guard runs `python3 -I`, so a checkout `json.py` isn't
+    imported;
+  - its setup-node steps set `YARN_IGNORE_PATH=1`, because setup-node runs
+    `yarn --version` in the checkout and yarn 1 would run a `.yarnrc`
+    `yarn-path`;
+  - the build job's App Configuration and wrangler steps run in
+    `RUNNER_TEMP`.
+
+  self-test's `setup-pnpm-node-cache-false` job plants marker
+  `.pnpmfile.cjs`, `.yarnrc`, `.yarnrc.yml` and `json.py` files to check it.
+  The fetch
   uses pnpm's default store, which persists on self-hosted runners;
   GitHub-hosted (public repo) builds lose the setup-node store cache.
   Later steps get the store through `npm_config_store_dir`. A project with
