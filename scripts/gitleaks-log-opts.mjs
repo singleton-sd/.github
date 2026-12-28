@@ -5,6 +5,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { errorText, escapeData } from "./workflow-command.mjs";
 
 const ZERO = "0000000000000000000000000000000000000000";
 
@@ -74,7 +75,7 @@ if (isMain()) {
     }
     process.stdout.write(`${opts}\n`);
   } catch (err) {
-    process.stderr.write(`${err instanceof Error ? err.message : "gitleaks log-opts failed"}\n`);
+    process.stderr.write(`::error::${escapeData(`gitleaks log-opts: ${errorText(err)}`)}\n`);
     process.exit(1);
   }
 }

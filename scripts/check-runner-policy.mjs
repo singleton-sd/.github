@@ -54,7 +54,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { listCallerWorkflowFiles, loadYaml } from "./check-caller-contract.mjs";
-import { escapeData, printable } from "./workflow-command.mjs";
+import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ALLOWLIST = join(THIS_DIR, "runner-allowlist.json");
@@ -776,5 +776,14 @@ function isMain() {
 }
 
 if (isMain()) {
-  process.exit(main());
+  // .github#311: anything main does not catch (writing --json-out, a bad
+  // result) is one encoded ::error:: line, not Node's raw report.
+  let code;
+  try {
+    code = main();
+  } catch (error) {
+    process.stderr.write(`::error::${escapeData(`runner-policy: ${errorText(error)}`)}\n`);
+    code = 2;
+  }
+  process.exit(code);
 }
