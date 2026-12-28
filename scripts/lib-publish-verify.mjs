@@ -11,10 +11,10 @@
  * or retarget `npm publish`). Prints "<file>\t<name>@<version>\t<integrity>"
  * per tarball; integrity is npm's dist.integrity (sha512 of the tarball).
  */
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { runDirectly } from './run-directly.mjs';
 import { errorText, escapeData } from './workflow-command.mjs';
 
@@ -93,6 +93,12 @@ export function checkEntries(entries, file) {
     if (parts.some((part) => part === '' || part === '.' || part === '..') || parts[0] !== 'package') {
       throw new Error(`${file}: entry ${JSON.stringify(entry)} is outside package/ or not a plain path.`);
     }
+    // npm publish prints every entry in its "Tarball Contents" notice: no
+    // control character (a lone CR the runner splits on, a NUL tar readers
+    // disagree about), no backslash and no legacy `##[` command (.github#311).
+    if (/[\u0000-\u001f\u007f\u0085\u2028\u2029\\]|##\[/.test(entry)) {
+      throw new Error(`${file}: entry ${JSON.stringify(entry)} has a control character, a backslash or "##[".`);
+    }
     if (clean === 'package/package.json') manifests += 1;
   }
   if (manifests !== 1) throw new Error(`${file}: expected one package/package.json, found ${manifests}.`);
@@ -100,16 +106,101 @@ export function checkEntries(entries, file) {
 
 export const tarballIntegrity = (bytes) => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
 
-// tar's own warnings quote archive text (a pax header keyword): captured,
-// never written raw to the log. On failure they are part of the thrown
-// message, which the top-level catch encodes (.github#311).
-const TAR = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
+// The tarball is read here, not with GNU tar: npm reads it with node-tar,
+// and the two disagree about odd archives (GNU tar cuts a pax path at a NUL,
+// node-tar drops the NUL and keeps the rest). Anything this reader can't be
+// sure node-tar reads the same way is refused (.github#311): only plain
+// files and directories, only pax keys pnpm and npm write (a size is honoured), no GNU long names
+// or global headers. Nothing is run, so no tool prints archive text raw.
+const PAX_KEYS = new Set(['path', 'size', 'mtime', 'atime', 'ctime', 'mode', 'uid', 'gid', 'uname', 'gname', 'comment', 'charset']);
+
+function octal(header, start, length, file) {
+  const field = header.subarray(start, start + length);
+  const text = field.toString('latin1').replace(/[\0 ]+$/, '').replace(/^ +/, '');
+  if (field[0] & 0x80 || !/^[0-7]*$/.test(text)) throw new Error(`${file}: a tar header number is not octal.`);
+  return text === '' ? 0 : Number.parseInt(text, 8);
+}
+
+function cString(header, start, length) {
+  const field = header.subarray(start, start + length);
+  const end = field.indexOf(0);
+  return field.subarray(0, end < 0 ? field.length : end).toString('utf8');
+}
+
+function parsePax(data, file) {
+  const keys = {};
+  for (let at = 0; at < data.length; ) {
+    const space = data.indexOf(0x20, at);
+    const length = Number(data.subarray(at, space).toString('latin1'));
+    const record = data.subarray(at, at + length);
+    if (space < 0 || !Number.isInteger(length) || length <= 0 || record.length !== length || record[length - 1] !== 0x0a) {
+      throw new Error(`${file}: a pax header is malformed.`);
+    }
+    const body = record.subarray(space - at + 1, length - 1);
+    const eq = body.indexOf(0x3d);
+    const key = body.subarray(0, eq < 0 ? body.length : eq).toString('utf8');
+    if (eq < 0 || !PAX_KEYS.has(key)) throw new Error(`${file}: pax header key ${JSON.stringify(key)} is not allowed.`);
+    keys[key] = body.subarray(eq + 1).toString('utf8');
+    at += length;
+  }
+  return keys;
+}
+
+/** [{ name, type: 'file' | 'dir', data }] for a .tgz's bytes. */
+export function tarEntries(gz, file) {
+  const tar = gunzipSync(gz);
+  const entries = [];
+  let pax = null;
+  for (let at = 0; ; ) {
+    const header = tar.subarray(at, at + 512);
+    if (header.length !== 512) throw new Error(`${file}: the tar archive is truncated.`);
+    if (header.every((byte) => byte === 0)) break;
+    let sum = 0;
+    for (let i = 0; i < 512; i += 1) sum += i >= 148 && i < 156 ? 32 : header[i];
+    if (sum !== octal(header, 148, 8, file)) throw new Error(`${file}: a tar header checksum is wrong.`);
+    // A pax size wins over the header's, as in node-tar (npm and pnpm write
+    // one with a long path).
+    let size = octal(header, 124, 12, file);
+    if (pax?.size !== undefined) {
+      if (!/^[0-9]+$/.test(pax.size)) throw new Error(`${file}: a pax size is not a number.`);
+      size = Number(pax.size);
+    }
+    const data = tar.subarray(at + 512, at + 512 + size);
+    if (data.length !== size) throw new Error(`${file}: the tar archive is truncated.`);
+    at += 512 + Math.ceil(size / 512) * 512;
+    const flag = String.fromCharCode(header[156]);
+    if (flag === 'x') {
+      if (pax) throw new Error(`${file}: two pax headers in a row.`);
+      pax = parsePax(data, file);
+      continue;
+    }
+    const type = flag === '0' || flag === '\0' ? 'file' : flag === '5' ? 'dir' : null;
+    if (!type) throw new Error(`${file}: tar entry type ${JSON.stringify(flag)} is not allowed (only files and directories).`);
+    // POSIX ustar has a prefix field; GNU format uses those bytes for other data.
+    const prefix = header.subarray(257, 263).toString('latin1') === 'ustar\0' ? cString(header, 345, 155) : '';
+    const short = cString(header, 0, 100);
+    entries.push({ name: pax?.path ?? (prefix ? `${prefix}/${short}` : short), type, data });
+    pax = null;
+  }
+  if (pax) throw new Error(`${file}: a pax header has no entry.`);
+  return entries;
+}
 
 function readManifest(file) {
-  const list = execFileSync('tar', ['-tzf', file], TAR).split('\n').filter(Boolean);
-  checkEntries(list, path.basename(file));
-  const raw = execFileSync('tar', ['-xOzf', file, 'package/package.json'], TAR);
-  return JSON.parse(raw);
+  const name = path.basename(file);
+  const entries = tarEntries(readFileSync(file), name);
+  checkEntries(
+    entries.map((entry) => entry.name),
+    name,
+  );
+  // Normalised as checkEntries does, which found exactly one.
+  const manifest = entries.find((entry) => entry.name.replace(/^\.\//, '').replace(/\/$/, '') === 'package/package.json');
+  if (manifest.type !== 'file') throw new Error(`${name}: package/package.json is not a file.`);
+  try {
+    return JSON.parse(manifest.data.toString('utf8'));
+  } catch (error) {
+    throw new Error(`${name}: package/package.json is not valid JSON (${errorText(error)}).`);
+  }
 }
 
 // Each output line is "<file>\t<spec>\t<integrity>", read by the publish

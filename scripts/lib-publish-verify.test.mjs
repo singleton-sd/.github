@@ -156,6 +156,94 @@ test("tar's warnings about caller archive text never reach the log raw", () => {
     env: { PATH: process.env.PATH, EXPECTED_NAMES: '@singleton-sd/a', VERSION: '0.1.0' },
     encoding: 'utf8',
   });
-  assert.deepEqual(runnerCommands(r.stderr), []);
-  assert.doesNotMatch(r.stderr, /pwned/);
+  // Refused (an unknown pax key), as one encoded line.
+  assert.equal(r.status, 1);
+  assert.deepEqual(runnerCommands(r.stderr), ['error']);
+  assert.match(r.stderr, /pax header key/);
+});
+
+// GNU tar and npm's node-tar read some archives differently; the script
+// reads the tarball itself and refuses what they could disagree about.
+test('archives tar readers disagree about are refused', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lib-verify-odd-'));
+  const py = [
+    'import io, json, sys, tarfile',
+    'spec = json.loads(sys.argv[2])',
+    'with tarfile.open(sys.argv[1], "w:gz", format=getattr(tarfile, spec.get("format", "PAX_FORMAT"))) as t:',
+    '  for e in spec["entries"]:',
+    '    body = e.get("body", "x").encode()',
+    '    info = tarfile.TarInfo(e["name"]); info.size = len(body); info.type = e.get("type", "0").encode()',
+    '    if "pax" in e: info.pax_headers = e["pax"]',
+    '    if "link" in e: info.linkname = e["link"]; info.size = 0; body = b""',
+    '    t.addfile(info, io.BytesIO(body))',
+  ].join('\n');
+  const manifest = { name: 'package/package.json', body: '{"name":"@singleton-sd/a","version":"0.1.0"}' };
+  const run = (slug, spec) => {
+    mkdirSync(path.join(dir, slug));
+    execFileSync('python3', ['-I', '-c', py, path.join(dir, slug, 'a.tgz'), JSON.stringify(spec)]);
+    return spawnSync(process.execPath, [SCRIPT, path.join(dir, slug)], {
+      env: { PATH: process.env.PATH, EXPECTED_NAMES: '@singleton-sd/a', VERSION: '0.1.0' },
+      encoding: 'utf8',
+    });
+  };
+  const cases = {
+    // GNU tar lists package/a.js; node-tar prints a.js<CR>::warning::pwned.
+    nulPath: [{ entries: [manifest, { name: 'package/a.js', pax: { path: 'package/a.js\u0000\r::warning::pwned' } }] }, /control character/],
+    // GNU tar would see package/pack; node-tar a second package/package.json.
+    nulManifest: [{ entries: [manifest, { name: 'package/x', pax: { path: 'package/pack\u0000age.json' } }] }, /control character/],
+    symlinkManifest: [{ entries: [{ name: 'package/package.json', type: '2', link: '/etc/passwd' }] }, /type "2" is not allowed/],
+    hardlink: [{ entries: [manifest, { name: 'package/h', type: '1', link: 'package/package.json' }] }, /type "1" is not allowed/],
+    gnuLongName: [{ format: 'GNU_FORMAT', entries: [manifest, { name: `package/${'l'.repeat(120)}` }] }, /type "L" is not allowed/],
+    dirManifest: [{ entries: [{ name: 'package/package.json/', type: '5' }] }, /package\/package\.json is not a file/],
+    paxKey: [{ entries: [manifest, { name: 'package/s', pax: { linkpath: 'x' } }] }, /pax header key "linkpath"/],
+  };
+  for (const [label, [spec, message]] of Object.entries(cases)) {
+    const r = run(label, spec);
+    assert.equal(r.status, 1, label);
+    assert.equal(r.stdout, '', label);
+    assert.match(r.stderr, message, label);
+    assert.deepEqual(runnerCommands(r.stderr), ['error'], label);
+  }
+  // A long name in a pax path (what node-tar writes) and a POSIX prefix pass.
+  const long = `package/${'d'.repeat(90)}/${'f'.repeat(60)}.js`;
+  for (const [label, format] of [['paxLong', 'PAX_FORMAT'], ['ustarPrefix', 'USTAR_FORMAT']]) {
+    const r = run(label, { format, entries: [manifest, { name: long }] });
+    assert.equal(r.status, 0, `${label}: ${r.stderr}`);
+  }
+  // pnpm and npm write a pax size next to a long path.
+  const sized = run('paxSize', { entries: [manifest, { name: long, body: 'abc', pax: { path: long, size: '3' } }] });
+  assert.equal(sized.status, 0, sized.stderr);
+});
+
+test('entry names npm publish would print raw are refused, and parse errors name the tarball', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lib-verify-ent-'));
+  // Python's tarfile writes any entry name, unlike tar.
+  const py = [
+    'import io, sys, tarfile',
+    'with tarfile.open(sys.argv[1], "w:gz") as t:',
+    '  for name, body in [("package/package.json", sys.argv[3].encode()), (sys.argv[2], b"x")]:',
+    '    info = tarfile.TarInfo(name); info.size = len(body); t.addfile(info, io.BytesIO(body))',
+  ].join('\n');
+  const run = (out, extra, manifest = '{"name":"@singleton-sd/a","version":"0.1.0"}') => {
+    mkdirSync(path.join(dir, out));
+    execFileSync('python3', ['-I', '-c', py, path.join(dir, out, 'a.tgz'), extra, manifest]);
+    return spawnSync(process.execPath, [SCRIPT, path.join(dir, out)], {
+      env: { PATH: process.env.PATH, EXPECTED_NAMES: '@singleton-sd/a', VERSION: '0.1.0' },
+      encoding: 'utf8',
+    });
+  };
+  for (const [i, extra] of ['package/y\r::warning::crfile', 'package/z ##[warning]legacy', 'package/b\\s', 'package/t\tab'].entries()) {
+    const r = run(`e${i}`, extra);
+    assert.equal(r.status, 1, JSON.stringify(extra));
+    assert.equal(r.stdout, '', JSON.stringify(extra));
+    assert.match(r.stderr, /control character, a backslash or "##\["/, JSON.stringify(extra));
+    assert.deepEqual(runnerCommands(r.stderr), ['error'], JSON.stringify(extra));
+  }
+  const ok = run('ok', 'package/dist/index.js');
+  assert.equal(ok.status, 0, ok.stderr);
+  const utf8 = run('utf8', 'package/dist/é.js');
+  assert.equal(utf8.status, 0, utf8.stderr);
+  const bad = run('json', 'package/x.js', '{"name":');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /^::error::a\.tgz: package\/package\.json is not valid JSON \(/);
 });
