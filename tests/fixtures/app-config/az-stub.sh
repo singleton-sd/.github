@@ -125,7 +125,7 @@ if [ -n "$snapshot" ]; then
   exit 0
 fi
 
-python3 - "$APP_CONFIG_FIXTURE" "$key" "$label" <<'PY'
+python3 -I - "$APP_CONFIG_FIXTURE" "$key" "$label" <<'PY'
 import json
 import sys
 from pathlib import Path

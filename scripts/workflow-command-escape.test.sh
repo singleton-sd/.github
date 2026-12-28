@@ -12,6 +12,11 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 failures=0
 bad() { echo "FAIL: $1" >&2; failures=$((failures + 1)); }
+# Every case runs from an empty environment, so in self-ci the job's tokens
+# and runner files (GITHUB_ENV, GITHUB_OUTPUT, ...) never reach the code
+# under test (.github#248).
+mkdir -p "$T/home"
+clean() { env -i PATH="$PATH" HOME="$T/home" LANG=C.UTF-8 "$@"; }
 
 msg=$'a%b\rc\nd::stop-commands::x'
 want='::error::a%25b%0Dc%0Ad::stop-commands::x'
@@ -35,7 +40,7 @@ for script in "$ROOT"/scripts/*.sh; do
     helpers=$((helpers + 1))
     name="$(basename "$script"):${fn}"
     set +e
-    bash -c "${body}"$'\n'"${fn} \"\$1\"" _ "$msg" >"$T/out" 2>"$T/err"
+    clean bash -c "${body}"$'\n'"${fn} \"\$1\"" _ "$msg" >"$T/out" 2>"$T/err"
     code=$?
     set -e
     got="$(cat "$T/out" "$T/err")"
@@ -55,7 +60,7 @@ expect() {
   local name="$1" want_sub="$2" script="$3"
   shift 3
   set +e
-  env "$@" bash "$ROOT/scripts/${script}" >"$T/out" 2>&1
+  clean "$@" bash "$ROOT/scripts/${script}" >"$T/out" 2>&1
   local code=$?
   set -e
   if [ "$code" -eq 0 ]; then
@@ -95,6 +100,36 @@ PY
 # run that step in a scratch directory with the given environment. It must
 # exit with <exit-code> (so the check still stops the step), and its log
 # must hold the encoded value, with no raw CR and no second command.
+# The step starts from an empty environment (env -i): in self-ci the job's
+# GITHUB_ENV, GITHUB_PATH and GITHUB_STATE files and its tokens must not
+# reach a case that falls through into the rest of its step (.github#248).
+# Those files point under $T instead (run_step).
+# run_step <script> [VAR=value ...]: run a step script as step() does, in
+# $T/work with an empty environment plus the runner files under $T.
+run_step() {
+  local script="$1"
+  shift
+  rm -rf "$T/work" "$T/runner" && mkdir -p "$T/work/caller" "$T/runner"
+  (cd "$T/work" && clean \
+    GITHUB_OUTPUT="$T/gh-output" GITHUB_STEP_SUMMARY="$T/gh-summary" \
+    GITHUB_ENV="$T/gh-env" GITHUB_PATH="$T/gh-path" GITHUB_STATE="$T/gh-state" \
+    RUNNER_TEMP="$T/runner" GITHUB_WORKSPACE="$T/work" GITHUB_REPOSITORY=o/r GITHUB_REF=refs/heads/main "$@" \
+    bash "$script")
+}
+
+# The isolation itself: the job's runner files and tokens stay out.
+cat >"$T/probe.sh" <<'PROBE'
+set -u
+printf '%s|%s|%s|%s|%s|%s\n' "$GITHUB_ENV" "$GITHUB_PATH" "$GITHUB_STATE" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-unset}"
+PROBE
+got="$(GITHUB_ENV=/real/env GITHUB_PATH=/real/path GITHUB_STATE=/real/state GH_TOKEN=secret-gh \
+  GITHUB_TOKEN=secret-github ACTIONS_ID_TOKEN_REQUEST_TOKEN=secret-oidc run_step "$T/probe.sh" 2>&1)" || true
+if [ "$got" = "$T/gh-env|$T/gh-path|$T/gh-state|unset|unset|unset" ]; then
+  echo "OK step() isolates the environment"
+else
+  bad "step() leaks the caller's environment: ${got}"
+fi
+
 inline=0
 step() {
   local name="$1" want_code="$2" file="$3" marker="$4" want_sub="$5" code
@@ -104,11 +139,8 @@ step() {
     bad "${name}: $(cat "$T/out")"
     return
   fi
-  rm -rf "$T/work" "$T/runner" && mkdir -p "$T/work/caller" "$T/runner"
   set +e
-  (cd "$T/work" && env GITHUB_OUTPUT="$T/gh-output" GITHUB_STEP_SUMMARY="$T/gh-summary" \
-    RUNNER_TEMP="$T/runner" GITHUB_WORKSPACE="$T/work" GITHUB_REPOSITORY=o/r GITHUB_REF=refs/heads/main "$@" \
-    bash "$T/step.sh") >"$T/out" 2>&1
+  run_step "$T/step.sh" "$@" >"$T/out" 2>&1
   code=$?
   set -e
   if [ "$code" -ne "$want_code" ]; then
@@ -177,7 +209,8 @@ inline_fail=0
 while IFS=$'\t' read -r file def; do
   inline_fail=$((inline_fail + 1))
   set +e
-  bash -c "${def}"$'\n''fail "$1"' _ "$msg" >"$T/out" 2>&1
+  # shellcheck disable=SC2016 # $1 expands in the child bash, not here.
+  clean bash -c "${def}"$'\n''fail "$1"' _ "$msg" >"$T/out" 2>&1
   code=$?
   set -e
   if [ "$code" -eq 0 ] || [ "$(cat "$T/out")" != "$want" ]; then

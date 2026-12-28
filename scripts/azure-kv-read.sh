@@ -59,7 +59,7 @@ validate_secret_name() {
 
 # GitHub workflow-command data encoding (% first, then CR, then LF).
 encode_workflow_data() {
-  printf '%s' "$1" | python3 -c 'import sys; s=sys.stdin.read(); sys.stdout.write(s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+  printf '%s' "$1" | python3 -I -c 'import sys; s=sys.stdin.read(); sys.stdout.write(s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
 }
 
 mask_secret() {
@@ -133,7 +133,7 @@ for i in "${!env_names[@]}"; do
     fail "Failed to read Key Vault secret '${secret_name}' from vault '${KEY_VAULT_NAME}'."
   fi
   set +e
-  value="$(printf '%s' "$json_out" | python3 -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)); sys.stdout.write("x")')"
+  value="$(printf '%s' "$json_out" | python3 -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)); sys.stdout.write("x")')"
   decode_status=$?
   set -e
   if [ "$decode_status" -ne 0 ]; then
