@@ -28,6 +28,12 @@ case "${functions}" in
 esac
 [ -d "${site}" ] || fail "${site} is not a directory."
 [ -f "${site}/index.html" ] || fail "The build output has no index.html at its root."
+# Regular files only inside the output (.github#323). upload-artifact follows
+# a symlink and uploads its target, so this matters before an upload; after a
+# download there are no symlinks left, and it is only a backstop. The output
+# folder itself may be a symlink (-mindepth 1 under "${site}/").
+link="$(find "${site}/" -mindepth 1 -type l -print -quit)"
+[ -z "${link}" ] || fail "The build output contains a symlink (${link#"${site}"/}). Pages deploys regular files only."
 
 worker="${site}/_worker.js"
 routes="${site}/_routes.json"

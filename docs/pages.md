@@ -691,8 +691,9 @@ Two jobs, neither runs caller code:
    integrity from the lockfile) **before** any token exists, downloads the
    artifact and checks it with
    [`scripts/pages-app-output-check.sh`](../scripts/pages-app-output-check.sh):
-   `index.html` at its root, and no `_worker.js` (static files only, ADR-026
-   D1) unless `functions: true` (below). It then reads the Cloudflare token from
+   `index.html` at its root, no symlink inside it (.github#323; a backstop,
+   since a downloaded artifact holds none), and no `_worker.js` (static files
+   only, ADR-026 D1) unless `functions: true` (below). It then reads the Cloudflare token from
    Key Vault over OIDC (`actions/azure-oidc-login`) and runs
    `wrangler pages deploy` from an empty directory, so no `wrangler.toml` or
    `.env` is read. Before wrangler runs, the job logs out of Azure and
@@ -774,7 +775,9 @@ an opt-in `functions` input that is off by default:
   in `working_directory`. It then requires `_routes.json` to include exactly
   `["/api/bff/*"]`, so every other path stays a static file. The build fails
   if `functions/` is missing, or if the caller's build already wrote
-  `_worker.js` or `_routes.json`.
+  `_worker.js` or `_routes.json`. It also fails if the build output contains
+  a symlink, even one that points inside it (.github#323). With
+  `functions: false`, that check isn't run yet (.github#341).
 - **`pages-deploy-app.yml` with `functions: true`.** It accepts a
   `_worker.js` directory (with `index.js`) only together with that
   `_routes.json`. Anything else is refused: a single-file `_worker.js`, a

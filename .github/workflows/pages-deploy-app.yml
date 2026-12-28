@@ -187,6 +187,10 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      # Also on a dry run, where nothing logs in (.github#323): the job
+      # runs only shared code from this repository, never the caller's,
+      # and the deploy step unsets ACTIONS_ID_TOKEN_REQUEST_* before
+      # wrangler. A caller that cannot grant it can't call this workflow.
       id-token: write
     # One deploy per project and branch at a time, in order: an older run
     # finishing last would otherwise become production again. GitHub keeps
@@ -362,6 +366,7 @@ jobs:
           NEWEST_TAG: ${{ inputs.newest_release_tag }}
           NEWEST: ${{ steps.newest.outputs.newest }}
           LATEST: ${{ steps.newest.outputs.latest }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           set -euo pipefail
           {
@@ -376,5 +381,12 @@ jobs:
             echo "- Deployment URL: ${URL:-none}"
             if [ -n "${NEWEST_TAG}" ]; then
               echo "- Release ${NEWEST_TAG}: newest=${NEWEST:-unknown} (highest tag ${LATEST:-unknown})"
+              # The deploy runs after the release (.github#323): its failure
+              # leaves the published packages as they are. A dry run published
+              # nothing, so it gets no hint.
+              if [ "${JOB_STATUS}" != success ] && [ "${DRY_RUN}" != true ]; then
+                echo
+                echo "This deploy runs after release ${NEWEST_TAG} was published, so the published packages are not affected. Fix the cause, then re-run the failed jobs."
+              fi
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
