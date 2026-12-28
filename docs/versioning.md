@@ -40,7 +40,10 @@ from Key Vault over main-only OIDC by
 Do not move tags by hand. Do not add release-it or a release commit.
 
 [`CHANGELOG.md`](../CHANGELOG.md) is hand-maintained. The release job does not
-rewrite it or commit it.
+rewrite it or commit it. A PR adds its entry as a fragment in
+[`changelog.d/`](../changelog.d/README.md); a "fold changelog" PR moves the
+fragments into `CHANGELOG.md` with `node scripts/changelog-fold.mjs`, and
+self-ci fails any other change to `CHANGELOG.md` (.github#309).
 
 Concurrency group `release-v1` serializes runs. The job is idempotent when the
 commit is already tagged.
