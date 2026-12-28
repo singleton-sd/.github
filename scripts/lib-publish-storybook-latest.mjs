@@ -19,6 +19,7 @@
  */
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { checkTagPrefix } from './lib-release.mjs';
 import { errorText, escapeData, printable } from './workflow-command.mjs';
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -71,7 +72,9 @@ export async function listTags({ api, repo, token, prefix, fetchImpl = fetch }) 
 }
 
 async function main(env = process.env) {
-  const prefix = env.TAG_PREFIX || 'v';
+  // The same check lib-release applies (.github#261): an unchecked prefix
+  // let a TAG holding a newline match and reach GITHUB_OUTPUT as latest=.
+  const prefix = checkTagPrefix(env.TAG_PREFIX || 'v');
   const tags = await listTags({
     api: env.GITHUB_API_URL || 'https://api.github.com',
     repo: env.GITHUB_REPOSITORY,

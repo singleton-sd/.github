@@ -102,13 +102,31 @@ jobs:
             echo "No base commit (new branch or manual run without from:); linting ${TO} only."
             FROM="$(git rev-parse "${TO}^" 2>/dev/null || true)"
           fi
-          if [ -n "${FROM}" ]; then
-            node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" \
-              --from "${FROM}" --to "${TO}" --verbose
-          else
-            git log -1 --format=%B "${TO}" |
-              node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" --verbose
+          lint() {
+            if [ -n "${FROM}" ]; then
+              node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" \
+                --from "${FROM}" --to "${TO}" --verbose
+            else
+              git log -1 --format=%B "${TO}" |
+                node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" --verbose
+            fi
+          }
+          # --verbose echoes every commit message, body included, and the
+          # runner also ends a line at a lone CR. Workflow commands stay off
+          # while it prints, so a body line such as "::stop-commands::x" or
+          # "::add-mask::x" is text (.github#256, #261). The token is random
+          # per run, so a commit cannot hold the line that turns them back on.
+          token="$(node -e 'process.stdout.write(require("crypto").randomBytes(16).toString("hex"))')"
+          echo "::stop-commands::${token}"
+          set +e
+          lint 2>&1
+          code=$?
+          set -e
+          echo "::${token}::"
+          if [ "${code}" -ne 0 ]; then
+            echo "::error::commitlint failed (exit ${code}; see the report above). If it lists problems, a commit message does not follow the shared commit types, which pick the release in release-version.yml: reword it as type(scope): summary, for example 'fix: update lockup' (docs/release.md#commit-types)."
           fi
+          exit "${code}"
 
       # .github#192: runs even when the commit lint failed, so both results
       # show in one run. The title reaches the shell only through env: and
@@ -167,15 +185,18 @@ jobs:
             exit 0
           fi
           echo "Linting the title of pull request #${PR_NUMBER}."
+          # commitlint echoes the title, and the runner reads the legacy
+          # "##[cmd]" form anywhere in a line, so a prefix is not enough:
+          # workflow commands stay off while it prints, as in the commit
+          # step, under a random per-run token (.github#256).
+          token="$(node -e 'process.stdout.write(require("crypto").randomBytes(16).toString("hex"))')"
+          echo "::stop-commands::${token}"
           set +e
-          report="$(printf '%s\n' "${title}" |
-            node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.title.config.mjs" --verbose 2>&1)"
+          printf '%s\n' "${title}" |
+            node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.title.config.mjs" --verbose 2>&1
           code=$?
           set -e
-          # commitlint echoes the title on a line of its own; the "> "
-          # prefix keeps a title such as "::stop-commands::x" from being
-          # read as a workflow command.
-          printf '%s\n' "${report}" | sed 's/^/> /'
+          echo "::${token}::"
           if [ "${code}" -ne 0 ]; then
             echo "::error::Pull request title '${shown}' does not follow the shared commit types. A squash merge uses it as the commit on main and release-version.yml picks the release from it: retitle it as type(scope): summary, for example 'fix: update lockup'. ${rerun}"
             exit 1
