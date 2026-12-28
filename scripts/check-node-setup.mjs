@@ -102,9 +102,12 @@
  * What it can still get wrong, so only as a warning: a path changed in a
  * way none of the above covers (a cd inside a script it sources, a sourced
  * script's own BASH_SOURCE in a deeper nesting, a shell picked by a #!
- * line it does not read, such as #!/bin/dash), a runs-on expression it
- * cannot resolve (inputs, vars, a fromJSON matrix: taken as Linux, as every
- * org runner is), and shell its reader misparses.
+ * line it does not read, such as #!/bin/dash), a runs-on it cannot resolve
+ * (an input, a vars value, fromJSON, a runner group, a matrix built by an
+ * expression: read as Linux, as every org runner is, so a Windows runner
+ * picked that way is followed as bash), and shell its reader misparses. A
+ * matrix with any Windows leg, or any matrix value naming windows, marks the
+ * whole job as Windows: that only misses.
  *
  * Usage: node scripts/check-node-setup.mjs [--root DIR] [FILE...]
  * Exit 0 pass (warnings included), 1 a step runs Node before setup

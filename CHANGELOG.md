@@ -18,7 +18,11 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   or in a job `container:`, which may have no bash),
   even a `bash PATH` line, since that shell may expand or resolve its path
   differently. `shell: /usr/bin/env bash {0}` counts as bash, and a
-  `./PATH` script with no `#!` line is read under the step's shell. `>|` is no
+  `./PATH` script with no `#!` line is read under the step's shell. A
+  `runs-on` it cannot resolve (an input, a `vars` value, `fromJSON`, a
+  runner group, an expression matrix) is read as Linux, so a Windows runner
+  picked that way is still followed as bash (a known gap, listed in the
+  script's header). `>|` is no
   longer read as a pipe. Direct hits are unchanged.
 
 - **release-version: first-release link; backing out a `feat!`**
