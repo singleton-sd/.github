@@ -66,12 +66,15 @@ FAIL.push(
   `revert!: feat: add y\n\nThis reverts commit ${SHA}.`,
 );
 
-const report = (message) =>
-  spawnSync(process.execPath, ['node_modules/@commitlint/cli/cli.js', '--config', 'commitlint.config.mjs'], {
+// CI forces colour (FORCE_COLOR), so the report's ANSI codes are removed.
+const report = (message) => {
+  const run = spawnSync(process.execPath, ['node_modules/@commitlint/cli/cli.js', '--config', 'commitlint.config.mjs'], {
     cwd: ROOT,
     input: message,
     encoding: 'utf8',
   });
+  return { ...run, stdout: run.stdout.replace(/\x1b\[[0-9;]*m/g, '') };
+};
 
 test('a merge revert passes with a warning that links the back-out section, not an error', () => {
   const run = report(MERGE_REVERT);
