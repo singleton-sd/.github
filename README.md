@@ -47,7 +47,7 @@ Releases are cut by [`.github/workflows/self-release.yml`](.github/workflows/sel
 | pages | [`pages-smoke.yml`](.github/workflows/pages-smoke.yml) | Live Pages smoke: HTTP 200, title/root needle, CSS/JS content-types | `contents: read` | none | active | org starter `pages-production.yml` |
 | pages | [`pages-visual-deps.yml`](.github/workflows/pages-visual-deps.yml) | For app frontends with private `@singleton-sd` packages: fetch them with the run's `GITHUB_TOKEN` in a job that runs no pull request code, and hand the pnpm store to `pages-visual.yml` (`dependency_store`) ([docs](docs/pages.md#app-frontends-github277)) | `contents: read`, `packages: read` | none | active (self-test) | none yet (react-app-template planned) |
 | pages | [`pages-visual-images.yml`](.github/workflows/pages-visual-images.yml) | Desktop and mobile screenshots of the changed pages in a pull request comment, from the report of `pages-visual.yml` ([docs](docs/pages.md#screenshots-pages-visual-imagesyml)) | `contents: write`, `pull-requests: write` (one job, no pull request code) | none | active | none yet (marketing-template#23 planned) |
-| self | [`self-ci.yml`](.github/workflows/self-ci.yml) | Required check `self-ci`: actionlint, shellcheck, policy tests, contract lint, zizmor | n/a (this repo) | none | active | this repository |
+| self | [`self-ci.yml`](.github/workflows/self-ci.yml) | Required check `self-ci`: actionlint, shellcheck, policy tests, contract lint, zizmor, CHANGELOG fragment checks ([`changelog.d/`](changelog.d/README.md), #309) | n/a (this repo) | none | active | this repository |
 | self | [`self-test.yml`](.github/workflows/self-test.yml) | Required check `self-test`: local Pages fixture build, deploy `dry_run`, live smoke | n/a (this repo) | none | active | this repository |
 | self | [`self-release.yml`](.github/workflows/self-release.yml) | After those checks pass on `main`, cut annotated `v1.x.y` and move floating `v1` | n/a (this repo) | none (OIDC, Key Vault; `RELEASE_APP_PRIVATE_KEY` accepted and ignored, .github#275) | active | this repository |
 | security | [`security-scan.yml`](.github/workflows/security-scan.yml) | actionlint, zizmor, gitleaks, dependency review, caller contract | `contents: read`, `pull-requests: read` | none | active | none yet |
@@ -110,7 +110,7 @@ requests `id-token: write`. `app_config: true` fails fast and points at
 | `working_directory` | `.` | Site package directory relative to the repository root |
 | `dist_path` | `dist` | Relative to `working_directory` |
 | `turnstile_policy` | `when-lead-intake-enabled` | `always` requires the public Turnstile site key on every build |
-| `preview_base_path` | `""` | Leave empty: deployed pull request previews are retired (.github#277) |
+| `preview_base_path` | `""` | Leave empty: deployed pull request previews are retired (.github#277); a value prints a deprecation warning (.github#322) |
 | `run_a11y` | `true` | |
 | `artifact_name` | `pages-dist` | |
 | `browser_test_script` | `""` | Optional package script for the site's browser tests, run against the built site before the upload; a failure fails the build (see [docs/pages.md](docs/pages.md#browser-tests-and-site-outputs)) |
@@ -143,7 +143,7 @@ leave the store values.
 | `working_directory` | `.` | Site package directory relative to the repository root |
 | `dist_path` | `dist` | Relative to `working_directory` |
 | `turnstile_policy` | `when-lead-intake-enabled` | `always` requires the public Turnstile site key on every build |
-| `preview_base_path` | `""` | Leave empty: deployed pull request previews are retired (.github#277) |
+| `preview_base_path` | `""` | Leave empty: deployed pull request previews are retired (.github#277); a value prints a deprecation warning (.github#322) |
 | `run_a11y` | `true` | |
 | `artifact_name` | `pages-dist` | |
 | `browser_test_script` | `""` | Optional package script for the site's browser tests, run against the built site before the upload; a failure fails the build (see [docs/pages.md](docs/pages.md#browser-tests-and-site-outputs)) |
@@ -170,14 +170,14 @@ jobs:
 
 | Input | Default | Notes |
 | --- | --- | --- |
-| `mode` | required | `production`. `preview` is retired (.github#277): it still works on `@v1` (leasemate-marketing until .github#301) and goes in the next major (.github#283); do not use it |
+| `mode` | required | `production`. `preview` is retired (.github#277): it still works on `@v1`, with a deprecation warning (.github#322) and goes in the next major (.github#283); do not use it |
 | `working_directory` | `.` | Site package directory relative to the repository root |
 | `dist_path` | `dist` | Relative to `working_directory` |
 | `preview_umbrella` | `pr-preview` | Also used as JamesIves `clean-exclude` so production does not wipe previews. A folder path such as `pr-preview` or `docs/pr-preview`: each segment starts with a letter, digit or `_` and holds only letters, digits, `.`, `_`, `-`. Anything else, empty included, fails before any push (#94). Pass the same value to the production and preview calls, or the production clean deletes the previews |
 | `repository` | caller repo name | App token allow-list (name without owner). Only the caller's own name is accepted; a list, `owner/name` or another repository fails before the token is minted (#92) |
 | `artifact_name` | `pages-dist` | Skip download when `preview_action` is `remove` |
 | `pages_base_url` | `""` | Required when `mode` is `preview`. Callers may resolve `GHA_PAGES_BASE_URL` in their own job and pass it here |
-| `preview_action` | `deploy` | `deploy` or `remove` (preview mode only, retired) |
+| `preview_action` | `deploy` | `deploy` or `remove` (preview mode only, retired; warns, .github#322) |
 | `dry_run` | `false` | Skip minting a token and pushing `gh-pages` |
 
 | Secret | Required | Notes |

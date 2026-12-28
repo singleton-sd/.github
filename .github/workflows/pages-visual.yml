@@ -149,6 +149,12 @@ jobs:
       BASE_INPUT: ${{ inputs.base_sha }}
       DEPENDENCY_STORE: ${{ inputs.dependency_store }}
     steps:
+      # Deprecated (.github#322): @v1 only checks preview_url and links it in
+      # the pull request comment (pages-visual always builds the pull request
+      # itself), and v2 removes it (#283).
+      - name: Warn that preview_url is deprecated
+        if: ${{ inputs.preview_url != '' }}
+        run: echo "::warning title=preview_url is deprecated::Deployed pull request previews are retired (.github#277). @v1 still links preview_url in the pull request comment, but v2 removes it (.github#283). Stop passing it; the run's report artifact is linked already."
       # The pull request's merge commit (github.sha), so only this pull
       # request's changes differ from the base; the report is still tied to
       # the head commit (VISUAL_HEAD_SHA).
