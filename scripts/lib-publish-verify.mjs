@@ -116,38 +116,55 @@ export const tarballIntegrity = (bytes) => `sha512-${createHash('sha512').update
 // GNU tar and a hand-written reader both disagree with node-tar about odd
 // archives (a NUL in a pax path, one zero block, a directory with a size).
 // Nothing is run, so no tool prints archive text raw.
+function npmFromRoot(root) {
+  const manifest = path.join(root, 'package.json');
+  if (!existsSync(manifest) || !existsSync(path.join(root, 'node_modules', 'tar', 'package.json'))) return null;
+  const require = createRequire(manifest);
+  return require(manifest).name === 'npm' ? require('tar') : null;
+}
+
 function npmTar() {
+  // The npm on PATH, as bash runs `npm publish`: an install's bin/npm-cli.js.
+  // A wrapper or shim named npm (corepack, Volta, a test stub) is skipped,
+  // and then the npm next to this node (setup-node's layout) is used. The
+  // publish job has setup-node's real npm on PATH, so the fallback only
+  // reaches the pack job's early check, which is advisory (see above).
   for (const dir of String(process.env.PATH ?? '').split(path.delimiter)) {
     const bin = path.join(dir, 'npm');
     if (!dir || !existsSync(bin)) continue;
-    // An npm install's bin/npm-cli.js; anything else on PATH named npm
-    // (a wrapper, a test stub) is skipped.
-    const root = path.resolve(path.dirname(realpathSync(bin)), '..');
-    const manifest = path.join(root, 'package.json');
-    if (!existsSync(manifest) || !existsSync(path.join(root, 'node_modules', 'tar', 'package.json'))) continue;
-    const require = createRequire(manifest);
-    if (require(manifest).name !== 'npm') continue;
-    const tar = require('tar');
-    const major = Number(String(require('tar/package.json').version).split('.')[0]);
-    return { tar, entryOption: major >= 7 ? 'onReadEntry' : 'onentry' };
+    const tar = npmFromRoot(path.resolve(path.dirname(realpathSync(bin)), '..'));
+    if (tar) return tar;
   }
-  throw new Error("npm's bundled tar was not found (npm on PATH): it reads the tarballs as npm publish will.");
+  const tar = npmFromRoot(path.resolve(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'npm'));
+  if (tar) return tar;
+  throw new Error("npm's bundled tar was not found (npm on PATH, or next to node): it reads the tarballs as npm publish will.");
 }
 
-/** [{ name, type, data }] for a .tgz, as npm reads it. strict: a node-tar warning throws. */
+/**
+ * [{ name, type, data }] for a .tgz, as npm reads it. strict: a node-tar
+ * warning is an error. An entry node-tar skips (a type it doesn't know) is
+ * refused too: nothing here would check it, and another extractor might
+ * write it as a file.
+ */
 export function tarEntries(file) {
-  const { tar, entryOption } = npmTar();
+  const tar = npmTar();
   const entries = [];
-  tar.t({
-    file,
-    sync: true,
-    strict: true,
-    [entryOption]: (entry) => {
-      const chunks = [];
-      entry.on('data', (chunk) => chunks.push(chunk));
-      entries.push({ name: entry.path, type: entry.type, chunks });
-    },
+  let failure = null;
+  // tar 7 (npm 11) exports Parser; tar 6 (npm 10, Node 20 and 22) exports Parse.
+  const parser = new (tar.Parser ?? tar.Parse)({ strict: true });
+  parser.on('entry', (entry) => {
+    const chunks = [];
+    entry.on('data', (chunk) => chunks.push(chunk));
+    entries.push({ name: entry.path, type: entry.type, chunks });
   });
+  parser.on('ignoredEntry', (entry) => {
+    failure ??= new Error(`entry ${JSON.stringify(entry.path)} has a tar type npm's tar skips (${JSON.stringify(entry.type)}).`);
+  });
+  parser.on('error', (error) => {
+    failure ??= error;
+  });
+  parser.end(readFileSync(file));
+  if (failure) throw failure;
   return entries.map(({ name, type, chunks }) => ({ name, type, data: Buffer.concat(chunks) }));
 }
 

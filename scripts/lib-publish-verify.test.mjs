@@ -191,6 +191,9 @@ test("archives are read as npm's tar reads them", () => {
     nulPath: [{ entries: [manifest, { name: 'package/a.js', pax: { path: 'package/a.js\u0000\r::warning::pwned' } }] }, /control character/],
     symlinkManifest: [{ entries: [{ name: 'package/package.json', type: '2', link: '/etc/passwd' }] }, /is a SymbolicLink/],
     hardlink: [{ entries: [manifest, { name: 'package/h', type: '1', link: 'package/package.json' }] }, /is a Link/],
+    // An unknown type node-tar skips, hiding a second manifest (GNU tar
+    // extracts it as a file).
+    unknownType: [{ entries: [manifest, { name: 'package/package.json', type: 'Z', body: '{"name":"@evil/x","version":"9.9.9"}' }] }, /tar type npm's tar skips/],
     // A broken header: npm's tar warns, and strict mode makes that a refusal.
     badChecksum: [{ entries: [{ name: 'package/package.json/', type: '5' }] }, /npm's tar can't read it/],
   };
@@ -244,4 +247,21 @@ test('entry names npm publish would print raw are refused, and parse errors name
   const bad = run('json', 'package/x.js', '{"name":');
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /^::error::a\.tgz: package\/package\.json is not valid JSON \(/);
+});
+
+test('a shim named npm on PATH falls back to the npm next to node', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lib-verify-shim-'));
+  mkdirSync(path.join(dir, 'bin'));
+  writeFileSync(path.join(dir, 'bin', 'npm'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const src = path.join(dir, 'src', 'package');
+  mkdirSync(src, { recursive: true });
+  mkdirSync(path.join(dir, 'out'));
+  writeFileSync(path.join(src, 'package.json'), JSON.stringify({ name: '@singleton-sd/a', version: '0.1.0' }));
+  execFileSync('tar', ['-czf', path.join(dir, 'out', 'a.tgz'), '-C', path.dirname(src), 'package']);
+  const r = spawnSync(process.execPath, [SCRIPT, path.join(dir, 'out')], {
+    env: { PATH: `${path.join(dir, 'bin')}${path.delimiter}/usr/bin${path.delimiter}/bin`, EXPECTED_NAMES: '@singleton-sd/a', VERSION: '0.1.0' },
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /@singleton-sd\/a@0\.1\.0/);
 });
