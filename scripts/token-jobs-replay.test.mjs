@@ -19,6 +19,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -495,4 +496,65 @@ test("lib-publish publish: no verified tarballs fails the step", () => {
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /printed no tarballs/);
   assert.equal(existsSync(join(dir, "npm.log")), false, "npm ran");
+});
+
+// plan's real "Validate inputs" step (.github#368): one output line, and
+// no value plan's own cd would read as an option.
+function validateInputs(ws, input) {
+  const step = loadJob("lib-publish.yml", "plan").steps.find(
+    (s) => s.id === "inputs",
+  );
+  symlinkSync(ROOT, join(ws, ".github-workflows-src"));
+  const out = join(ws, "..", "output");
+  writeFileSync(out, "");
+  const r = spawnSync("bash", ["-c", step.run], {
+    cwd: ws,
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH,
+      GITHUB_WORKSPACE: ws,
+      GITHUB_OUTPUT: out,
+      WORKING_DIRECTORY: input,
+      BUILD_SCRIPT: "",
+      TEST_SCRIPT: "",
+    },
+  });
+  rmSync(join(ws, ".github-workflows-src"));
+  return {
+    status: r.status,
+    stderr: r.stderr,
+    output: readFileSync(out, "utf8"),
+  };
+}
+
+test("plan's Validate inputs writes one line and refuses option-like or multi-line folders", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lib-publish-inputs-"));
+  const ws = join(dir, "ws");
+  mkdirSync(join(ws, "packages/a"), { recursive: true });
+  try {
+    let r = validateInputs(ws, "packages/a");
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.output, "working_directory=packages/a\n");
+    for (const input of ["-P", "-", "-L"]) {
+      r = validateInputs(ws, input);
+      assert.notEqual(r.status, 0, input);
+      assert.match(r.stderr, /must not start with '-'/, input);
+    }
+    // A leading '-' with a newline: refused by the character check first,
+    // so the input is never quoted into a workflow command.
+    r = validateInputs(ws, "-x\n::warning title=injected::hello");
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /may only contain/);
+    assert.doesNotMatch(r.stderr, /injected/);
+    // A symlink whose target folder name holds a newline: the resolved path
+    // is checked too, so no second output line (.github#368).
+    mkdirSync(join(ws, "evil\nworking_directory=", "etc"), { recursive: true });
+    symlinkSync("evil\nworking_directory=", join(ws, "nl"));
+    r = validateInputs(ws, "nl");
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /may only contain/);
+    assert.equal(r.output, "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
