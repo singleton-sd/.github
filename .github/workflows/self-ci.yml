@@ -157,6 +157,9 @@ jobs:
       - name: Test npm backport dist-tag decision
         run: bash scripts/npm-backport-tag.test.sh
 
+      - name: Test GitHub Packages publish for asset repos
+        run: bash scripts/assets-github-packages.test.sh
+
       - name: Test release App token key source
         run: bash scripts/release-app-token-source.test.sh
 
@@ -322,5 +325,6 @@ jobs:
             .github/workflows/app-image.yml
             .github/workflows/assets-build.yml
             .github/workflows/assets-publish.yml
+            .github/workflows/assets-publish-github-packages.yml
             workflow-templates
             actions
