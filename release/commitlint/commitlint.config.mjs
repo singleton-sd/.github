@@ -29,8 +29,10 @@ export const MERGE_REVERT =
 // commit only if the header after "revert: " is the original header, which
 // lint cannot check, so it warns. Its pattern takes only a bare "revert:":
 // "revert(scope): ..." or "revert!: ..." with a SHA line is never read as a
-// revert, so revert-released fails it.
-const TYPED_REVERT = /^revert: [\s\S]*\nThis reverts commit /;
+// revert, so revert-released fails it. Squashed, its header gains " (#N)"
+// and cancels nothing, so commitlint.yml fails it at PR time while
+// squash_merge is true (.github#351).
+export const TYPED_REVERT = /^revert: [\s\S]*\nThis reverts commit /;
 const SCOPED_REVERT = /^revert(\([^)]*\)!?|!): [\s\S]*\nThis reverts commit /;
 const BACKOUT = 'docs/release.md#backing-out-a-breaking-change';
 

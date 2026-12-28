@@ -68,10 +68,10 @@ may be squashed, and the check stays red whichever button is used
 (.github#314). A repo that lands PRs with merge commits or rebases sets
 `squash_merge: false` and turns squash merging off; then the revert PR
 passes. A repo that keeps squash merging has no green path that still
-cancels: a typed `revert:` header or an extra commit turns the check green,
-but the squash then lands a header that cancels nothing (.github#351). A
-repo admin, or
-anyone with bypass rights, merges past the red check: with a merge commit
+cancels: a typed `revert:` commit with the SHA line and a `revert:` title on
+a multi-commit PR fail the same way, and anything else lands a header that
+cancels nothing (.github#351). A repo admin, or anyone with bypass rights,
+merges past the red check: with a merge commit
 or **Rebase and merge** where enabled, or else a squash merge after editing
 the commit in the merge dialog back to the revert commit's own message,
 copied unchanged: delete ` (#N)` from the title, and replace the body with
@@ -310,8 +310,11 @@ Two forms pass with a warning:
   of them to back them out (Pato, 27 Dec 2026, on .github#259).
 - a typed `revert: …` commit with a `This reverts commit` line. It cancels
   the reverted commit only if the header after `revert: ` is that commit's
-  header exactly, which lint cannot check. A `revert: …` commit without
-  that line passes and releases nothing.
+  header exactly, which lint cannot check. While `squash_merge` is true, a
+  one-commit PR with such a commit fails at PR time, as does a multi-commit
+  PR titled `revert…:`: a squash adds ` (#N)` and the revert cancels
+  nothing (.github#351). A `revert: …` commit without that line passes and
+  releases nothing.
 
 Lint checks the revert's form, not that it names the right commit. git
 builds `Revert "<…>"` from the reverted commit's whole first paragraph, so
