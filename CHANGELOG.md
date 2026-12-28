@@ -10,6 +10,13 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   (previews retired) and .github#283 (v2 removes them). The build workflows'
   warning reaches leasemate-marketing's `preview.yml`, which never calls
   `pages-deploy.yml`. Tests in `scripts/pages-preview-deprecation.test.sh`.
+
+- **pages-build-app: default-branch note and summary test** (.github#241).
+  `docs/pages.md` now limits "reads the store but cannot deploy" to callers
+  that pass `app_config: true` on every run, and names the apps made from
+  `react-app-template` as the callers. `scripts/pages-build-app-pr-login.test.mjs`
+  checks `APP_CONFIG_READ` against `APP_CONFIG_ENABLED` in every scenario,
+  so a constant `APP_CONFIG_READ` fails; the separate events loop is gone.
 - **No deployed pull request previews; visual checks for app frontends**
   (.github#277). The `pages-preview.yml` org starter is removed: it deployed
   each pull request with the release App key. The new `pages-visual.yml`
