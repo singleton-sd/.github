@@ -112,6 +112,12 @@ function checkPr(root, base) {
   const fragment = (path) => path.startsWith(`${DIR}/`) && !KEEP.has(path.slice(DIR.length + 1));
   const atBase = (path) => git(root, ['show', `${base}:${path}`]);
   const nameOf = (path) => path.slice(DIR.length + 1);
+  // Only a regular file directly in changelog.d is repaired, on both sides,
+  // as --check requires: a link or directory fragment on main is fixed by
+  // an admin (.github#338).
+  const direct = (path) => !nameOf(path).includes('/');
+  const regularAtHead = (path) => direct(path) && lstatSync(join(root, path)).isFile();
+  const regularAtBase = (path) => direct(path) && /^100(?:644|755) blob /.test(git(root, ['ls-tree', base, '--', path]));
   // True when the text passes the content rules; other errors propagate.
   const validText = (path, text) => {
     try {
@@ -129,7 +135,11 @@ function checkPr(root, base) {
   // fragment whose text fails the content rules at <base>, so it can
   // neither fold nor pass --check, to text that passes them.
   const contentRepair = (status, path) =>
-    status === 'M' && !validText(path, atBase(path)) && validText(path, readFileSync(join(root, path), 'utf8'));
+    status === 'M' &&
+    regularAtHead(path) &&
+    regularAtBase(path) &&
+    !validText(path, atBase(path)) &&
+    validText(path, readFileSync(join(root, path), 'utf8'));
   const modified = changes
     .filter(([status, path]) => status !== 'A' && status !== 'D' && fragment(path) && !contentRepair(status, path))
     .map(([, path]) => path);
@@ -145,10 +155,13 @@ function checkPr(root, base) {
   // named fragment with valid text and the same leading number repairs it
   // (.github#338). Without a number above 0 there is nothing to tie the new
   // fragment to the old one (any PR's own entry would do), so an admin
-  // fixes it on main. A fragment with a valid name is repaired in place
-  // instead: two PRs that delete the same file merge without a conflict, so
-  // a stale fold PR could land it twice. Two repairs of one invalid name can
-  // still both land, as with the same-text name repair.
+  // fixes it on main. The number ties it only loosely: a PR's own entry
+  // for the same issue passes too, so the new fragment must carry the old
+  // entry. A fragment with a valid name is repaired in place instead: two
+  // PRs that delete the same file merge without a conflict, so a stale fold
+  // PR could land it twice. Two repairs of one invalid name under different
+  // new names can still both land, and fold keeps both, so the entry is
+  // listed twice (as with the same-text name repair).
   // Each validly named added fragment repairs at most one deleted fragment;
   // same-text name repairs are matched first.
   const validName = (path) => NAME.test(nameOf(path));
@@ -157,7 +170,7 @@ function checkPr(root, base) {
     return m && Number(m[1]) > 0 ? Number(m[1]) : undefined;
   };
   const added = changes
-    .filter(([status, path]) => status === 'A' && fragment(path) && validName(path))
+    .filter(([status, path]) => status === 'A' && fragment(path) && validName(path) && regularAtHead(path))
     .map(([, path]) => ({ path, text: readFileSync(join(root, path), 'utf8'), used: false }));
   const claim = (fits) => {
     const match = added.find((a) => !a.used && fits(a));
@@ -168,10 +181,10 @@ function checkPr(root, base) {
     .filter(([status, path]) => status === 'D' && fragment(path))
     .map(([, path]) => ({ path, name: nameOf(path), text: atBase(path), repaired: false }));
   for (const f of deleted) {
-    if (!validName(f.path)) f.repaired = claim((a) => a.text === f.text);
+    if (!validName(f.path) && regularAtBase(f.path)) f.repaired = claim((a) => a.text === f.text);
   }
   for (const f of deleted) {
-    if (f.repaired || validName(f.path) || validText(f.path, f.text)) continue;
+    if (f.repaired || validName(f.path) || validText(f.path, f.text) || !regularAtBase(f.path)) continue;
     const n = leadingNumber(f.path);
     if (n !== undefined) f.repaired = claim((a) => n === leadingNumber(a.path) && validText(a.path, a.text));
   }

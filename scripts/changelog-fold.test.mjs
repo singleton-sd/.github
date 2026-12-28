@@ -328,6 +328,71 @@ test('--check-pr: a fragment with invalid contents may be repaired (.github#338)
     assert.equal(r.status, 1, old);
     assert.match(r.stdout, /deleted without folding/);
   }
+
+  // Delete plus add is only for a fragment whose name and contents both
+  // fail. A bad name with valid text takes the same-text rename, so it
+  // can't be swapped for other text; the added text must pass too.
+  for (const [oldText, newText] of [
+    ['- foo\n', '- something else\n'],
+    ['# heading\n', '# still a heading\n'],
+  ]) {
+    const { dir: d6, g: g6 } = repo();
+    frag(d6, '0338-foo.md', oldText);
+    const b6 = commit(g6, 'broken fragment');
+    g6('rm', '-q', 'changelog.d/0338-foo.md');
+    frag(d6, '338-foo.md', newText);
+    commit(g6, 'not a repair');
+    r = cli(d6, '--check-pr', b6);
+    assert.equal(r.status, 1, oldText);
+    assert.match(r.stdout, /0338-foo\.md deleted without folding/);
+  }
+
+  // A link or directory fragment is not a regular file, which --check
+  // requires, so a repair can't be or leave one; an admin fixes those.
+  const { dir: d7, g: g7 } = repo();
+  frag(d7, '8-ok.md', '- eight\n');
+  frag(d7, '0338-foo.md', '# heading\n');
+  symlinkSync('/etc/hostname', join(d7, 'changelog.d', '7-link.md'));
+  const b7 = commit(g7, 'a link and a broken fragment');
+  // A link repointed at valid text is not a repair.
+  g7('rm', '-q', 'changelog.d/7-link.md');
+  symlinkSync('8-ok.md', join(d7, 'changelog.d', '7-link.md'));
+  commit(g7, 'repoint the link');
+  r = cli(d7, '--check-pr', b7);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /7-link\.md changed: a pending fragment/);
+  // Nor is an added link to valid text with the broken fragment's number.
+  g7('checkout', '-q', b7);
+  g7('rm', '-q', 'changelog.d/0338-foo.md');
+  symlinkSync('8-ok.md', join(d7, 'changelog.d', '338-foo.md'));
+  commit(g7, 'repair with a link');
+  r = cli(d7, '--check-pr', b7);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /0338-foo\.md deleted without folding/);
+  // Nor a regular file for a link, or for a file inside a directory, on
+  // main: neither the delete plus add nor an in-place edit.
+  const { dir: d8, g: g8 } = repo();
+  symlinkSync('/etc/hostname', join(d8, 'changelog.d', '0338-link.md'));
+  mkdirSync(join(d8, 'changelog.d', '0339-dir.md'));
+  writeFileSync(join(d8, 'changelog.d', '0339-dir.md', 'x'), '# heading\n');
+  mkdirSync(join(d8, 'changelog.d', '9-dir.md'));
+  writeFileSync(join(d8, 'changelog.d', '9-dir.md', 'x'), '# heading\n');
+  const b8 = commit(g8, 'links and directories');
+  for (const [gone, name] of [['0338-link.md', '338-foo.md'], ['0339-dir.md', '339-foo.md']]) {
+    g8('checkout', '-q', b8);
+    g8('rm', '-rq', `changelog.d/${gone}`);
+    frag(d8, name, '- foo\n');
+    commit(g8, `replace ${gone}`);
+    r = cli(d8, '--check-pr', b8);
+    assert.equal(r.status, 1, gone);
+    assert.match(r.stdout, /deleted without folding/);
+  }
+  g8('checkout', '-q', b8);
+  frag(d8, '9-dir.md/x', '- nine\n');
+  commit(g8, 'edit inside a directory');
+  r = cli(d8, '--check-pr', b8);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /9-dir\.md\/x changed: a pending fragment/);
 });
 
 test('--check-pr: a fold PR passes only with the fold output unchanged', () => {

@@ -5,4 +5,5 @@
   unfolded delete. `--check-pr` now accepts an in-place edit to valid
   text. When the name is invalid too, it also accepts a delete plus a
   validly named fragment with valid text and the same issue number.
-  Edits of valid fragments still fail.
+  Edits of valid fragments still fail, and a link or directory fragment
+  is left to an admin.

@@ -21,11 +21,18 @@ under an older rule), which no PR could otherwise pass:
   same text.
 - **Contents that fail the rules** (.github#338): edit it in place to valid
   text. If its name fails the naming rule too, delete it and add a validly
-  named fragment with valid text and the same issue number. A name with no
-  issue number (or 0) ties to nothing, so an admin fixes that one on main.
-  A validly named fragment can't be repaired by renaming: two PRs that
-  delete one file merge without a conflict, so a stale fold PR could land
-  its entry twice.
+  named fragment with valid text and the same issue number. The new
+  fragment must carry the old entry, not the PR's own: the check can't tell
+  them apart. A name with no issue number (or 0) ties to nothing, so an
+  admin fixes that one on main. A validly named fragment can't be repaired
+  by renaming: two PRs that delete one file merge without a conflict, so a
+  stale fold PR could land its entry twice.
+- **A link or directory**: an admin replaces it with a regular file on main.
+  No PR can repair it.
+
+Two PRs that repair one fragment under different new names can both pass
+and merge, and the fold keeps both, so the entry is listed twice. Check for
+an open repair first.
 
 **Corrections.** Entries are never edited in place, whether pending or
 already in `CHANGELOG.md`. To correct one, add a new fragment that says what
