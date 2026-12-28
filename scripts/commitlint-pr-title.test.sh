@@ -55,6 +55,19 @@ if inp.get("type") != "boolean" or inp.get("default") is not True:
     sys.exit(f"squash_merge must be a boolean input defaulting to true, got {inp!r}")
 if "${{" in step["run"]:
     sys.exit("the title step's run: must not use ${{ }} expressions")
+# .github#308: ::stop-commands:: leaves problem matchers on, so setup-node's
+# must be removed after it runs and before either lint step prints.
+names = [s.get("name") or s.get("uses", "") for s in doc["jobs"]["commitlint"]["steps"]]
+at = lambda pred: next((i for i, s in enumerate(doc["jobs"]["commitlint"]["steps"]) if pred(s)), None)
+setup = at(lambda s: str(s.get("uses", "")).startswith("actions/setup-node@"))
+remove = at(lambda s: s.get("name") == "Remove setup-node problem matchers")
+lints = [at(lambda s, n=n: s.get("name") == n) for n in ("Lint commits", "Lint pull request title")]
+if setup is None or remove is None or None in lints or not setup < remove < min(lints):
+    sys.exit(f"'Remove setup-node problem matchers' must run after setup-node and before both lint steps: {names!r}")
+removed = doc["jobs"]["commitlint"]["steps"][remove].get("run", "").split("\n")
+for owner in ("tsc", "eslint-stylish", "eslint-compact"):
+    if f'echo "::remove-matcher owner={owner}::"' not in removed:
+        sys.exit(f"the matcher step must remove owner={owner}")
 open(sys.argv[2], "w", encoding="utf-8").write("set -euo pipefail\n" + step["run"])
 PY
 
@@ -436,6 +449,36 @@ run_squash "short header with a 200 KiB body passes" 0 "One-commit squash header
 run_squash "two commits: title step covers it" 0 "Not a one-commit pull request" "$h96" PR_COMMITS=2
 run_squash "no pull request: skipped" 0 "Not a one-commit pull request" "$h96" PR_NUMBER=
 run_squash "head that is not a SHA fails" 1 "::error::Pull request head is not a commit SHA." "$h95" HEAD_SHA=--output=x
+
+# .github#308: commitlint output that ends without a LF still resumes
+# commands, so the error annotation after it runs. A fake node stands in for
+# commitlint's CLI only; the token still comes from the real node.
+fakebin="$T/fakebin"
+mkdir -p "$fakebin"
+real_node="$(command -v node)"
+cat >"$fakebin/node" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+  */cli.js) printf 'partial'; exit 1 ;;
+esac
+exec "$real_node" "\$@"
+EOF
+chmod +x "$fakebin/node"
+WANT_CMDS="stop-commands resume error" run "title lint output with no final LF" 1 \
+  "does not follow the shared commit types" pull_request PR_NUMBER=5 PR_TITLE="fix: x" PATH="$fakebin:$PATH"
+git -C "$git_repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "fix: x"
+set +e
+(cd "$git_repo" && env LC_ALL=C.UTF-8 GITHUB_WORKSPACE="$T/work" FROM="$base" TO="$(git -C "$git_repo" rev-parse HEAD)" \
+  PATH="$fakebin:$PATH" bash "$T/commits.sh") >"$T/out" 2>&1
+code=$?
+set -e
+got="$(commands "$T/out" | paste -sd ' ' -)"
+if [ "$code" -ne 1 ] || [ "$got" != "stop-commands resume error" ]; then
+  bad "commit lint output with no final LF: exited ${code}, the runner would run '${got}', want 1 and 'stop-commands resume error': $(cat -A "$T/out")"
+else
+  echo "OK commit lint output with no final LF"
+fi
+git -C "$git_repo" reset -q --hard "$base"
 
 if [ "$failures" -ne 0 ]; then
   echo "${failures} check(s) failed" >&2

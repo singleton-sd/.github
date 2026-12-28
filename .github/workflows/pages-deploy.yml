@@ -1,11 +1,17 @@
 # Reusable marketing Pages deploy. Callers pin @v1, never @main.
+# Deprecated (.github#360): production callers use pages-deploy-production.yml,
+# which reads the singleton-release App key from Key Vault over OIDC. This
+# file is the one shared workflow that still mints the token from the
+# caller's vars.RELEASE_APP_ID and secrets.RELEASE_APP_PRIVATE_KEY: moving it
+# would need id-token: write, which every @v1 caller would have to grant. It
+# goes in the next major (.github#283).
 # Secrets are never stored in singleton-sd/.github; pass RELEASE_APP_PRIVATE_KEY
-# via secrets:. App ID comes from the caller's vars.RELEASE_APP_ID.
+# via secrets:.
 # Naming: ADR-011 (Singleton SD reusable workflow naming).
 # mode: preview is retired with deployed pull request previews (.github#277):
-# it still works on @v1 for leasemate-marketing's preview.yml until that
-# moves to the visual starter (.github#301), and goes in the next major
-# (.github#283). Do not add a preview caller. pages_base_url stays a caller
+# it still works on @v1, but no repository calls it (leasemate-marketing's
+# preview.yml runs pr-preview-action itself, until .github#301), and it goes
+# in the next major (.github#283). Do not add a preview caller. pages_base_url stays a caller
 # input so existing @v1 callers keep the contents:read + actions:read
 # permission contract.
 name: Pages deploy
@@ -88,6 +94,10 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: Warn that pages-deploy.yml is deprecated
+        if: ${{ inputs.mode == 'production' }}
+        run: echo "::warning::pages-deploy.yml is deprecated (.github#360) and goes in the next major (.github#283). Use pages-deploy-production.yml, which reads the singleton-release App key from Key Vault over OIDC, with no RELEASE_APP_PRIVATE_KEY secret or RELEASE_APP_ID variable."
+
       - name: Validate mode
         id: inputs
         env:
