@@ -1,29 +1,30 @@
 #!/usr/bin/env node
 /**
- * CHANGELOG fragments (.github#309). Each PR adds changelog.d/<N>[-slug].md,
- * where N is its issue or PR number, holding its entry as one or more
+ * CHANGELOG fragments (.github#309). Each PR adds
+ * changelog.d/<issue number>-<slug>.md holding its entry as one or more
  * "- **...**" list items. No two PRs touch the same file, so one PR's merge
  * no longer puts every other open PR in conflict on CHANGELOG.md.
  *
  *   node scripts/changelog-fold.mjs
  *     Folds every fragment into CHANGELOG.md under "## Unreleased" (highest
- *     N first, above the entries already there) and deletes the fragments.
- *     Run it on a branch from main and open a "fold changelog" PR with its
- *     output unchanged. Nothing is written if any fragment is invalid.
+ *     number first, not merge order, above the entries already there) and
+ *     deletes the fragments. Run it on a branch from main and open a "fold
+ *     changelog" PR with its output unchanged. Nothing is written if any
+ *     fragment is invalid.
  *   node scripts/changelog-fold.mjs --check
  *     Checks fragment names and contents (self-ci).
  *   node scripts/changelog-fold.mjs --check-pr <base>
- *     Fails when CHANGELOG.md differs between <base> and HEAD, unless HEAD's
- *     CHANGELOG.md is exactly the fold, into <base>'s, of the fragments the
- *     change deletes (self-ci, with <base> the PR merge commit's first
- *     parent). Locally, pass `git merge-base origin/main HEAD`. Also fails
- *     when a fragment is deleted (not renamed) and CHANGELOG.md is not
- *     changed.
+ *     Compares HEAD with <base> (self-ci: the PR merge commit's first
+ *     parent; locally: `git merge-base origin/main HEAD`). Fails when
+ *     CHANGELOG.md from "## Unreleased" down is not exactly the fold of the
+ *     fragments the change deletes (the header above it may change), when a
+ *     fragment is deleted (not renamed) without that fold, or when a
+ *     fragment present at <base> is modified.
  *
  * --root <dir> runs against another checkout (tests).
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errorText, escapeData, printable } from './workflow-command.mjs';
@@ -31,7 +32,7 @@ import { errorText, escapeData, printable } from './workflow-command.mjs';
 const DIR = 'changelog.d';
 const FILE = 'CHANGELOG.md';
 const HEADING = '## Unreleased';
-const NAME = /^([1-9][0-9]*)(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?\.md$/;
+const NAME = /^([1-9][0-9]*)-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/;
 // Files in changelog.d that are not fragments.
 const KEEP = new Set(['README.md']);
 
@@ -40,7 +41,7 @@ export class FoldError extends Error {}
 /** Returns the fragment's number, or throws for a name that is not one. */
 export function fragmentNumber(name) {
   const m = NAME.exec(name);
-  if (!m) throw new FoldError(`${DIR}/${name}: name it <issue or PR number>[-slug].md, for example 309-changelog-fragments.md`);
+  if (!m) throw new FoldError(`${DIR}/${name}: name it <issue number>-<slug>.md, for example 309-changelog-fragments.md`);
   return Number(m[1]);
 }
 
@@ -50,11 +51,20 @@ export function fragmentText(name, text) {
   const body = text.replace(/\n+$/, '');
   if (!body.trim()) throw new FoldError(`${DIR}/${name}: empty fragment`);
   if (!body.startsWith('- ')) throw new FoldError(`${DIR}/${name}: start with a "- " list item, as CHANGELOG.md entries do`);
-  if (/^#/m.test(body)) throw new FoldError(`${DIR}/${name}: no headings; the fold puts entries under "${HEADING}"`);
+  // Each line is a list item with text, a continuation indented 2+ spaces,
+  // or blank: no heading (ATX at any indent below 2, or setext), no bare
+  // item, nothing at column 0 that would leave the list.
+  const bad = body.split('\n').find((line) => {
+    if (line === '') return false;
+    if (!/^- \S/.test(line) && !/^ {2,}\S/.test(line)) return true;
+    const text = line.replace(/^(?:- | +)/, '');
+    return /^#{1,6}(?:\s|$)/.test(text) || /^[=-]+\s*$/.test(text);
+  });
+  if (bad !== undefined) throw new FoldError(`${DIR}/${name}: every line must be a "- " list item with text, a continuation indented 2 or more spaces, or blank (no headings); got: ${bad}`);
   return body;
 }
 
-/** Highest number first; ties by name. */
+/** Highest number first (not merge order); ties by name. */
 export function sortFragments(fragments) {
   return [...fragments].sort((a, b) => fragmentNumber(b.name) - fragmentNumber(a.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
@@ -80,6 +90,7 @@ function readFragments(root) {
     .filter((name) => !KEEP.has(name))
     .map((name) => {
       fragmentNumber(name);
+      if (!lstatSync(join(dir, name)).isFile()) throw new FoldError(`${DIR}/${name}: must be a regular file, not a link or directory`);
       const text = readFileSync(join(dir, name), 'utf8');
       fragmentText(name, text);
       return { name, text };
@@ -96,29 +107,54 @@ function checkPr(root, base) {
     .split('\n')
     .filter(Boolean)
     .map((line) => line.split('\t'));
-  const deletedPaths = changes
-    .filter(([status, path]) => status === 'D' && path.startsWith(`${DIR}/`) && !KEEP.has(path.slice(DIR.length + 1)))
-    .map(([, path]) => path);
+  const fragment = (path) => path.startsWith(`${DIR}/`) && !KEEP.has(path.slice(DIR.length + 1));
+  const atBase = (path) => git(root, ['show', `${base}:${path}`]);
+  // A fragment present at <base> is another PR's pending entry: a change
+  // here would edit or drop it unseen. Correct an entry with a new fragment.
+  // Any status but add or delete (M, T for a type change such as a symlink).
+  const modified = changes.filter(([status, path]) => status !== 'A' && status !== 'D' && fragment(path)).map(([, path]) => path);
+  if (modified.length) throw new FoldError(`${modified.join(', ')} changed: a pending fragment is another PR's entry. Leave it as it is and add a new fragment to correct it (.github#309).`);
+  // A rename (same text under a new name; --no-renames shows a delete and an
+  // add) keeps the entry. Any other deleted fragment must be folded.
+  // Each added text stands in for one deleted fragment only.
+  const added = new Map();
+  for (const [status, path] of changes) {
+    if (status !== 'A' || !fragment(path)) continue;
+    const text = readFileSync(join(root, path), 'utf8');
+    added.set(text, (added.get(text) ?? 0) + 1);
+  }
+  const folded = changes
+    .filter(([status, path]) => status === 'D' && fragment(path))
+    .map(([, path]) => ({ path, name: path.slice(DIR.length + 1), text: atBase(path) }))
+    .filter((f) => {
+      const n = added.get(f.text) ?? 0;
+      if (n) added.set(f.text, n - 1);
+      return !n;
+    });
   if (!changes.some(([, path]) => path === FILE)) {
-    // A fragment leaves changelog.d only through a fold, or its entry is
-    // lost. A rename (same text under a new name, which --no-renames shows
-    // as a delete plus an add) keeps it.
-    const added = new Set(
-      changes
-        .filter(([status, path]) => status === 'A' && path.startsWith(`${DIR}/`))
-        .map(([, path]) => readFileSync(join(root, path), 'utf8')),
-    );
-    const lost = deletedPaths.filter((path) => !added.has(git(root, ['show', `${base}:${path}`])));
-    if (lost.length) throw new FoldError(`${lost.join(', ')} deleted without folding into ${FILE}: restore it, or fold with node scripts/changelog-fold.mjs (.github#309).`);
+    if (folded.length) throw new FoldError(`${folded.map((f) => f.path).join(', ')} deleted without folding into ${FILE}: restore it, or fold with node scripts/changelog-fold.mjs (.github#309).`);
     return `${FILE} unchanged`;
   }
-  const deleted = deletedPaths.map((path) => ({ name: path.slice(DIR.length + 1), text: git(root, ['show', `${base}:${path}`]) }));
-  const how = `Add your entry as ${DIR}/<issue or PR number>.md instead; only a fold PR (node scripts/changelog-fold.mjs, output unchanged) edits ${FILE} (.github#309).`;
-  if (!deleted.length) throw new FoldError(`${FILE} changed, but no ${DIR} fragment was folded. ${how}`);
-  const want = fold(git(root, ['show', `${base}:${FILE}`]), deleted);
-  const got = readFileSync(join(root, FILE), 'utf8');
-  if (got !== want) throw new FoldError(`${FILE} is not the fold of the ${deleted.length} fragment(s) this change deletes. ${how}`);
-  return `${FILE} is the fold of ${deleted.length} fragment(s)`;
+  // Text above "## Unreleased" (the file's header) may change, but holds no
+  // entries or sections; from that line down, the file must be exactly the
+  // fold.
+  const head = readFileSync(join(root, FILE), 'utf8');
+  const lines = head.split('\n');
+  const entryLike = lines.slice(0, Math.max(lines.indexOf(HEADING), 0)).find((line) => /^\s*(?:[-*+>]|<|\d+[.)]\s|#{2,}\s|[=-]{3,}\s*$)/.test(line));
+  if (entryLike !== undefined) throw new FoldError(`${FILE}: the header above "${HEADING}" may hold prose only, no list item or section; got: ${entryLike}. Add entries as ${DIR}/<issue number>-<slug>.md (.github#309).`);
+  const want = fromHeading(fold(atBase(FILE), folded));
+  const got = fromHeading(head);
+  if (got === want) return folded.length ? `${FILE} is the fold of ${folded.length} fragment(s)` : `${FILE} changed above "${HEADING}" only`;
+  const how = `Add your entry as ${DIR}/<issue number>-<slug>.md instead; only a fold PR (node scripts/changelog-fold.mjs, output unchanged) changes ${FILE} from "${HEADING}" down (.github#309).`;
+  if (!folded.length) throw new FoldError(`${FILE} changed from "${HEADING}" down, but no ${DIR} fragment was folded. ${how}`);
+  throw new FoldError(`${FILE} is not the fold of the ${folded.length} fragment(s) this change deletes. ${how}`);
+}
+
+function fromHeading(changelog) {
+  const lines = changelog.split('\n');
+  const at = lines.indexOf(HEADING);
+  if (at < 0) throw new FoldError(`${FILE} has no "${HEADING}" line`);
+  return lines.slice(at).join('\n');
 }
 
 function main(argv) {

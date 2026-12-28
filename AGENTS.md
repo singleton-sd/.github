@@ -46,7 +46,7 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   privileged QEMU container, which both hosts refuse. `db-migrate.yml` keeps
   its required `runs_on`. Public repos stay on `ubuntu-latest`. This repo is public: its own
   `self-ci`, `self-test` and `self-release` stay on GitHub-hosted runners.
-- Add a PR's CHANGELOG entry as `changelog.d/<N>.md`
+- Add a PR's CHANGELOG entry as `changelog.d/<issue>-<slug>.md`
   ([`changelog.d/README.md`](changelog.d/README.md), .github#309), never in
   `CHANGELOG.md`: self-ci fails that unless the PR is a fold.
 - Do not add community health files or `profile/` without the owner's

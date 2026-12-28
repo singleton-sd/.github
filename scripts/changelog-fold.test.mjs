@@ -1,7 +1,7 @@
 // .github#309: changelog.d fragments fold into CHANGELOG.md.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -14,30 +14,40 @@ const OLD = '- **old entry** (.github#1).\n  Second line.\n';
 
 test('two fragments in, one Unreleased section out, highest number first', () => {
   const got = fold(HEAD + OLD, [
-    { name: '12.md', text: '- **twelve** (.github#12).\n' },
+    { name: '12-a.md', text: '- **twelve** (.github#12).\n' },
     { name: '305-pages.md', text: '- **three-oh-five**\n  more\n\n' },
   ]);
   assert.equal(got, `${HEAD}- **three-oh-five**\n  more\n\n- **twelve** (.github#12).\n\n${OLD}`);
 });
 
 test('fold into an empty Unreleased section, before a released one, or at the end', () => {
-  const f = [{ name: '7.md', text: '- seven\n' }];
+  const f = [{ name: '7-a.md', text: '- seven\n' }];
   assert.equal(fold('## Unreleased\n\n## v1.0.0\n\n- x\n', f), '## Unreleased\n\n- seven\n\n## v1.0.0\n\n- x\n');
   assert.equal(fold('## Unreleased\n', f), '## Unreleased\n\n- seven\n');
   assert.equal(fold(HEAD + OLD, []), HEAD + OLD);
   assert.throws(() => fold('# Changelog\n', f), FoldError);
 });
 
-test('fragment names and contents are checked', () => {
-  assert.equal(fragmentNumber('309.md'), 309);
+test('fragment names need the number and a slug', () => {
   assert.equal(fragmentNumber('309-changelog-fragments.md'), 309);
-  for (const bad of ['0.md', 'x.md', '309.txt', '309-.md', '309-A.md', '309_x.md', '../309.md', '309.md.bak']) {
+  assert.equal(fragmentNumber('7-a.md'), 7);
+  for (const bad of ['309.md', '0-a.md', 'x.md', '309-a.txt', '309-.md', '309-A.md', '309_x.md', '../309-a.md', '309-a.md.bak']) {
     assert.throws(() => fragmentNumber(bad), FoldError, bad);
   }
-  assert.equal(fragmentText('1.md', '- a\n  b\n\n\n'), '- a\n  b');
-  for (const bad of ['', '\n', 'text\n', '## Unreleased\n- a\n', '- a\n## b\n', '- a\r\n']) {
-    assert.throws(() => fragmentText('1.md', bad), FoldError, JSON.stringify(bad));
-  }
+});
+
+test('fragment contents: list items, indented continuations and blank lines only', () => {
+  assert.equal(fragmentText('1-a.md', '- a\n  b\n\n- c\n    d\n\n\n'), '- a\n  b\n\n- c\n    d');
+  const bad = [
+    '', '\n', 'text\n', '- a\r\n',
+    '## Unreleased\n- a\n', '- a\n## b\n',
+    '- a\n\n ## v9.9.9\n\n- b\n', // ATX heading indented 1 space ends the list
+    '- a\n\nReleased\n========\n', // setext heading
+    '- \n', '- a\n-\n', // bare items
+    '- a\n b\n', // 1-space continuation leaves the item
+    '- **a**\n  ## Breaking\n', '- # H\n', '- a\n  b\n  ---\n', '- a\n  ===\n', // headings inside an item
+  ];
+  for (const text of bad) assert.throws(() => fragmentText('1-a.md', text), FoldError, JSON.stringify(text));
 });
 
 function repo() {
@@ -58,85 +68,141 @@ const commit = (g, msg) => {
   return g('rev-parse', 'HEAD').trim();
 };
 
+const frag = (dir, name, text) => writeFileSync(join(dir, 'changelog.d', name), text);
+const changelog = (dir) => readFileSync(join(dir, 'CHANGELOG.md'), 'utf8');
 const cli = (dir, ...args) => spawnSync(process.execPath, [SCRIPT, '--root', dir, ...args], { encoding: 'utf8' });
 
 test('the CLI folds and deletes the fragments, and keeps README.md', () => {
   const { dir } = repo();
-  writeFileSync(join(dir, 'changelog.d', '2.md'), '- two\n');
-  writeFileSync(join(dir, 'changelog.d', '10-x.md'), '- ten\n');
+  frag(dir, '2-b.md', '- two\n');
+  frag(dir, '10-x.md', '- ten\n');
   assert.equal(cli(dir, '--check').status, 0);
   const r = cli(dir);
   assert.equal(r.status, 0, r.stdout);
-  assert.equal(readFileSync(join(dir, 'CHANGELOG.md'), 'utf8'), `${HEAD}- ten\n\n- two\n\n${OLD}`);
+  assert.equal(changelog(dir), `${HEAD}- ten\n\n- two\n\n${OLD}`);
   assert.deepEqual(readdirSync(join(dir, 'changelog.d')), ['README.md']);
   assert.match(cli(dir).stdout, /no fragments/);
 });
 
 test('an invalid fragment fails the fold before anything is written', () => {
   const { dir } = repo();
-  writeFileSync(join(dir, 'changelog.d', '2.md'), '- two\n');
-  writeFileSync(join(dir, 'changelog.d', '3.md'), 'no list item\r\n::stop-commands::x\n');
+  frag(dir, '2-b.md', '- two\n');
+  frag(dir, '3-c.md', 'no list item\n');
   for (const args of [[], ['--check']]) {
     const r = cli(dir, ...args);
     assert.equal(r.status, 1);
-    assert.deepEqual(runnerCommands(r.stdout), ['error'], r.stdout);
-    assert.match(r.stdout, /changelog\.d\/3\.md: use LF/);
+    assert.match(r.stdout, /changelog\.d\/3-c\.md: start with a "- " list item/);
   }
-  assert.equal(readFileSync(join(dir, 'CHANGELOG.md'), 'utf8'), HEAD + OLD);
-  assert.ok(existsSync(join(dir, 'changelog.d', '2.md')));
-  writeFileSync(join(dir, 'changelog.d', 'notes.md'), '- x\n');
-  writeFileSync(join(dir, 'changelog.d', '3.md'), '- three\n');
-  assert.match(cli(dir, '--check').stdout, /notes\.md: name it/);
+  assert.equal(changelog(dir), HEAD + OLD);
+  assert.ok(existsSync(join(dir, 'changelog.d', '2-b.md')));
 });
 
-test('--check-pr: a fragment-only PR passes; a hand edit of CHANGELOG.md fails', () => {
+test('a PR-controlled name or line reaches the log as one encoded ::error:: line', () => {
+  const { dir } = repo();
+  frag(dir, 'x\n::warning::injected.md', '- x\n');
+  let r = cli(dir, '--check');
+  assert.equal(r.status, 1);
+  assert.deepEqual(runnerCommands(r.stdout), ['error'], r.stdout);
+  assert.match(r.stdout, /^::error::changelog\.d\/x%0A::warning::injected\.md: name it/);
+  const { dir: d2 } = repo();
+  frag(d2, '4-d.md', '- ok\n%\n::stop-commands::y\n');
+  r = cli(d2, '--check');
+  assert.equal(r.status, 1);
+  assert.deepEqual(runnerCommands(r.stdout), ['error'], r.stdout);
+  assert.match(r.stdout, /got: %25$/m);
+});
+
+test('--check-pr: a fragment-only PR passes; a hand edit of the entries fails', () => {
   const { dir, g } = repo();
   const base = commit(g, 'base');
-  writeFileSync(join(dir, 'changelog.d', '5.md'), '- five\n');
+  frag(dir, '5-e.md', '- five\n');
   commit(g, 'fragment');
   assert.match(cli(dir, '--check-pr', base).stdout, /CHANGELOG\.md unchanged/);
   writeFileSync(join(dir, 'CHANGELOG.md'), `${HEAD}- hand edit\n\n${OLD}`);
   commit(g, 'hand edit');
   const r = cli(dir, '--check-pr', base);
   assert.equal(r.status, 1);
-  assert.match(r.stdout, /^::error::CHANGELOG\.md changed, but no changelog\.d fragment was folded/);
+  assert.match(r.stdout, /^::error::CHANGELOG\.md changed from "## Unreleased" down, but no changelog\.d fragment was folded/);
 });
 
-test('--check-pr: deleting a fragment without folding it fails', () => {
+test('--check-pr: the header above "## Unreleased" may change', () => {
   const { dir, g } = repo();
-  writeFileSync(join(dir, 'changelog.d', '5.md'), '- five\n');
-  const base = commit(g, 'base with a fragment');
-  g('rm', '-q', 'changelog.d/5.md');
-  commit(g, 'drop the fragment');
+  const base = commit(g, 'base');
+  writeFileSync(join(dir, 'CHANGELOG.md'), changelog(dir).replace('Hand-maintained.', 'Hand-maintained. See changelog.d/.'));
+  commit(g, 'header');
   const r = cli(dir, '--check-pr', base);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /changed above "## Unreleased" only/);
+  // ...but holds no entries or sections.
+  for (const sneak of ['- **my feature** (#400)', '## v1.5.0', '1. item', 'Title\n---', '> - **quoted** (#400)', '<li>feature</li>']) {
+    writeFileSync(join(dir, 'CHANGELOG.md'), changelog(dir).replace('## Unreleased', `${sneak}\n\n## Unreleased`));
+    commit(g, 'sneak');
+    const s = cli(dir, '--check-pr', base);
+    assert.equal(s.status, 1, sneak);
+    assert.match(s.stdout, /the header above "## Unreleased" may hold prose only/);
+    g('reset', '-q', '--hard', 'HEAD~1');
+  }
+});
+
+test('--check-pr: a pending fragment may not be deleted unfolded or modified; a rename is fine', () => {
+  const { dir, g } = repo();
+  frag(dir, '5-e.md', '- five\n');
+  const base = commit(g, 'base with a fragment');
+  g('rm', '-q', 'changelog.d/5-e.md');
+  commit(g, 'drop the fragment');
+  let r = cli(dir, '--check-pr', base);
   assert.equal(r.status, 1);
-  assert.match(r.stdout, /^::error::changelog\.d\/5\.md deleted without folding/);
-  // Renaming it with the same text keeps the entry.
+  assert.match(r.stdout, /^::error::changelog\.d\/5-e\.md deleted without folding/);
+
   g('checkout', '-q', base);
-  g('mv', 'changelog.d/5.md', 'changelog.d/50-fixed-number.md');
-  commit(g, 'rename');
-  assert.equal(cli(dir, '--check-pr', base).status, 0);
-  // Editing a fragment, or README.md, is fine.
+  frag(dir, '5-e.md', '- five, overwritten by another PR\n');
+  commit(g, 'overwrite');
+  r = cli(dir, '--check-pr', base);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /^::error::changelog\.d\/5-e\.md changed: a pending fragment is another PR's entry/);
+
+  g('checkout', '-q', base);
+  g('rm', '-q', 'changelog.d/5-e.md');
+  writeFileSync(join(dir, 'other.md'), '- five, swapped through a link\n');
+  symlinkSync('../other.md', join(dir, 'changelog.d', '5-e.md'));
+  commit(g, 'symlink');
+  r = cli(dir, '--check-pr', base);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /changelog\.d\/5-e\.md changed: a pending fragment/);
+  assert.match(cli(dir, '--check').stdout, /changelog\.d\/5-e\.md: must be a regular file/);
+
+  g('checkout', '-q', base);
+  g('mv', 'changelog.d/5-e.md', 'changelog.d/50-fixed-number.md');
+  frag(dir, '6-new.md', '- six\n');
+  writeFileSync(join(dir, 'changelog.d', 'README.md'), 'Edited.\n');
+  commit(g, 'rename, add, edit README');
+  r = cli(dir, '--check-pr', base);
+  assert.equal(r.status, 0, r.stdout);
+
+  // One added fragment renames only one of two deleted ones with its text.
   const { dir: d2, g: g2 } = repo();
-  writeFileSync(join(d2, 'changelog.d', '5.md'), '- five\n');
-  const b2 = commit(g2, 'base');
-  writeFileSync(join(d2, 'changelog.d', '5.md'), '- five, fixed\n');
-  writeFileSync(join(d2, 'changelog.d', 'README.md'), 'Edited.\n');
-  commit(g2, 'edit');
-  assert.equal(cli(d2, '--check-pr', b2).status, 0);
+  frag(d2, '400-a.md', '- same\n');
+  frag(d2, '401-b.md', '- same\n');
+  const b2 = commit(g2, 'two equal fragments');
+  g2('rm', '-q', 'changelog.d/400-a.md', 'changelog.d/401-b.md');
+  frag(d2, '402-c.md', '- same\n');
+  commit(g2, 'drop two, add one');
+  r = cli(d2, '--check-pr', b2);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /deleted without folding/);
 });
 
 test('--check-pr: a fold PR passes only with the fold output unchanged', () => {
   const { dir, g } = repo();
-  writeFileSync(join(dir, 'changelog.d', '5.md'), '- five\n');
-  writeFileSync(join(dir, 'changelog.d', '6.md'), '- six\n');
+  frag(dir, '5-e.md', '- five\n');
+  frag(dir, '6-f.md', '- six\n');
   const base = commit(g, 'base with fragments');
   assert.equal(cli(dir).status, 0);
   // A fragment merged to main after the fold branch was cut stays a fragment.
-  writeFileSync(join(dir, 'changelog.d', '7.md'), '- seven\n');
+  frag(dir, '7-g.md', '- seven\n');
   commit(g, 'fold');
   assert.match(cli(dir, '--check-pr', base).stdout, /the fold of 2 fragment\(s\)/);
-  writeFileSync(join(dir, 'CHANGELOG.md'), readFileSync(join(dir, 'CHANGELOG.md'), 'utf8').replace('- six', '- six, edited'));
+  writeFileSync(join(dir, 'CHANGELOG.md'), changelog(dir).replace('- six', '- six, edited'));
   commit(g, 'edit while folding');
   const r = cli(dir, '--check-pr', base);
   assert.equal(r.status, 1);
