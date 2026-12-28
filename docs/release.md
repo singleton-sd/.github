@@ -198,7 +198,9 @@ To tag only a commit that builds, run the build first in a job that
 [assets.md](assets.md#caller), .github#196). Then move the `concurrency`
 group from the `release` job to the workflow, scoped to the ref
 (`release-version-${{ github.ref }}`), as that caller does: on the job, a
-build that finishes later can cancel the tip's waiting release. Copy that
+build that finishes later can cancel the tip's waiting release. Delete the
+job's `concurrency` when you do: the same group on the workflow and on a
+job is a deadlock, and GitHub cancels every run. Copy that
 caller's group expression as is: it gives a closed planning milestone (title
 not `v<digit>`) a group of its own, so that no-op run can't cancel a
 waiting release run or be cancelled by one (.github#219). It reads
@@ -211,8 +213,8 @@ change only this `working_directory`'s `CHANGELOG.md` and version fields
 (.github#217). A release-looking commit from anyone else, or another
 package's release in the same repository (another `tag_prefix` or
 directory; in a workspace its version bump can change how this package's
-dependencies resolve), counts as a moved tip, so a multi-package repository
-waits for the next run. The committer check keeps out pull request merges
+dependencies resolve), counts as a moved tip: one reason a second package isn't
+supported yet (see "One Release workflow per repository" above, .github#372). The committer check keeps out pull request merges
 (GitHub commits those); it is not proof of origin against someone with push
 access who sets the committer by hand. Otherwise a push run releases
 nothing (`released=false`, with a warning) and the next run on the branch
