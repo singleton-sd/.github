@@ -17,6 +17,26 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   breaking forms, and a revert after a tagged major (a patch). Tests in
   `release/semantic/test/release.test.mjs`.
 
+- **Asset packages: npmjs for public repos only, GitHub Packages opt-in**
+  (.github#270; Pato, 27 Dec 2026). `assets-publish.yml`'s `npm` job now
+  runs only when the event says the repo is public, never by an input, and
+  always on `ubuntu-latest` (npm Trusted Publishing supports cloud-hosted
+  runners only). New `assets-publish-github-packages.yml` builds the release
+  tag in its own run and publishes the tarball to GitHub Packages with
+  `GITHUB_TOKEN` (`packages: write`, no `id-token`): idempotent on
+  integrity, `backport` for older versions, refuses anything but
+  release-version's tag on the default branch, and for a public repo
+  refuses a tarball that differs from npmjs's. A separate workflow keeps
+  `@v1` callers that grant only `id-token: write` starting. Callers opt in
+  with the job in docs/assets.md.
+
+- **docs/assets.md: three more one-time setup steps** (.github#267). The
+  npm Trusted Publisher must allow `npm publish` (configurations made after
+  3 Sep 2026 allow only `npm stage publish`) and must publish within 2 days
+  or expire; the release app's federated credential uses the immutable
+  subject (`repo:<owner>@<owner id>/<repo>@<repo id>:...`); and a custom
+  domain goes on GitHub Pages before its DNS record. Docs only.
+
 - **docs/assets.md: a planning milestone stays out of the release queue**
   (.github#219). The documented asset caller's workflow-level
   `concurrency` group is now `release-noop-<run_id>` for a closed milestone
