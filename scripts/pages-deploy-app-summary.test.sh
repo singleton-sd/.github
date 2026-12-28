@@ -17,16 +17,17 @@ assert len(summary) == 1, "one Job summary step"
 s = summary[0]
 assert s.get("if") == "${{ always() }}", s.get("if")
 assert s["env"].get("JOB_STATUS") == "${{ job.status }}", s["env"]
+assert s["env"].get("NEWEST_OUTCOME") == "${{ steps.newest.outcome }}", s["env"]
 open(sys.argv[2], "w").write(s["run"])
 PY
 
 hint='This deploy runs after release v1.2.3 was published, so the published packages are not affected.'
 summary() {
-  # newest_release_tag job_status [dry_run]
+  # newest_release_tag job_status [dry_run] [newest_outcome]
   : > "$T/out"
   env -i PATH="$PATH" GITHUB_STEP_SUMMARY="$T/out" GITHUB_SHA=abc WORKFLOW_REF=r WORKFLOW_SHA=s \
     PROJECT=p ARTIFACT=a MODE=production BRANCH=main URL= DRY_RUN="${3:-false}" FUNCTIONS=false \
-    NEWEST_TAG="$1" NEWEST=true LATEST="$1" JOB_STATUS="$2" bash "$T/summary.sh"
+    NEWEST_TAG="$1" NEWEST=true LATEST="$1" JOB_STATUS="$2" NEWEST_OUTCOME="${4:-success}" bash "$T/summary.sh"
 }
 summary v1.2.3 failure
 grep -qF "$hint" "$T/out" || fail "a failed release deploy must say the packages are not affected: $(cat "$T/out")"
@@ -37,6 +38,8 @@ summary v1.2.3 success
 if grep -q 'published packages' "$T/out"; then fail "a successful deploy must not show the hint"; fi
 summary "" failure
 if grep -q 'published packages' "$T/out"; then fail "a deploy without newest_release_tag must not show the hint"; fi
-summary v1.2.3 failure true
+summary v1.2.3 failure true skipped
 if grep -q 'published packages' "$T/out"; then fail "a dry run published nothing, so it must not show the hint"; fi
+summary not-a-tag failure false failure
+if grep -q 'published packages' "$T/out"; then fail "a tag that failed the release check must not show the hint"; fi
 echo "pages-deploy-app-summary tests passed"

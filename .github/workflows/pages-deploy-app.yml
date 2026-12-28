@@ -367,6 +367,7 @@ jobs:
           NEWEST: ${{ steps.newest.outputs.newest }}
           LATEST: ${{ steps.newest.outputs.latest }}
           JOB_STATUS: ${{ job.status }}
+          NEWEST_OUTCOME: ${{ steps.newest.outcome }}
         run: |
           set -euo pipefail
           {
@@ -382,9 +383,9 @@ jobs:
             if [ -n "${NEWEST_TAG}" ]; then
               echo "- Release ${NEWEST_TAG}: newest=${NEWEST:-unknown} (highest tag ${LATEST:-unknown})"
               # The deploy runs after the release (.github#323): its failure
-              # leaves the published packages as they are. A dry run published
-              # nothing, so it gets no hint.
-              if [ "${JOB_STATUS}" != success ] && [ "${DRY_RUN}" != true ]; then
+              # leaves the published packages as they are. Only once the tag
+              # was checked as a release (a dry run, or a bad tag, gets none).
+              if [ "${JOB_STATUS}" != success ] && [ "${DRY_RUN}" != true ] && [ "${NEWEST_OUTCOME}" = success ]; then
                 echo
                 echo "This deploy runs after release ${NEWEST_TAG} was published, so the published packages are not affected. Fix the cause, then re-run the failed jobs."
               fi

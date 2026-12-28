@@ -5,9 +5,13 @@
   target: lib-publish's storybook-build, which refused them before, and
   pages-build-app with `functions: true`, which now also refuses a symlink
   that points inside the output. In pages-deploy-app it is a backstop,
-  because a downloaded artifact holds no symlinks. pages-build-app with
-  `functions: false` still uploads without this check (.github#341).
-  When `newest_release_tag` is set and a real deploy (not a dry run) fails,
+  because a downloaded artifact holds no symlinks. Three uploads still skip
+  this check, and each would publish a symlink that points inside the
+  workspace, such as a caller's source or `.git`: pages-build-app with
+  `functions: false`, pages-build.yml and pages-build-app-config.yml
+  (.github#341).
+  When `newest_release_tag` is set, the tag passed the release check, and
+  the real deploy (not a dry run) then fails,
   the job summary says the release was already published, so the packages
   are not affected, and that you can re-run the failed jobs. That hint came
   from the old Storybook deploy job. A comment explains why the deploy job

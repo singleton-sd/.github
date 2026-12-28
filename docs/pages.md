@@ -777,7 +777,8 @@ an opt-in `functions` input that is off by default:
   if `functions/` is missing, or if the caller's build already wrote
   `_worker.js` or `_routes.json`. It also fails if the build output contains
   a symlink, even one that points inside it (.github#323). With
-  `functions: false`, that check isn't run yet (.github#341).
+  `functions: false`, and in pages-build.yml and pages-build-app-config.yml,
+  that check isn't run yet (.github#341).
 - **`pages-deploy-app.yml` with `functions: true`.** It accepts a
   `_worker.js` directory (with `index.js`) only together with that
   `_routes.json`. Anything else is refused: a single-file `_worker.js`, a
