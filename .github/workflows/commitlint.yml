@@ -45,6 +45,16 @@ on:
         description: Last commit (inclusive). Empty (the default) uses the pull request head, or the pushed head.
         type: string
         default: ""
+      squash_merge:
+        description: >-
+          Whether PRs may land with a squash merge (the default). A squash
+          adds " (#N)" to the header that lands, so the one-commit header and
+          a multi-commit PR's title must leave room for it. Set false only if
+          the repo lands every PR with a merge commit or a rebase: the
+          one-commit squash-header check is skipped and the title gets the
+          full 100 characters (.github#315).
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -147,12 +157,17 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_COMMITS: ${{ github.event.pull_request.commits }}
+          SQUASH_MERGE: ${{ inputs.squash_merge }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           tool="${GITHUB_WORKSPACE}/.github-workflows-src/release/commitlint"
           if [ -z "${PR_NUMBER:-}" ] || [ "${PR_COMMITS:-0}" != "1" ]; then
             echo "Not a one-commit pull request; the title step covers the squash header."
+            exit 0
+          fi
+          if [ "${SQUASH_MERGE:-true}" = "false" ]; then
+            echo "squash_merge is false: PRs land with a merge commit or a rebase, so the header lands unchanged; squash header not checked."
             exit 0
           fi
           if [[ ! "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -219,6 +234,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_COMMITS: ${{ github.event.pull_request.commits }}
+          SQUASH_MERGE: ${{ inputs.squash_merge }}
         run: |
           set -euo pipefail
           tool="${GITHUB_WORKSPACE}/.github-workflows-src/release/commitlint"
@@ -245,12 +261,20 @@ jobs:
           # PR lands under its commit's header, already checked above, so a
           # long Dependabot title is fine there.
           # Lengths count UTF-16 units, as commitlint does (an emoji is 2).
-          suffix=" (#${PR_NUMBER})"
-          max=$((100 - ${#suffix}))
+          # With squash_merge false nothing is added, so 100 is the limit.
           length="$(node -e 'process.stdout.write(String(process.argv[1].length))' -- "${title}")"
-          if [ "${PR_COMMITS:-0}" -gt 1 ] && [ "${length}" -gt "${max}" ]; then
-            echo "::error::Pull request title is ${length} characters; with '${suffix}' added by a squash merge it must be at most ${max} (got '${shown}'). ${rerun}"
-            exit 1
+          if [ "${SQUASH_MERGE:-true}" = "false" ]; then
+            if [ "${PR_COMMITS:-0}" -gt 1 ] && [ "${length}" -gt 100 ]; then
+              echo "::error::Pull request title is ${length} characters; it must be at most 100 (got '${shown}'). ${rerun}"
+              exit 1
+            fi
+          else
+            suffix=" (#${PR_NUMBER})"
+            max=$((100 - ${#suffix}))
+            if [ "${PR_COMMITS:-0}" -gt 1 ] && [ "${length}" -gt "${max}" ]; then
+              echo "::error::Pull request title is ${length} characters; with '${suffix}' added by a squash merge it must be at most ${max} (got '${shown}'). ${rerun}"
+              exit 1
+            fi
           fi
           # A one-commit PR lands under its commit's header, not its title
           # (COMMIT_OR_PR_TITLE). GitHub's Revert button titles such a PR

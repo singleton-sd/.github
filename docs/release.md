@@ -335,9 +335,14 @@ with two differences:
   holds the commit header to 100 less ` (#N)` instead (.github#257), so a
   96–100 character header fails on the PR, not in the push lint on main.
   Both checks assume squash merges with `COMMIT_OR_PR_TITLE`, since
-  nothing at PR time says which merge button will be used. A PR landed
-  with a merge commit or a rebase keeps its header as written, so for it
-  they are stricter than needed (an opt-out input is .github#315).
+  nothing at PR time says which merge button will be used, except for git's
+  revert forms, which are not length-checked: land them with a merge commit
+  or a rebase (see [Backing out a breaking change](#backing-out-a-breaking-change), .github#314).
+  A PR landed with a merge commit or a rebase keeps its header as written,
+  so for it they are stricter than needed. A caller whose repo lands every
+  PR that way sets `squash_merge: false` (.github#315): the one-commit
+  squash-header check is skipped, and a multi-commit PR's title gets the
+  full 100 characters. The default, `true`, keeps both allowances.
 
 The check reads the title from the event, so a re-run after a retitle still
 sees the old title (reading it live would need `pull-requests: read`, which

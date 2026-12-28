@@ -19,7 +19,8 @@
 #   "##[add-mask]x" or a CR followed by "::add-mask::x" is not run
 #   (.github#256);
 # - a one-commit PR's commit header must leave room for the " (#N)" its
-#   squash merge adds (.github#257).
+#   squash merge adds (.github#257);
+# - squash_merge false drops both squash allowances (.github#315).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
@@ -93,7 +94,7 @@ run() {
   local name="$1" want_code="$2" want_sub="$3" event="$4" code
   shift 4
   set +e
-  (cd "$T/work" && env -u PR_NUMBER -u PR_TITLE -u PR_COMMITS LC_ALL=C.UTF-8 GITHUB_WORKSPACE="$T/work" GITHUB_EVENT_NAME="$event" "$@" \
+  (cd "$T/work" && env -u PR_NUMBER -u PR_TITLE -u PR_COMMITS -u SQUASH_MERGE LC_ALL=C.UTF-8 GITHUB_WORKSPACE="$T/work" GITHUB_EVENT_NAME="$event" "$@" \
     bash "$T/step.sh") >"$T/out" 2>&1
   code=$?
   set -e
@@ -137,6 +138,19 @@ run "95-character title, 2 commits, passes" 0 "found 0 problems, 0 warnings" \
 run "96-character title, 2 commits, fails" 1 \
   "::error::Pull request title is 96 characters; with ' (#5)' added by a squash merge it must be at most 95" \
   pull_request PR_NUMBER=5 PR_COMMITS=2 PR_TITLE="$t96"
+# squash_merge false (.github#315): no " (#N)" is added, so 100 is the
+# limit; the default (unset, or true) keeps the squash allowance.
+t100="fix: $(printf 'x%.0s' $(seq 95))"
+t101="fix: $(printf 'x%.0s' $(seq 96))"
+run "96-character title, 2 commits, squash_merge false, passes" 0 "found 0 problems, 0 warnings" \
+  pull_request PR_NUMBER=5 PR_COMMITS=2 SQUASH_MERGE=false PR_TITLE="$t96"
+run "100-character title, 2 commits, squash_merge false, passes" 0 "found 0 problems, 0 warnings" \
+  pull_request PR_NUMBER=5 PR_COMMITS=2 SQUASH_MERGE=false PR_TITLE="$t100"
+run "101-character title, 2 commits, squash_merge false, fails" 1 \
+  "::error::Pull request title is 101 characters; it must be at most 100" \
+  pull_request PR_NUMBER=5 PR_COMMITS=2 SQUASH_MERGE=false PR_TITLE="$t101"
+run "96-character title, 2 commits, squash_merge true, fails" 1 "must be at most 95" \
+  pull_request PR_NUMBER=5 PR_COMMITS=2 SQUASH_MERGE=true PR_TITLE="$t96"
 run "long Dependabot title, 1 commit, passes" 0 "found 0 problems, 0 warnings" \
   pull_request PR_NUMBER=5 PR_COMMITS=1 PR_TITLE="$long"
 # Counted in UTF-16 units, as commitlint does: the emoji counts 2, so this
@@ -274,7 +288,7 @@ run_squash() {
   git -C "$squash_repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty --cleanup=verbatim -F "$T/msg"
   head="$(git -C "$squash_repo" rev-parse HEAD)"
   set +e
-  (cd "$squash_repo" && env LC_ALL=C.UTF-8 GITHUB_WORKSPACE="$T/work" PR_NUMBER=5 PR_COMMITS=1 HEAD_SHA="$head" "$@" \
+  (cd "$squash_repo" && env -u SQUASH_MERGE LC_ALL=C.UTF-8 GITHUB_WORKSPACE="$T/work" PR_NUMBER=5 PR_COMMITS=1 HEAD_SHA="$head" "$@" \
     bash "$T/squash.sh") >"$T/out" 2>&1
   code=$?
   set -e
@@ -294,6 +308,9 @@ h100="fix: $(printf 'x%.0s' $(seq 95))"
 run_squash "95-character one-commit header passes" 0 "One-commit squash header is 95 characters; at most 95" "$h95"
 run_squash "96-character one-commit header fails" 1 \
   "::error::The commit header is 96 characters; a squash merge lands this one-commit PR under it plus ' (#5)'" "$h96"
+run_squash "96-character one-commit header, squash_merge true, fails" 1 "must be at most 95" "$h96" SQUASH_MERGE=true
+run_squash "96-character one-commit header, squash_merge false, not checked" 0 \
+  "squash_merge is false: PRs land with a merge commit or a rebase" "$h96" SQUASH_MERGE=false
 run_squash "95-character header with CRLF passes" 0 "One-commit squash header is 95 characters" "$h95"$'\r'
 run_squash "100-character one-commit header fails" 1 "::error::The commit header is 100 characters" "$h100"
 # PR #1234: " (#1234)" is 8 characters, so 92 is the limit.
