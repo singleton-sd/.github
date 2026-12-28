@@ -40,7 +40,7 @@ if [ "$rc" -ne 0 ]; then
 fi
 
 # The check prints only key names and rules, never a value.
-if ! msg="$(python3 - "$WORKDIR/items.json" "$WORKDIR/values" 2>&1 <<'PY'
+if ! msg="$(python3 -I - "$WORKDIR/items.json" "$WORKDIR/values" 2>&1 <<'PY'
 import json
 import re
 import sys
