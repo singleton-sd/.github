@@ -19,7 +19,9 @@
  *     CHANGELOG.md from "## Unreleased" down is not exactly the fold of the
  *     fragments the change deletes (the header above it may change), when a
  *     fragment is deleted or renamed without that fold, or when a fragment
- *     present at <base> is modified.
+ *     present at <base> is modified. A repair is the one exception: a
+ *     pending fragment whose name or contents fail the rules (pushed to main
+ *     directly, or under an older rule) may be fixed (.github#338).
  *
  * --root <dir> runs against another checkout (tests).
  */
@@ -109,10 +111,28 @@ function checkPr(root, base) {
     .map((line) => line.split('\t'));
   const fragment = (path) => path.startsWith(`${DIR}/`) && !KEEP.has(path.slice(DIR.length + 1));
   const atBase = (path) => git(root, ['show', `${base}:${path}`]);
+  const nameOf = (path) => path.slice(DIR.length + 1);
+  // True when the text passes the content rules; other errors propagate.
+  const validText = (path, text) => {
+    try {
+      fragmentText(nameOf(path), text);
+      return true;
+    } catch (error) {
+      if (error instanceof FoldError) return false;
+      throw error;
+    }
+  };
   // A fragment present at <base> is another PR's pending entry: a change
   // here would edit or drop it unseen. Correct an entry with a new fragment.
   // Any status but add or delete (M, T for a type change such as a symlink).
-  const modified = changes.filter(([status, path]) => status !== 'A' && status !== 'D' && fragment(path)).map(([, path]) => path);
+  // The exception is a content repair (.github#338): an in-place edit of a
+  // fragment whose text fails the content rules at <base>, so it can
+  // neither fold nor pass --check, to text that passes them.
+  const contentRepair = (status, path) =>
+    status === 'M' && !validText(path, atBase(path)) && validText(path, readFileSync(join(root, path), 'utf8'));
+  const modified = changes
+    .filter(([status, path]) => status !== 'A' && status !== 'D' && fragment(path) && !contentRepair(status, path))
+    .map(([, path]) => path);
   if (modified.length) throw new FoldError(`${modified.join(', ')} changed: a pending fragment is another PR's entry. Leave it as it is and add a new fragment to correct it (.github#309).`);
   // A deleted fragment must be folded. A rename counts as a delete too: a
   // stale fold PR could otherwise fold the old name while the new one stays
@@ -120,22 +140,42 @@ function checkPr(root, base) {
   // The one rename allowed is a repair: from a name that fails NAME (it
   // reached main by a direct push or a rule change, and can neither fold
   // nor pass --check) to a valid one, with the same text.
-  // Each validly named added fragment repairs at most one deleted fragment.
-  const validName = (path) => NAME.test(path.slice(DIR.length + 1));
-  const repairs = new Map();
-  for (const [status, path] of changes) {
-    if (status !== 'A' || !fragment(path) || !validName(path)) continue;
-    const text = readFileSync(join(root, path), 'utf8');
-    repairs.set(text, (repairs.get(text) ?? 0) + 1);
-  }
-  const folded = changes
+  // When the name fails NAME and the contents fail the rules too, neither an
+  // edit nor a same-text rename can pass, so a delete plus an added validly
+  // named fragment with valid text and the same leading number repairs it
+  // (.github#338). Without a number above 0 there is nothing to tie the new
+  // fragment to the old one (any PR's own entry would do), so an admin
+  // fixes it on main. A fragment with a valid name is repaired in place
+  // instead: two PRs that delete the same file merge without a conflict, so
+  // a stale fold PR could land it twice. Two repairs of one invalid name can
+  // still both land, as with the same-text name repair.
+  // Each validly named added fragment repairs at most one deleted fragment;
+  // same-text name repairs are matched first.
+  const validName = (path) => NAME.test(nameOf(path));
+  const leadingNumber = (path) => {
+    const m = /^([0-9]+)-/.exec(nameOf(path));
+    return m && Number(m[1]) > 0 ? Number(m[1]) : undefined;
+  };
+  const added = changes
+    .filter(([status, path]) => status === 'A' && fragment(path) && validName(path))
+    .map(([, path]) => ({ path, text: readFileSync(join(root, path), 'utf8'), used: false }));
+  const claim = (fits) => {
+    const match = added.find((a) => !a.used && fits(a));
+    if (match) match.used = true;
+    return Boolean(match);
+  };
+  const deleted = changes
     .filter(([status, path]) => status === 'D' && fragment(path))
-    .map(([, path]) => ({ path, name: path.slice(DIR.length + 1), text: atBase(path) }))
-    .filter((f) => {
-      if (validName(f.path) || !repairs.get(f.text)) return true;
-      repairs.set(f.text, repairs.get(f.text) - 1);
-      return false;
-    });
+    .map(([, path]) => ({ path, name: nameOf(path), text: atBase(path), repaired: false }));
+  for (const f of deleted) {
+    if (!validName(f.path)) f.repaired = claim((a) => a.text === f.text);
+  }
+  for (const f of deleted) {
+    if (f.repaired || validName(f.path) || validText(f.path, f.text)) continue;
+    const n = leadingNumber(f.path);
+    if (n !== undefined) f.repaired = claim((a) => n === leadingNumber(a.path) && validText(a.path, a.text));
+  }
+  const folded = deleted.filter((f) => !f.repaired).map(({ path, name, text }) => ({ path, name, text }));
   if (!changes.some(([, path]) => path === FILE)) {
     if (folded.length) throw new FoldError(`${folded.map((f) => f.path).join(', ')} deleted without folding into ${FILE}: restore it, or fold with node scripts/changelog-fold.mjs (.github#309).`);
     return `${FILE} unchanged`;
