@@ -9,16 +9,29 @@ cd "$(dirname "$0")/.."
 SKIP_RE='^\.github/workflows/self-[a-z-]+\.yml$'
 bad=0
 checked=0
+# The one exception: assets-publish.yml's npm job runs only for public repos
+# and always on ubuntu-latest, because npm Trusted Publishing supports only
+# cloud-hosted runners (.github#270). It stays exempt only while its if:
+# keeps the public-only gate, so a private caller can never land there.
+PUBLIC_GATE="format('{0}', github.event.repository.private) == 'false'"
+hosted_ok() { # <file> <job>
+  [ "$1" = .github/workflows/assets-publish.yml ] && [ "$2" = npm ] || return 1
+  awk -v job="$2" '$0 == "  " job ":" {p=1; next} p && /^  [a-z]/ {exit} p && /^    if:/ {print; exit}' "$1" |
+    grep -qF -- "&& ${PUBLIC_GATE} }}"
+}
 for f in .github/workflows/*.yml; do
   if [[ "$f" =~ $SKIP_RE ]]; then continue; fi
   grep -q '^  workflow_call:' "$f" || continue
-  while IFS= read -r line; do
+  while IFS=$'\t' read -r job line; do
     checked=$((checked + 1))
     case "$line" in
       *"inputs.runs_on"*|*"inputs.docker_runs_on"*) ;;
-      *) echo "FAIL $f: $line"; bad=1 ;;
+      "    runs-on: ubuntu-latest")
+        if hosted_ok "$f" "$job"; then echo "OK $f / $job: public-only, GitHub-hosted (.github#270)"
+        else echo "FAIL $f / $job: $line"; bad=1; fi ;;
+      *) echo "FAIL $f / $job: $line"; bad=1 ;;
     esac
-  done < <(grep -E '^    runs-on:' "$f")
+  done < <(awk '/^  [a-z][a-z0-9_-]*:$/ {job=substr($1, 1, length($1) - 1)} /^    runs-on:/ {print job "\t" $0}' "$f")
 done
 if [ "$checked" -lt 10 ]; then
   echo "FAIL only $checked runs-on lines found"
@@ -77,7 +90,9 @@ for f in .github/workflows/*.yml; do
   if [[ "$f" =~ $SKIP_RE ]]; then continue; fi
   grep -q '^  workflow_call:' "$f" || continue
   base="$(basename "$f")"
-  while IFS= read -r line; do
+  while IFS=$'\t' read -r job line; do
+    # Never reached by a private caller (see hosted_ok above, .github#270).
+    if [ "$line" = "    runs-on: ubuntu-latest" ] && hosted_ok "$f" "$job"; then continue; fi
     case "$base" in
       db-migrate.yml)
         # shellcheck disable=SC2016 # literal GitHub expression text, not a shell expansion
@@ -101,7 +116,7 @@ for f in .github/workflows/*.yml; do
           *) echo "FAIL $f must default private callers to singleton-home-1: $line"; bad=1 ;;
         esac ;;
     esac
-  done < <(grep -E '^    runs-on:' "$f")
+  done < <(awk '/^  [a-z][a-z0-9_-]*:$/ {job=substr($1, 1, length($1) - 1)} /^    runs-on:/ {print job "\t" $0}' "$f")
 done
 if [ "$(grep -c -F "$SMOKE_DOCKER" .github/workflows/app-verify.yml)" -ne 4 ]; then
   echo "FAIL app-verify: all 4 jobs must keep image_smoke runs on singleton-ci-docker"

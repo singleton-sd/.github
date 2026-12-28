@@ -12,6 +12,19 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   or install). A version already there with the same contents is skipped;
   other contents fail. Docs: docs/npm-mirror.md.
 
+- **Asset packages: npmjs for public repos only, GitHub Packages opt-in**
+  (.github#270; Pato, 27 Dec 2026). `assets-publish.yml`'s `npm` job now
+  runs only when the event says the repo is public, never by an input, and
+  always on `ubuntu-latest` (npm Trusted Publishing supports cloud-hosted
+  runners only). New `assets-publish-github-packages.yml` builds the release
+  tag in its own run and publishes the tarball to GitHub Packages with
+  `GITHUB_TOKEN` (`packages: write`, no `id-token`): idempotent on
+  integrity, `backport` for older versions, refuses anything but
+  release-version's tag on the default branch, and for a public repo
+  refuses a tarball that differs from npmjs's. A separate workflow keeps
+  `@v1` callers that grant only `id-token: write` starting. Callers opt in
+  with the job in docs/assets.md.
+
 - **docs/assets.md: three more one-time setup steps** (.github#267). The
   npm Trusted Publisher must allow `npm publish` (configurations made after
   3 Sep 2026 allow only `npm stage publish`) and must publish within 2 days
