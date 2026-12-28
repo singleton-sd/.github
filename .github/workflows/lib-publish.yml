@@ -662,6 +662,22 @@ jobs:
             exit 1
           fi
 
+      # A reused self-hosted workspace can still hold an older run's root
+      # checkout (caller files, and a .git/config with an auth header).
+      # Start empty, so no tool below runs among them (.github#325).
+      - name: Clear the workspace
+        run: |
+          set -euo pipefail
+          ws="$(cd -P "${GITHUB_WORKSPACE:?}" && pwd)"
+          [ "${ws}" != / ] || { echo "::error::GITHUB_WORKSPACE is /: refusing to clear it." >&2; exit 1; }
+          if ! find "${ws}/" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; then
+            echo "::error::Could not clear the workspace: a file in it is not writable by the runner user. Remove it on the runner; this job does not run among leftover files." >&2
+            exit 1
+          fi
+
+      # Into caller/, never the workspace root: setup-node, azure/login and
+      # the release-app-token composite's az calls run at the root, so none
+      # of them can read the caller's files there (.github#325).
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -669,6 +685,7 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
+          path: caller
 
       - name: Check out shared actions
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -680,7 +697,12 @@ jobs:
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        env:
+          # Also if a reused workspace still held caller files at the root:
+          # Yarn 1 runs a .yarnrc yarn-path script even for yarn --version.
+          YARN_IGNORE_PATH: "1"
         with:
+          package-manager-cache: false
           node-version: 24
 
       - name: Mint the singleton-release App token
@@ -688,6 +710,7 @@ jobs:
         uses: ./.github-workflows-src/actions/release-app-token # zizmor: ignore[self-repository]
 
       - name: Configure git identity
+        working-directory: caller
         env:
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
@@ -720,14 +743,25 @@ jobs:
           set -euo pipefail
           # Appends the include after GIT_CONFIG_KEY_0/1 above, which stay.
           . "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/git-auth-include.sh"
-          cd "${WORKING_DIRECTORY}"
+          # plan accepts an absolute path that resolves inside the workspace
+          # (scripts/workspace-path.sh); the same path is under caller/ here.
+          if ! wd="$(python3 -I -c '
+          import os, sys
+          base = os.path.realpath(sys.argv[1])
+          rel = os.path.relpath(os.path.realpath(os.path.join(base, sys.argv[2])), base)
+          sys.exit(1) if rel == os.pardir or rel.startswith(os.pardir + os.sep) else print(rel)
+          ' "${GITHUB_WORKSPACE}" "${WORKING_DIRECTORY}")"; then
+            echo "::error::working_directory is not inside this job's workspace." >&2
+            exit 1
+          fi
+          cd "${GITHUB_WORKSPACE}/caller/${wd}"
           node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/lib-release.mjs" tag
 
-      # Nothing writes the header to .git/config any more; this clears one a
-      # run of an older version may have left in a reused workspace.
+      # Nothing writes the header to .git/config any more; the workspace is
+      # cleared at the start. This stays as a last guard on caller/.
       - name: Forget App git credentials
         if: ${{ always() }}
-        run: git config --local --unset-all http.https://github.com/.extraheader || true
+        run: git -C caller config --local --unset-all http.https://github.com/.extraheader || true
 
       - name: Job summary
         if: ${{ always() }}
