@@ -457,6 +457,28 @@ test('a revert with a 12-character SHA still fails: the hash must match in full'
   await assert.rejects(release(f), /needs a major release/);
 });
 
+test('a revert PR with an extra commit, landed with a merge commit, still cancels', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: drop the old API');
+  const breaking = git(f.work, 'rev-parse', 'HEAD');
+  // Later than the feat!, as on GitHub: the reverted-commits filter reads
+  // newest first and drops only a commit listed after its revert, and every
+  // fixture commit otherwise shares one second.
+  const later = (n) => {
+    const at = `${Math.floor(Date.now() / 1000) + 60 * n} +0000`;
+    return { ...FIXTURE, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at };
+  };
+  git(f.work, 'checkout', '--quiet', '-b', 'undo');
+  gitAs(later(1), f.work, 'revert', '--no-edit', breaking);
+  writeFileSync(join(f.work, 'extra.txt'), 'x\n');
+  git(f.work, 'add', '-A');
+  gitAs(later(2), f.work, 'commit', '--quiet', '-m', 'fix: undo x');
+  git(f.work, 'checkout', '--quiet', 'main');
+  gitAs(later(3), f.work, 'merge', '--quiet', '--no-ff', '-m', 'Merge pull request #13 from singleton-sd/undo', 'undo');
+  git(f.work, 'push', '--quiet', 'origin', 'HEAD:main');
+  assert.equal((await release(f)).version, '1.0.1');
+});
+
 test('a typed revert: <header> with the full SHA unblocks the release', async () => {
   const f = fixture({ tags: ['v1.0.0'] });
   commit(f.work, 'feat!: drop the old API');
