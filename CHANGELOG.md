@@ -6,6 +6,15 @@ fold PR moves them here (.github#309).
 
 ## Unreleased
 
+- **pages-visual: a merged pull request stays green when its pull read
+  fails** (.github#190). `visual-review` trusts
+  `github.event.pull_request.merged` (new env `VISUAL_EVENT_MERGED`): a
+  `closed` or label event that says merged passes the merged head without
+  reading the pull request, so a read that fails after the retries of #185,
+  or returns stale data, no longer turns it red. It still fails when another
+  open pull request has the same head, or when that list read fails too. An event from before the merge,
+  or an unmerged one, changes nothing. Test in `scripts/pages-visual.test.mjs`.
+
 - **pages-build-app: default-branch note and summary test** (.github#241).
   `docs/pages.md` now limits "reads the store but cannot deploy" to callers
   that pass `app_config: true` on every run, and names the apps made from
