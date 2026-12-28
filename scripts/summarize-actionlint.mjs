@@ -5,7 +5,7 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { errorText, escapeData } from "./workflow-command.mjs";
+import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const KIND = /^[A-Za-z0-9_-]+$/;
 
@@ -67,7 +67,8 @@ export function summarizeActionlint(code, output) {
   const rules = [...new Set(diagnostics.map((item) => item.kind))].sort();
   const printed = [
     `actionlint: ${diagnostics.length} error(s); rules: ${rules.join(", ") || "none"}`,
-    ...diagnostics.map((item) => `${item.file}:${item.line}:${item.kind}`),
+    // The file name comes from the scanned repo (.github#365).
+    ...diagnostics.map((item) => printable(`${item.file}:${item.line}:${item.kind}`)),
   ];
   return {
     status: "fail",

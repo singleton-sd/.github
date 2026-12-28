@@ -320,6 +320,15 @@ jobs:
           # shellcheck source=/dev/null
           source "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/workspace-path.sh"
           check_workspace_path working_directory "${WORKING_DIRECTORY}"
+          # plan's own `cd "${WORKING_DIRECTORY}"` would read "-P" or "-" as
+          # an option (.github#368). After the character check, so the
+          # value quoted below is plain.
+          case "${WORKING_DIRECTORY}" in
+            -*)
+              echo "::error::working_directory must not start with '-'; write ./${WORKING_DIRECTORY}." >&2
+              exit 1
+              ;;
+          esac
           rel="$(workspace_relative_path "${WORKING_DIRECTORY}")"
           # What it resolves to stays one plain output line, too.
           check_path_chars working_directory "${rel}"
