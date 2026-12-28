@@ -202,20 +202,33 @@ jobs:
               process.stdout.write("revert");
               process.exit(0);
             }
-            // .github#329: the header is the first line after any blank
-            // lines, as git takes the subject (the squash title) and
-            // commitlint parses it; a raw first line would measure
-            // "\n\nfix: ..." as 0. commitlint also drops "gpg:" lines but
-            // git does not, so such a title would land and then vanish.
+            // .github#329: the header measured is the git subject, which a
+            // squash uses as the title: the whole first paragraph after any
+            // blank lines, each line trimmed at the end and joined with one
+            // space, as `git log --format=%s` prints it. It is never shorter
+            // than the first line (trimmed), so it also covers a title taken
+            // from that line alone. Blank and trim use the git notion of
+            // space (space, tab, CR), not every Unicode space. A raw first
+            // line would measure "\n\nfix: ..." as 0. commitlint drops
+            // "gpg:" lines but git does not, so such a title would land and
+            // then vanish.
             const lines = message.split("\n");
+            const blank = (line) => /^[ \t\r]*$/.test(line);
             let at = 0;
-            while (at < lines.length && /^\s*$/.test(lines[at])) at += 1;
-            const header = (lines[at] ?? "").replace(/\r$/, "");
-            if (/^\s*gpg:/.test(header)) {
+            while (at < lines.length && blank(lines[at])) at += 1;
+            if (at === lines.length) {
+              process.stdout.write("empty");
+              process.exit(0);
+            }
+            let end = at;
+            while (end < lines.length && !blank(lines[end])) end += 1;
+            const firstLine = lines[at].replace(/\r$/, "");
+            if (/^\s*gpg:/.test(firstLine)) {
               process.stdout.write("gpg");
               process.exit(0);
             }
-            const rest = at + 1 < lines.length ? "\n" + lines.slice(at + 1).join("\n") : "";
+            const header = lines.slice(at, end).map((line) => line.replace(/[ \t\r]+$/, "")).join(" ");
+            const rest = end < lines.length ? "\n" + lines.slice(end).join("\n") : "";
             const landed = header + suffix + rest;
             const ignored = isIgnored(landed, { defaults: config.defaultIgnores, ignores: config.ignores });
             // The length, a tab, then the header (one line) for the error.
@@ -224,6 +237,10 @@ jobs:
           if [ "${length}" = "revert" ]; then
             echo "Git's revert form: header length not checked. Land it with a merge commit or Rebase and merge, not a squash (docs/release.md#backing-out-a-breaking-change)."
             exit 0
+          fi
+          if [ "${length}" = "empty" ]; then
+            echo "::error::The commit message is empty or blank, so a squash merge would land it under a title nothing checked. Reword the commit (docs/release.md#commit-types)."
+            exit 1
           fi
           if [ "${length}" = "gpg" ]; then
             echo "::error::The commit message starts with a 'gpg:' line. commitlint drops such lines, but a squash merge lands it as the title, so the push lint on main would read another line as the header. Reword the commit (docs/release.md#commit-types)."
