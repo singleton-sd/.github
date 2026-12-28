@@ -14,8 +14,15 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   install scripts run there. setup-pnpm-node's cache is off in this job
   (its `pnpm store path` loads `.pnpmfile.cjs` before the fetch), and
   setup-pnpm-node's `pnpm --version` now runs in `RUNNER_TEMP`, outside the
-  checkout, because pnpm loads `.pnpmfile.cjs` for that too. Nothing else
-  before the fetch runs a checkout file either:
+  checkout, because pnpm loads `.pnpmfile.cjs` for that too. Until the fetch
+  is done, the build job's checkout is sparse: only `pnpm-lock.yaml`,
+  `pnpm-workspace.yaml`, `package.json`, `.npmrc` and `.nvmrc` files, read as
+  data. The full checkout comes after the fetch, so no caller file exists
+  while setup probes tools or the token is set. **Breaking for a caller
+  whose `working_directory` goes through a symlinked folder:** that's now
+  refused with a clear error, and so is a symlinked lockfile, workspace,
+  `package.json`, `.npmrc` or `.nvmrc` on its walk. As belt-and-braces, nothing before the fetch runs a checkout file
+  either:
   - setup-pnpm-node's guard runs `python3 -I`, so a checkout `json.py` isn't
     imported;
   - its setup-node steps set `YARN_IGNORE_PATH=1`, because setup-node runs

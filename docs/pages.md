@@ -458,7 +458,21 @@ nearest `pnpm-lock.yaml`) into an empty folder with its own `.npmrc`, which
 sends the token to `npm.pkg.github.com` only, and runs `pnpm fetch
 --ignore-scripts --ignore-pnpmfile`. No
 `.pnpmfile.cjs` hook, lifecycle script or project `.npmrc` runs or picks the
-token's host. No pnpm command runs in the caller's folder before the fetch:
+token's host.
+
+Until the fetch is done, the checkout is sparse. It holds only the
+`pnpm-lock.yaml`, `pnpm-workspace.yaml`, `package.json`, `.npmrc` and `.nvmrc`
+files that setup and the fetch read as data. So no `.pnpmfile.cjs`, `.yarnrc`,
+`json.py` or other caller file exists while setup actions probe tools in the
+workspace or the token is set. A full checkout follows the fetch, and the
+offline install, build and e2e use it. A step before it turns off the sparse config
+(actions/checkout's own disable leaves it on), and a step after it checks
+that no file is still skipped and drops the partial-clone config. The sparse checkout leaves
+symlinks out, so a `working_directory` through a symlinked folder is refused
+with a clear error, and so is a symlinked lockfile, `pnpm-workspace.yaml`,
+`package.json`, `.npmrc` or `.nvmrc` on its walk to the root.
+
+As belt-and-braces, no pnpm command runs in the caller's folder before the fetch:
 the job sets `cache: "false"` on setup-pnpm-node, because setup-node's pnpm
 cache runs `pnpm store path` there, which loads `.pnpmfile.cjs`. Nothing
 else before the fetch runs a checkout file:

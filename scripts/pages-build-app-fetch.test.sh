@@ -26,6 +26,34 @@ assert 'echo "npm_config_store_dir=${store}" >> "$GITHUB_ENV"\n# END pages-build
 # The token is in exactly one step.
 holders = [s.get("name") for s in steps if "NODE_AUTH_TOKEN" in yaml.safe_dump(s.get("env", {}))]
 assert holders == ["Fetch dependencies"], holders
+# Until the fetch, the caller's checkout is sparse: only files read as data.
+# The full checkout comes after the fetch and before the install.
+checkouts = [(i, st) for i, st in enumerate(steps) if "actions/checkout@" in str(st.get("uses", "")) and "repository" not in st.get("with", {})]
+fetch_i = names.index("Fetch dependencies")
+first_i, first = checkouts[0]
+assert first_i < names.index("Set up pnpm and Node"), "the sparse checkout comes first"
+fw = first.get("with", {})
+assert str(fw.get("sparse-checkout-cone-mode")).lower() == "false", "non-cone: cone mode would add every root file"
+want = ["pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json", ".npmrc", ".nvmrc"]
+assert fw.get("sparse-checkout", "").split() == want + [f"!{w}/" for w in want], fw.get("sparse-checkout")
+assert [i for i, _ in checkouts] == [first_i, names.index("Check out repository")], checkouts
+full_i, full = checkouts[1]
+assert fetch_i < full_i < names.index("Run install scripts"), "the full checkout comes after the fetch, before the install"
+assert "sparse-checkout" not in full.get("with", {}) and "path" not in full.get("with", {}), "the full checkout turns sparse off in the workspace"
+prep = steps[full_i - 1]
+assert prep.get("name") == "Prepare the full checkout", prep.get("name")
+open(sys.argv[2] + ".prep", "w").write(prep["run"])
+chk = steps[full_i + 1]
+open(sys.argv[2] + ".check", "w").write(chk["run"])
+assert chk.get("name") == "Check the full checkout", chk.get("name")
+assert "--unset-all extensions.partialClone" in chk["run"] and "--unset-all remote.origin.promisor" in chk["run"], chk["run"]
+sym = steps[first_i + 1]
+assert sym.get("name") == "Refuse symlinks on the working directory", sym.get("name")
+m2 = re.search(r"# BEGIN pages-build-app-symlinks\n(.*?)\n *# END pages-build-app-symlinks", sym["run"], re.S)
+assert m2, "BEGIN/END pages-build-app-symlinks"
+open(sys.argv[2] + ".symlinks", "w").write("set -euo pipefail\n" + m2.group(1) + "\n")
+for st in (first, full):
+    assert str(st.get("with", {}).get("persist-credentials")).lower() == "false", st.get("name")
 setup = steps[names.index("Set up pnpm and Node")]
 assert setup.get("with", {}).get("cache") == "false", "setup-pnpm-node's cache runs pnpm in the caller's folder before the fetch"
 assert names.index("Set up pnpm and Node") < names.index("Fetch dependencies")
@@ -70,7 +98,7 @@ def check(where, st):
             assert outside, f"{where}: scripts/{name} runs a JS tool in the checkout"
 for st in steps[:names.index("Fetch dependencies")]:
     # Blunter than check(): no pnpm or yarn anywhere in this job's run text.
-    assert not re.search(r"\b(pnpm|yarn)\b", code(str(st.get("run", "")))), st.get("name")
+    assert not re.search(r"\b(pnpm|yarn)\b(?![-.\w])", code(str(st.get("run", "")))), st.get("name")
     check(f"build step {st.get('name')}", st)
 action = yaml.safe_load(open(sys.argv[3]))
 for st in action["runs"]["steps"]:
@@ -150,8 +178,47 @@ run app 'mkdir -p app && printf "snapshots:\n  yargs@17.7.2:\n    dependencies:\
 # A symlinked working_directory walks its target's parents.
 run site 'mkdir -p apps/site && ln -s apps/site site && echo ws > apps/pnpm-lock.yaml && echo "packages: [site]" > apps/pnpm-workspace.yaml && echo root > pnpm-lock.yaml' || fail "symlink: $(cat "$T/out")"
 [ "$(cat "$T/tmp/pages-build-app-fetch/pnpm-lock.yaml")" = ws ] || fail "a symlinked working_directory must use its target's workspace lockfile"
+# A symlinked lockfile is refused: cp would follow it anywhere.
+if run app 'mkdir -p app && echo lock > real.yaml && ln -s ../real.yaml app/pnpm-lock.yaml'; then fail "a symlinked lockfile must fail"; fi
+grep -q 'must be a regular file' "$T/out" || fail "symlink error: $(cat "$T/out")"
 if run app 'mkdir -p app'; then fail "no lockfile must fail"; fi
 grep -q 'No pnpm-lock.yaml' "$T/out" || fail "no lockfile error"
+
+# The full checkout after the sparse one gets every file. This replays
+# actions/checkout v7.0.1's git commands (sparseCheckoutNonConeMode, then
+# disableSparseCheckout) with "Prepare the full checkout" between them.
+replay() {
+  rm -rf "$T/src" "$T/ws2"; mkdir -p "$T/src/app" "$T/src/package.json"
+  (cd "$T/src" && git init -q && echo '{}' > app/package.json && echo h > app/.pnpmfile.cjs && echo x > package.json/.yarnrc && git add -A && git -c user.name=t -c user.email=t@t commit -qm i)
+  git init -q "$T/ws2"
+  (cd "$T/ws2" && git remote add origin "$T/src" && git fetch -q origin 2>/dev/null &&
+    git config core.sparseCheckout true && printf '\npackage.json\n!package.json/\n' >> "$(git rev-parse --git-path info/sparse-checkout)" && git checkout -q -f FETCH_HEAD &&
+    [ ! -e app/.pnpmfile.cjs ] && [ ! -e package.json/.yarnrc ] &&
+    { [ "$1" = noprep ] || bash "$T/fetch.sh.prep"; } &&
+    git sparse-checkout disable && { git config --unset extensions.worktreeConfig || true; } && git checkout -q -f FETCH_HEAD &&
+    bash "$T/fetch.sh.check" && [ -f app/.pnpmfile.cjs ] && [ -f package.json/.yarnrc ]) >"$T/out" 2>&1
+}
+replay prep || fail "the full checkout must hold every file: $(cat "$T/out")"
+if replay noprep; then fail "without Prepare the full checkout, the check must fail"; fi
+grep -q 'still a sparse checkout' "$T/out" || fail "sparse check error: $(cat "$T/out")"
+
+# Symlinks on the working directory's walk are refused before setup.
+sym() {
+  rm -rf "$T/g"; mkdir -p "$T/g"
+  (cd "$T/g" && git init -q && eval "$2" && git add -A && git -c user.name=t -c user.email=t@t commit -qm i && WORKING_DIRECTORY="$1" bash "$T/fetch.sh.symlinks") >"$T/out" 2>&1
+}
+sym app 'mkdir -p app && echo "{}" > app/package.json && echo lock > pnpm-lock.yaml' || fail "plain layout must pass: $(cat "$T/out")"
+sym ./app/ 'mkdir -p app && echo "{}" > app/package.json' || fail "./app/ must pass: $(cat "$T/out")"
+sym . 'echo "{}" > package.json' || fail ". must pass: $(cat "$T/out")"
+if sym site 'mkdir -p apps/site && echo "{}" > apps/site/package.json && ln -s apps/site site'; then fail "a symlinked working_directory must fail"; fi
+grep -q 'goes through the symlink site' "$T/out" || fail "symlinked wd error: $(cat "$T/out")"
+if sym apps/x/app 'mkdir -p real/app apps/x && ln -s ../../real/app apps/x/app'; then fail "a symlinked deeper folder must fail"; fi
+for f in pnpm-lock.yaml .npmrc .nvmrc package.json pnpm-workspace.yaml; do
+  if sym app "mkdir -p app && echo x > real && ln -s ../real app/${f}"; then fail "a symlinked app/${f} must fail"; fi
+  grep -q "${f} must be a regular file" "$T/out" || fail "symlink ${f} error: $(cat "$T/out")"
+  if sym app "mkdir -p app && echo x > real2 && ln -s real2 ${f}"; then fail "a symlinked root ${f} must fail"; fi
+done
+sym app 'mkdir -p app other && echo x > other/real && ln -s real other/package.json' || fail "a symlink off the walk must pass: $(cat "$T/out")"
 
 # The self-test fixture's .pnpmfile.cjs refuses the token, so self-test's
 # pages-build-app run proves the fetch never loads it.

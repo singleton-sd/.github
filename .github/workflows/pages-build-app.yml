@@ -219,10 +219,65 @@ jobs:
     outputs:
       artifact_name: ${{ inputs.artifact_name }}
     steps:
-      - name: Check out repository
+      # Until the token fetch is done, the workspace holds only the files
+      # that setup and the fetch read as data (.github#282). Setup actions
+      # probe tools in the workspace (setup-node runs node, npm and yarn
+      # --version there; pnpm loads .pnpmfile.cjs even for --version), so no
+      # caller hook, .yarnrc, json.py or other file can run before or during
+      # the fetch. The full checkout comes after it.
+      - name: Check out the lockfile files only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          # Files with these names at any depth; the ! lines drop
+          # directories with these names (they would bring their contents).
+          sparse-checkout: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+            package.json
+            .npmrc
+            .nvmrc
+            !pnpm-lock.yaml/
+            !pnpm-workspace.yaml/
+            !package.json/
+            !.npmrc/
+            !.nvmrc/
+      # The sparse checkout leaves symlinks out, and setup reads these files
+      # before the fetch: refuse a symlinked folder on working_directory and
+      # a symlinked lockfile, workspace, package.json, .npmrc or .nvmrc on
+      # its walk to the workspace root, with a clear error.
+      - name: Refuse symlinks on the working directory
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          # BEGIN pages-build-app-symlinks
+          wd="$(realpath -ms --relative-to=. "${WORKING_DIRECTORY}")"
+          case "${wd}" in ..|../*|/*) echo "::error::working_directory must stay inside the workspace."; exit 1 ;; esac
+          is_link() { [ "$(git ls-tree HEAD -- "$1" | cut -d' ' -f1)" = 120000 ]; }
+          p=""
+          IFS=/ read -ra parts <<< "${wd}"
+          for c in "${parts[@]}"; do
+            [ "${c}" = . ] && continue
+            p="${p:+${p}/}${c}"
+            if is_link "${p}"; then
+              echo "::error::working_directory goes through the symlink ${p}. pages-build-app checks out only lockfile files before the token fetch, which leaves symlinks out; use the target path (.github#282)."
+              exit 1
+            fi
+          done
+          d="${wd}"
+          while :; do
+            for f in pnpm-lock.yaml pnpm-workspace.yaml package.json .npmrc .nvmrc; do
+              if is_link "${d#./}/${f}" || { [ "${d}" = . ] && is_link "${f}"; }; then
+                echo "::error file=${d}/${f}::${f} must be a regular file, not a symlink (.github#282)."
+                exit 1
+              fi
+            done
+            [ "${d}" = . ] && break
+            case "${d}" in */*) d="${d%/*}" ;; *) d=. ;; esac
+          done
+          # END pages-build-app-symlinks
 
       - name: Check out shared actions
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -343,6 +398,10 @@ jobs:
             echo "::error::No pnpm-lock.yaml in ${WORKING_DIRECTORY} or a parent folder."
             exit 1
           fi
+          if [ -L "${lockfile}" ]; then
+            echo "::error file=${lockfile}::The lockfile must be a regular file, not a symlink (.github#282)."
+            exit 1
+          fi
           # The fetch sees no project config, so refuse config it would need
           # (a fetch without it fails later with no tarball): another
           # registry or scope or a store-dir in a project .npmrc,
@@ -392,6 +451,34 @@ jobs:
           echo "npm_config_store_dir=${store}" >> "$GITHUB_ENV"
           # END pages-build-app-fetch
 
+      # actions/checkout's own `git sparse-checkout disable` leaves the
+      # non-cone core.sparseCheckout=true it wrote to .git/config, so the
+      # next checkout would stay sparse. Turn it off here first.
+      - name: Prepare the full checkout
+        run: |
+          set -euo pipefail
+          git config --unset-all core.sparseCheckout || true
+          rm -f "$(git rev-parse --git-path info/sparse-checkout)"
+      # Now the rest of the caller's files. Nothing after this gets the
+      # token.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The install needs every file: fail if any index entry is still
+      # skipped. The sparse first checkout also made a partial clone; drop
+      # its promisor config so no later git command tries a lazy fetch
+      # without credentials.
+      - name: Check the full checkout
+        run: |
+          set -euo pipefail
+          if [ "$(git config --bool core.sparseCheckout || true)" = true ] || git ls-files -t | grep -q '^S '; then
+            echo "::error::The workspace is still a sparse checkout after the full checkout (.github#282)."
+            exit 1
+          fi
+          git config --unset-all remote.origin.promisor || true
+          git config --unset-all remote.origin.partialclonefilter || true
+          git config --unset-all extensions.partialClone || true
       - name: Run install scripts
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
