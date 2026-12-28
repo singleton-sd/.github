@@ -18,6 +18,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -57,7 +58,7 @@ function loadJob(file, name) {
 
 // A caller repository on a bare origin. Its commit carries the files a
 // hostile commit on main could plant for tools that start in the workspace.
-function callerOrigin(dir) {
+function callerOrigin(dir, extra = (seed) => {}) {
   const origin = join(dir, "origin.git");
   const seed = join(dir, "seed");
   git(dir, "init", "--quiet", "--bare", "--initial-branch=main", origin);
@@ -70,6 +71,7 @@ function callerOrigin(dir) {
     join(seed, "json.py"),
     "raise SystemExit('planted json.py ran')\n",
   );
+  extra(seed);
   git(seed, "add", "-A");
   git(seed, "commit", "--quiet", "-m", "fix: thing");
   git(seed, "push", "--quiet", "origin", "main");
@@ -232,19 +234,39 @@ function workspace() {
   return { dir, ws, runnerTemp };
 }
 
+// plan's working_directory output for an input, computed on plan's runner
+// the way plan's Validate inputs step does (.github#345).
+function planWorkingDirectory(ws, input) {
+  const r = spawnSync(
+    "bash",
+    [
+      "-c",
+      'source "$1" && check_workspace_path working_directory "$2" "$3" && workspace_relative_path "$2" "$3"',
+      "_",
+      join(ROOT, "scripts/workspace-path.sh"),
+      input,
+      ws,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim();
+}
+
 // working_directory: relative, the workspace's absolute path, and that path
-// spelled through a symlink (plan's check resolves both with realpath).
+// spelled through a symlink. Plan turns each into a relative path, so tag
+// on another runner (its own workspace) joins it to caller/ (.github#345).
 for (const form of ["relative", "absolute", "symlink"])
   test(`lib-publish tag: bump commit and tag reach origin from caller/ (${form} working_directory)`, () => {
     const { dir, ws, runnerTemp } = workspace();
     const { origin, sourceSha } = callerOrigin(dir);
     const link = join(dir, "ws-link");
     symlinkSync(ws, link);
-    const workingDirectory = {
-      relative: ".",
-      absolute: ws,
-      symlink: `${link}/`,
-    }[form];
+    const workingDirectory = planWorkingDirectory(
+      ws,
+      { relative: ".", absolute: ws, symlink: `${link}/` }[form],
+    );
+    assert.equal(workingDirectory, ".");
     const { outputs, log, hookRan } = replay({
       job: loadJob("lib-publish.yml", "tag"),
       ws,
@@ -255,8 +277,7 @@ for (const form of ["relative", "absolute", "symlink"])
         "needs.plan.outputs.version": "0.2.0",
         "needs.plan.outputs.tag": "v0.2.0",
         "needs.plan.outputs.needs_bump_commit": "true",
-        // plan accepts an absolute path inside the workspace (workspace-path.sh).
-        "inputs.working_directory": workingDirectory,
+        "needs.plan.outputs.working_directory": workingDirectory,
         "inputs.packages": ".",
         "inputs.tag_prefix": "v",
         "job.workflow_repository": "singleton-sd/.github",
@@ -296,6 +317,87 @@ for (const form of ["relative", "absolute", "symlink"])
       "no auth header left in caller/.git/config",
     );
   });
+
+// tag checks plan's path against caller/ itself: a symlink in the caller's
+// commit can't lead out of it, and an absolute path (another runner's
+// workspace) is refused (.github#345). Nothing reaches origin.
+for (const workingDirectory of ["out", "out/x", "/etc", "..", ""])
+  test(`lib-publish tag: working_directory ${JSON.stringify(workingDirectory)} outside caller/ is refused`, () => {
+    const { dir, ws, runnerTemp } = workspace();
+    const { origin, sourceSha } = callerOrigin(dir, (seed) =>
+      symlinkSync("..", join(seed, "out")),
+    );
+    assert.throws(
+      () =>
+        replay({
+          job: loadJob("lib-publish.yml", "tag"),
+          ws,
+          runnerTemp,
+          origin,
+          exprs: {
+            "needs.plan.outputs.source_sha": sourceSha,
+            "needs.plan.outputs.version": "0.2.0",
+            "needs.plan.outputs.tag": "v0.2.0",
+            "needs.plan.outputs.needs_bump_commit": "true",
+            "needs.plan.outputs.working_directory": workingDirectory,
+            "inputs.packages": ".",
+            "inputs.tag_prefix": "v",
+            "job.workflow_repository": "singleton-sd/.github",
+            "job.workflow_sha": "0".repeat(40),
+            "github.workflow_ref":
+              "singleton-sd/fixture/.github/workflows/release.yml@refs/heads/main",
+          },
+        }),
+      /Commit, tag and push[\s\S]*working_directory is not inside the caller checkout/,
+    );
+    assert.equal(git(origin, "tag", "--list"), "");
+    assert.equal(git(origin, "rev-parse", "refs/heads/main"), sourceSha);
+  });
+
+test("plan's working_directory output is relative for every accepted form", () => {
+  const { dir, ws } = workspace();
+  mkdirSync(join(ws, "packages/a"), { recursive: true });
+  symlinkSync("packages/a", join(ws, "alias"));
+  const link = join(dir, "ws-link");
+  symlinkSync(ws, link);
+  for (const [input, want] of [
+    [".", "."],
+    ["packages/a/", "packages/a"],
+    ["./packages/../packages/a", "packages/a"],
+    [ws, "."],
+    [join(ws, "packages/a"), "packages/a"],
+    [join(link, "packages/a"), "packages/a"],
+    [realpathSync(ws), "."],
+    ["alias", "packages/a"],
+  ])
+    assert.equal(planWorkingDirectory(ws, input), want, input);
+  // A ".." over a symlink: plan's own (logical) cd decides the folder;
+  // one outside the workspace is refused.
+  assert.equal(planWorkingDirectory(ws, "alias/.."), ".");
+  // No logical alias/../x: bash's cd falls back to the physical path.
+  mkdirSync(join(ws, "packages/x"));
+  assert.equal(planWorkingDirectory(ws, "alias/../x"), "packages/x");
+  const cd = spawnSync(
+    "bash",
+    ["-c", 'cd "$1" && cd "$2" && pwd -P', "_", ws, "alias/../x"],
+    { encoding: "utf8" },
+  );
+  assert.equal(cd.stdout.trim(), join(realpathSync(ws), "packages/x"));
+  const r = spawnSync(
+    "bash",
+    [
+      "-c",
+      'source "$1" && workspace_relative_path "$2" "$3"',
+      "_",
+      join(ROOT, "scripts/workspace-path.sh"),
+      "alias/../..",
+      ws,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /not inside the workspace/);
+});
 
 // GITHUB_WORKSPACE reached through a symlink: the clearing step still empties it.
 test("release-version push: release commit and tag reach origin from caller/", () => {

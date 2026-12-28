@@ -4,7 +4,7 @@
 // imported in place of the standard library, in jobs that hold tokens.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, posix, relative } from "node:path";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -110,19 +110,21 @@ test("pending exemptions still need it, so a stale entry is noticed", () => {
     );
   }
 });
-// A job holds a token if it has a write permission (id-token included) or
-// mints a GitHub App token in a step.
-// Generated nested-pin steps (if: github.run_attempt == 0) never run.
-const runs = (s) => !/github\.run_attempt == 0/.test(String(s.if ?? ""));
+// A job holds a token if it has a write permission (id-token included; its
+// own or, when it sets none, the workflow's) or mints a GitHub App token in
+// a step. Generated nested-pin steps never run: only their exact condition
+// counts, so `github.run_attempt == 0 || inputs.x` still runs (.github#345).
+const NEVER = /^(?:\$\{\{\s*)?github\.run_attempt == 0(?:\s*\}\})?$/;
+const runs = (s) => !NEVER.test(String(s.if ?? "").trim());
 
-function holdsToken(job) {
-  const perms = job.permissions;
-  if (
-    perms &&
+const writes = (perms) =>
+  perms === "write-all" ||
+  (perms != null &&
     typeof perms === "object" &&
-    Object.values(perms).includes("write")
-  )
-    return true;
+    Object.values(perms).includes("write"));
+
+function holdsToken(job, wf = {}) {
+  if (writes(job.permissions ?? wf.permissions)) return true;
   return (job.steps || []).filter(runs).some((s) => {
     const uses = String(s.uses || "");
     return (
@@ -155,31 +157,96 @@ function tokenJobs() {
     const rel = relative(ROOT, file);
     const wf = loadYaml(readFileSync(file, "utf8")) || {};
     for (const [name, job] of Object.entries(wf.jobs || {})) {
-      if (!job.uses && holdsToken(job))
+      if (!job.uses && holdsToken(job, wf))
         jobs.push({ id: `${rel}:${name}`, job });
     }
   }
   return jobs;
 }
 
+// A checkout of the caller's repository: no repository:, or an expression
+// naming it (github.repository, github.event.repository.*).
+const namesCaller = (repo) =>
+  !repo || /\bgithub\.(?:repository\b|event\.repository\.)/.test(String(repo));
+// A path that stays a folder below the workspace (`./`, `caller/..` don't).
+const underWorkspace = (p) => {
+  // An expression could name the workspace itself.
+  if (String(p ?? "").includes("${{")) return false;
+  const n = posix.normalize(String(p ?? "."));
+  return n !== "." && n !== "./" && !n.startsWith("..") && !posix.isAbsolute(n);
+};
+
+test("the token-job helpers catch the forms a job could hide behind (.github#345)", () => {
+  const mint = { uses: "actions/create-github-app-token@x" };
+  assert.ok(
+    holdsToken({
+      steps: [{ ...mint, if: "${{ github.run_attempt == 0 || inputs.x }}" }],
+    }),
+  );
+  assert.ok(
+    !holdsToken({ steps: [{ ...mint, if: "${{ github.run_attempt == 0 }}" }] }),
+  );
+  assert.ok(holdsToken({ permissions: "write-all" }));
+  assert.ok(holdsToken({}, { permissions: { contents: "write" } }));
+  assert.ok(holdsToken({}, { permissions: "write-all" }));
+  assert.ok(
+    !holdsToken(
+      { permissions: { contents: "read" } },
+      { permissions: "write-all" },
+    ),
+  );
+  for (const repo of [
+    undefined,
+    "",
+    "${{ github.repository }}",
+    "${{ github.event.repository.full_name }}",
+  ])
+    assert.ok(namesCaller(repo), String(repo));
+  assert.ok(!namesCaller("${{ job.workflow_repository }}"));
+  assert.ok(!namesCaller("singleton-sd/.github"));
+  for (const p of [
+    undefined,
+    ".",
+    "./",
+    "caller/..",
+    "caller/../.",
+    "../x",
+    "/tmp/x",
+    "${{ github.workspace }}",
+    "${{ inputs.path }}",
+  ])
+    assert.ok(!underWorkspace(p), String(p));
+  for (const p of ["caller", "./caller", "caller/"])
+    assert.ok(underWorkspace(p), p);
+});
+
 // Token jobs never check the caller's repo out at the workspace root:
 // setup-node (yarn --version), azure/login and az run there, and az is a
 // Python process (.github#325). They use path: caller.
-test("token jobs check the caller out under caller/, never at the workspace root", () => {
+// Caller checkouts in token jobs, and those at the workspace root.
+function rootCheckouts(jobs) {
   const callerCheckouts = [];
-  for (const { id, job } of tokenJobs()) {
+  const atRoot = [];
+  for (const { id, job } of jobs) {
     for (const s of job.steps || []) {
       if (!String(s.uses || "").startsWith("actions/checkout@")) continue;
       const w = s.with || {};
-      if (w.repository && w.repository !== "${{ github.repository }}") continue;
+      if (!namesCaller(w.repository)) continue;
       callerCheckouts.push(id);
-      if (ROOT_CHECKOUT_EXEMPT.has(id)) continue;
-      assert.ok(
-        w.path && w.path !== ".",
-        `${id}: check the caller out with a path (caller), not at the workspace root`,
-      );
+      if (!ROOT_CHECKOUT_EXEMPT.has(id) && !underWorkspace(w.path))
+        atRoot.push(id);
     }
   }
+  return { callerCheckouts, atRoot };
+}
+
+test("token jobs check the caller out under caller/, never at the workspace root", () => {
+  const { callerCheckouts, atRoot } = rootCheckouts(tokenJobs());
+  assert.deepEqual(
+    atRoot,
+    [],
+    "check the caller out with a path (caller), not at the workspace root",
+  );
   for (const want of [
     ".github/workflows/lib-publish.yml:tag",
     ".github/workflows/release-version.yml:push",
@@ -189,6 +256,29 @@ test("token jobs check the caller out under caller/, never at the workspace root
   }
 });
 
+test("the root-checkout check catches each form in a job (.github#345)", () => {
+  const checkout = (w) => ({ uses: "actions/checkout@x", with: w });
+  const jobs = [
+    [{}, true],
+    [{ path: "./" }, true],
+    [{ path: "caller/.." }, true],
+    [{ path: "${{ github.workspace }}" }, true],
+    [{ repository: "${{ github.event.repository.full_name }}" }, true],
+    [{ repository: "${{ github.repository }}", path: "caller" }, false],
+    [{ path: "caller" }, false],
+    [{ repository: "${{ job.workflow_repository }}" }, false],
+  ].map(([w, bad], i) => ({
+    id: `fixture:${i}`,
+    bad,
+    job: { steps: [checkout(w)] },
+  }));
+  const { atRoot } = rootCheckouts(jobs);
+  assert.deepEqual(
+    atRoot,
+    jobs.filter((j) => j.bad).map((j) => j.id),
+  );
+});
+
 // An exempt job is pinned by a hash of the whole job and the workflow's
 // triggers (input defaults included), env, defaults and permissions. Any change fails here until someone re-checks that the job
 // still runs only the reviewed tools (above) among the caller's files and updates the hash.
@@ -196,18 +286,19 @@ test("token jobs check the caller out under caller/, never at the workspace root
 const EXEMPT_SNAPSHOTS = new Map([
   [
     ".github/workflows/pages-deploy.yml:deploy",
-    // Re-checked for .github#360: the added first step only echoes a warning.
-    "864ade8ed8d71d00a2677597ca924fdba56aca5fef75282170dcd0c3cfb82608",
+    // Re-checked for .github#360 (with its needs, .github#345): the added
+    // first step only echoes a warning.
+    "056355a7529952e4c809acdb49c5ad2de309022bc2ab0876e3c472640b36f24e",
   ],
   [
     ".github/workflows/db-template-sync.yml:sync",
-    "0e1abe95e02089dc7d10a0f4b5eeab8e893aa09092d85cac1b1d7ab3419ca9ad",
+    "cd620caa28c35f18cd2fd33a36e54951604377c7cf858c480e2f1c682e5a4ac2",
   ],
 ]);
 
 function exemptSnapshot(wf, job) {
   // The whole job (steps, env, runs-on, container, services, permissions,
-  // if) and what the workflow adds to every job.
+  // if), the jobs it needs, and what the workflow adds to every job.
   const body = JSON.stringify({
     workflow: {
       // PyYAML reads the `on:` key as true; its inputs' defaults feed the job.
@@ -217,6 +308,11 @@ function exemptSnapshot(wf, job) {
       permissions: wf.permissions ?? null,
     },
     job,
+    // The jobs it needs: their outputs feed it (db-template-sync's check
+    // picks the repository the token is minted for; .github#345).
+    needs: Object.fromEntries(
+      [job.needs ?? []].flat().map((n) => [n, wf.jobs?.[n] ?? null]),
+    ),
   });
   return createHash("sha256").update(body).digest("hex");
 }

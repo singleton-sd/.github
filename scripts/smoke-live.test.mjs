@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { runnerCommands } from "./workflow-command.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "smoke-live.mjs");
 
@@ -212,4 +213,11 @@ test("title mismatch fails", async () => {
     assert.notEqual(result.code, 0);
     assert.match(result.stderr, /does not contain/);
   });
+});
+
+// .github#311: a thrown argument error is one encoded ::error:: line.
+test("an argument error is one encoded ::error:: line", async () => {
+  const run = await runSmoke(["--x\r\n::stop-commands::y%", "v"]);
+  assert.equal(run.code, 2);
+  assert.deepEqual(runnerCommands(run.stdout + run.stderr), ["error"], run.stdout + run.stderr);
 });
