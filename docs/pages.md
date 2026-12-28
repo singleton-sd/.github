@@ -35,7 +35,8 @@ cloud or gets a deploy key. Start from the
 `pages-preview.yml` starter is gone. The `@v1` preview code paths
 (`pages-deploy.yml`'s `mode: preview`, `preview_base_path` in the build
 workflows, `pages-visual.yml`'s `preview_url`) still work for any `@v1`
-caller: nothing refuses them yet. Do not use them. leasemate-marketing's
+caller, but each run prints a deprecation warning that names .github#277
+and .github#283 (.github#322). Do not use them. leasemate-marketing's
 `preview.yml` still deploys pull request previews through them; moving it to
 the starter is .github#301, and the next major removes them (.github#283).
 How an app
