@@ -321,6 +321,8 @@ jobs:
           source "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/workspace-path.sh"
           check_workspace_path working_directory "${WORKING_DIRECTORY}"
           rel="$(workspace_relative_path "${WORKING_DIRECTORY}")"
+          # What it resolves to stays one plain output line, too.
+          check_path_chars working_directory "${rel}"
           echo "working_directory=${rel}" >> "${GITHUB_OUTPUT}"
           for pair in "build_script=${BUILD_SCRIPT}" "test_script=${TEST_SCRIPT}"; do
             value="${pair#*=}"

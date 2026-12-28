@@ -223,21 +223,30 @@ test("the token-job helpers catch the forms a job could hide behind (.github#345
 // Token jobs never check the caller's repo out at the workspace root:
 // setup-node (yarn --version), azure/login and az run there, and az is a
 // Python process (.github#325). They use path: caller.
-test("token jobs check the caller out under caller/, never at the workspace root", () => {
+// Caller checkouts in token jobs, and those at the workspace root.
+function rootCheckouts(jobs) {
   const callerCheckouts = [];
-  for (const { id, job } of tokenJobs()) {
+  const atRoot = [];
+  for (const { id, job } of jobs) {
     for (const s of job.steps || []) {
       if (!String(s.uses || "").startsWith("actions/checkout@")) continue;
       const w = s.with || {};
       if (!namesCaller(w.repository)) continue;
       callerCheckouts.push(id);
-      if (ROOT_CHECKOUT_EXEMPT.has(id)) continue;
-      assert.ok(
-        underWorkspace(w.path),
-        `${id}: check the caller out with a path (caller), not at the workspace root`,
-      );
+      if (!ROOT_CHECKOUT_EXEMPT.has(id) && !underWorkspace(w.path))
+        atRoot.push(id);
     }
   }
+  return { callerCheckouts, atRoot };
+}
+
+test("token jobs check the caller out under caller/, never at the workspace root", () => {
+  const { callerCheckouts, atRoot } = rootCheckouts(tokenJobs());
+  assert.deepEqual(
+    atRoot,
+    [],
+    "check the caller out with a path (caller), not at the workspace root",
+  );
   for (const want of [
     ".github/workflows/lib-publish.yml:tag",
     ".github/workflows/release-version.yml:push",
@@ -245,6 +254,29 @@ test("token jobs check the caller out under caller/, never at the workspace root
   ]) {
     assert.ok(callerCheckouts.includes(want), `${want} not found by the check`);
   }
+});
+
+test("the root-checkout check catches each form in a job (.github#345)", () => {
+  const checkout = (w) => ({ uses: "actions/checkout@x", with: w });
+  const jobs = [
+    [{}, true],
+    [{ path: "./" }, true],
+    [{ path: "caller/.." }, true],
+    [{ path: "${{ github.workspace }}" }, true],
+    [{ repository: "${{ github.event.repository.full_name }}" }, true],
+    [{ repository: "${{ github.repository }}", path: "caller" }, false],
+    [{ path: "caller" }, false],
+    [{ repository: "${{ job.workflow_repository }}" }, false],
+  ].map(([w, bad], i) => ({
+    id: `fixture:${i}`,
+    bad,
+    job: { steps: [checkout(w)] },
+  }));
+  const { atRoot } = rootCheckouts(jobs);
+  assert.deepEqual(
+    atRoot,
+    jobs.filter((j) => j.bad).map((j) => j.id),
+  );
 });
 
 // An exempt job is pinned by a hash of the whole job and the workflow's

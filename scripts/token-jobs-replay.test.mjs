@@ -371,7 +371,18 @@ test("plan's working_directory output is relative for every accepted form", () =
     ["alias", "packages/a"],
   ])
     assert.equal(planWorkingDirectory(ws, input), want, input);
-  // plan's own cd would go elsewhere than the resolved path: refused.
+  // A ".." over a symlink: plan's own (logical) cd decides the folder;
+  // one outside the workspace is refused.
+  assert.equal(planWorkingDirectory(ws, "alias/.."), ".");
+  // No logical alias/../x: bash's cd falls back to the physical path.
+  mkdirSync(join(ws, "packages/x"));
+  assert.equal(planWorkingDirectory(ws, "alias/../x"), "packages/x");
+  const cd = spawnSync(
+    "bash",
+    ["-c", 'cd "$1" && cd "$2" && pwd -P', "_", ws, "alias/../x"],
+    { encoding: "utf8" },
+  );
+  assert.equal(cd.stdout.trim(), join(realpathSync(ws), "packages/x"));
   const r = spawnSync(
     "bash",
     [
@@ -385,7 +396,7 @@ test("plan's working_directory output is relative for every accepted form", () =
     { encoding: "utf8" },
   );
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /steps back/);
+  assert.match(r.stderr, /not inside the workspace/);
 });
 
 // GITHUB_WORKSPACE reached through a symlink: the clearing step still empties it.

@@ -11,9 +11,10 @@
 #     apps/web/../../.nvmrc for a root .nvmrc. An absolute path is accepted
 #     only when it is inside the base (e.g. ${{ github.workspace }}/site).
 #   workspace_relative_path <value> [<base dir>]
-#     prints the path relative to the base, without resolving symlinks
-#     ('.', 'packages/a'): what a later job on another runner can join to
-#     its own checkout. Run check_workspace_path first (.github#345).
+#     prints the folder a shell `cd <value>` from the base lands in, resolved
+#     and relative to the base ('.', 'packages/a'): what a later job on
+#     another runner can join to its own checkout. Refuses one outside the
+#     base. Run check_workspace_path first (.github#345).
 # or run it:  bash workspace-path.sh <name> <value> [<name> <value> ...]
 # On failure it prints ::error:: and exits 1. Resolution uses python3 so it
 # works on Linux and macOS runners alike (BSD realpath has no -m).
@@ -86,12 +87,11 @@ workspace_relative_path() {
 import os, sys
 base, value = sys.argv[1], sys.argv[2]
 real = os.path.realpath(base)
-# A shell cd from the base applies ".." to the text; realpath applies it
-# after symlinks. Refuse a path where the two land in different folders.
-logical = os.path.realpath(os.path.normpath(os.path.join(base, value)))
-path = os.path.realpath(os.path.join(base, value))
-if logical != path:
-    sys.exit("::error::the path steps back (..) over a symlink; spell it without.")
+# The folder a shell cd lands in (plan works there): ".." applied to the
+# text first, or, when that folder does not exist, the physical path, as
+# bash does. check_workspace_path resolves symlinks first.
+logical = os.path.normpath(os.path.join(base, value))
+path = os.path.realpath(logical if os.path.isdir(logical) else os.path.join(base, value))
 rel = os.path.relpath(path, real)
 if rel == os.pardir or rel.startswith(os.pardir + os.sep):
     sys.exit("::error::the path is not inside the workspace.")
