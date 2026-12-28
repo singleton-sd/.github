@@ -4,16 +4,25 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
-- **commitlint: a `Revert …` commit must be in the form that releases**
-  (.github#259). The shared commit config turns off commitlint's default
-  ignores and keeps them all except `Revert …`, which passed every revert
-  unchecked. A `Revert …` commit passes only with `Revert "<header>"` and
-  `This reverts commit <sha>.`, the form `release-version.yml` releases as
-  a patch (a typed `revert: …` commit still passes and, as before, releases
-  nothing). A revert with the line removed, a hand-written `revert crash fix`
-  and a revert of a merge commit fail, with a `revert-released` message that
-  says why. The title config ignores nothing and turns that rule off.
-  Callers that copy `commitlint.config.mjs` for husky get the same check.
+- **commitlint: a `Revert …` commit must be in the form the release
+  analyzer cancels** (.github#259). The shared commit config turns off
+  commitlint's default ignores and keeps them all except `Revert …`, which
+  passed every revert unchecked. A `Revert …` commit passes only in git's
+  own form: header `Revert "<header>"` ending at the quote, and
+  `This reverts commit <full 40-character sha>.`. That is the only form
+  `release-version.yml` matches against the reverted commit: an unreleased
+  commit and its revert both drop out (nothing is released), and a revert
+  of a released commit releases a patch. A short SHA, a squash's ` (#N)`
+  after the quote, a removed line or a hand-written `revert crash fix`
+  fails with a `revert-released` message that says why and links
+  docs/release.md's back-out section. A revert of a merge commit passes
+  with a `revert-merge` warning (Pato, 27 Dec 2026), and a typed
+  `revert: …` commit with a SHA line passes with a `revert-typed` warning.
+  `type-empty`/`subject-empty` become `type-required`/`subject-required`,
+  with the same messages, so the merge revert can pass. The version ignore
+  takes only skip-ci tags, as commitlint's default does. The title config
+  ignores nothing and turns `revert-released` off. Callers that copy
+  `commitlint.config.mjs` for husky get the same check.
 
 - **release-version: the committer identity is pinned by a test**
   (.github#244). A new test in `scripts/release-version-push.test.mjs`

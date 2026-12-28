@@ -228,14 +228,30 @@ subject is refused (`AADSTS70021x`).
 `style`, `test`, an optional `(scope)` and `!` for breaking. Merge commits
 are ignored. CI always uses this copy, so a repository cannot loosen it.
 
-A `Revert …` commit passes only in GitHub's form, `Revert "<header>"` with
-the line `This reverts commit <sha>.`, because that is what
-`release-version.yml` releases as a patch (.github#259). A revert with that
-line removed, or written by hand as `revert crash fix`, fails, and so does
-a revert of a merge commit (`This reverts commit <sha>, reversing changes
-made to <sha>.`), which the release analyzer does not read as a revert.
-Revert the commits the merge brought in, or write a typed commit such as
-`fix: revert …` (a `revert: …` commit passes but releases nothing).
+A `Revert …` commit passes only in git's own form: the header
+`Revert "<header>"` with nothing after the closing quote, and the line
+`This reverts commit <full 40-character sha>.` (.github#259).
+`release-version.yml`'s analyzer reads only that form as a revert, and it
+drops the reverted commit when both the header and the SHA match it
+exactly. So a revert of an unreleased commit releases nothing (both drop
+out), and a revert of a released commit releases a patch. A revert with a
+short SHA, with ` (#N)` after the quote (a squash merge adds it), with the
+line removed, or written by hand as `revert crash fix`, fails: it would
+cancel nothing. To back out a commit, keep git's message and land the
+revert with a merge commit or **Rebase and merge**, not a squash; see
+[Backing out a breaking change](#backing-out-a-breaking-change) (.github#268).
+
+Two forms pass with a warning:
+
+- a revert of a merge commit (`This reverts commit <sha>, reversing
+  changes made to <sha>.`, what GitHub's Revert button writes for a PR
+  landed with a merge commit). It cancels none of the commits the merge
+  brought in, so they still count for the next release; `git revert` each
+  of them to back them out (Pato, 27 Dec 2026, on .github#259).
+- a typed `revert: …` commit with a `This reverts commit` line. It cancels
+  the reverted commit only if the header after `revert: ` is that commit's
+  header exactly, which lint cannot check. A `revert: …` commit without
+  that line passes and releases nothing.
 
 On `pull_request` and `pull_request_target` events it also lints the pull
 request title (.github#192). A squash merge (with
@@ -255,12 +271,12 @@ with two differences:
 - commitlint's default ignores are off, so `Merge branch …`,
   `Merge pull request …`, `Reapply "…"` and `fixup! …` titles fail. A
   one-commit PR titled `Revert "…"` (GitHub's Revert button) is not linted:
-  a one-commit PR lands under its commit, not its title, and
-  `release-version.yml` releases a commit that says
-  `This reverts commit <sha>.` as a patch (with the default
-  `squash_merge_commit_message: COMMIT_MESSAGES`, which keeps that line). With more than one commit the
-  title lands without that line, so it must have a type: use
-  `fix: revert …` (`revert: …` releases nothing).
+  a one-commit PR lands under its commit, not its title, and the commit
+  lint checks that commit. Land it with a merge commit or **Rebase and
+  merge**: a squash adds ` (#N)` to its header, which then cancels nothing
+  and fails the push lint. With more than one commit the title lands
+  instead, without git's revert line, so it must have a type; to cancel a
+  commit, revert it in a one-commit PR as above.
 - The 100-character header limit (in UTF-16 units, as commitlint counts)
   applies only to a PR with more than one commit, less the ` (#N)` a squash
   merge adds. A one-commit PR lands under its commit header, and Dependabot

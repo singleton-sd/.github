@@ -27,14 +27,23 @@ const PASS = [
 ];
 const FAIL = ['update stuff', 'Fix: capitalised type', 'feature: not a type', 'fix:no space', 'wip: later'];
 
-// .github#259: a revert passes only in the form release-version.yml releases
-// as a patch; commitlint's default "Revert ..." ignore is off.
+// .github#259: a revert passes only in git's own form, which the release
+// analyzer cancels against the reverted commit: header Revert "<header>"
+// ending at the quote, and the full SHA. commitlint's default "Revert ..."
+// ignore is off.
 const SHA = '1234567abcdef1234567abcdef1234567abcdef0';
+const MERGE_REVERT = `Revert "Merge pull request #3 from o/x"\n\nThis reverts commit ${SHA}, reversing\nchanges made to ${SHA}.`;
+const TYPED_REVERT = `revert: back out drop x\n\nThis reverts commit ${SHA}.`;
 PASS.push(
   `Revert "fix: x"\n\nThis reverts commit ${SHA}.`,
-  `Revert "feat(api): add y"\n\nThis reverts commit ${SHA.slice(0, 7)}.\n\nWhy it went.`,
+  `Revert "feat(api): add y"\n\nWhy it went.\n\nThis reverts commit ${SHA}.`,
+  `Revert "fix: x"\r\n\r\nThis reverts commit ${SHA}.`,
+  // Passes with a warning (Pato, 27 Dec 2026): see the tests below.
+  MERGE_REVERT,
+  TYPED_REVERT,
   'revert: fix: x',
   '1.2.3',
+  'chore(release): 1.2.3 (skip ci)',
   'fixup! fix: x',
   'Reapply "feat: x"',
 );
@@ -42,8 +51,41 @@ FAIL.push(
   'Revert "fix: x"',
   'revert crash fix',
   `Revert "fix: x"\n\nThis reverts commit .`,
+  // A short SHA, and the " (#N)" a squash merge adds: the analyzer matches
+  // neither against the reverted commit.
+  `Revert "fix: x"\n\nThis reverts commit ${SHA.slice(0, 7)}.`,
+  `Revert "fix: x" (#5)\n\nThis reverts commit ${SHA}.`,
   `Revert "Merge pull request #3 from o/x"\n\nThis reverts commit ${SHA}, reversing\nchanges made to 89abcdef.`,
+  // The version ignore takes only skip-ci tags, as commitlint's default does.
+  '1.2.3 (hot fix)',
 );
+
+const report = (message) =>
+  spawnSync(process.execPath, ['node_modules/@commitlint/cli/cli.js', '--config', 'commitlint.config.mjs'], {
+    cwd: ROOT,
+    input: message,
+    encoding: 'utf8',
+  });
+
+test('a merge revert passes with a warning that links the back-out section, not an error', () => {
+  const run = report(MERGE_REVERT);
+  assert.equal(run.status, 0, run.stdout);
+  assert.match(run.stdout, /⚠ +this reverts a merge commit[^\n]*backing-out-a-breaking-change[^\n]*\[revert-merge\]/);
+  assert.match(run.stdout, /0 problems, 1 warnings/);
+});
+
+test('a typed revert with a SHA line passes with a warning', () => {
+  const run = report(TYPED_REVERT);
+  assert.equal(run.status, 0, run.stdout);
+  assert.match(run.stdout, /\[revert-typed\]/);
+  assert.match(run.stdout, /0 problems, 1 warnings/);
+});
+
+test('git revert of a commit passes with no warning', () => {
+  const run = report(`Revert "fix: x"\n\nThis reverts commit ${SHA}.`);
+  assert.equal(run.status, 0, run.stdout);
+  assert.doesNotMatch(run.stdout, /warning/);
+});
 
 test('a bad revert says why, in the revert-released rule', () => {
   const out = spawnSync(process.execPath, ['node_modules/@commitlint/cli/cli.js', '--config', 'commitlint.config.mjs'], {
