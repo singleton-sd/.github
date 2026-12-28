@@ -37,6 +37,9 @@ for name in "${names[@]}"; do
 done
 
 work="$(mktemp -d)"
+# A cache of our own: self-hosted runners keep ~/.npm between jobs, and a
+# poisoned cache could serve both the integrity and the tarball it checks.
+export npm_config_cache="${work}/npm-cache"
 published=()
 # Written on every exit, so a later package's failure keeps what went out.
 trap 'echo "published=${published[*]}" >> "${GITHUB_OUTPUT}"; rm -rf "${work}"' EXIT

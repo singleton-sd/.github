@@ -15,6 +15,7 @@ mkdir -p "${T}/bin"
 cat > "${T}/bin/npm" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${NPM_LOG}"
+printf '%s\n' "${npm_config_cache:-}" >> "${NPM_LOG}.cache"
 registry=""
 for a in "$@"; do case "${a}" in https://*) [ -n "${registry}" ] || registry="${a}" ;; esac; done
 answer() {
@@ -55,7 +56,7 @@ make_tarball() {
 # SAME in an integrity argument stands for the tarball's own integrity.
 run() {
   local case="$1" expect="$2" rc=0
-  : > "${T}/log"; : > "${T}/gho"; rm -f "${T}/log.miss"
+  : > "${T}/log"; : > "${T}/gho"; rm -f "${T}/log.miss" "${T}/log.cache"
   (cd "${T}" && env PATH="${T}/bin:${PATH}" NPM_LOG="${T}/log" TGZ="${TGZ}" GITHUB_OUTPUT="${T}/gho" \
     PACKAGES="$3" VERSION="$4" NPMJS_LATEST="$5" NPMJS_INTEGRITY="${6//SAME/${INTEGRITY}}" \
     GH_VIEW="${7//SAME/${INTEGRITY}}" GH_LATEST="$8" DRY_RUN="${9:-false}" NPMJS_ATTEMPTS=3 NPMJS_DELAY=0 bash "${script}") > "${T}/out" 2>&1 || rc=$?
@@ -74,6 +75,10 @@ make_tarball "${P}" 1.2.0 ',"publishConfig":{"access":"public","provenance":true
 run new ok "${P}" "" 1.2.0 SAME E404 E404
 check "npmjs latest, not on GitHub Packages: publishes that exact file, provenance off" \
   'grep -q "^pack ${P}@1.2.0 --ignore-scripts " "${T}/log" && grep -q "^publish .*demo-kit-1.2.0.tgz --ignore-scripts --provenance=false --registry https://npm.pkg.github.com --@singleton-sd:registry=https://npm.pkg.github.com$" "${T}/log" && grep -qx "published=${P}@1.2.0" "${T}/gho"'
+
+run cache ok "${P}" "" 1.2.0 SAME E404 E404
+check "every npm call uses a fresh cache of its own, never the runner's ~/.npm" \
+  '[ "$(sort -u "${T}/log.cache" | wc -l)" = 1 ] && grep -q "/npm-cache$" "${T}/log.cache" && ! grep -q "^${HOME}/.npm" "${T}/log.cache"'
 
 run scope ok "${P}" "" 1.2.0 SAME E404 E404
 check "npmjs calls override the scope registry (setup-node maps it to GitHub Packages)" \
