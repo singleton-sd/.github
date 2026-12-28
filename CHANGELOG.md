@@ -20,7 +20,7 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   token. No secret, so Dependabot pull requests work. A fork's pull request
   skips the fetch (#61), a public repository refuses `@singleton-sd`
   packages (its artifacts are public), the pull request's `packageManager`
-  must be a plain `pnpm@X.Y.Z`, and the store goes through the artifact as a
+  must be a plain `pnpm@X.Y.Z` at 10.0.0 or later, and the store goes through the artifact as a
   tar so executable bits survive.
   `preview_url` and the `@v1` preview inputs (`mode: preview`,
   `preview_base_path`) are marked retired. They still work on `@v1`:

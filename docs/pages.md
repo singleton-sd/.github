@@ -292,7 +292,8 @@ inputs differ from a marketing site:
     applied.
   - `package.json` must name `packageManager: pnpm@X.Y.Z` (optionally with a
     `+sha256`/`+sha512` hash). The pull request picks the pnpm that runs
-    with the token, so a URL, tarball or git spec is refused.
+    with the token, so a URL, tarball or git spec is refused, and so is
+    anything older than pnpm 10 (the fetch flags are tested on pnpm 10).
   - Dependabot pull requests: their `GITHUB_TOKEN` is read-only, and
     `packages: read` is read access, so the fetch runs there too. No secret
     is involved. The package must grant the repository read access (the

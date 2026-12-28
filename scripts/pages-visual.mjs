@@ -2,7 +2,7 @@
 /**
  * Helpers for .github/workflows/pages-visual.yml (.github#127): find the
  * visual report for a pull request head, decide the visual-review gate, keep
- * the sticky preview comment and the pull request body block, and clean them
+ * the sticky visual review comment and the pull request body block, and clean them
  * up when the pull request closes.
  *
  * The gate never trusts a label on its own (#95). It passes only when the
@@ -624,7 +624,7 @@ export async function cleanup(env, api) {
         query: "mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }",
         variables: { id: c.node_id },
       }, { idempotent: true });
-      if (data?.errors?.length) throw new Error("could not hide the preview comment");
+      if (data?.errors?.length) throw new Error("could not hide the visual review comment");
     }
   }
   const body = removeBlock(pull.body, m);

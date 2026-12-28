@@ -218,10 +218,10 @@ fetch_run true apps/web "" "mkdir -p apps/web && echo root > pnpm-lock.yaml && e
 
 # The pnpm version the pull request names must be a plain release.
 pm() { printf '%s' "$1" > "$T/pkg.json"; PACKAGE_JSON="$T/pkg.json" bash "$T/pm.sh" >"$T/out" 2>&1; }
-for good in '{"packageManager":"pnpm@10.33.4"}' '{"packageManager":"pnpm@9.0.0+sha512.abc123"}'; do
+for good in '{"packageManager":"pnpm@10.33.4"}' '{"packageManager":"pnpm@10.0.0+sha512.abc123"}' '{"packageManager":"pnpm@11.2.0"}'; do
   pm "$good" || fail "packageManager ${good} should pass: $(cat "$T/out")"
 done
-for bad in '{}' '{"packageManager":"pnpm@https://x.example/p.tgz"}' '{"packageManager":"pnpm@github:a/b"}' '{"packageManager":"npm@10.0.0"}' '{"packageManager":"pnpm@10.0.0","packageManag\u0065r":"pnpm@file:../x"}' '{"packageManager":"pnpm@latest"}'; do
+for bad in '{}' '{"packageManager":"pnpm@https://x.example/p.tgz"}' '{"packageManager":"pnpm@github:a/b"}' '{"packageManager":"npm@10.0.0"}' '{"packageManager":"pnpm@10.0.0","packageManag\u0065r":"pnpm@file:../x"}' '{"packageManager":"pnpm@latest"}' '{"packageManager":"pnpm@9.15.0"}' '{"packageManager":"pnpm@8.6.0+sha512.abc123"}'; do
   if pm "$bad"; then fail "packageManager ${bad} should fail"; fi
 done
 # The base is fetched too; a base that fails only warns.
