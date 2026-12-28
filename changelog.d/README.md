@@ -13,7 +13,13 @@ continuation lines indented two or more spaces, LF line endings, no headings.
 
 A fragment already on main is another PR's pending entry: self-ci fails a PR
 that modifies it, or deletes it without folding it (renaming it with the
-same text is fine). To correct an entry, add a new fragment.
+same text is fine).
+
+**Corrections.** Entries are never edited in place, whether pending or
+already in `CHANGELOG.md`. To correct one, add a new fragment that says what
+was wrong, for example `333-fix-309-entry.md` holding
+`- **Correction to the .github#309 entry:** ...`. That is the only way to
+change an entry; self-ci has no label or skip switch for it.
 
 To fold, run `node scripts/changelog-fold.mjs` on a branch from main and
 open a "fold changelog" PR with its output unchanged. It puts every fragment
