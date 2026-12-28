@@ -16,6 +16,7 @@ const callerBlock = (doc) =>
   read(doc).split("### Caller")[1].split("```yaml\n")[1].split("```")[0];
 // Job-level in release.md (a run the job's if: skips never holds the group).
 const releaseExpr = () => foldedGroup(callerBlock("release.md"), 6);
+const QUEUE = "release-version-refs/heads/main";
 
 test("release.md caller: a planning milestone stays out of the release queue", () => {
   const block = callerBlock("release.md");
@@ -28,6 +29,7 @@ test("release.md caller: a planning milestone stays out of the release queue", (
     group({
       event_name: "milestone",
       run_id: 42,
+      ref: "refs/heads/main",
       event: { milestone: { title } },
     });
   for (const title of [
@@ -41,21 +43,20 @@ test("release.md caller: a planning milestone stays out of the release queue", (
     assert.equal(milestone(title), "release-noop-42", JSON.stringify(title));
   }
   for (const title of ["v1.2.0", "v0.1.0", "v9", " v1.2.0"]) {
-    assert.equal(milestone(title), "release-version", JSON.stringify(title));
+    assert.equal(milestone(title), QUEUE, JSON.stringify(title));
   }
-  assert.equal(group({ event_name: "push", run_id: 42 }), "release-version");
+  const main = { run_id: 42, ref: "refs/heads/main" };
+  assert.equal(group({ event_name: "push", ...main }), QUEUE);
+  assert.equal(group({ event_name: "workflow_dispatch", ...main }), QUEUE);
   assert.equal(
-    group({ event_name: "workflow_dispatch", run_id: 42 }),
-    "release-version",
+    group({ event_name: "push", run_id: 42, ref: "refs/heads/x" }),
+    "release-version-refs/heads/x",
   );
 });
 
-test("release.md and assets.md callers use the same planning-milestone rule", () => {
-  const rule = (expr) => expr.slice(0, expr.lastIndexOf("|| "));
-  assert.equal(
-    rule(releaseExpr()),
-    rule(foldedGroup(callerBlock("assets.md"), 2)),
-  );
+// One group for every Release workflow in a repository (.github#302).
+test("release.md and assets.md callers use the same group", () => {
+  assert.equal(releaseExpr(), foldedGroup(callerBlock("assets.md"), 2));
 });
 
 // Where the group and run.mjs disagree: startsWith ignores case (#328); the
@@ -90,7 +91,7 @@ test("the callers' group agrees with run.mjs's release-title rule, except the tr
     ...KNOWN_GAPS.keys(),
   ];
   for (const [doc, indent, queue] of [
-    ["release.md", 6, "release-version"],
+    ["release.md", 6, "release-version-refs/heads/main"],
     ["assets.md", 2, "release-version-refs/heads/main"],
   ]) {
     const expr = foldedGroup(callerBlock(doc), indent);

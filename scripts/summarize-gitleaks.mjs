@@ -6,6 +6,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { errorText, escapeData } from "./workflow-command.mjs";
 
 export const FINDINGS_EXIT_CODE = 2;
 
@@ -87,11 +88,19 @@ export function writeGitleaksResult(dest, result) {
 }
 
 if (isMain()) {
-  const code = Number(process.argv[2]);
-  const reportPath = process.argv[3];
-  const dest = process.argv[4];
-  const result = summarizeGitleaks(code, reportPath);
-  writeGitleaksResult(dest, result);
+  // .github#311: a read or write failure is one encoded ::error:: line, not
+  // Node's raw report.
+  let result;
+  try {
+    const code = Number(process.argv[2]);
+    const reportPath = process.argv[3];
+    const dest = process.argv[4];
+    result = summarizeGitleaks(code, reportPath);
+    writeGitleaksResult(dest, result);
+  } catch (error) {
+    process.stdout.write(`::error::${escapeData(`summarize-gitleaks: ${errorText(error)}`)}\n`);
+    process.exit(1);
+  }
   for (const line of result.printed) {
     process.stdout.write(`${line}\n`);
   }
