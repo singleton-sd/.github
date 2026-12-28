@@ -112,6 +112,7 @@ run = fetch["run"]
 assert "pnpm install" not in run and "pnpm run" not in run and "pnpm exec" not in run, "the fetch runs no install"
 m = re.search(r"# BEGIN pages-build-app-fetch\n(.*?)\n *# END pages-build-app-fetch", run, re.S)
 assert m, "BEGIN/END pages-build-app-fetch block"
+assert run.rstrip().endswith('# END pages-build-app-fetch\n# The token is only in this step\'s env. Remove the fetch folder\n# (its .npmrc names the token variable) before caller code runs.\ncd "${GITHUB_WORKSPACE}"\nrm -rf "${RUNNER_TEMP}/pages-build-app-fetch"'), "the fetch removes its folder"
 open(sys.argv[2], "w").write("set -euo pipefail\n" + m.group(1) + "\n")
 PY
 

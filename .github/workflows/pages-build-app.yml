@@ -450,6 +450,10 @@ jobs:
           # store, so a script that runs pnpm again finds the same one.
           echo "npm_config_store_dir=${store}" >> "$GITHUB_ENV"
           # END pages-build-app-fetch
+          # The token is only in this step's env. Remove the fetch folder
+          # (its .npmrc names the token variable) before caller code runs.
+          cd "${GITHUB_WORKSPACE}"
+          rm -rf "${RUNNER_TEMP}/pages-build-app-fetch"
 
       # actions/checkout's own `git sparse-checkout disable` leaves the
       # non-cone core.sparseCheckout=true it wrote to .git/config, so the
