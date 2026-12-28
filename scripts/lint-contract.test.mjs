@@ -15,6 +15,7 @@ import {
   parseLock,
   parseUsesLines,
 } from "./lint-contract.mjs";
+import { runnerCommands } from "./workflow-command.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "lint-contract.mjs");
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "..", "tests", "fixtures");
@@ -899,15 +900,8 @@ dependencies: {}
   );
 });
 
-// .github#261: a thrown error is one encoded ::error:: line. Reads the log
-// as the runner does (a line ends at LF, CR LF or a lone CR) and lists the
-// commands it would run.
-const runnerCommands = (log) =>
-  log
-    .split(/\r\n|\r|\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("::"))
-    .map((line) => /^::([A-Za-z-]+)/.exec(line)?.[1]);
+// .github#261: a thrown error is one encoded ::error:: line. runnerCommands
+// (workflow-command.mjs) reads the log as the runner does.
 
 test("a thrown error prints one encoded ::error:: line, not a raw report", () => {
   const root = join(mkdtempSync(join(tmpdir(), "lint-contract-")), "x\r\n::stop-commands::y%");

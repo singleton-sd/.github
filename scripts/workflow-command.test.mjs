@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { main as nodeSetupMain } from './check-node-setup.mjs';
-import { errorText, escapeData, escapeProperty, printable, withCommandsStopped } from './workflow-command.mjs';
+import { errorText, escapeData, escapeProperty, printable, runnerCommands, withCommandsStopped } from './workflow-command.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const ROOT = join(HERE, '..');
@@ -48,6 +48,20 @@ test('escapeData, escapeProperty, errorText and printable', () => {
   assert.equal(errorText(new Error('boom')), 'boom');
   assert.equal(errorText('plain'), 'plain');
   assert.equal(printable('a\r\nb\u007f'), 'a\\u000d\\u000ab\\u007f');
+  // .github#299: the legacy ##[name] form counts anywhere in a line, and a
+  // leading :: at the start of one.
+  assert.equal(printable('a ##[add-mask]b ##[x'), 'a #\\u0023[add-mask]b #\\u0023[x');
+  assert.equal(printable('::warning::x'), ':\\u003awarning::x');
+  assert.equal(printable('  ::x'), '  :\\u003ax');
+  assert.equal(printable('a::b'), 'a::b');
+  assert.deepEqual(runnerCommands(printable('x ##[add-mask]y\n::set-output name=a::b\r##[error]z')), []);
+});
+
+test('runnerCommands reads both command forms and stop-commands, as the runner does', () => {
+  assert.deepEqual(runnerCommands('::error::a\r\n  ::warning file=a:b::c\rtext ##[add-mask]x\n::bad'), ['error', 'warning', 'add-mask']);
+  assert.deepEqual(runnerCommands('::stop-commands::t1\n::error::x\n##[t2]\n::t1::\n::notice::y'), ['stop-commands', 'resume', 'notice']);
+  assert.deepEqual(runnerCommands('##[stop-commands]t\n::error::x\nx ##[t]'), ['stop-commands', 'resume']);
+  assert.deepEqual(runnerCommands('a::error::x\n#[error]y'), []);
 });
 
 test('withCommandsStopped: a fresh token, and the resume line even on a throw or a rejection (.github#247)', async () => {
@@ -224,6 +238,18 @@ test('check-caller-contract: a warning that names the file, and its plain copy',
   const r = run('check-caller-contract.mjs', ['--root', root, '--enforce-banned-steps', 'false']);
   assertEncoded(r.log, '::warning::.github/workflows/');
   assert.match(r.log, /^\.github\/workflows\/x\\u000d\\u000a::stop-commands::y%\.yml: banned step /m, 'the plain copy is printable');
+});
+
+test('check-caller-contract: a ##[add-mask] file name runs no command in the plain copy (.github#299)', () => {
+  const root = tmp();
+  mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
+  writeFileSync(
+    join(root, '.github', 'workflows', 'a ##[add-mask]b.yml'),
+    `on: push\npermissions: {}\njobs:\n  j:\n    permissions: {}\n    runs-on: x\n    steps:\n      - uses: azure/login@${'a'.repeat(40)}\n`,
+  );
+  const r = run('check-caller-contract.mjs', ['--root', root, '--enforce-banned-steps', 'false']);
+  assert.deepEqual(runnerCommands(r.log), ['warning'], r.log);
+  assert.match(r.log, /^\.github\/workflows\/a #\\u0023\[add-mask\]b\.yml: banned step /m);
 });
 
 test('lint-contract: an error naming file content, and its plain copy', () => {

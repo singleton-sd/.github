@@ -13,6 +13,7 @@ import {
   loadBannedSteps,
   main,
 } from "./check-caller-contract.mjs";
+import { runnerCommands } from "./workflow-command.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "check-caller-contract.mjs");
 const PIN = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
@@ -486,15 +487,8 @@ test("main() --help exits 0", () => {
   assert.equal(main(["--help"]), 0);
 });
 
-// .github#261: a thrown error is one encoded ::error:: line. Reads the log
-// as the runner does (a line ends at LF, CR LF or a lone CR) and lists the
-// commands it would run.
-const runnerCommands = (log) =>
-  log
-    .split(/\r\n|\r|\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("::"))
-    .map((line) => /^::([A-Za-z-]+)/.exec(line)?.[1]);
+// .github#261: a thrown error is one encoded ::error:: line. runnerCommands
+// (workflow-command.mjs) reads the log as the runner does.
 
 test("a thrown error prints one encoded ::error:: line, not a raw report", () => {
   const root = join(mkdtempSync(join(tmpdir(), "caller-contract-")), "x\r\n::stop-commands::y%");

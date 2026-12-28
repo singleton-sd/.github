@@ -23,9 +23,42 @@ export const errorText = (error) => (error instanceof Error ? error.message : St
 /**
  * Text for a plain log line: control characters escaped, so a newline in a
  * path or message cannot start a line the runner reads as a command (#242).
+ * The runner also reads the legacy form `##[name]data` anywhere in a line
+ * (.github#299), so `##[` is written `#\u0023[`; and a leading `::` is
+ * written `:\u003a`, for text printed at the start of a line.
  */
 export const printable = (text) =>
-  String(text).replace(/[\u0000-\u001f\u007f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  String(text)
+    .replace(/[\u0000-\u001f\u007f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    .replace(/##\[/g, '#\\u0023[')
+    .replace(/^(\s*)::/, '$1:\\u003a');
+
+/**
+ * The workflow commands the runner would run for a log, for tests. A line
+ * ends at LF, CR LF or a lone CR. The runner reads `::name ...::data` at the
+ * start of a trimmed line, and the legacy `##[name ...]data` anywhere in a
+ * line. While `::stop-commands::<token>` is in effect it runs nothing until
+ * a line `::<token>::`. Returns the names, with "resume" for that line.
+ */
+export function runnerCommands(log) {
+  const names = [];
+  let stopped = null;
+  for (const raw of String(log).split(/\r\n|\r|\n/)) {
+    const line = raw.trim();
+    const name = /^::([^\s:]+)(?: (?:(?!::).)*)?::/.exec(line)?.[1] ?? /##\[([^\]\s]+)(?: [^\]]*)?\]/.exec(line)?.[1];
+    if (name === undefined) continue;
+    if (stopped !== null) {
+      if (name === stopped) {
+        names.push('resume');
+        stopped = null;
+      }
+      continue;
+    }
+    names.push(name);
+    if (name === 'stop-commands') stopped = /^::stop-commands::(.*)$/.exec(line)?.[1] ?? /##\[stop-commands\](.*)$/.exec(line)?.[1] ?? '';
+  }
+  return names;
+}
 
 /**
  * Run fn with workflow commands stopped: `::stop-commands::<token>` before,
