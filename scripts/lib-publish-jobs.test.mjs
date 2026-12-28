@@ -225,7 +225,9 @@ const holdsToken = (step, job = {}, wf = {}) =>
   hasToken(step.env) ||
   hasToken(job.env) ||
   hasToken(wf.env) ||
-  Object.values(step.with || {}).some((v) => TOKEN_EXPR.test(String(v)));
+  Object.values(step.with || {}).some((v) => TOKEN_EXPR.test(String(v))) ||
+  // A token under another env name (github.token alone is GH_TOKEN's).
+  Object.values(step.env || {}).some((v) => /secrets\.node_auth_token/.test(String(v)));
 
 /** Steps that hold NODE_AUTH_TOKEN (any could reach the registry, e.g. lib-release's npm view): each must follow a user config. */
 function tokenStepsWithoutUserConfig(workflow) {
@@ -243,6 +245,16 @@ function tokenStepsWithoutUserConfig(workflow) {
 const workflow = loadYaml(text);
 
 test('#318: every lib-publish token step reads its auth from a RUNNER_TEMP user config', () => {
+  for (const id of ['plan', 'storybook-build']) {
+    const step = workflow.jobs[id].steps.find((s) => s.name === 'Configure GitHub Packages read access');
+    assert.ok(step, `${id}: no "Configure GitHub Packages read access" step`);
+    assert.equal(
+      String(step.run).trim(),
+      CONFIG_RUN,
+      `${id}: the config step's text changed: re-review it and update CONFIG_RUN in this test`,
+    );
+    assert.equal(step.if, undefined, `${id}: the config step must always run (no if:)`);
+  }
   assert.deepEqual(tokenStepsWithoutUserConfig(workflow), []);
   // The check covers exactly these steps; a new token step must be added here.
   const holders = Object.entries(workflow.jobs).flatMap(([id, job]) =>
@@ -257,15 +269,21 @@ test('#318: every lib-publish token step reads its auth from a RUNNER_TEMP user 
   ]);
   // semantic-release's npm ci runs before the config, with no token.
   const analyzer = workflow.jobs.plan.steps.find((s) => s.name === 'Install semantic-release analyzer (pinned, no scripts)');
-  assert.ok(analyzer && !holdsToken(analyzer, workflow.jobs.plan, workflow));
+  assert.ok(analyzer, 'plan: the semantic-release analyzer step was renamed: update this test');
+  assert.ok(!holdsToken(analyzer, workflow.jobs.plan, workflow), 'plan: the analyzer must run without the token');
 });
 
 test('#318: no lib-publish step writes a registry auth line outside RUNNER_TEMP', () => {
   for (const [id, job] of Object.entries(workflow.jobs)) {
     for (const step of job.steps || []) {
       const run = String(step.run || '');
-      if (!run.includes('_authToken')) continue;
-      assert.ok(setsUserConfig(step), `${id}: ${step.name} writes _authToken but not as a RUNNER_TEMP user config`);
+      // Case-sensitive, so NODE_AUTH_TOKEN alone doesn't match.
+      if (/_auth|\.npmrc/.test(run)) {
+        assert.ok(setsUserConfig(step), `${id}: ${step.name} touches an npmrc or auth setting outside the RUNNER_TEMP user config`);
+      }
+      for (const key of Object.keys(step.env || {})) {
+        assert.ok(!/^npm_config_.*_auth/i.test(key), `${id}: ${step.name}: env ${key} sets a registry auth setting`);
+      }
     }
   }
 });
@@ -285,7 +303,7 @@ function otherRoutes(workflow) {
       if (String(step.uses || '').startsWith('actions/setup-node@') && step.with?.['registry-url'] && !setsUserConfig(step)) {
         found.push(`${id}: ${step.name}: setup-node registry-url replaces the user config`);
       }
-      if (/NODE_AUTH_TOKEN=/.test(run) && /GITHUB_ENV/.test(run)) found.push(`${id}: ${step.name}: exports NODE_AUTH_TOKEN`);
+      if (/NODE_AUTH_TOKEN\s*(?:=|<<)/.test(run) && /GITHUB_ENV/.test(run)) found.push(`${id}: ${step.name}: exports NODE_AUTH_TOKEN`);
     }
   }
   return found;
@@ -295,6 +313,8 @@ test('#318: nothing else moves the user config or exports the token', () => {
   assert.deepEqual(otherRoutes(workflow), []);
   const install = { name: 'Install', env: { NODE_AUTH_TOKEN: 't', npm_config_userconfig: '.npmrc' }, run: 'pnpm install' };
   const exporter = { name: 'Export', run: 'echo "NODE_AUTH_TOKEN=x" >> "${GITHUB_ENV}"' };
+  const heredoc = { name: 'Heredoc', run: `printf 'NODE_AUTH_TOKEN<<E\\n%s\\nE\\n' "$T" >> "$GITHUB_ENV"` };
+  assert.deepEqual(otherRoutes({ jobs: { j: { steps: [heredoc] } } }), ['j: Heredoc: exports NODE_AUTH_TOKEN']);
   const later = { name: 'Later', run: 'echo "NPM_CONFIG_USERCONFIG=.npmrc" >> "${GITHUB_ENV}"' };
   const flag = { name: 'Flag', run: 'pnpm install --userconfig .npmrc' };
   const unset = { name: 'Unset', run: 'env -u NPM_CONFIG_USERCONFIG pnpm install' };
