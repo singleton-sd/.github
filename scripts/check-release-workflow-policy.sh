@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 WORKFLOW="${2:-$ROOT/.github/workflows/self-release.yml}"
 
-python3 - "$ROOT" "$WORKFLOW" <<'PY'
+python3 -I - "$ROOT" "$WORKFLOW" <<'PY'
 import re
 import sys
 from pathlib import Path
