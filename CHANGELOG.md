@@ -16,6 +16,27 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   the queue; other leading whitespace (a tab) can't be tested in an
   expression, so release titles start with `v<digit>`.
 
+- **`lib-publish.yml`: the tag job's push token stays off the git command
+  line and out of `.git/config`** (.github#177). The `tag` job's "Configure
+  git identity and App HTTPS auth" step ran `git config --local
+  http.https://github.com/.extraheader "AUTHORIZATION: basic …"`, so the
+  header was on that command's argv and in the workspace's `.git/config`
+  until the cleanup step. It now only sets the git identity ("Configure git
+  identity"); "Commit, tag and push" passes the App token as
+  `GIT_AUTH_TOKEN` and sources `scripts/git-auth-include.sh`, as
+  `release-version.yml` and `assets-publish.yml` already do. The include is
+  appended after the step's `core.hooksPath`/`core.fsmonitor` entries. The
+  policy check in `scripts/git-auth-include.test.sh` drops its exemption
+  for the old line and now also checks this step. "Forget App git
+  credentials" stays, for a header an older run left in a reused workspace.
+
+- **assets-publish: unexpected npm-backport-tag.sh output fails the npm
+  publish** (.github#250). Exit 0 from `scripts/npm-backport-tag.sh` with
+  output other than `backport` or nothing now fails the step with an
+  `::error::` and publishes nothing, instead of publishing with no `--tag`
+  (which would make that version `latest`). Hardening only: the script
+  prints nothing else today.
+
 - **release-version: `working_directory` is normalised** (.github#245).
   `packages//web`, `packages/./web` and `./packages/web/` now all mean
   `packages/web` in the semantic-release config, the push job's `verify`
@@ -227,8 +248,9 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
   the `latest-not-semver` marker from `scripts/npm-backport-tag.sh` means
   that; a version that is not X.Y.Z now exits 1 and still fails, as do any
   other script failure and registry errors other than E404 (no package yet).
-  The script's stderr now encodes the values it quotes (`%`, CR, LF). The `latest` read now uses `npm view --prefer-online`, so a cached
-  `latest` cannot hide a backport. `scripts/assets-publish.test.mjs` runs the
+  The script's stderr now encodes the values it quotes (`%`, CR, LF). The
+  `latest` read now uses `npm view --prefer-online`, so a cached `latest`
+  cannot hide a backport. `scripts/assets-publish.test.mjs` runs the
   publish step's script against a stub npm to pin each case.
 
 - **Encode inputs in inline workflow error messages** (.github#207,
