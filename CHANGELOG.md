@@ -4,6 +4,20 @@ Hand-maintained. The `self-release` job does not rewrite or commit this file.
 
 ## Unreleased
 
+- **`lib-publish.yml`: the tag job's push token stays off the git command
+  line and out of `.git/config`** (.github#177). The `tag` job's "Configure
+  git identity and App HTTPS auth" step ran `git config --local
+  http.https://github.com/.extraheader "AUTHORIZATION: basic …"`, so the
+  header was on that command's argv and in the workspace's `.git/config`
+  until the cleanup step. It now only sets the git identity ("Configure git
+  identity"); "Commit, tag and push" passes the App token as
+  `GIT_AUTH_TOKEN` and sources `scripts/git-auth-include.sh`, as
+  `release-version.yml` and `assets-publish.yml` already do. The include is
+  appended after the step's `core.hooksPath`/`core.fsmonitor` entries. The
+  policy check in `scripts/git-auth-include.test.sh` drops its exemption
+  for the old line and now also checks this step. "Forget App git
+  credentials" stays, for a header an older run left in a reused workspace.
+
 - **assets-publish: unexpected npm-backport-tag.sh output fails the npm
   publish** (.github#250). Exit 0 from `scripts/npm-backport-tag.sh` with
   output other than `backport` or nothing now fails the step with an
