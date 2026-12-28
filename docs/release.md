@@ -85,7 +85,12 @@ To tag only a commit that builds, run the build first in a job that
 [assets.md](assets.md#caller), .github#196). Then move the `concurrency`
 group from the `release` job to the workflow, scoped to the ref
 (`release-version-${{ github.ref }}`), as that caller does: on the job, a
-build that finishes later can cancel the tip's waiting release. The run then releases only when
+build that finishes later can cancel the tip's waiting release. Copy that
+caller's group expression as is: it gives a closed planning milestone (title
+not `v<digit>`) a group of its own, so that no-op run can't cancel a
+waiting release run or be cancelled by one (.github#219). It reads
+`github.event.milestone.title`; a caller that passes its own
+`milestone_title` builds the group from that same value. The run then releases only when
 the default branch tip is still that commit, or that commit followed only by
 this package's own release commits: tagged `chore(release)` commits
 committed by the singleton-release App, with this run's `tag_prefix`, that
