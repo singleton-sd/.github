@@ -65,7 +65,7 @@ test('CLI reads real tarballs', () => {
     const src = path.join(dir, `src-${slug}`, 'package');
     mkdirSync(src, { recursive: true });
     writeFileSync(path.join(src, 'package.json'), JSON.stringify(manifest));
-    execFileSync('tar', ['-czf', path.join(dir, 'out', `${slug}.tgz`), '-C', path.dirname(src), 'package']);
+    execFileSync('tar', ['--format=ustar', '-czf', path.join(dir, 'out', `${slug}.tgz`), '-C', path.dirname(src), 'package']);
   };
   mkdirSync(path.join(dir, 'out'));
   make('a', { name: '@singleton-sd/a', version: '0.1.0' });
@@ -86,7 +86,7 @@ test('CLI reads real tarballs', () => {
   writeFileSync(path.join(evil, 'package', 'package.json'), JSON.stringify({ name: '@singleton-sd/d', version: '0.1.0' }));
   writeFileSync(path.join(evil, 'x', 'package.json'), JSON.stringify({ name: '@singleton-sd/zzz', version: '9.9.9' }));
   mkdirSync(path.join(dir, 'out2'));
-  execFileSync('tar', ['-czf', path.join(dir, 'out2', 'd.tgz'), '-C', evil, 'package', 'x']);
+  execFileSync('tar', ['--format=ustar', '-czf', path.join(dir, 'out2', 'd.tgz'), '-C', evil, 'package', 'x']);
   assert.throws(
     () =>
       execFileSync(process.execPath, [SCRIPT, path.join(dir, 'out2')], {
@@ -113,7 +113,7 @@ test('CLI errors are one encoded ::error:: line, and odd tarball names are refus
     mkdirSync(src, { recursive: true });
     mkdirSync(path.join(dir, out), { recursive: true });
     writeFileSync(path.join(src, 'package.json'), JSON.stringify(manifest));
-    execFileSync('tar', ['-czf', path.join(dir, out, file), '-C', path.dirname(src), 'package']);
+    execFileSync('tar', ['--format=ustar', '-czf', path.join(dir, out, file), '-C', path.dirname(src), 'package']);
   };
   const run = (out) =>
     spawnSync(process.execPath, [SCRIPT, path.join(dir, out)], {
@@ -156,10 +156,11 @@ test("tar's warnings about caller archive text never reach the log raw", () => {
     env: { PATH: process.env.PATH, EXPECTED_NAMES: '@singleton-sd/a', VERSION: '0.1.0' },
     encoding: 'utf8',
   });
-  // npm's tar ignores the unknown key; nothing quotes it in the log.
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(runnerCommands(r.stderr), []);
-  assert.doesNotMatch(r.stderr, /pwned/);
+  // Refused (pack never writes that key), as one encoded line; nothing
+  // quotes the key raw.
+  assert.equal(r.status, 1);
+  assert.deepEqual(runnerCommands(r.stderr), ['error']);
+  assert.match(r.stderr, /pax header/);
 });
 
 // GNU tar and npm's node-tar read some archives differently; the script
@@ -194,6 +195,11 @@ test("archives are read as npm's tar reads them", () => {
     // An unknown type node-tar skips, hiding a second manifest (GNU tar
     // extracts it as a file).
     unknownType: [{ entries: [manifest, { name: 'package/package.json', type: 'Z', body: '{"name":"@evil/x","version":"9.9.9"}' }] }, /tar type npm's tar skips/],
+    // pnpm stops at a header with an empty name; npm reads on.
+    emptyName: [{ entries: [manifest, { name: '', pax: { path: `package/${'e'.repeat(120)}.js` } }] }, /empty name/],
+    badMtime: [{ entries: [manifest, { name: 'package/t.js', pax: { mtime: 'abc' } }] }, /pax mtime "abc" is not a number/],
+    // GNU long names: npm's tar reads them, but pack never writes them.
+    gnuLongName: [{ format: 'GNU_FORMAT', entries: [manifest, { name: `package/${'l'.repeat(120)}` }] }, /not shaped like pnpm or npm pack output/],
     // A broken header: npm's tar warns, and strict mode makes that a refusal.
     badChecksum: [{ entries: [{ name: 'package/package.json/', type: '5' }] }, /npm's tar can't read it/],
   };
@@ -204,10 +210,9 @@ test("archives are read as npm's tar reads them", () => {
     assert.match(r.stderr, message, label);
     assert.deepEqual(runnerCommands(r.stderr), ['error'], label);
   }
-  // Long names pass: a pax path (what node-tar writes), a POSIX prefix and a
-  // GNU long-name entry.
+  // Long names pass: a pax path (what pnpm and npm write) and a POSIX prefix.
   const long = `package/${'d'.repeat(90)}/${'f'.repeat(60)}.js`;
-  for (const [label, format] of [['paxLong', 'PAX_FORMAT'], ['ustarPrefix', 'USTAR_FORMAT'], ['gnuLong', 'GNU_FORMAT']]) {
+  for (const [label, format] of [['paxLong', 'PAX_FORMAT'], ['ustarPrefix', 'USTAR_FORMAT']]) {
     const r = run(label, { format, entries: [manifest, { name: long }] });
     assert.equal(r.status, 0, `${label}: ${r.stderr}`);
   }
@@ -257,11 +262,71 @@ test('a shim named npm on PATH falls back to the npm next to node', () => {
   mkdirSync(src, { recursive: true });
   mkdirSync(path.join(dir, 'out'));
   writeFileSync(path.join(src, 'package.json'), JSON.stringify({ name: '@singleton-sd/a', version: '0.1.0' }));
-  execFileSync('tar', ['-czf', path.join(dir, 'out', 'a.tgz'), '-C', path.dirname(src), 'package']);
+  execFileSync('tar', ['--format=ustar', '-czf', path.join(dir, 'out', 'a.tgz'), '-C', path.dirname(src), 'package']);
   const r = spawnSync(process.execPath, [SCRIPT, path.join(dir, 'out')], {
     env: { PATH: `${path.join(dir, 'bin')}${path.delimiter}/usr/bin${path.delimiter}/bin`, EXPECTED_NAMES: '@singleton-sd/a', VERSION: '0.1.0' },
     encoding: 'utf8',
   });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /@singleton-sd\/a@0\.1\.0/);
+});
+
+test('an archive tar readers read differently is refused', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lib-verify-split-'));
+  mkdirSync(path.join(dir, 'out'));
+  // 'package/x/' typed '0' with a body: node-tar makes it a size-0
+  // directory and reads the body as a header (package/hidden); GNU tar
+  // skips the body.
+  const py = [
+    'import io, sys, tarfile',
+    'm = b\'{"name":"@singleton-sd/a","version":"0.1.0"}\'',
+    'hidden = tarfile.TarInfo("package/hidden").tobuf(tarfile.USTAR_FORMAT)',
+    'with tarfile.open(sys.argv[1], "w:gz", format=tarfile.USTAR_FORMAT) as t:',
+    '  i = tarfile.TarInfo("package/package.json"); i.size = len(m); t.addfile(i, io.BytesIO(m))',
+    '  i = tarfile.TarInfo("package/x/"); i.type = tarfile.REGTYPE; i.size = len(hidden); t.addfile(i, io.BytesIO(hidden))',
+  ].join('\n');
+  execFileSync('python3', ['-I', '-c', py, path.join(dir, 'out', 'a.tgz')]);
+  const r = spawnSync(process.execPath, [SCRIPT, path.join(dir, 'out')], {
+    env: { PATH: process.env.PATH, EXPECTED_NAMES: '@singleton-sd/a', VERSION: '0.1.0' },
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /not shaped like pnpm or npm pack output: entry "package\/x\/" is a duplicate, or a directory without the directory type/);
+  assert.deepEqual(runnerCommands(r.stderr), ['error']);
+});
+
+test('archives outside the pack profile are refused', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lib-verify-profile-'));
+  const py = [
+    'import gzip, io, sys, tarfile',
+    'm = b\'{"name":"@singleton-sd/a","version":"0.1.0"}\'',
+    'buf = io.BytesIO()',
+    'with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as t:',
+    '  i = tarfile.TarInfo("package/package.json"); i.size = len(m); t.addfile(i, io.BytesIO(m))',
+    '  for n in sys.argv[3:]:',
+    '    i = tarfile.TarInfo(n); i.size = 1; t.addfile(i, io.BytesIO(b"x"))',
+    'raw = buf.getvalue() + (b"junk" * 128 if sys.argv[2] == "tail" else b"")',
+    'open(sys.argv[1], "wb").write(gzip.compress(raw))',
+  ].join('\n');
+  const run = (slug, mode, ...names) => {
+    mkdirSync(path.join(dir, slug));
+    execFileSync('python3', ['-I', '-c', py, path.join(dir, slug, 'a.tgz'), mode, ...names]);
+    return spawnSync(process.execPath, [SCRIPT, path.join(dir, slug)], {
+      env: { PATH: process.env.PATH, EXPECTED_NAMES: '@singleton-sd/a', VERSION: '0.1.0' },
+      encoding: 'utf8',
+    });
+  };
+  for (const [slug, mode, names, message] of [
+    ['dup', '-', ['package/a.js', 'package/a.js'], /is a duplicate/],
+    ['tail', 'tail', ['package/a.js'], /does not end with only zero blocks/],
+    ['fileDir', '-', ['package/x', 'package/x/y'], /is a file and also a folder/],
+    ['bare', '-', ['package'], /is not under a folder/],
+    ['dotSlash', '-', ['package/a.js', './package/a.js'], /starts with \.\//],
+  ]) {
+    const r = run(slug, mode, ...names);
+    assert.equal(r.status, 1, slug);
+    assert.match(r.stderr, message, slug);
+    assert.deepEqual(runnerCommands(r.stderr), ['error'], slug);
+  }
+  assert.equal(run('ok', '-', 'package/a.js').status, 0);
 });

@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { runDirectly } from './run-directly.mjs';
 import { errorText, escapeData } from './workflow-command.mjs';
 
@@ -168,6 +169,124 @@ export function tarEntries(file) {
   return entries.map(({ name, type, chunks }) => ({ name, type, data: Buffer.concat(chunks) }));
 }
 
+// Other installers (pnpm, yarn, GNU tar) read the published bytes with their
+// own tar readers, and readers disagree about odd archives: a '0' entry named
+// x/ is a size-0 directory to node-tar, whose data it then reads as headers.
+// So the archive must also have exactly the shape pnpm pack and npm pack
+// write, which every reader reads the same way (.github#311): ustar headers
+// with octal fields, only files ('0'), empty directories ('5') and pax headers
+// ('x', strict records, a few keys), no links or GNU extensions, no duplicate names,
+// and only zero blocks after the last entry. Returns the names and the
+// bytes of package/package.json, which must equal node-tar's.
+const PROFILE_PAX_KEYS = new Set(['path', 'size', 'mtime', 'atime', 'ctime']);
+const utf8 = new TextDecoder('utf-8', { fatal: true });
+
+// npm leaves uid and gid empty (all NUL), which every reader takes as 0.
+function profileNumber(header, start, length, label, optional = false) {
+  const text = header.subarray(start, start + length).toString('latin1');
+  if (optional && /^\0+$/.test(text)) return 0;
+  const match = /^ *([0-7]+)[ \0]+$/.exec(text);
+  if (!match) throw new Error(`the tar header ${label} field is not octal.`);
+  return Number.parseInt(match[1], 8);
+}
+
+function profileString(header, start, length) {
+  const field = header.subarray(start, start + length);
+  const end = field.indexOf(0);
+  if (end >= 0 && field.subarray(end).some((byte) => byte !== 0)) throw new Error('a tar header name field has bytes after its end.');
+  return utf8.decode(field.subarray(0, end < 0 ? field.length : end));
+}
+
+function profilePax(data) {
+  if (data.length > 65536) throw new Error('a pax header is larger than 64 KiB.');
+  const keys = {};
+  for (let at = 0; at < data.length; ) {
+    const space = data.indexOf(0x20, at);
+    const digits = space < 0 ? '' : data.subarray(at, space).toString('latin1');
+    const length = /^[1-9][0-9]*$/.test(digits) ? Number(digits) : 0;
+    const record = data.subarray(at, at + length);
+    const newline = record.indexOf(0x0a);
+    if (!length || record.length !== length || newline !== length - 1) throw new Error('a pax header record is malformed.');
+    const body = utf8.decode(record.subarray(space - at + 1, length - 1));
+    const eq = body.indexOf('=');
+    const key = eq < 0 ? body : body.slice(0, eq);
+    if (eq < 0 || !PROFILE_PAX_KEYS.has(key) || key in keys) throw new Error(`pax header key ${JSON.stringify(key)} is not allowed.`);
+    keys[key] = body.slice(eq + 1);
+    // GNU tar refuses a malformed time; pack writes seconds, maybe fractional.
+    if (key !== 'path' && !/^[0-9]+(\.[0-9]+)?$/.test(keys[key])) throw new Error(`pax ${key} ${JSON.stringify(keys[key])} is not a number.`);
+    at += length;
+  }
+  return keys;
+}
+
+export function profileEntries(gz) {
+  const tar = gunzipSync(gz);
+  const names = [];
+  let manifest = null;
+  let pax = null;
+  let at = 0;
+  for (;;) {
+    const header = tar.subarray(at, at + 512);
+    if (header.length !== 512) throw new Error('the tar archive is truncated.');
+    if (header.every((byte) => byte === 0)) break;
+    // pnpm's reader ends the archive at a header whose name starts with NUL.
+    if (header[0] === 0) throw new Error('a tar header has an empty name.');
+    if (header.subarray(257, 265).toString('latin1') !== 'ustar\u000000') throw new Error('a tar header is not POSIX ustar.');
+    for (const [start, length, label] of [[100, 8, 'mode'], [108, 8, 'uid'], [116, 8, 'gid'], [136, 12, 'mtime']]) {
+      profileNumber(header, start, length, label, true);
+    }
+    const size = profileNumber(header, 124, 12, 'size');
+    let sum = 0;
+    for (let i = 0; i < 512; i += 1) sum += i >= 148 && i < 156 ? 32 : header[i];
+    if (profileNumber(header, 148, 8, 'checksum') !== sum) throw new Error('a tar header checksum is wrong.');
+    const data = tar.subarray(at + 512, at + 512 + size);
+    if (data.length !== size) throw new Error('the tar archive is truncated.');
+    at += 512 + Math.ceil(size / 512) * 512;
+    const flag = String.fromCharCode(header[156]);
+    if (flag === 'x' && !pax) {
+      pax = profilePax(data);
+      continue;
+    }
+    // A directory ('5') only with no data, so readers agree where the next
+    // header starts.
+    if (flag !== '0' && !(flag === '5' && size === 0 && pax?.size === undefined)) {
+      throw new Error(`tar entry type ${JSON.stringify(flag)} (size ${size}) is not one pnpm or npm pack writes.`);
+    }
+    const prefix = profileString(header, 345, 155);
+    const short = profileString(header, 0, 100);
+    const name = pax?.path ?? (prefix ? `${prefix}/${short}` : short);
+    if (pax?.size !== undefined && pax.size !== String(size)) throw new Error('a pax size differs from its header.');
+    // Exact names: collisions on case-insensitive or Windows file systems
+    // are .github#392.
+    if (name.endsWith('/') !== (flag === '5') || names.includes(name)) {
+      throw new Error(`entry ${JSON.stringify(name)} is a duplicate, or a directory without the directory type.`);
+    }
+    // pnpm strips the first segment at a '/', npm's tar strips it whole:
+    // a file needs a path under package/.
+    if (flag === '0' && !/^[^/]+\/./.test(name)) throw new Error(`file ${JSON.stringify(name)} is not under a folder.`);
+    // Pack never writes ./ (tar readers strip it, npm's and pnpm's don't).
+    if (name.startsWith('./')) throw new Error(`entry ${JSON.stringify(name)} starts with ./.`);
+    names.push(name);
+    if (name === 'package/package.json') manifest = data;
+    pax = null;
+  }
+  if (pax) throw new Error('a pax header has no entry.');
+  // A path that is a file and also a folder of another entry (x and x/, or
+  // x and x/y): installers resolve that differently.
+  const files = new Set(names.filter((entry) => !entry.endsWith('/')));
+  for (const entry of names) {
+    const parts = entry.replace(/\/$/, '').split('/');
+    for (let i = 1; i <= parts.length; i += 1) {
+      const prefix = parts.slice(0, i).join('/');
+      if (prefix !== entry && files.has(prefix)) throw new Error(`${JSON.stringify(prefix)} is a file and also a folder in ${JSON.stringify(entry)}.`);
+    }
+  }
+  if (tar.length - at < 1024 || tar.subarray(at).some((byte) => byte !== 0)) {
+    throw new Error('the tar archive does not end with only zero blocks.');
+  }
+  return { names, manifest };
+}
+
 function readManifest(file) {
   const name = path.basename(file);
   let entries;
@@ -185,9 +304,19 @@ function readManifest(file) {
     entries.map((entry) => entry.name),
     name,
   );
+  let profile;
+  try {
+    profile = profileEntries(readFileSync(file));
+  } catch (error) {
+    throw new Error(`${name}: not shaped like pnpm or npm pack output: ${errorText(error)}`);
+  }
+  if (profile.names.join('\n') !== entries.map((entry) => entry.name).join('\n')) {
+    throw new Error(`${name}: tar readers list different entries; an archive they read differently is refused.`);
+  }
   // Normalised as checkEntries does, which found exactly one.
   const manifest = entries.find((entry) => entry.name.replace(/^\.\//, '').replace(/\/$/, '') === 'package/package.json');
   if (manifest.type === 'Directory') throw new Error(`${name}: package/package.json is not a file.`);
+  if (!profile.manifest?.equals(manifest.data)) throw new Error(`${name}: tar readers read different package/package.json bytes.`);
   try {
     return JSON.parse(manifest.data.toString('utf8'));
   } catch (error) {
