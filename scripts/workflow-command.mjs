@@ -42,77 +42,146 @@ export const printable = (text) =>
  * `::stop-commands::<token>` is in effect it runs nothing until a line
  * `::<token>::`. Returns the names, with "resume" for that line.
  *
- * It follows the runner (.NET), not JavaScript (.github#389):
+ * It follows the runner's ActionCommand.cs and ActionCommandManager.cs
+ * (actions/runner, .NET on Linux with ICU), not JavaScript (.github#389):
  * - U+2028 and U+2029 are ordinary characters inside a line ([^], not `.`);
  * - only leading whitespace is trimmed, by .NET's set: it holds U+0085 and
  *   not U+FEFF, where String.prototype.trim is the reverse;
- * - a name is the text up to the first space, matched ignoring case; a name
- *   the runner does not know makes it try the legacy form on that line;
+ * - a name is the text up to the first space, matched with OrdinalIgnoreCase
+ *   (which never maps a non-ASCII letter to ASCII); a name the runner has
+ *   not registered makes it try the legacy form on that line;
  * - the token is the command's data, with properties allowed; an empty
- *   token, a command name or pause-logging stops nothing.
- * Where the runner's rule is not certain, it errs towards more commands, so
- * a test can fail falsely but not pass falsely:
+ *   token, a command name or pause-logging stops nothing;
+ * - StartsWith("::") and IndexOf("::", 2) are culture-aware, so ICU skips
+ *   ignorable code points (controls, format characters, combining marks)
+ *   between the two colons of a separator, while Substring(2) still counts
+ *   from the literal start.
+ * Where it would take more than this to match the runner exactly, it errs
+ * towards more commands, so a test can fail falsely but not pass falsely:
  * - an unknown name that looks like a command is still reported;
- * - .NET's culture-aware StartsWith and IndexOf may skip ignorable code
- *   points (format characters such as U+FEFF and U+200B, and NUL), so each
- *   line is also read with them removed;
- * - names and tokens match under both lower- and upper-case folds (.NET
- *   folds to upper, so U+017F matches S); a resume matches the token raw
- *   or unescaped;
+ * - each line is also read with ignorable code points removed, and, when
+ *   only that reading starts with `::`, as `::` plus the literal line from
+ *   index 2 (the name Substring(2) gives). A line that starts with an
+ *   ignorable is not parsed by the runner, so reading it is an over-count;
+ * - names and tokens also match under JavaScript's lower and upper folds,
+ *   a further over-count; a resume matches the token raw or unescaped;
  * - a stop starts only on a literal `stop-commands`, on a line with no
  *   ignorable code points, and a token that no fold makes a command name,
  *   because a stop hides what follows.
  */
 const NET_LEADING_SPACE = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
-const IGNORABLE = /[\p{Cf}\u0000]/gu;
-const KNOWN_COMMANDS = [
-  'add-mask', 'add-matcher', 'add-path', 'debug', 'echo', 'endgroup', 'error', 'group', 'internal-set-repo-path',
+/**
+ * What ICU's IndexOf may skip: C0/C1 controls other than whitespace,
+ * format characters, combining marks and a few others. Checked code point
+ * by code point against the runner's parser on libicu 74. Tab, VT and FF
+ * stay out: the runner does not skip them.
+ */
+const IGNORABLE_CLASS = '[\\0-\\x08\\x0e-\\x1f\\x7f-\\x84\\x86-\\x9f\\p{Cf}\\p{M}\\u0640\\u07fa\\u180a\\u1cd3\\ufe73]';
+const IGNORABLE = new RegExp(IGNORABLE_CLASS, 'gu');
+/** A separator as ICU's IndexOf("::") finds it: two colons with only ignorables between. */
+const SEPARATOR = new RegExp(`:${IGNORABLE_CLASS}*:`, 'gu');
+/** A legacy prefix as ICU's IndexOf("##[") may find it. */
+const LEGACY_PREFIX = new RegExp(`#${IGNORABLE_CLASS}*#${IGNORABLE_CLASS}*\\[`, 'gu');
+/** Registered in every step. internal-set-repo-path is only for runner plugins. */
+const REGISTERED = [
+  'add-mask', 'add-matcher', 'add-path', 'debug', 'echo', 'endgroup', 'error', 'group',
   'notice', 'remove-matcher', 'save-state', 'set-env', 'set-output', 'stop-commands', 'warning',
 ];
+const KNOWN_COMMANDS = [...REGISTERED, 'internal-set-repo-path'];
 const folds = (text) => [text, text.toLowerCase(), text.toUpperCase()];
 const FOLDED_KNOWN = new Set(KNOWN_COMMANDS.flatMap((name) => folds(name)));
-/** Known to the runner under some fold: for refusing a token (stops less). */
+/** A command name under some fold, or a plugin-only one: for refusing a token (stops less). */
 const maybeKnown = (name) => folds(name).some((f) => FOLDED_KNOWN.has(f));
 /**
- * Certainly known, under ASCII case folding only: only then is the legacy
- * form skipped (reports more). JavaScript's toLowerCase maps U+212A
- * (Kelvin) to k, where .NET's upper fold leaves it.
+ * Registered in a user step, under ASCII case folding only (as
+ * OrdinalIgnoreCase): only then is the legacy form skipped (reports more).
  */
-const surelyKnown = (name) => KNOWN_COMMANDS.includes(name.replace(/[A-Z]/g, (c) => c.toLowerCase()));
+const surelyKnown = (name) => REGISTERED.includes(name.replace(/[A-Z]/g, (c) => c.toLowerCase()));
 const unescapeV2 = (s) => s.replace(/%0D/g, '\r').replace(/%0A/g, '\n').replace(/%25/g, '%');
 const unescapeLegacy = (s) => unescapeV2(s.replace(/%3B/g, ';').replace(/%5D/g, ']'));
 function v2Command(line) {
   const m = /^::((?:(?!::)[^])*)::([^]*)$/.exec(line);
   return m && { name: m[1].split(' ')[0], data: m[2], unescape: unescapeV2 };
 }
-function legacyCommand(line) {
-  const m = /##\[([^\]]*)\]([^]*)$/.exec(line);
-  return m && { name: m[1].split(' ')[0], data: m[2], unescape: unescapeLegacy };
+/**
+ * The legacy commands a line may hold. TryParse takes the first `##[` that
+ * ICU's IndexOf finds, and the name from 3 past its start up to the first
+ * `]`. ICU may match a prefix with ignorables inside, or pass over one that
+ * ends in a combining sequence, so every prefix counts, read both from 3
+ * past its start and from its end (an over-count). A name read from 3 past
+ * a longer prefix is `shifted`: it holds part of the prefix, so it can only
+ * match a stop token. Only the first, literal `##[` is marked `first`: the
+ * one TryParse surely takes. Linear time: the first `]` at or after a
+ * prefix is shared until a prefix passes it, and only the first prefix's
+ * name may run past the next prefix.
+ */
+function legacyCommands(line) {
+  const prefixes = [];
+  LEGACY_PREFIX.lastIndex = 0;
+  for (let m = LEGACY_PREFIX.exec(line); m !== null; m = LEGACY_PREFIX.exec(line)) prefixes.push(m);
+  const found = [];
+  let rb = -1;
+  for (const [i, m] of prefixes.entries()) {
+    if (rb < m.index) rb = line.indexOf(']', m.index);
+    if (rb < 0) break;
+    // The first prefix's name runs to the `]`; a later one's stops at the next prefix, so the slices do not overlap.
+    const end = i === 0 ? rb : Math.min(rb, prefixes[i + 1]?.index ?? rb);
+    const data = line.slice(rb + 1);
+    const literal = m[0] === '##[';
+    const starts = literal ? [m.index + 3] : [m.index + 3, m.index + m[0].length];
+    for (const start of starts) {
+      if (start > end) continue;
+      const shifted = !literal && start === m.index + 3;
+      found.push({ name: line.slice(start, end).split(' ')[0], data, unescape: unescapeLegacy, shifted, first: found.length === 0 && literal });
+    }
+  }
+  return found;
 }
 const looksLikeCommand = (name) => /^[^\s:]+$/.test(name);
-/** The commands a line may hold: the V2 form, or the legacy one when V2 is not surely known. */
+/** The commands a line may hold: the V2 form, or the legacy ones when V2 is not surely known. */
 function lineCommands(line) {
   const v2 = v2Command(line);
-  const legacy = legacyCommand(line);
   const found = [];
-  if (v2 !== null && looksLikeCommand(v2.name)) found.push(v2);
-  if ((v2 === null || !surelyKnown(v2.name)) && legacy !== null && looksLikeCommand(legacy.name)) found.push(legacy);
+  if (v2 !== null && looksLikeCommand(v2.name)) found.push({ ...v2, first: true });
+  if (v2 === null || !surelyKnown(v2.name)) {
+    const names = new Set(found.map((c) => c.name));
+    for (const c of legacyCommands(line)) {
+      if (c.shifted || !looksLikeCommand(c.name) || names.has(c.name)) continue;
+      names.add(c.name);
+      found.push({ ...c, first: c.first && found.length === 0 });
+    }
+  }
   return found;
+}
+/**
+ * The readings of one line: literal; without ignorables; and, when only the
+ * second starts with `::`, the runner's: the name from literal index 2 up to
+ * the first separator ICU finds from there, then the data after it.
+ */
+function lineReadings(raw) {
+  const literal = raw.replace(NET_LEADING_SPACE, '');
+  const stripped = raw.replace(IGNORABLE, '').replace(NET_LEADING_SPACE, '');
+  const readings = [literal];
+  if (stripped !== literal) readings.push(stripped);
+  if (stripped.startsWith('::') && !literal.startsWith('::')) {
+    SEPARATOR.lastIndex = 2;
+    const sep = SEPARATOR.exec(literal);
+    if (sep !== null) readings.push(`::${literal.slice(2, sep.index)}::${literal.slice(sep.index + sep[0].length)}`);
+  }
+  return readings;
 }
 
 export function runnerCommands(log) {
   const names = [];
   let tokens = null;
   for (const raw of String(log).split(/\r\n|\r|\n/)) {
-    const literal = raw.replace(NET_LEADING_SPACE, '');
-    const stripped = raw.replace(IGNORABLE, '').replace(NET_LEADING_SPACE, '');
-    const readings = stripped === literal ? [literal] : [literal, stripped];
+    const readings = lineReadings(raw);
     if (tokens !== null) {
       const isToken = (c) => c !== null && folds(c.name).some((f) => tokens.has(f));
       // A V2 command the runner surely knows is that command; any other V2 name falls back to the legacy form.
       const resumes = readings.some((line) => {
         const v2 = v2Command(line);
-        return isToken(v2) || ((v2 === null || !surelyKnown(v2.name)) && isToken(legacyCommand(line)));
+        return isToken(v2) || ((v2 === null || !surelyKnown(v2.name)) && legacyCommands(line).some(isToken));
       });
       if (resumes) {
         names.push('resume');
@@ -126,7 +195,7 @@ export function runnerCommands(log) {
         if (i > 0 && seen.has(c.name)) continue;
         seen.add(c.name);
         names.push(c.name);
-        if (readings.length > 1 || c.name !== 'stop-commands' || tokens !== null) continue;
+        if (readings.length > 1 || !c.first || c.name !== 'stop-commands' || tokens !== null) continue;
         const token = c.unescape(c.data);
         if (token === '' || maybeKnown(token) || folds(token).some((f) => f === 'pause-logging' || f === 'PAUSE-LOGGING')) continue;
         tokens = new Set([...folds(token), ...folds(c.data)]);

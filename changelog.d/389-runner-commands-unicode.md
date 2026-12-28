@@ -11,7 +11,13 @@
     missed too.
   - an empty token, a command name or `pause-logging`, which the runner
     refuses, so it stops nothing.
-  Where the runner's rule is uncertain, it now errs towards more commands:
-  it also reads each line with format characters and NUL removed, matches
-  names under both case folds, and starts a stop only on a literal
-  `stop-commands` with a token no fold makes a command name.
+  - a separator whose colons, or a legacy `##[` whose characters, have an
+    ignorable code point between them (controls, format characters,
+    combining marks), which the runner's culture-aware IndexOf skips, and a
+    `##[` it passes over because a combining mark follows;
+  - `internal-set-repo-path`, which is registered only for runner plugins,
+    so in a step the runner reads the legacy form on that line.
+  Checked against the runner's ActionCommand.cs. Where matching it exactly
+  would take more, the helper errs towards more commands, and it starts a
+  stop only on a literal `stop-commands` with a token no fold makes a
+  command name. The legacy parse is now linear.

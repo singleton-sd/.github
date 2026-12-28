@@ -70,9 +70,31 @@ test('runnerCommands treats U+2028, U+2029 and U+0085 as the runner does', () =>
   assert.deepEqual(runnerCommands('::error title=a\u2029b::m\u2028::stop-commands::x'), ['error']);
   // U+0085 is leading whitespace to .NET (not to trim()).
   assert.deepEqual(runnerCommands('\u0085::error::x\n\u00a0\u3000::notice::y'), ['error', 'notice']);
-  // .NET's culture-aware StartsWith/IndexOf may skip format characters and NUL: counted.
+  // ICU's IndexOf skips ignorables between a separator's colons: the runner runs these.
+  for (const x of ['\u0001', '\u007f', '\u034f', '\ufe0f', '\u{e0100}', '\u200b', '\u0640']) {
+    assert.deepEqual(runnerCommands(`::warning:${x}:data`), ['warning'], JSON.stringify(x));
+    assert.deepEqual(runnerCommands(`::stop-commands::tok\n::tok:${x}:\n::error::y`), ['stop-commands', 'resume', 'error'], JSON.stringify(x));
+  }
+  // Tab, VT and FF are not skipped: ::warning:\t:data is no command.
+  assert.deepEqual(runnerCommands('::warning:\t:data'), []);
+  // After a leading ignorable the runner's name comes from the literal index 2.
+  assert.deepEqual(runnerCommands('::stop-commands:::t\n\u200b::t::\n::error::y'), ['stop-commands', 'resume', 'error']);
+  // ICU may match a legacy prefix with ignorables inside; the name then starts 3 past the match.
+  assert.deepEqual(runnerCommands('::stop-commands::[tok\n#\u200b#[tok]\n::error::x'), ['stop-commands', 'resume', 'error']);
+  // ...or pass over a prefix that ends in a combining sequence and take the next one.
+  assert.deepEqual(runnerCommands('##[\u0301x] ##[warning]msg'), ['\u0301x', 'warning', 'x']);
+  assert.deepEqual(runnerCommands('::stop-commands::tok\n##[\u0301x] ##[tok]\n::error::y'), ['stop-commands', 'resume', 'error']);
+  // The first prefix's name runs to the `]`, even past a later `##[`.
+  assert.deepEqual(runnerCommands('::stop-commands::a##[b\nx ##[a##[b]\n::error::y'), ['stop-commands', 'resume', 'error']);
+  // A stop starts only from the first legacy prefix, the one TryParse surely takes.
+  assert.deepEqual(runnerCommands('x ##[foo] ##[stop-commands]tok\n::error::y'), ['foo', 'stop-commands', 'error']);
+  // ...and the separator it finds from there may hold an ignorable too.
+  assert.deepEqual(runnerCommands('::stop-commands:::t\n\u200b::t:\u200b:\n::error::y'), ['stop-commands', 'resume', 'error']);
+  // A leading ignorable stops the runner parsing the line; counting it anyway is an over-count.
   assert.deepEqual(runnerCommands('\ufeff::error::x\n\u200b::notice::y\n#\u00ad#[warning]z\n:\u0000:debug::d'), ['error', 'notice', 'warning', 'debug']);
   // ...but a line with any of them starts no stop, so nothing after is hidden.
+  // U+FEFF is not .NET whitespace (trimStart() would drop it and start the stop).
+  assert.deepEqual(runnerCommands('\ufeff::stop-commands::tok\n::error::x'), ['stop-commands', 'error']);
   assert.deepEqual(runnerCommands('\u200b::stop-commands::tok\n::error::x'), ['stop-commands', 'error']);
   assert.deepEqual(runnerCommands('#\u200b#[ ##[stop-commands]tok\n::error::x'), ['stop-commands', 'error']);
   assert.deepEqual(runnerCommands('::stop-commands x=:\u200b:y::tok\n::error::x'), ['stop-commands', 'error']);
@@ -85,19 +107,25 @@ test('runnerCommands treats U+2028, U+2029 and U+0085 as the runner does', () =>
     assert.deepEqual(runnerCommands(`##[stop-commands]${token}\n::error::x\nx ##[${token}]\n::notice::y`), ['stop-commands', 'resume', 'notice'], JSON.stringify(token));
   }
   // The name is the text before the first space, so properties do not hide it.
+  assert.deepEqual(runnerCommands('text ##[add-mask key=v]x\n##[stop-commands]t\n##[t x=1]\n::error::y'), ['add-mask', 'stop-commands', 'resume', 'error']);
   assert.deepEqual(runnerCommands('::stop-commands::t\n::t x=1::\n::error::x'), ['stop-commands', 'resume', 'error']);
 });
 
 test('runnerCommands follows the runner on stop-commands tokens and the legacy fallback', () => {
   // The runner refuses an empty token, a command name or pause-logging: nothing stops.
-  // It folds to upper case, so U+017F (long s) matches S.
+  // Refusing under JavaScript's folds too (U+017F upper-cases to S) is an over-count: the runner stops nothing less.
   for (const token of ['', 'error', 'WARNING', 'pause-logging', '\u017fet-output', 'add-ma\u017fk']) {
     assert.deepEqual(runnerCommands(`::stop-commands::${token}\nplain text\n::error::x`), ['stop-commands', 'error'], JSON.stringify(token));
   }
   // A V2 name the runner does not know makes it read the legacy form on that line, which can resume.
   assert.deepEqual(runnerCommands('::stop-commands::t\n::foo:: ##[t]\n::error::x'), ['stop-commands', 'resume', 'error']);
-  // A name known only under a non-ASCII fold (U+212A Kelvin) is unknown to the runner: it falls back.
+  // OrdinalIgnoreCase never maps non-ASCII to ASCII: a name with U+212A (Kelvin) is unregistered, so it falls back.
   assert.deepEqual(runnerCommands('::stop-commands::tok\n::add-mas\u212a:: ##[tok]\n::error::x'), ['stop-commands', 'resume', 'error']);
+  // internal-set-repo-path is registered only for runner plugins: in a step it falls back to the legacy form.
+  assert.deepEqual(runnerCommands('::stop-commands::tok\n::internal-set-repo-path::##[tok]\n::warning::x'), ['stop-commands', 'resume', 'warning']);
+  assert.deepEqual(runnerCommands('::internal-set-repo-path::##[warning]x'), ['internal-set-repo-path', 'warning']);
+  // ...and it is still refused as a token (stopping less is an over-count).
+  assert.deepEqual(runnerCommands('::stop-commands::internal-set-repo-path\n::error::x'), ['stop-commands', 'error']);
   // ...but a known V2 command on the line wins, so the legacy text does not resume.
   assert.deepEqual(runnerCommands('::stop-commands::t\n::error:: ##[t]\n::error::x'), ['stop-commands']);
   // The same fallback outside a stop: an unknown V2 name, then the legacy command.
