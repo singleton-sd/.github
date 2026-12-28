@@ -194,8 +194,10 @@ repository at once.
 
 No repository variable is needed for releases: the repository needs only
 its `main`-only federated credential on the release app (below), and the App
-key comes from Key Vault. Keep `RELEASE_APP_ID` where `pages-deploy.yml`
-still mints (with the repository secret, in production and preview mode).
+key comes from Key Vault. Only a repository still calling the deprecated
+`pages-deploy.yml` (.github#360, removed in .github#283) needs
+`RELEASE_APP_ID` and the repository secret; none does (checked in
+.github#360).
 `lib-publish.yml`'s Storybook deploy reads no variable (.github#173). `id-token: write` is
 required even though only the push job uses it: GitHub checks a reusable
 workflow's job permissions against the caller's grant when the run starts,
@@ -320,9 +322,10 @@ job) mint with `actions/release-app-token` too, so their callers grant
 and no `private-key` (their `RELEASE_APP_PRIVATE_KEY` secret is accepted and
 ignored); the action's `private-key` input stays for direct callers until
 every releasing repository reads Key Vault.
-`pages-deploy.yml` keeps the repository secret for now: its previews run on
-pull requests, which a main-only credential never serves, and its marketing
-callers move with their preview issues. Production deploys use
+`pages-deploy.yml` keeps the repository secret on `@v1`: moving it to Key
+Vault would need `id-token: write` from every caller. It is deprecated
+(.github#360) with no caller, and goes in the next major
+(.github#283). Production deploys use
 [`pages-deploy-production.yml`](../.github/workflows/pages-deploy-production.yml)
 instead (.github#126): Key Vault only, no repository secret
 ([pages.md](pages.md#production-deploys-pages-deploy-productionyml)).
