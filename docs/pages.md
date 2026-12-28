@@ -101,6 +101,12 @@ See the README for inputs, secrets, and caller shape.
   fixed one such as 4321) and must not reuse a server that is already
   running (`reuseExistingServer: false`): another job's server could
   otherwise answer its tests.
+- **Regular files only** (.github#341): before "Upload dist", any symlink in
+  `dist_path`, even one that stays inside the workspace, fails the job, and
+  so does a `dist_path` that is the workspace root. upload-artifact would
+  upload the symlink's target, such as the caller's source or `.git`. Copy
+  files into the output instead of linking them. `dist_path` itself may be
+  a symlink inside the workspace.
 - **Outputs `site_url` and `site_title`**, read from the built
   `index.html`. `site_url` is the `<link rel="canonical">` href; a missing
   link gives an empty output, and an href that is not an absolute `http(s)`
