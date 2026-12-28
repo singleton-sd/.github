@@ -15,7 +15,7 @@ AEDT). It runs semantic-release on every merge to the default branch.
 | `docs:`, `chore:`, `ci:`, `test:`, `refactor:`, `style:`, `build:` only | none |
 | `feat!:` or a `BREAKING CHANGE:` footer | **fails the run**, unless a milestone or `release_type: major` asks for the major |
 | Milestone `vX.Y.Z ...` closed | exactly `X.Y.Z`; it must be the next patch, minor or major after the latest tag, or the run fails. Re-closing a released milestone does nothing. |
-| Milestone closed whose title does not start with `v<digit>` (`Visual polish`) | nothing: a planning milestone, `released=false`. A `v…` title that is malformed (`v1.2`) or not the next version still fails. |
+| Milestone closed whose title does not start with `v<digit>` (`Visual polish`) | nothing: a planning milestone, `released=false`. A `v…` title that is malformed (`v1.2`) or not the next version still fails. Don't start a planning title with `V<digit>` or whitespace: the documented caller's group would queue it (or run a release outside the queue), and the run warns (.github#328, .github#307). |
 | `workflow_dispatch` with `release_type` | that type (`major` included) |
 
 A release is one commit `chore(release): vX.Y.Z [skip ci]` on the default
@@ -117,9 +117,24 @@ jobs:
     # Templates only: copies made from the template never release.
     if: github.repository == 'singleton-sd/react-app-template'
     # On the job, not the workflow: a run skipped by the `if` above then
-    # never holds or queues the group.
+    # never holds or queues the group. A closed planning milestone (title
+    # not v<digit>) gets a group of its own: GitHub keeps only the newest
+    # waiting run in a group, so its no-op run could otherwise replace a
+    # waiting push run (.github#303). Same rule as assets.md's caller. A
+    # title with a leading space stays in the queue (release-version trims
+    # it); other leading whitespace (a tab) can't be tested here, so start
+    # release titles with v<digit> (release-version warns, .github#307).
     concurrency:
-      group: release-version
+      group: >-
+        ${{ github.event_name == 'milestone'
+        && !(startsWith(github.event.milestone.title, ' ')
+        || startsWith(github.event.milestone.title, 'v0') || startsWith(github.event.milestone.title, 'v1')
+        || startsWith(github.event.milestone.title, 'v2') || startsWith(github.event.milestone.title, 'v3')
+        || startsWith(github.event.milestone.title, 'v4') || startsWith(github.event.milestone.title, 'v5')
+        || startsWith(github.event.milestone.title, 'v6') || startsWith(github.event.milestone.title, 'v7')
+        || startsWith(github.event.milestone.title, 'v8') || startsWith(github.event.milestone.title, 'v9'))
+        && format('release-noop-{0}', github.run_id)
+        || 'release-version' }}
       cancel-in-progress: false
     permissions:
       contents: read

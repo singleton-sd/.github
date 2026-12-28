@@ -14,6 +14,7 @@ import {
   checkInputs,
   hardenGitEnv,
   isReleaseMilestone,
+  milestoneQueueWarning,
   normalizeReleaseType,
   onlyReleaseCommitsSince,
   refuseCallerConfig,
@@ -83,7 +84,8 @@ async function runChild(args) {
   const line = res.stdout.split('\n').find((l) => l.startsWith('RESULT ') || l.startsWith('ERROR '));
   if (!line) throw new Error(`no result from child: ${res.stderr}`);
   if (line.startsWith('ERROR ')) throw new Error(JSON.parse(line.slice(6)).join(' | '));
-  return JSON.parse(line.slice(7));
+  // The child writes run()'s stdout to stderr (run-child.mjs).
+  return { ...JSON.parse(line.slice(7)), log: res.stderr };
 }
 
 const release = (f, extra = {}) =>
@@ -506,6 +508,39 @@ test('closing a milestone not named v<version> is a clean no-op', async () => {
   }
   assert.equal(git(f.origin, 'tag', '--list'), 'v0.4.2');
   assert.equal(git(f.origin, 'rev-parse', 'main'), head);
+});
+
+// .github#328, .github#307: the documented callers' group keeps "V2 ..." and
+// " Visual polish" in the release queue, and runs "\tv1.2.0" outside it.
+test('a milestone the caller group misfiles warns', async () => {
+  const f = fixture({ tags: ['v0.4.2'] });
+  commit(f.work, 'feat: would be a minor');
+  for (const title of ['V2 roadmap', 'V1.2.0', ' Visual polish']) {
+    const out = await release(f, { milestoneTitle: title, eventName: 'milestone' });
+    assert.equal(out.released, false, title);
+    assert.match(out.log, /::warning::Milestone ".*" joined the release queue but is not a release milestone/, title);
+  }
+  for (const title of ['Visual polish', 'vNext']) {
+    assert.doesNotMatch((await release(f, { milestoneTitle: title, eventName: 'milestone' })).log, /::warning::/, title);
+  }
+  // Push and dispatch runs are always in the queue, whatever milestone_title says.
+  for (const eventName of ['push', 'workflow_dispatch', '']) {
+    assert.doesNotMatch((await release(f, { milestoneTitle: 'V2 roadmap', eventName })).log, /::warning::/, eventName);
+  }
+  const out = await release(f, { milestoneTitle: '\tv0.5.0', eventName: 'milestone' });
+  assert.equal(out.version, '0.5.0');
+  assert.match(out.log, /::warning::Milestone "\\u0009v0\.5\.0" releases, but .* outside the release queue/);
+});
+
+test('milestoneQueueWarning matches the caller group', () => {
+  const queued = (t) => milestoneQueueWarning(t).includes('joined the release queue');
+  const outside = (t) => milestoneQueueWarning(t).includes('outside the release queue');
+  for (const t of ['', 'v1.2.0', ' v1.2.0', '  v1', 'Visual polish', 'vNext', 'version 2', '1.2.0']) assert.equal(milestoneQueueWarning(t), '', JSON.stringify(t));
+  for (const t of ['V1', 'V2 roadmap', ' Visual polish', ' V1']) assert.ok(queued(t), JSON.stringify(t));
+  for (const t of ['\tv1.2.0', '\u00a0v1.2.0', '\nv1']) assert.ok(outside(t), JSON.stringify(t));
+  assert.ok(!milestoneQueueWarning('V2\r\n::stop-commands::x').includes('\n::'), 'title is escaped');
+  // % is encoded, so the runner shows the title as typed.
+  assert.match(milestoneQueueWarning('V2 50%25 done'), /"V2 50%2525 done"/);
 });
 
 test('release_type auto lets commit types decide', async () => {
