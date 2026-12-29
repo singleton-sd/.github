@@ -29,7 +29,11 @@ case "$1" in
     if [ "${registry}" = https://registry.npmjs.org/ ]; then answer "${NPMJS_VIEW}"
     elif [ "$3" = dist-tags.latest ]; then answer "${GH_LATEST}"
     else answer "${GH_VIEW}"; fi ;;
-  publish) exit 0 ;;
+  publish)
+    [ -z "${PUBLISH_OUT-}" ] || printf '%b\n' "${PUBLISH_OUT}"
+    # npm writes its warn and notice lines to stderr.
+    [ -z "${PUBLISH_ERR-}" ] || printf '%b\n' "${PUBLISH_ERR}" >&2
+    exit "${PUBLISH_RC:-0}" ;;
   *) echo "unexpected npm $*" >&2; exit 9 ;;
 esac
 STUB
@@ -53,12 +57,15 @@ run() {
   local name="${7:-@singleton-sd/demo-assets}" extra="${8-}"
   INTEGRITY="$(make_tarball "${T}/art" "${name}" 1.2.0 "${extra}")"
   npmjs="${npmjs//SAME/${INTEGRITY}}"; gh="${gh//SAME/${INTEGRITY}}"
-  : > "${T}/log"; : > "${T}/gho"
+  : > "${T}/log"; : > "${T}/gho"; rm -rf "${T}/tmp"; mkdir "${T}/tmp"
   local rc=0
   (cd "${T}" && env PATH="${T}/bin:${PATH}" NPM_LOG="${T}/log" NAME="${name}" VERSION=1.2.0 \
     ARTIFACT_DIR="${T}/art" REPO_PRIVATE="${private}" GITHUB_OUTPUT="${T}/gho" \
     NPMJS_VIEW="${npmjs}" GH_VIEW="${gh}" GH_LATEST="${latest}" NPM_PUBLISH="${NPM_PUBLISH_IN:-true}" \
-    NPMJS_ATTEMPTS=3 NPMJS_DELAY=0 bash "${script}") > "${T}/out" 2>&1 || rc=$?
+    NPMJS_ATTEMPTS=3 NPMJS_DELAY=0 PUBLISH_OUT="${PUBLISH_OUT-}" PUBLISH_ERR="${PUBLISH_ERR-}" PUBLISH_RC="${PUBLISH_RC:-0}" TMPDIR="${T}/tmp" \
+    bash "${SCRIPT:-${script}}") > "${T}/out" 2> "${T}/err" || rc=$?
+  # The stdout stream alone keeps its order in ${T}/stdout; ${T}/out has both.
+  cp "${T}/out" "${T}/stdout"; cat "${T}/err" >> "${T}/out"
   if { [ "${expect}" = ok ] && [ "${rc}" -ne 0 ]; } || { [ "${expect}" = fail ] && [ "${rc}" -eq 0 ]; }; then
     echo "not ok - ${case}: exit ${rc}, expected ${expect}"; cat "${T}/out"; exit 1
   fi
@@ -147,5 +154,37 @@ check "publishConfig.access public (every asset repo has it): publishes" \
 run escape fail false $'sha512-x\n::stop-commands::t' E404 E404
 check "npm output in the error is encoded (.github#197)" \
   '! grep -q "^::stop-commands::" "${T}/out"'
+
+# The workflow commands the runner would read in the step's output.
+# commands [out|stdout|err]: the workflow commands the runner reads there.
+commands() {
+  node -e 'import(process.argv[1]).then((m) => console.log(m.runnerCommands(require("fs").readFileSync(process.argv[2], "utf8")).join(" ")))' \
+    "${here}/workflow-command.mjs" "${T}/${1:-out}"
+}
+# shellcheck disable=SC2034 # read by the check conditions, which run through eval
+MATCHERS="remove-matcher remove-matcher remove-matcher"
+
+# npm publish prints caller manifest values (a warning quotes `bin`): it runs
+# with workflow commands stopped and setup-node's matchers removed (.github#395).
+PUBLISH_OUT='::error::spoofed\nx\r::warning::cr' \
+  PUBLISH_ERR='npm warn package-json No bin file found at ##[warning]pwned\nnpm warn x(1,1): error TS1: forged' \
+  run publish-output ok true ERR E404 E404
+check "npm publish output runs no workflow command" \
+  '[ "$(commands stdout)" = "${MATCHERS} stop-commands resume" ] && [ -z "$(commands err)" ] && grep -q pwned "${T}/out" && grep -qx published=true "${T}/gho"'
+
+PUBLISH_OUT='##[error]fake' PUBLISH_RC=2 run publish-fails fail true ERR E404 E404
+# The error must follow the resume on the same stream (stdout), or the
+# runner may read it while commands are still stopped.
+check "a failed npm publish resumes commands, then errors, and leaves no temp file" \
+  '[ "$(commands stdout)" = "${MATCHERS} stop-commands resume error" ] && [ -z "$(commands err)" ] && grep -q "::error::npm publish failed for @singleton-sd/demo-assets@1.2.0" "${T}/out" && ! grep -q published=true "${T}/gho" && [ -z "$(ls -A "${T}/tmp")" ]'
+
+# A commands-stopped.mjs that exits 0 without running npm must not count as
+# a publish: the script's own directory, with that one file replaced.
+mkdir -p "${T}/noop"
+for f in assets-github-packages.sh lib-publish-verify.mjs npm-backport-tag.sh; do ln -s "${here}/${f}" "${T}/noop/${f}"; done
+echo '// does nothing' > "${T}/noop/commands-stopped.mjs"
+SCRIPT="${T}/noop/assets-github-packages.sh" run publish-noop fail true ERR E404 E404
+check "a wrapper that exits 0 without running npm fails the step" \
+  '[ "$(published)" = 0 ] && grep -q "^::error::npm publish did not run" "${T}/stdout" && [ -z "$(commands err)" ] && ! grep -q published=true "${T}/gho"'
 
 echo "# pass ${pass}"
