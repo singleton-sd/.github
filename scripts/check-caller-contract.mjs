@@ -8,9 +8,9 @@
  *     [--enforce-banned-steps true|false] [--json-out PATH]
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
@@ -105,6 +105,129 @@ export function listCallerWorkflowFiles(root) {
     ...listYaml(join(root, "workflow-templates")),
   ];
 }
+
+// The caller's own composite and container actions (.github#426): every
+// action.yml or action.yaml under actions/ or .github/actions/, at any
+// depth. The runner follows symbolic links, so the walk does too, but only
+// to targets inside the repository and never into a directory twice. A
+// link out of the repository, or an entry that can't be read, is returned
+// in `skipped` with the reason, so it is reported rather than passed.
+export function walkCallerActionFiles(root) {
+  const files = [];
+  const skipped = [];
+  let realRoot;
+  try {
+    realRoot = realpathSync(root);
+  } catch {
+    return { files, skipped };
+  }
+  const inside = (real) => real === realRoot || real.startsWith(realRoot + sep);
+  const seen = new Set();
+  const walk = (dir) => {
+    let real;
+    let names;
+    try {
+      real = realpathSync(dir);
+      // The start directories too: actions/ itself may be a link.
+      if (!inside(real)) {
+        skipped.push({ path: dir, reason: "is a symbolic link out of the repository" });
+        return;
+      }
+      if (!statSync(real).isDirectory() || seen.has(real)) return;
+      seen.add(real);
+      names = readdirSync(real).sort();
+    } catch (err) {
+      if (existsSync(dir)) skipped.push({ path: dir, reason: `can't be read (${err && err.code ? err.code : "error"})` });
+      return;
+    }
+    for (const name of names) {
+      if (name === "node_modules" || name === ".git") continue;
+      const path = join(dir, name);
+      try {
+        const target = realpathSync(path);
+        if (!inside(target)) {
+          skipped.push({ path, reason: "is a symbolic link out of the repository" });
+          continue;
+        }
+        const stat = statSync(target);
+        if (stat.isDirectory()) {
+          walk(path);
+        } else if (stat.isFile() && (name === "action.yml" || name === "action.yaml")) {
+          files.push(path);
+        }
+      } catch (err) {
+        skipped.push({ path, reason: `can't be read (${err && err.code ? err.code : "error"})` });
+      }
+    }
+  };
+  walk(join(root, "actions"));
+  walk(join(root, ".github", "actions"));
+  return { files, skipped };
+}
+
+export function listCallerActionFiles(root) {
+  return walkCallerActionFiles(root).files;
+}
+
+// The local actions (uses: ./path) a workflow's steps or a composite
+// action's steps name. A job-level uses: ./ is a reusable workflow, which
+// is already read as a workflow file.
+function localStepUses(loaded) {
+  const out = [];
+  const add = (steps) => {
+    if (!Array.isArray(steps)) return;
+    for (const step of steps) {
+      if (step && typeof step === "object" && typeof step.uses === "string" && step.uses.startsWith("./")) out.push(step.uses);
+    }
+  };
+  const jobs = loaded && typeof loaded.jobs === "object" && !Array.isArray(loaded.jobs) ? loaded.jobs : {};
+  for (const job of Object.values(jobs)) {
+    if (job && typeof job === "object") add(job.steps);
+  }
+  const runs = loaded && typeof loaded.runs === "object" && !Array.isArray(loaded.runs) ? loaded.runs : null;
+  if (runs) add(runs.steps);
+  return out;
+}
+
+// The action file a local uses: names, as the runner resolves it from the
+// repository root: <path>/action.yml, else <path>/action.yaml. Returns
+// { file } (null when there is none) or { skipped } when the path leaves
+// the repository.
+function resolveLocalAction(root, uses) {
+  const dir = join(root, uses.slice(2));
+  let realRoot;
+  try {
+    realRoot = realpathSync(root);
+  } catch {
+    return { file: null };
+  }
+  for (const name of ["action.yml", "action.yaml"]) {
+    const file = join(dir, name);
+    let real;
+    try {
+      real = realpathSync(file);
+    } catch {
+      continue;
+    }
+    if (real !== realRoot && !real.startsWith(realRoot + sep)) {
+      return { skipped: { path: file, reason: "is a symbolic link out of the repository" } };
+    }
+    try {
+      if (statSync(real).isFile()) return { file };
+    } catch {
+      continue;
+    }
+  }
+  const lexical = relative(root, dir);
+  if (lexical === ".." || lexical.startsWith(`..${sep}`)) {
+    return { skipped: { path: dir, reason: "is outside the repository" } };
+  }
+  return { file: null };
+}
+
+// Findings from a caller's action.yml are warnings for one v1 release, then
+// errors with .github#412 step 2 (.github#426, Pato's .github#412 option A).
+const ACTION_FILE_NOTE = "a warning in an action.yml for now; an error from the next v1 release (.github#426)";
 
 function repoOfUses(uses) {
   const at = uses.lastIndexOf("@");
@@ -279,12 +402,44 @@ function collectFindings(rel, loaded, banned, enforceBannedSteps) {
   return { errors, warnings };
 }
 
+// A Docker container action's runs.image: the runner matches using: docker
+// and the docker:// prefix in any case (as lint-contract does, .github#410).
+const DOCKER_IMAGE_DIGEST = /^docker:\/\/[^@\s]+@sha256:[0-9a-f]{64}$/;
+
+function collectActionFindings(rel, loaded, banned, enforceBannedSteps) {
+  const runs = loaded.runs && typeof loaded.runs === "object" && !Array.isArray(loaded.runs) ? loaded.runs : {};
+  const using = String(runs.using ?? "").toLowerCase();
+  let found = { errors: [], warnings: [] };
+  if (using === "composite" && Array.isArray(runs.steps)) {
+    // The same step checks as a workflow job's, without job-level rules.
+    found = collectFindings(rel, { jobs: { composite: { permissions: {}, steps: runs.steps } } }, banned, enforceBannedSteps);
+  }
+  const warnings = [...found.errors, ...found.warnings];
+  const image = runs.image;
+  if (
+    using === "docker" &&
+    typeof image === "string" &&
+    image.slice(0, 9).toLowerCase() === "docker://" &&
+    !DOCKER_IMAGE_DIGEST.test(`docker://${image.slice(9)}`)
+  ) {
+    warnings.push({
+      rule: "docker-digest",
+      message: `${rel}: runs.image ${image} is not pinned by digest; pin it as docker://<image>@sha256:<digest>`,
+    });
+  }
+  return warnings.map((item) => ({ ...item, message: `${item.message} (${ACTION_FILE_NOTE})` }));
+}
+
 export function checkCallerContract(root, options = {}) {
   const enforceBannedSteps = options.enforceBannedSteps !== false;
   const banned = options.bannedSteps || loadBannedSteps(options.bannedStepsPath);
   const files = listCallerWorkflowFiles(root);
   const errors = [];
   const warnings = [];
+  const localRefs = [];
+  // The runner resolves uses: ./path from the checkout root, which differs
+  // from root when security-scan's working_directory is set.
+  const repoRoot = options.repoRoot ? resolve(options.repoRoot) : root;
 
   if (files.length === 0) {
     errors.push({
@@ -320,14 +475,74 @@ export function checkCallerContract(root, options = {}) {
     const found = collectFindings(rel, loaded, banned, enforceBannedSteps);
     errors.push(...found.errors);
     warnings.push(...found.warnings);
+    localRefs.push(...localStepUses(loaded));
   }
 
-  return { errors, warnings, files };
+  // Every finding here, a parse error included, is a warning (.github#426).
+  // The action files are those under actions/ and .github/actions/, plus
+  // every local action a workflow or a composite step names, wherever it
+  // is (the runner loads ./tools/x as readily as ./actions/x).
+  const walked = walkCallerActionFiles(repoRoot);
+  const actionFiles = [];
+  const seenFiles = new Set();
+  const skippedKeys = new Set();
+  const unread = (item) => {
+    const key = `${item.path}\n${item.reason}`;
+    if (skippedKeys.has(key)) return;
+    skippedKeys.add(key);
+    warnings.push({
+      rule: "action-unread",
+      message: `${relative(repoRoot, item.path).replace(/\\/g, "/")} ${item.reason}, so its actions were not checked (${ACTION_FILE_NOTE})`,
+    });
+  };
+  const queue = [...walked.files];
+  walked.skipped.forEach(unread);
+  const enqueueRefs = (refs) => {
+    for (const ref of refs) {
+      const resolved = resolveLocalAction(repoRoot, ref);
+      if (resolved.skipped) unread(resolved.skipped);
+      else if (resolved.file) queue.push(resolved.file);
+    }
+  };
+  enqueueRefs(localRefs);
+  while (queue.length > 0) {
+    const file = queue.shift();
+    let key;
+    try {
+      key = realpathSync(file);
+    } catch {
+      key = file;
+    }
+    if (seenFiles.has(key)) continue;
+    seenFiles.add(key);
+    actionFiles.push(file);
+    const rel = relative(repoRoot, file).replace(/\\/g, "/");
+    let loaded;
+    try {
+      loaded = loadYaml(readFileSync(file, "utf8"));
+    } catch (err) {
+      const line = err && typeof err.line === "number" && err.line > 0 ? err.line : 0;
+      warnings.push({
+        rule: "yaml-parse",
+        message: `${line ? `YAML parse error in ${rel} at line ${line}` : `YAML parse error in ${rel}`} (${ACTION_FILE_NOTE})`,
+      });
+      continue;
+    }
+    if (!loaded || typeof loaded !== "object" || Array.isArray(loaded)) {
+      warnings.push({ rule: "yaml-parse", message: `${rel}: expected a mapping (${ACTION_FILE_NOTE})` });
+      continue;
+    }
+    warnings.push(...collectActionFindings(rel, loaded, banned, enforceBannedSteps));
+    enqueueRefs(localStepUses(loaded));
+  }
+
+  return { errors, warnings, files: [...files, ...actionFiles] };
 }
 
 function parseArgs(argv) {
   const args = {
     root: process.cwd(),
+    repoRoot: "",
     bannedStepsPath: DEFAULT_BANNED,
     enforceBannedSteps: true,
     jsonOut: "",
@@ -342,6 +557,11 @@ function parseArgs(argv) {
       i += 1;
     } else if (arg.startsWith("--root=")) {
       args.root = arg.slice("--root=".length);
+    } else if (arg === "--repo-root") {
+      args.repoRoot = argv[i + 1] || "";
+      i += 1;
+    } else if (arg.startsWith("--repo-root=")) {
+      args.repoRoot = arg.slice("--repo-root=".length);
     } else if (arg === "--banned-steps") {
       args.bannedStepsPath = argv[i + 1] || args.bannedStepsPath;
       i += 1;
@@ -374,13 +594,14 @@ export function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   if (args.help) {
     process.stdout.write(
-      "Usage: node scripts/check-caller-contract.mjs [--root DIR] [--banned-steps PATH] [--enforce-banned-steps true|false] [--json-out PATH]\n",
+      "Usage: node scripts/check-caller-contract.mjs [--root DIR] [--repo-root DIR] [--banned-steps PATH] [--enforce-banned-steps true|false] [--json-out PATH]\n",
     );
     return 0;
   }
   const result = checkCallerContract(args.root, {
     bannedStepsPath: args.bannedStepsPath,
     enforceBannedSteps: args.enforceBannedSteps,
+    repoRoot: args.repoRoot,
   });
   for (const warning of result.warnings) {
     process.stderr.write(`::warning::${escapeData(warning.message)}\n`);
