@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -15,6 +15,8 @@ import {
   lintRepo,
   parseLock,
   parseUsesLines,
+  loadYaml,
+  collectThirdPartyPins,
 } from "./lint-contract.mjs";
 import { runnerCommands } from "./workflow-command.mjs";
 
@@ -239,6 +241,29 @@ test("parseUsesLines matches compact list-item uses", () => {
   assert.equal(pins[0].uses, "./actions/sample");
 });
 
+test("parseUsesLines reads quoted keys and quoted values (.github#407)", () => {
+  const sha = "a".repeat(40);
+  const pins = parseUsesLines(
+    [
+      `      - "uses": actions/checkout@${sha} # v6.0.0`,
+      `        'uses': actions/checkout@${sha} # v6.0.1`,
+      `        uses: "actions/checkout@${sha}" # v6.0.2`,
+      `      - "uses": 'actions/checkout@${sha}'`,
+      `        uses: actions/checkout@v6`,
+      `        uses: # a comment, no value`,
+      `        notuses: actions/checkout@${sha} # v1`,
+      `        "uses"x: actions/checkout@${sha} # v1`,
+    ].join("\n"),
+  );
+  assert.deepEqual(pins, [
+    { uses: `actions/checkout@${sha}`, version: "v6.0.0" },
+    { uses: `actions/checkout@${sha}`, version: "v6.0.1" },
+    { uses: `actions/checkout@${sha}`, version: "v6.0.2" },
+    { uses: `actions/checkout@${sha}`, version: "" },
+    { uses: "actions/checkout@v6", version: "" },
+  ]);
+});
+
 test("passing tree is clean", () => {
   const root = tempRoot();
   const result = passingTree(root);
@@ -271,6 +296,230 @@ test("unpinned uses fail", () => {
   const result = lintRepo(root);
   assert.ok(result.errors.some((error) => error.includes("unpinned uses")));
 });
+
+test("a quoted uses: key is linted and locked like a bare one (.github#407)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  const quote = (text) => text.replace(/^([ \t]*(?:- )?)uses: /gm, '$1"uses": ');
+  // Every pin quoted: each is still collected, so its lock entry isn't
+  // called unused.
+  const dir = join(root, ".github/workflows");
+  for (const name of readdirSync(dir).filter((n) => n.endsWith(".yml"))) {
+    write(root, `.github/workflows/${name}`, quote(readFileSync(join(dir, name), "utf8")));
+  }
+  assert.match(readFileSync(join(dir, "pages-build.yml"), "utf8"), /"uses": /);
+  assert.deepEqual(lintRepo(root).errors, []);
+  // Tag-pinned and quoted: still refused.
+  write(
+    root,
+    ".github/workflows/pages-build.yml",
+    quote(reusableWorkflow().replace(PIN_LINE, "actions/checkout@v4")),
+  );
+  assert.ok(lintRepo(root).errors.some((error) => error.includes("unpinned uses: actions/checkout@v4")));
+});
+
+test("a uses: the line reader can't see fails loudly (.github#407)", () => {
+  const tag = "docker/login-action@v3";
+  // Each is valid YAML that actionlint accepts; none is a block uses: line.
+  const shapes = {
+    "space before colon": `      - uses : ${tag}\n`,
+    "quoted key, space before colon": `      - "uses" : ${tag}\n`,
+    "complex key": `      - ? uses\n        : ${tag}\n`,
+    "!!str tag": `      - uses: !!str ${tag}\n`,
+    "anchor": `      - uses: &pin ${tag}\n`,
+    "value on the next line": `      - uses:\n          ${tag}\n`,
+    "flow mapping": `      - {uses: ${tag}}\n`,
+    "quoted flow mapping": `      - {"uses": "${tag}"}\n`,
+    "escaped key": `      - "u\\x73es": ${tag}\n`,
+    "folded block scalar": `      - uses: >-\n          ${tag}\n`,
+  };
+  for (const [name, steps] of Object.entries(shapes)) {
+    const root = tempRoot();
+    passingTree(root);
+    write(root, ".github/workflows/probe.yml", probeWorkflow(steps));
+    const errors = lintRepo(root).errors;
+    assert.ok(
+      errors.some((e) => e.startsWith(`.github/workflows/probe.yml: uses: ${tag} at line `) && e.includes("must be written as a block")),
+      `${name}: ${errors.join("\n")}`,
+    );
+  }
+  // Job-level and composite flow sequences too.
+  const root = tempRoot();
+  passingTree(root);
+  write(root, ".github/workflows/probe.yml", `name: probe\non: push\npermissions: {}\njobs: {a: {uses: ./x.yml}}\n`);
+  write(root, "actions/probe/action.yml", `name: probe\ndescription: x\nruns:\n  using: composite\n  steps: [{uses: ${tag}}]\n`);
+  const errors = lintRepo(root).errors;
+  assert.ok(errors.some((e) => e.startsWith(".github/workflows/probe.yml: uses: ./x.yml at line 4 must be written")), errors.join("\n"));
+  assert.ok(errors.some((e) => e.startsWith(`actions/probe/action.yml: uses: ${tag} at line 5 must be written`)), errors.join("\n"));
+});
+
+const PROBE_SHA = "b".repeat(40);
+function probeWorkflow(steps) {
+  return `name: probe\non: push\npermissions: {}\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    steps:\n${steps}`;
+}
+
+test("uses: text that isn't a job or step uses: is not a pin (.github#407)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  write(
+    root,
+    ".github/workflows/probe.yml",
+    probeWorkflow(
+      `      - run: |\n          cat <<'YAML'\n          uses: evil/x@v1\n          uses: evil/y@${PROBE_SHA} # v1.0.0\n          YAML\n` +
+        `      - uses: ./actions/sample\n        with:\n          uses: some-input\n`,
+    ).replace("    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        include:\n          - uses: node20\n"),
+  );
+  const result = lintRepo(root, { writeLock: true });
+  assert.deepEqual(result.errors, []);
+  assert.doesNotMatch(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8"), /evil/);
+});
+
+test("a hidden uses: can't hide behind a decoy line of the same value (.github#407)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  const pin = `evil/x@${PROBE_SHA}`;
+  write(root, ".github/workflows/probe.yml", probeWorkflow(`      - {uses: ${pin}}\n      - run: |\n          uses: ${pin} # v9.9.9\n`));
+  const errors = lintRepo(root).errors;
+  assert.ok(errors.some((e) => e.startsWith(`.github/workflows/probe.yml: uses: ${pin} at line 8 must be written`)), errors.join("\n"));
+});
+
+test("a step reused through an alias or merge key is one pin (.github#407)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  write(
+    root,
+    ".github/workflows/probe.yml",
+    `name: probe\non: push\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - &co\n        uses: ${PIN_LINE}\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - *co\n      - <<: *co\n        name: merged\n`,
+  );
+  assert.deepEqual(lintRepo(root).errors, []);
+  // An anchored mapping that itself merges, merged again after PyYAML has
+  // flattened it in place: valid YAML, not a repeated key.
+  assert.deepEqual(loadYaml("base: &base {name: a, uses: x}\njobs: {a: {steps: [&s1 {<<: *base, name: x}]}, b: {<<: *s1}}\n").jobs.b, {
+    name: "x",
+    uses: "x",
+  });
+});
+
+test("the uses: YAML keeps is the one checked (.github#407)", () => {
+  const pinned = `actions/checkout@${"a".repeat(40)}`;
+  const cases = {
+    // A step's own key overrides the merged one.
+    "merge override": `x: &b {name: b, uses: ${pinned}}\n` + probeWorkflow(`      - <<: *b\n        uses: evil/x@main\n`),
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    const root = tempRoot();
+    passingTree(root);
+    write(root, ".github/workflows/probe.yml", text);
+    const errors = lintRepo(root).errors;
+    assert.ok(errors.includes(".github/workflows/probe.yml: unpinned uses: evil/x@main"), `${name}: ${errors.join("\n")}`);
+  }
+});
+
+test("pin lines are found by YAML's own line breaks (.github#407)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  const sha = "a".repeat(40);
+  // Lone \r breaks: a split on \n alone would read the decoy line below.
+  write(
+    root,
+    ".github/workflows/probe.yml",
+    `on: push\r# x\r# y\nname: probe\npermissions: {}\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: a/b@${sha}\n        with:\n          uses: a/b@${sha} # v1.0.0\n`,
+  );
+  const errors = lintRepo(root).errors;
+  assert.ok(errors.includes(`.github/workflows/probe.yml: uses: a/b@${sha} is missing a # vX.Y.Z comment`), errors.join("\n"));
+});
+
+test("a YAML parse error keeps its message on one line (.github#407)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  write(root, ".github/workflows/probe.yml", "jobs:\n  a: [\n");
+  const error = lintRepo(root).errors.find((e) => e.startsWith(".github/workflows/probe.yml: YAML parse error: "));
+  assert.ok(error);
+  assert.doesNotMatch(error, /\n/);
+  assert.match(error, /line \d+, column \d+/);
+});
+
+test("a repeated key in a workflow is an error, not a hidden value (.github#407)", () => {
+  const pinned = `actions/checkout@${"a".repeat(40)}`;
+  const cases = {
+    "uses twice": probeWorkflow(`      - uses: docker/login-action@v3\n        uses: ${pinned} # v1.0.0\n`),
+    "steps twice": probeWorkflow(`      - uses: docker/login-action@v3\n    steps:\n      - uses: ${pinned} # v1.0.0\n`),
+    "jobs twice": `${probeWorkflow(`      - uses: docker/login-action@v3\n`)}jobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ${pinned} # v1.0.0\n`,
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    const root = tempRoot();
+    passingTree(root);
+    write(root, ".github/workflows/probe.yml", text);
+    const errors = lintRepo(root).errors;
+    assert.ok(
+      errors.some((e) => e.startsWith(".github/workflows/probe.yml: YAML parse error: ") && e.includes("found duplicate key")),
+      `${name}: ${errors.join("\n")}`,
+    );
+  }
+});
+
+test("a hidden uses: turns off lock pruning (.github#407)", () => {
+  const root = tempRoot();
+  const generated = passingTree(root);
+  // Every pinned step as "uses :": nothing is collected, so without the
+  // guard the lock would be pruned to nothing.
+  const dir = join(root, ".github/workflows");
+  for (const name of readdirSync(dir).filter((n) => n.endsWith(".yml"))) {
+    write(root, `.github/workflows/${name}`, readFileSync(join(dir, name), "utf8").replace(/^([ \t]*(?:- )?)uses: /gm, "$1uses : "));
+  }
+  const result = lintRepo(root, { writeLock: true });
+  assert.ok(result.errors.some((e) => e.includes("must be written as a block")));
+  // workflows: lists are rebuilt from what was collected; the entries stay.
+  const before = parseLock(generated.lock).dependencies;
+  const after = parseLock(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8")).dependencies;
+  assert.ok(Object.keys(before).length > 0);
+  assert.deepEqual(after, before);
+});
+
+test("a file that doesn't parse turns off lock pruning (.github#407)", () => {
+  const root = tempRoot();
+  const generated = passingTree(root);
+  // A pin only this file uses, locked while the file still parses.
+  const only = probeWorkflow(`      - uses: only/here@${PROBE_SHA} # v1.0.0\n`);
+  write(root, ".github/workflows/probe.yml", only);
+  assert.deepEqual(lintRepo(root, { writeLock: true }).errors, []);
+  const locked = readFileSync(join(root, ".github/workflows/actions.lock"), "utf8");
+  assert.match(locked, /only\/here@/);
+  assert.notEqual(locked, generated.lock);
+  // Valid for GitHub, but a date isn't JSON: loadYaml fails on it. The pin
+  // is now a flow mapping, which the line fallback can't see either.
+  write(
+    root,
+    ".github/workflows/probe.yml",
+    probeWorkflow(`      - {uses: only/here@${PROBE_SHA}}\n`).replace("permissions: {}\n", "permissions: {}\nenv: {SINCE: 2026-01-01}\n"),
+  );
+  const result = lintRepo(root, { writeLock: true });
+  assert.ok(result.errors.some((e) => e.startsWith(".github/workflows/probe.yml: YAML parse error")), result.errors.join("\n"));
+  assert.deepEqual(
+    parseLock(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8")).dependencies,
+    parseLock(locked).dependencies,
+  );
+});
+
+test("self-test caller check reads job uses:, not text in a run: script (.github#407)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  const path = join(root, ".github/workflows/self-test.yml");
+  const raw = readFileSync(path, "utf8");
+  assert.match(raw, /uses: \.\/\.github\/workflows\/pages-smoke\.yml/);
+  write(
+    root,
+    ".github/workflows/self-test.yml",
+    raw.replace("uses: ./.github/workflows/pages-smoke.yml", "uses: ./.github/workflows/pages-smoke-disabled.yml") +
+      `  decoy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          uses: ./.github/workflows/pages-smoke.yml\n`,
+  );
+  const errors = lintRepo(root).errors;
+  assert.ok(
+    errors.includes(".github/workflows/pages-smoke.yml: self-test.yml must call this workflow via uses: ./.github/workflows/pages-smoke.yml"),
+    errors.join("\n"),
+  );
+});
+
 
 test("missing permissions: {} fails", () => {
   const root = tempRoot();
@@ -817,8 +1066,50 @@ jobs:
   assert.equal(written.errors.join("\n"), "");
   const raw = readFileSync(join(root, ".github/workflows/self-ci.yml"), "utf8");
   assert.match(raw, /uses: azure\/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3\.1\.0/);
+  // The lock is built from the rewritten workflow, not the one read before.
+  const lock = parseLock(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8"));
+  assert.ok(lock.workflows[".github/workflows/self-ci.yml"].includes("azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906"), JSON.stringify(lock.workflows));
   const verified = lintRepo(root);
   assert.equal(verified.errors.join("\n"), "");
+  // A hand edit inside the block in a shape the lint refuses: the rewrite
+  // replaces it, so no error about the old line is left (.github#407).
+  const path = join(root, ".github/workflows/self-ci.yml");
+  writeFileSync(path, readFileSync(path, "utf8").replace("uses: azure/login@", "uses : azure/login@"));
+  assert.ok(lintRepo(root).errors.some((e) => e.includes("must be written as a block")));
+  assert.equal(lintRepo(root, { writeLock: true }).errors.join("\n"), "");
+  // The same for a hand edit that breaks the YAML: no stale parse error.
+  writeFileSync(path, readFileSync(path, "utf8").replace("uses: azure/login@", "uses: [azure/login@"));
+  assert.ok(lintRepo(root).errors.some((e) => e.includes("YAML parse error")));
+  assert.equal(lintRepo(root, { writeLock: true }).errors.join("\n"), "");
+  // ...and the repaired file is still linted: its other errors surface.
+  writeFileSync(
+    path,
+    readFileSync(path, "utf8")
+      .replace("uses: azure/login@", "uses: [azure/login@")
+      .replace("permissions: {}\n", "permissions: {}\nconcurrency:\n  group: ${{ github.workflow }}\n"),
+  );
+  const repaired = lintRepo(root, { writeLock: true }).errors;
+  assert.deepEqual(repaired, [".github/workflows/self-ci.yml: concurrency groups must not use github.workflow"]);
+});
+
+test("a self-test.yml that doesn't parse skips the caller check (.github#407)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  const path = join(root, ".github/workflows/self-test.yml");
+  writeFileSync(path, `${readFileSync(path, "utf8")}  broken: [\n`);
+  const errors = lintRepo(root).errors;
+  assert.ok(errors.some((e) => e.startsWith(".github/workflows/self-test.yml: YAML parse error")), errors.join("\n"));
+  assert.ok(!errors.some((e) => e.includes("must call this workflow")), errors.join("\n"));
+});
+
+test("collectThirdPartyPins: a file that stopped parsing since it was read is an error (.github#407)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  const rel = ".github/workflows/self-ci.yml";
+  const before = readFileSync(join(root, rel), "utf8");
+  write(root, rel, `${before}  broken: [\n`);
+  const collected = collectThirdPartyPins(root, new Map([[rel, { raw: before, pins: [], errors: [] }]]));
+  assert.ok(collected.errors.some((e) => e.startsWith(`${rel}: YAML parse error: `)), collected.errors.join("\n"));
 });
 
 test("write-lock preserves generated-pin indentation from the marker line", () => {
@@ -1025,7 +1316,7 @@ test("verify: an unused dependency entry fails", () => {
   );
   const result = lintRepo(root);
   assert.ok(
-    result.errors.some((error) => error === `.github/workflows/actions.lock: unused dependency ${OLD_LOGIN} (no uses: line this lint reads pins it); run node scripts/lint-contract.mjs --write-lock`),
+    result.errors.some((error) => error === `.github/workflows/actions.lock: unused dependency ${OLD_LOGIN} (no job or step uses: pins it); run node scripts/lint-contract.mjs --write-lock`),
     result.errors.join("\n"),
   );
   assert.deepEqual(lintRepo(root, { writeLock: true }).errors, []);
@@ -1132,7 +1423,7 @@ test("write-lock: a lock that isn't valid YAML is not overwritten", () => {
   const broken = `${generated.lock}garbage: [unclosed\n`;
   write(root, ".github/workflows/actions.lock", broken);
   const result = lintRepo(root, { writeLock: true });
-  assert.ok(result.errors.some((error) => error.includes("not valid YAML")), result.errors.join("\n"));
+  assert.ok(result.errors.some((error) => error.includes("not a readable lock")), result.errors.join("\n"));
   assert.equal(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8"), broken);
   // A lock that parses but has the wrong shape can't be read either.
   const listed = `${LOCK_HEADER}\nversion: 'v0.0.3'\nworkflows: {}\ndependencies:\n    - '${OLD_LOGIN}'\n`;
@@ -1142,4 +1433,25 @@ test("write-lock: a lock that isn't valid YAML is not overwritten", () => {
   // Empty or comment-only is a lock to regenerate, not an unreadable one.
   assert.equal(buildLock([], "\n").unreadable, false);
   assert.equal(buildLock([], `${LOCK_HEADER}\n`).unreadable, false);
+  // .github#405: dependencies null or missing next to stray top-level keys
+  // (dedented entries, a misspelled key) can't be read either; the lock
+  // this lint writes for no pins (dependencies: null) can.
+  const head = `${LOCK_HEADER}\nversion: 'v0.0.3'\nworkflows:\n`;
+  const dedented = generated.lock.replace(/^ {4}(?=\S)/gm, "");
+  assert.notEqual(dedented, generated.lock);
+  assert.equal(buildLock([], dedented).unreadable, true);
+  assert.equal(buildLock([], generated.lock.replace("dependencies:", "dependecies:")).unreadable, true);
+  assert.equal(buildLock([], head).unreadable, true);
+  assert.equal(buildLock([], `${head}dependencies:\n`).unreadable, false);
+  assert.equal(buildLock([], buildLock([], "").text).unreadable, false);
+  // A repeated key hides the first copy: a second dependencies: (a hand
+  // paste or a merge), or both sides of a conflict on one entry.
+  const deps = generated.lock.indexOf("dependencies:\n") + "dependencies:\n".length;
+  const entries = generated.lock.slice(deps);
+  const firstEntry = entries.slice(0, entries.search(/\n {4}'/) + 1 || entries.length);
+  assert.equal(buildLock([], `${generated.lock}dependencies:\n${firstEntry}`).unreadable, true);
+  assert.equal(buildLock([], `${generated.lock}${firstEntry}`).unreadable, true);
+  write(root, ".github/workflows/actions.lock", dedented);
+  assert.ok(lintRepo(root, { writeLock: true }).errors.some((error) => error.includes("not a readable lock")));
+  assert.equal(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8"), dedented);
 });
