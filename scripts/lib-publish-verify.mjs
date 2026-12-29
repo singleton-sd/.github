@@ -256,8 +256,12 @@ function profilePax(data) {
     const key = eq < 0 ? body : body.slice(0, eq);
     if (eq < 0 || !PROFILE_PAX_KEYS.has(key) || key in keys) throw new Error(`pax header key ${JSON.stringify(key)} is not allowed.`);
     keys[key] = body.slice(eq + 1);
-    // GNU tar refuses a malformed time; pack writes seconds, maybe fractional.
-    if (key !== 'path' && !/^[0-9]+(\.[0-9]+)?$/.test(keys[key])) throw new Error(`pax ${key} ${JSON.stringify(keys[key])} is not a number.`);
+    // Deliberately tighter than GNU tar, which refuses a malformed or
+    // out-of-range number (2^63 and up: exit 2): pack writes seconds, maybe
+    // fractional, well inside 12.9 digits (.github#393).
+    if (key !== 'path' && !/^[0-9]{1,12}(\.[0-9]{1,9})?$/.test(keys[key])) {
+      throw new Error(`pax ${key} ${JSON.stringify(keys[key])} is not a plain number of at most 12.9 digits.`);
+    }
     at += length;
   }
   return keys;
@@ -284,7 +288,7 @@ export function profileEntries(gz) {
     for (let i = 0; i < 512; i += 1) sum += i >= 148 && i < 156 ? 32 : header[i];
     if (profileNumber(header, 148, 8, 'checksum') !== sum) throw new Error('a tar header checksum is wrong.');
     const data = tar.subarray(at + 512, at + 512 + size);
-    if (data.length !== size) throw new Error('the tar archive is truncated.');
+    if (data.length !== size) throw new Error('the tar archive is truncated in an entry\'s data.');
     at += 512 + Math.ceil(size / 512) * 512;
     const flag = String.fromCharCode(header[156]);
     if (flag === 'x' && !pax) {
@@ -331,6 +335,22 @@ export function profileEntries(gz) {
   return { names, manifest };
 }
 
+// The pack-profile reader and npm's tar must list the same entries, in order,
+// and read the same package/package.json bytes (.github#311). No well-formed
+// archive differs today; this is the backstop if one reader changes
+// (.github#393). Returns npm's manifest entry.
+export function checkReadersAgree(name, profile, entries) {
+  const listed = entries.map((entry) => entry.name);
+  if (profile.names.length !== listed.length || profile.names.some((entry, i) => entry !== listed[i])) {
+    throw new Error(`${name}: tar readers list different entries; an archive they read differently is refused.`);
+  }
+  // Normalised as checkEntries does, which found exactly one.
+  const manifest = entries.find((entry) => entry.name.replace(/^\.\//, '').replace(/\/$/, '') === 'package/package.json');
+  if (!manifest || manifest.type === 'Directory') throw new Error(`${name}: package/package.json is not a file.`);
+  if (!profile.manifest?.equals(manifest.data)) throw new Error(`${name}: tar readers read different package/package.json bytes.`);
+  return manifest;
+}
+
 function readManifest(file) {
   const name = path.basename(file);
   let entries;
@@ -354,13 +374,7 @@ function readManifest(file) {
   } catch (error) {
     throw new Error(`${name}: not shaped like pnpm or npm pack output: ${errorText(error)}`);
   }
-  if (profile.names.join('\n') !== entries.map((entry) => entry.name).join('\n')) {
-    throw new Error(`${name}: tar readers list different entries; an archive they read differently is refused.`);
-  }
-  // Normalised as checkEntries does, which found exactly one.
-  const manifest = entries.find((entry) => entry.name.replace(/^\.\//, '').replace(/\/$/, '') === 'package/package.json');
-  if (manifest.type === 'Directory') throw new Error(`${name}: package/package.json is not a file.`);
-  if (!profile.manifest?.equals(manifest.data)) throw new Error(`${name}: tar readers read different package/package.json bytes.`);
+  const manifest = checkReadersAgree(name, profile, entries);
   try {
     return JSON.parse(manifest.data.toString('utf8'));
   } catch (error) {
