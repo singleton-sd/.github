@@ -402,6 +402,8 @@ test('pack profile: each rule refuses its own archive (.github#393)', () => {
     checksum: [archive(entry('package/a.js', 'a', '0', { checksum: false })), /checksum is wrong/],
     'bytes after a name NUL': [archive(entry('package/a.js', 'a', '0', { name: 'package/a.js\0x' })), /name field has bytes after its end/],
     'bytes after a prefix NUL': [archive(entry('a.js', 'a', '0', { prefix: 'package\0x' })), /name field has bytes after its end/],
+    'name not UTF-8': [archive(entry('package/a.js', 'a', '0', { name: Buffer.from('package/\xffa.js', 'latin1') })), /not valid/],
+    'prefix not UTF-8': [archive(entry('a.js', 'a', '0', { prefix: Buffer.from('pack\xffage', 'latin1') })), /not valid/],
     'empty name': [archive(entry('package/a.js', 'a', '0', { empty: true })), /has an empty name/],
     'truncated header': [tgz(DIR, MAN.subarray(0, 300)), /the tar archive is truncated\.$/],
     'truncated data': [tgz(DIR, header('package/a.js', 2048, '0'), Buffer.alloc(512)), /is truncated in an entry's data/],
@@ -414,6 +416,8 @@ test('pack profile: each rule refuses its own archive (.github#393)', () => {
     // format refuses them.
     'pax record length with a leading 0': [archive(entry('PaxHeader', '012 mtime=1\n', 'x'), entry('package/a.js', 'a')), /pax header record is malformed/],
     'pax record length in hex': [archive(entry('PaxHeader', '0xc mtime=1\n', 'x'), entry('package/a.js', 'a')), /pax header record is malformed/],
+    'pax record without its newline': [archive(entry('PaxHeader', '12 mtime=12x', 'x'), entry('package/a.js', 'a')), /pax header record is malformed/],
+    'pax record with an inner newline': [archive(entry('PaxHeader', '12 mtime=\n1\n', 'x'), entry('package/a.js', 'a')), /pax header record is malformed/],
     'pax record length': [archive(entry('PaxHeader', '99 mtime=1\n', 'x'), entry('package/a.js', 'a')), /pax header record is malformed/],
     'pax over 64 KiB': [archive(pax([['path', `package/${'a'.repeat(66000)}`]]), entry('x', 'a')), /pax header is larger than 64 KiB/],
     'pax time not a number': [archive(pax([['mtime', 'abc']]), entry('package/a.js', 'a')), /pax mtime "abc" is not a plain number/],
