@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   LOCK_HEADER,
+  buildLock,
   compositePinMismatchMessage,
   formatLock,
   lintRepo,
@@ -912,4 +913,165 @@ test("a thrown error prints one encoded ::error:: line, not a raw report", () =>
   const log = cli.stdout + cli.stderr;
   assert.deepEqual(runnerCommands(log), ["error"], log);
   assert.match(log, /^::error::.*x%0D%0A::stop-commands::y%25/m);
+});
+
+// .github#400: --write-lock prunes entries no pin reaches and carries
+// owner_id/repo_id to a new SHA of the same repository, as gh actions-lock
+// does, so a bump needs no hand edit.
+const OLD_LOGIN = "azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906";
+const NEW_LOGIN = "azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e";
+const ZIZMOR = "zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1";
+const CODEQL = "github/codeql-action@33d7b85da1a04171e211befe2c739303b9a4c066";
+const WF = ".github/workflows/ci.yml";
+const lockEntry = (key, ref, extra = "") =>
+  `    '${key}':\n        ref: '${ref}'\n        commit: 'sha1-${key.split("@")[1]}'\n${extra}`;
+const ids = (owner, repo) => `        owner_id: ${owner}\n        repo_id: ${repo}\n`;
+const lockText = (...entries) => `${LOCK_HEADER}\nversion: 'v0.0.3'\nworkflows:\n    '${WF}':\n        []\ndependencies:\n${entries.join("")}`;
+
+test("write-lock: a bumped pin drops the old entry and keeps its owner_id/repo_id", () => {
+  const existing = lockText(lockEntry(OLD_LOGIN, "v3.1.0", ids(6844498, 210798615)));
+  const built = buildLock([{ uses: NEW_LOGIN, version: "v3.1.1", from: WF }], existing);
+  assert.deepEqual(built.dropped, [OLD_LOGIN]);
+  assert.deepEqual(built.nestedUnknown, []);
+  const deps = parseLock(built.text).dependencies;
+  assert.deepEqual(Object.keys(deps), [NEW_LOGIN]);
+  assert.equal(deps[NEW_LOGIN].owner_id, 6844498);
+  assert.equal(deps[NEW_LOGIN].repo_id, 210798615);
+  assert.equal(deps[NEW_LOGIN].ref, "v3.1.1");
+  // Writing again changes nothing.
+  assert.equal(buildLock([{ uses: NEW_LOGIN, version: "v3.1.1", from: WF }], built.text).text, built.text);
+});
+
+test("write-lock: nested actions listed in a kept entry's uses: stay", () => {
+  const existing = lockText(
+    lockEntry(CODEQL, "v4.31.9", ids(5, 6)),
+    lockEntry(ZIZMOR, "v0.9.2", `${ids(7, 8)}        uses:\n            - '${CODEQL}'\n`),
+  );
+  const built = buildLock([{ uses: ZIZMOR, version: "v0.9.2", from: WF }], existing);
+  assert.deepEqual(built.dropped, []);
+  assert.deepEqual(Object.keys(parseLock(built.text).dependencies).sort(), [CODEQL, ZIZMOR].sort());
+});
+
+test("write-lock: a bumped composite with nested uses: keeps the old entry and warns on every run", () => {
+  const existing = lockText(
+    lockEntry(CODEQL, "v4.31.9", ids(5, 6)),
+    lockEntry(ZIZMOR, "v0.9.2", `${ids(7, 8)}        uses:\n            - '${CODEQL}'\n`),
+  );
+  const bumped = "zizmorcore/zizmor-action@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const pins = [{ uses: bumped, version: "v0.9.3", from: WF }];
+  const built = buildLock(pins, existing);
+  assert.deepEqual(built.dropped, []);
+  assert.deepEqual(built.nestedUnknown, [bumped]);
+  const deps = parseLock(built.text).dependencies;
+  assert.deepEqual(Object.keys(deps).sort(), [CODEQL, ZIZMOR, bumped].sort());
+  assert.equal(deps[bumped].owner_id, 7);
+  assert.equal(deps[bumped].uses, undefined, "nested uses: aren't copied from the old version");
+  // The next run still knows, so the warning can't be lost.
+  assert.deepEqual(buildLock(pins, built.text).nestedUnknown, [bumped]);
+  // Once gh actions-lock lists the new nested actions, the old entry goes.
+  const refreshed = built.text.replace(
+    `    '${bumped}':\n        ref: 'v0.9.3'\n        commit: 'sha1-${bumped.split("@")[1]}'\n${ids(7, 8)}`,
+    `    '${bumped}':\n        ref: 'v0.9.3'\n        commit: 'sha1-${bumped.split("@")[1]}'\n${ids(7, 8)}        uses:\n            - '${CODEQL}'\n`,
+  );
+  assert.notEqual(refreshed, built.text);
+  const after = buildLock(pins, refreshed);
+  assert.deepEqual(after.dropped, [ZIZMOR]);
+  assert.deepEqual(after.nestedUnknown, []);
+});
+
+test("write-lock: IDs also come from a kept entry of the same repository", () => {
+  const kept = "actions/checkout@1111111111111111111111111111111111111111";
+  const added = "actions/checkout@2222222222222222222222222222222222222222";
+  const existing = lockText(lockEntry(kept, "v6.0.0", ids(44036562, 197814629)));
+  const built = buildLock(
+    [
+      { uses: kept, version: "v6.0.0", from: WF },
+      { uses: added, version: "v7.0.0", from: ".github/workflows/other.yml" },
+    ],
+    existing,
+  );
+  const deps = parseLock(built.text).dependencies;
+  assert.equal(deps[added].owner_id, 44036562);
+  assert.equal(deps[added].repo_id, 197814629);
+  // A sub-path action of another repository doesn't lend its IDs.
+  const other = buildLock(
+    [{ uses: "github/codeql-action-x/init@3333333333333333333333333333333333333333", version: "v1", from: WF }],
+    lockText(lockEntry(CODEQL, "v4.31.9", ids(5, 6))),
+  );
+  assert.equal(Object.values(parseLock(other.text).dependencies)[0].owner_id, undefined);
+});
+
+test("CLI: a warning prints even when lint fails", () => {
+  const root = tempRoot();
+  const generated = passingTree(root);
+  const bumped = "zizmorcore/zizmor-action@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  write(
+    root,
+    ".github/workflows/actions.lock",
+    `${generated.lock}${lockEntry(CODEQL, "v4.31.9", ids(5, 6))}${lockEntry(ZIZMOR, "v0.9.2", `${ids(7, 8)}        uses:\n            - '${CODEQL}'\n`)}`,
+  );
+  write(root, ".github/workflows/zz.yml", `name: zz\non: push\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ${bumped} # v0.9.3\n`);
+  const r = spawnSync(process.execPath, [script, root], { encoding: "utf8" });
+  assert.match(r.stderr, /::warning::\.github\/workflows\/actions\.lock: zizmorcore\/zizmor-action@a{40} lists no nested actions/);
+});
+
+test("verify: an unused dependency entry fails", () => {
+  const root = tempRoot();
+  const generated = passingTree(root);
+  write(
+    root,
+    ".github/workflows/actions.lock",
+    `${generated.lock}${lockEntry(OLD_LOGIN, "v3.1.0", ids(6844498, 210798615))}`,
+  );
+  const result = lintRepo(root);
+  assert.ok(
+    result.errors.some((error) => error === `.github/workflows/actions.lock: unused dependency ${OLD_LOGIN}; run node scripts/lint-contract.mjs --write-lock`),
+    result.errors.join("\n"),
+  );
+  assert.deepEqual(lintRepo(root, { writeLock: true }).errors, []);
+  assert.deepEqual(lintRepo(root).errors, []);
+});
+
+test("write-lock: pruning waits while a pin can't be collected", () => {
+  const existing = lockText(lockEntry(OLD_LOGIN, "v3.1.0", ids(6844498, 210798615)));
+  const built = buildLock([], existing, { prune: false });
+  assert.deepEqual(built.dropped, []);
+  assert.ok(parseLock(built.text).dependencies[OLD_LOGIN]);
+  // Through lintRepo: a pin without a version comment is a collect error.
+  const root = tempRoot();
+  const generated = passingTree(root);
+  write(root, ".github/workflows/actions.lock", `${generated.lock}${lockEntry(OLD_LOGIN, "v3.1.0", ids(6844498, 210798615))}`);
+  write(root, ".github/workflows/zz.yml", `name: zz\non: push\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ${OLD_LOGIN}\n`);
+  const result = lintRepo(root, { writeLock: true });
+  assert.ok(result.errors.length > 0);
+  assert.ok(parseLock(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8")).dependencies[OLD_LOGIN]);
+  assert.equal(lintRepo(root).errors.some((error) => error.includes("unused dependency")), false);
+});
+
+test("write-lock: another action of the same repository isn't an older version", () => {
+  const sub = "foo/bar/sub@4444444444444444444444444444444444444444";
+  const top = "foo/bar@5555555555555555555555555555555555555555";
+  const child = "foo/child@6666666666666666666666666666666666666666";
+  const existing = lockText(
+    lockEntry(child, "v1", ids(1, 2)),
+    lockEntry(top, "v1", `${ids(3, 4)}        uses:\n            - '${child}'\n`),
+  );
+  const built = buildLock([{ uses: sub, version: "v2", from: WF }], existing);
+  assert.deepEqual(built.nestedUnknown, []);
+  assert.deepEqual(built.dropped, [child, top].sort());
+  assert.equal(parseLock(built.text).dependencies[sub].owner_id, 3, "IDs still come from the repository");
+});
+
+test("write-lock: an empty nested entry a kept composite lists stays", () => {
+  const existing = `${lockText(lockEntry(ZIZMOR, "v0.9.2", `${ids(7, 8)}        uses:\n            - '${CODEQL}'\n`))}    '${CODEQL}':\n`;
+  const built = buildLock([{ uses: ZIZMOR, version: "v0.9.2", from: WF }], existing);
+  assert.deepEqual(built.dropped, []);
+  assert.ok(CODEQL in parseLock(built.text).dependencies);
+});
+
+test("write-lock: an empty entry in the old lock doesn't crash", () => {
+  const existing = `${lockText()}    '${OLD_LOGIN}':\n`;
+  const built = buildLock([{ uses: NEW_LOGIN, version: "v3.1.1", from: WF }], existing);
+  assert.deepEqual(built.dropped, [OLD_LOGIN]);
+  assert.equal(parseLock(built.text).dependencies[NEW_LOGIN].owner_id, undefined);
 });
