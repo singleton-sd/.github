@@ -8,3 +8,6 @@
   fails closed. `docs/pages.md` is updated, including its claim that a
   Dependabot PR's token is read-only. `release-oidc-subject`'s Dependabot
   warning now names what was missing (OIDC token, client ID or tenant ID).
+  Correction to the .github#401 entry: a same-repo Dependabot PR gets the
+  repo variables and very likely the OIDC token; the token isn't confirmed
+  until a Dependabot run probes it.
