@@ -887,19 +887,10 @@ jobs:
           DEST: ${{ runner.temp }}/npm-publish-ok
         run: |
           set -euo pipefail
-          cp -a tests/fixtures/npm-publish-ok "$DEST"
-          python3 - "$DEST/package.json" "$RUN_ID" <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-
-          path = Path(sys.argv[1])
-          run_id = sys.argv[2]
-          data = json.loads(path.read_text(encoding="utf-8"))
-          data["version"] = f"0.0.0-selftest.{run_id}"
-          path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-          print(data["version"])
-          PY
+          cp -a -- tests/fixtures/npm-publish-ok "$DEST"
+          version="0.0.0-selftest.${RUN_ID}"
+          jq --arg v "$version" '.version = $v' tests/fixtures/npm-publish-ok/package.json >"$DEST/package.json"
+          echo "$version"
 
       # This job holds id-token: write (npm Trusted Publishing needs it), so
       # no third-party code may run in its process tree (.github#209).
@@ -958,15 +949,16 @@ jobs:
           NPMRC: ${{ runner.temp }}/npm-publish.npmrc
         run: |
           set -euo pipefail
-          python3 - "$NPMRC" <<'PY'
+          # The userconfig goes to stdout, redirected to the file: the check follows a
+          # shell redirect, not a write inside the code (.github#276).
+          umask 077
+          python3 -I - >"$NPMRC" <<'PY'
           import json
           import secrets
           import sys
           import urllib.error
           import urllib.request
-          from pathlib import Path
 
-          dest = Path(sys.argv[1])
           password = "selftest-" + secrets.token_hex(8)
           payload = json.dumps(
               {
@@ -986,25 +978,22 @@ jobs:
                   body = json.loads(resp.read().decode("utf-8"))
           except urllib.error.HTTPError as exc:
               err = exc.read().decode("utf-8", errors="replace")
-              print(f"::error::Verdaccio user create failed: HTTP {exc.code}")
+              print(f"::error::Verdaccio user create failed: HTTP {exc.code}", file=sys.stderr)
               # Rule names / status only; the body may include a token later.
               try:
                   parsed = json.loads(err)
-                  print(parsed.get("error") or "error")
+                  print(parsed.get("error") or "error", file=sys.stderr)
               except json.JSONDecodeError:
-                  print("non-json error")
+                  print("non-json error", file=sys.stderr)
               raise SystemExit(1) from exc
           token = body.get("token")
           if not isinstance(token, str) or not token:
               raise SystemExit("Verdaccio did not return a token")
           host = "127.0.0.1:4873"
           auth = "_" + "auth" + "Token"
-          dest.write_text(
-              f"registry=http://{host}/\n//{host}/:{auth}={token}\n",
-              encoding="utf-8",
-          )
-          print("wrote local registry userconfig")
+          sys.stdout.write(f"registry=http://{host}/\n//{host}/:{auth}={token}\n")
           PY
+          echo "wrote local registry userconfig"
 
       - name: Trusted Publishing command includes --provenance
         run: |
@@ -1136,14 +1125,14 @@ jobs:
 
       - name: Assert failure steps failed
         env:
-          NODE_AUTH: ${{ steps.node-auth.outcome }}
+          AUTH_OUTCOME: ${{ steps.node-auth.outcome }}
           NPM_TOKEN_OUTCOME: ${{ steps.npm-token.outcome }}
           PRIVATE: ${{ steps.private.outcome }}
         run: |
           set -euo pipefail
           failed=0
-          if [ "$NODE_AUTH" != failure ]; then
-            echo "::error::node-auth outcome is ${NODE_AUTH}, expected failure"
+          if [ "$AUTH_OUTCOME" != failure ]; then
+            echo "::error::node-auth outcome is ${AUTH_OUTCOME}, expected failure"
             failed=1
           else
             echo "OK NODE_AUTH_TOKEN failed"

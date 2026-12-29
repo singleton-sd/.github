@@ -460,7 +460,7 @@ test("release-version push: release commit and tag reach origin from caller/", (
   assert.equal(hookRan, false, "a hook in caller/.git/hooks ran");
   assert.match(
     readFileSync(join(runnerTemp, "gh.log"), "utf8"),
-    /^release create v0\.1\.1 /m,
+    /^release create .* -- v0\.1\.1$/m,
   );
 });
 

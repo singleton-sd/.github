@@ -237,7 +237,6 @@ jobs:
         run: |
           set -euo pipefail
           bash .github-workflows-src/scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund --prefix .github-workflows-src/tools/wrangler
-          echo "WRANGLER=${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" >> "${GITHUB_ENV}"
           "${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" --version
 
       - name: Download the build output
@@ -343,7 +342,7 @@ jobs:
             exit 1
           fi
           log="${RUNNER_TEMP}/wrangler-${PROJECT}.log"
-          "${WRANGLER}" "${args[@]}" 2>&1 | tee "${log}"
+          "${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" "${args[@]}" 2>&1 | tee "${log}"
           url="$(grep -oE 'https://[a-z0-9.-]+\.pages\.dev' "${log}" | tail -n 1 || true)"
           if [ -z "${url}" ]; then
             echo "::error::wrangler finished but printed no *.pages.dev deployment URL."
