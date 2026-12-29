@@ -2030,4 +2030,32 @@ done
 uses_job $'      - run: COMMANDS_STOPPED_RAN="$RUNNER_TEMP/r" node scripts/commands-stopped.mjs git status'
 python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused commands-stopped git status: $(cat "$T/out")"
 echo "OK accepted: commands-stopped.mjs git status"
+# .github#418 pre-push review of round 3: .git behind a variable, quotes or a backslash; python argument writes on a
+# second run; an embedded bare repository in a clone; python folder writes into a clone; and false refusals
+mkdir -p "$T/r16"
+printf "import sys\nopen(sys.argv[1], 'w').write('npx evil')\n" >"$T/r16/w.py"
+printf "import shutil, sys\nshutil.copytree('/tmp/d', sys.argv[1], dirs_exist_ok=True)\n" >"$T/r16/cp.py"
+printf "import os, pathlib, sys\nos.makedirs('dist', 0o700, exist_ok=True)\nos.chmod('dist/run.sh', 0o755)\nname = sys.argv[0].replace('-', '_')\nprint(pathlib.Path('dist').name, name)\n" >"$T/r16/ok.py"
+for steps in \
+  $'      - run: |\n          git clone https://github.com/o/r "$RUNNER_TEMP/c"\n          d=.git\n          printf x > "$RUNNER_TEMP/c/$d/config"\n          git -C "$RUNNER_TEMP/c" status' \
+  $'      - run: printf x > "$RUNNER_TEMP/c/.g"i"t/config"' \
+  $'      - run: printf x > $RUNNER_TEMP/c/.g\\\\it/config' \
+  $'      - env:\n          OUT: ${{ runner.temp }}/v\n        run: python3 -I r16/w.py "$OUT"\n      - env:\n          OUT: r12/ok.sh\n        run: |\n          python3 -I r16/w.py "$OUT"\n          bash r12/ok.sh' \
+  $'      - run: |\n          git clone https://github.com/o/r sub\n          git -C sub/inner status' \
+  $'      - run: |\n          git clone https://github.com/o/r "$RUNNER_TEMP/c"\n          python3 -I r16/cp.py "$RUNNER_TEMP/c"\n          git -C "$RUNNER_TEMP/c" status' \
+  $'      - run: |\n          w="$(mktemp -d)"\n          git clone https://github.com/o/r "$w"\n          tar -xzf "$RUNNER_TEMP/a.tgz" -C "$w"\n          git -C "$w" status' \
+  $'      - run: |\n          w="$(mktemp -d)"\n          git clone https://github.com/o/r "$w"\n          printf x > "$w/.git/config"\n          git -C "$w" status'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: python3 -I r16/ok.py' \
+  $'      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n        with:\n          repository: o/other\n          path: other' \
+  $'      - run: |\n          ran="$RUNNER_TEMP/x"\n          echo 1 > "$ran"\n          git clone https://github.com/o/r "$RUNNER_TEMP/c"\n          git -C "$RUNNER_TEMP/c" status'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"

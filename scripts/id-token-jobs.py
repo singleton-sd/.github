@@ -387,7 +387,6 @@ def py_ast_problems(code, writes=None):
                 out.append(f"python code uses the module {m} as a value, not as module.attribute")
     if writes is None:
         writes = []
-    pathlib_used = "pathlib" in aliases.values() or any(isinstance(n, ast.ImportFrom) and n.module == "pathlib" for n in ast.walk(tree))
 
     def const_str(n):
         if isinstance(n, getattr(ast, "Index", ())):
@@ -484,17 +483,34 @@ def py_ast_problems(code, writes=None):
                 if not called or spread(parent):
                     writes.append(("unknown", f"{base}.{node.attr}"))
                 else:
-                    args = list(parent.args) + [k.value for k in parent.keywords if k.arg in ("dst", "dest", "path", "name")]
-                    if base == "shutil" and node.attr not in ("move", "rmtree") and len(parent.args) > 1:
-                        args = args[1:]  # the source is only read
-                    writes.extend(target(a) for a in args) if args else writes.append(("unknown", f"{base}.{node.attr}()"))
-            elif base is None and (node.attr in PY_PATH_WRITE_METHODS or node.attr == "replace" and pathlib_used):
+                    kw = {k.arg: k.value for k in parent.keywords}
+                    pos = list(parent.args)
+                    if base == "os":
+                        # only the path arguments: os.chmod(p, 0o755), os.makedirs(d, 0o700)
+                        two = node.attr in ("rename", "renames", "replace", "symlink", "link")
+                        names = ("src", "dst") if two else ("path", "name")
+                        args = pos[:2 if two else 1] + [kw[n] for n in names if n in kw]
+                    elif node.attr == "rmtree":
+                        args = pos[:1] + [kw[n] for n in ("path",) if n in kw]
+                    elif node.attr == "move":
+                        args = pos[:2] + [kw[n] for n in ("src", "dst") if n in kw]
+                    else:
+                        args = pos[1:2] + [kw[n] for n in ("dst",) if n in kw]  # the source is only read
+                    folder = node.attr in ("copytree", "move", "rename", "renames", "replace")
+                    if args:
+                        writes.extend((*target(a), folder) for a in args)
+                    else:
+                        writes.append(("unknown", f"{base}.{node.attr}()"))
+            elif base is None and (node.attr in PY_PATH_WRITE_METHODS - {"rename"} or
+                                   node.attr in ("rename", "replace") and (not called or len(parent.args) == 1 and not parent.keywords)):
+                # str.replace(old, new) takes two arguments, Path.replace(target) and Path.rename(target) one
                 if not called or spread(parent):
                     writes.append(("unknown", f".{node.attr}"))
                 else:
-                    writes.append(target(node.value))
+                    folder = node.attr in ("rename", "replace")
+                    writes.append((*target(node.value), folder))
                     if node.attr in ("rename", "replace", "symlink_to", "hardlink_to", "link_to") and parent.args:
-                        writes.append(target(parent.args[0]))
+                        writes.append((*target(parent.args[0]), folder))
     return sorted(set(out))
 
 def code_problems(lang, code, github_script=False, reviewed_exec=False):
@@ -2134,7 +2150,8 @@ class State:
     def record_write(self, word, cwd, what, kind="write", folder=False):
         """folder: the write can create any file under the word (tar x -C, cp -r, mv, gh … download -D), so a git
         repository's .git/config among them."""
-        if ".git" in re.split(r"""[/"']""", word.raw or ""):
+        if ".git" in re.split(r"""[/"']""", word.raw or "") or ".git" in (word.lit or "").split("/") or \
+                ".git" in re.sub(r"""["'\\]""", "", word.raw or "").split("/"):
             self.fail(f"writes {word.raw} ({what}), into a .git folder git reads config from")
             return
         if word.glob:
@@ -2142,6 +2159,13 @@ class State:
             self.ctx.writes.append((None, f"{self.where} ({what}: {word.raw} expands)", kind))
             return
         cls = self.write_class(word, cwd)
+        if cls == "outside" and not folder:
+            risk = self.outside_git_risk(word.raw)
+            if risk == "git":
+                self.fail(f"writes {word.raw} ({what}), into a .git folder git reads config from")
+                return
+            if risk == "unknown":
+                folder = True  # its path past the temp dir expands: it could name a clone's .git/config
         if cls == "outside" and folder and self.where not in FOLDER_WRITE_REVIEWED:
             # a folder in the runner's temp dir: it could be a clone git -C runs in (.github#418 round 3)
             self.ctx.writes.append(("@outside", f"{self.where} ({what})", kind))
@@ -2554,10 +2578,10 @@ class State:
         rel = os.path.relpath(path, os.path.realpath(ctx.root))
         first = 1 if runner.startswith("python") else 2  # python3 F A: sys.argv[1] is A; node F A: process.argv[2]
 
-        def argv_write(k, args=args, first=first):
+        def argv_write(k, folder=False, args=args, first=first):
             if not first <= k < first + len(args):
                 return False
-            self.record_write(args[k - first], cwd, f"{rel} writes it")
+            self.record_write(args[k - first], cwd, f"{rel} writes it", folder=folder)
             return True
         _, runs_args = scan_file(ctx, path, self.where, cwd, self.env, runner, argv_write=argv_write,
                                  argv_key=tuple(w.raw for w in args))
@@ -2787,15 +2811,15 @@ class State:
                     self.fail(f"runs {words[0].lit} {words[i].lit} with code the check cannot read ({words[i + 1].raw})")
                 else:
                     rest_args = words[i + 2:]
-                    first = 1 if lang.startswith("python") else 1
 
-                    def argv_write(k, args=rest_args, first=first):
-                        if not first <= k < first + len(args):
+                    def argv_write(k, folder=False, args=rest_args):
+                        # python3 -I -c CODE A B: sys.argv[1] is A (python stops reading options at -c)
+                        if not 1 <= k < 1 + len(args):
                             return False
-                        self.record_write(args[k - first], cwd, f"{words[0].lit} code writes it")
+                        self.record_write(args[k - 1], cwd, f"{words[0].lit} code writes it", folder=folder)
                         return True
                     scan_code(self.ctx, lang, words[i + 1].lit, f"{self.where} ({words[0].lit} {words[i].lit})",
-                              argv_write=argv_write, cwd=cwd)
+                              argv_write=argv_write if lang.startswith("python") else None, cwd=cwd)
                 return
             if words[i].lit not in opts_ok:
                 self.fail(f"runs {words[0].lit} {words[i].raw}, which is not on the id-token allowlist")
@@ -2808,10 +2832,10 @@ class State:
                 args = words[i + 1:] if i < len(words) else []
                 first = 1 if lang.startswith("python") else 2
 
-                def argv_write(k, args=args, first=first):
+                def argv_write(k, folder=False, args=args, first=first):
                     if not first <= k < first + len(args):
                         return False
-                    self.record_write(args[k - first], cwd, f"{words[0].lit} code writes it")
+                    self.record_write(args[k - first], cwd, f"{words[0].lit} code writes it", folder=folder)
                     return True
                 scan_code(self.ctx, lang, body[0], f"{self.where} (here-doc)", argv_write=argv_write, cwd=cwd)
                 self.module_dir(lang, words, cwd)
@@ -3011,6 +3035,31 @@ class State:
             rest = rest[1:]
         if len(rest) != 2 or rest[0].startswith("-") or not git_setting_ok(rest[0], None if rest[1] == "\0value" else rest[1]):
             self.fail(f"runs git config {' '.join(lits)}, a setting or form the check does not allow")
+
+    def outside_git_risk(self, raw, depth=0):
+        """A path in the runner's temp dir: 'git' if a part of it is .git (after quotes and backslashes go),
+        'unknown' if a part past its base variable expands, else 'safe'."""
+        v = (raw or "").strip()
+        m = re.match(r'^"?\$\{\{\s*runner\.temp\s*\}\}(.*)$', v) or re.match(r'^"?\$\{?(RUNNER_TEMP|GITHUB_OUTPUT|GITHUB_STEP_SUMMARY|GITHUB_STATE)\}?(.*)$', v) or \
+            re.match(r'^"?\$\(\s*mktemp(?:\s+-[dtuq]+)*(?:\s+"?\$\{?RUNNER_TEMP\}?/(?!\.git\b)[\w-][\w.-]*"?)?\s*\)(.*)$', v)
+        if m:
+            tail = m.groups()[-1]
+        else:
+            m = re.match(r'^"?\$\{?([A-Za-z_]\w*)\}?(.*)$', v)
+            if m and depth < 4:
+                vals = self.assigned.get(m.group(1)) or ([str(self.env[m.group(1)])] if m.group(1) in self.env else None)
+                if not vals or None in vals:
+                    return "unknown"
+                worst = "safe"
+                for val in vals:
+                    r = self.outside_git_risk(val.strip('"') + m.group(2), depth + 1)
+                    worst = r if r == "git" or worst == "safe" else worst
+                return worst
+            tail = v
+        if re.search(r"[$`]", tail):
+            return "unknown"
+        clean = re.sub(r"""["'\\]""", "", tail)
+        return "git" if ".git" in clean.split("/") else "safe"
 
     def git_config_read(self, folder):
         """git (or gh, which runs git) in folder: it reads .git/config there or in the first folder above it."""
@@ -3443,13 +3492,13 @@ class State:
         return False
 
 
-def py_place_write(ctx, where, rel, kind, val, cwd, argv_write):
+def py_place_write(ctx, where, rel, kind, val, cwd, argv_write, folder=False):
     """A file python code writes (py_ast_problems): a literal path or an argument is placed like a shell write; any
     other path could be $GITHUB_ENV, ~/.gitconfig or .git/config, so it fails (.github#418 round 3)."""
     root = os.path.realpath(ctx.root)
     if kind == "runner":
         return
-    if kind == "argv" and argv_write is not None and argv_write(val):
+    if kind == "argv" and argv_write is not None and argv_write(val, folder):
         return
     if kind == "lit":
         parts = val.split("/")
@@ -3457,6 +3506,8 @@ def py_place_write(ctx, where, rel, kind, val, cwd, argv_write):
             ctx.fail(where, f"python code writes {val}, into a .git folder git reads config from")
             return
         if ".." not in parts and (val in ("/dev/null", "/dev/stdout", "/dev/stderr") or val.startswith("/tmp/")):
+            if folder:
+                ctx.writes.append(("@outside", f"{where} (python code writes into {val})", "write"))
             return
         if val.startswith(("/", "~")):
             ctx.fail(where, f"python code writes {val}, outside the workspace and the runner's temp dir")
@@ -3491,8 +3542,8 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
         writes = []
         for problem in py_ast_problems(code, writes):
             ctx.fail(where, problem)
-        for kind, val in sorted(set(writes), key=str):
-            py_place_write(ctx, where, rel, kind, val, cwd, argv_write)
+        for w in sorted(set(writes), key=str):
+            py_place_write(ctx, where, rel, w[0], w[1], cwd, argv_write, folder=len(w) > 2 and w[2])
     for problem in code_problems(lang, code, github_script, rel in CODE_EXEC_REVIEWED):
         ctx.fail(where, problem)
     if SYMLINK_CODE.search(code):
@@ -3588,7 +3639,7 @@ def scan_file(ctx, path, where, cwd, env, runner, parse_=None, unreadable_=None,
             return {}, False
     key = (path, lang, cwd if lang in ("shell", "python") else None, tuple(sorted((str(k), str(v)) for k, v in env.items())) if lang == "shell" else (),
            argv_key if lang == "python" else ())
-    if key in ctx.seen:
+    if key in ctx.seen and lang != "python":  # python: each run's arguments place its writes
         return ctx.seen[key]
     ctx.seen[key] = ({}, False)
     if lang != "shell":
@@ -3664,7 +3715,7 @@ def action_writes(ctx, uses, given, where):
     given = given if isinstance(given, dict) else {}
     name = uses.split("@", 1)[0].lower()
 
-    def mark(value, what):
+    def mark(value, what, kind="write"):
         value = str(value).strip()
         if ".." in re.split(r"[/\\]", value) and not re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*", value):
             ctx.fail(where, f"{what} writes {value}, a path with .. the check does not place")
@@ -3675,19 +3726,19 @@ def action_writes(ctx, uses, given, where):
             ctx.fail(where, f"{what} writes {value}, outside the workspace and the runner's temp dir")
             return
         if not value or value in (".", "./") or "${{" in value or "$" in value:
-            ctx.writes.append((None if value not in ("", ".", "./") else ".", f"{where} ({what})", "write"))
+            ctx.writes.append((None if value not in ("", ".", "./") else ".", f"{where} ({what})", kind))
             return
         norm = os.path.normpath(value)
         if norm == ".github-workflows-src" or norm.startswith(".github-workflows-src/"):
             # strip_prefix reads runs under it as repo paths: compare the write the same way
             norm = os.path.normpath(norm[len(".github-workflows-src"):].lstrip("/") or ".")
             if norm == ".":
-                ctx.writes.append((".", f"{where} ({what})", "write"))
+                ctx.writes.append((".", f"{where} ({what})", kind))
                 return
         if norm == ".git" or norm.startswith((".git/", "../")) or norm == "..":
             ctx.fail(where, f"{what} writes {value}, into .git or above the workspace")
             return
-        ctx.writes.append((norm, f"{where} ({what})", "write"))
+        ctx.writes.append((norm, f"{where} ({what})", kind))
 
     if name in ("actions/download-artifact",):
         mark(given.get("path", "."), "download-artifact")
@@ -3703,7 +3754,8 @@ def action_writes(ctx, uses, given, where):
         # the workflow computed (needs.*); a ref from inputs or the event (a fork's branch) counts as a write
         pinned = ref == "" or re.fullmatch(r"[0-9a-f]{40}|\$\{\{\s*(?:github\.(?:sha|job_workflow_sha|workflow_sha)|job\.workflow_sha|needs\.[\w-]+\.outputs\.[\w-]+)\s*\}\}", ref)
         if not (same and pinned):
-            mark(given.get("path", "."), f"checkout of {repo or 'this repository'}@{ref or 'default'}")
+            # git writes it (kind git): its own .git/config is not one a step wrote
+            mark(given.get("path", "."), f"checkout of {repo or 'this repository'}@{ref or 'default'}", "git")
 
 
 def scan_steps(ctx, steps, env, where, cwd, depth=0, job_shell=""):
@@ -3826,7 +3878,12 @@ def scan_job(root, path, doc, name, job, findings):
     for run, rwhere in dict.fromkeys(ctx.runs):
         for mark, wwhere, kind in ctx.writes:
             if kind == "git" and run.endswith(".git/config"):
-                continue  # git writes only index paths, and git refuses any path with a .git part (verify_path)
+                # git writes only index paths and refuses any with a .git part (verify_path): its writes cannot
+                # be the .git/config of the folder it wrote or of one above it. A deeper one can be (an embedded
+                # bare repository in a cloned tree), so that still conflicts.
+                base = os.path.dirname(os.path.dirname(run)) or "."
+                if mark is not None and (base == "." or mark == base or mark.startswith(base + "/")):
+                    continue
             if conflicts(mark, run):
                 ctx.fail(rwhere, f"runs or reads {run}, which this job may write ({wwhere})")
                 break

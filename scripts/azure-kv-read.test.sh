@@ -259,6 +259,31 @@ if [ -s "$ENV_FILE" ]; then
 fi
 echo "OK rejects bad ENV_NAME"
 
+# A tool's options name (TAR_OPTIONS) fails when exported to later steps; a reviewed data name (NODE_AUTH_TOKEN)
+# and a step output do not (.github#418 round 3)
+: >"$ENV_FILE"
+got="$(GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+  AZURE_OIDC_SECRETS="TAR_OPTIONS=app-connection-string" run_read "$OUT")"
+if [ "$got" -ne 1 ] || ! grep -q "a tool reads its options from" "$OUT" || [ -s "$ENV_FILE" ]; then
+  echo "FAIL: TAR_OPTIONS to GITHUB_ENV must fail before export (exit $got)"
+  cat "$OUT"
+  exit 1
+fi
+for case in "env NODE_AUTH_TOKEN" "output TAR_OPTIONS"; do
+  read -r to name <<<"$case"
+  : >"$ENV_FILE"
+  out_file="$(mktemp)"
+  GITHUB_ENV="$ENV_FILE" GITHUB_OUTPUT="$out_file" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+    AZURE_KV_WRITE_TO="$to" AZURE_OIDC_SECRETS="${name}=app-connection-string" run_read "$OUT" >/dev/null
+  if grep -q "a tool reads its options from\|changes what later steps" "$OUT"; then
+    echo "FAIL: ${name} to ${to} must pass the name check"
+    cat "$OUT"
+    exit 1
+  fi
+  rm -f "$out_file"
+done
+echo "OK refuses a tool's options name in GITHUB_ENV only"
+
 # Bad secret name
 : >"$ENV_FILE"
 : >"$SUMMARY_FILE"
