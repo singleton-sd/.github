@@ -83,6 +83,26 @@ export function checkSet(entries, expectedNames, version) {
 // top folder is called, so every entry must sit under package/ and there
 // must be exactly one package/package.json: then npm and this check read the
 // same file.
+// How macOS (APFS: case-insensitive, Unicode-normalising) and Windows
+// (case-insensitive, trailing dots and spaces dropped) name a path segment.
+// toUpperCase().toLowerCase() folds U+017F (long s) to s and U+212A
+// (Kelvin) to k, as those file systems do. HFS+ also ignores some invisible
+// code points in names (Git's CVE-2014-9390 list). NFC is defensive: no NFD
+// or compatibility form of the ASCII manifest name survives the case fold.
+const foldSegment = (part) =>
+  part
+    .replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, '')
+    .toUpperCase()
+    .toLowerCase()
+    .normalize('NFC')
+    .replace(/[. ]+$/, '');
+// A Windows 8.3 short name: at most 8 characters with ~<digits>, and an
+// extension of at most 3 (PACKAG~1.JSO).
+const shortName = (part) => {
+  const match = /^([^.]{1,6}~[0-9]{1,6})(\.[^.]{1,3})?$/.exec(part);
+  return Boolean(match) && match[1].length <= 8;
+};
+
 export function checkEntries(entries, file) {
   let manifests = 0;
   for (const entry of entries) {
@@ -99,6 +119,30 @@ export function checkEntries(entries, file) {
     // disagree about), no backslash and no legacy `##[` command (.github#311).
     if (/[\u0000-\u001f\u007f\u0085\u2028\u2029\\]|##\[/.test(entry)) {
       throw new Error(`${file}: entry ${JSON.stringify(entry)} has a control character, a backslash or "##[".`);
+    }
+    // A second name that is package/package.json on macOS or Windows would
+    // overwrite the checked manifest on install there, so bin, exports and
+    // scripts would come from a manifest this check never read (.github#392,
+    // option A: only collisions with the manifest are refused; Foo.js
+    // beside foo.js stays allowed). Also refused: ':' (NTFS reads
+    // package.json::$DATA as package.json; pack never writes one) and an
+    // 8.3 short-name segment (PACKAG~1.JSO), which Windows may resolve to
+    // another name.
+    if (entry.includes(':')) throw new Error(`${file}: entry ${JSON.stringify(entry)} has a ':', which Windows reads as a stream name.`);
+    const foldedParts = parts.map(foldSegment);
+    // Folded first: Windows reads PACKAG~1.JSO. as PACKAG~1.JSO.
+    if (foldedParts.some(shortName)) {
+      throw new Error(`${file}: entry ${JSON.stringify(entry)} has an 8.3 short-name segment (~<digits>), which Windows may resolve to another file.`);
+    }
+    // Windows drops trailing dots and spaces: 'x/.. /package.json' is
+    // package.json. A segment of only those (or of invisible characters) is
+    // refused rather than resolved.
+    if (foldedParts.some((part) => part === '')) {
+      throw new Error(`${file}: entry ${JSON.stringify(entry)} has a segment that is empty or '.' or '..' on Windows or macOS.`);
+    }
+    const folded = foldedParts.join('/');
+    if (clean !== 'package/package.json' && (folded === 'package/package.json' || folded.startsWith('package/package.json/'))) {
+      throw new Error(`${file}: entry ${JSON.stringify(entry)} is package/package.json on a case-insensitive or Windows file system.`);
     }
     if (clean === 'package/package.json') manifests += 1;
   }

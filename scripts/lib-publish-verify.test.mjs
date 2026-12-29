@@ -47,6 +47,61 @@ test('entries: everything under package/, one manifest', () => {
   assert.throws(() => checkEntries(['package/package.json', './package/package.json'], 'a'), /found 2/);
 });
 
+test('entries: a second name that is package/package.json on macOS or Windows is refused (.github#392)', () => {
+  const ok = (name) => checkEntries(['package/package.json', name], 'a');
+  const refused = (name, message) => assert.throws(() => ok(name), message, JSON.stringify(name));
+  const lands = /is package\/package\.json on a case-insensitive or Windows file system/;
+  refused('package/PACKAGE.JSON', lands);
+  refused('package/Package.json', lands);
+  refused('package/package.j\u017fon', lands); // long s
+  refused('package/package.json.', lands);
+  refused('package/package.json ', lands);
+  refused('package/package.json. .', lands);
+  refused('package/PACKAGE.JSON/x', lands); // a folder there too
+  refused('./package/Package.json', lands);
+  refused('package/pac\u212aage.json', lands); // Kelvin sign, k on APFS and NTFS
+  refused('package/package.j\u200cson', lands); // HFS+ ignores it
+  refused('package/\ufeffpackage.json', lands);
+  // Every code point HFS+ ignores, so no range of the fold can be dropped.
+  const ignored = [[0x200c, 0x200f], [0x202a, 0x202e], [0x206a, 0x206f], [0xfeff, 0xfeff]];
+  for (const [first, last] of ignored) {
+    for (let cp = first; cp <= last; cp += 1) {
+      refused(`package/package.json${String.fromCodePoint(cp)}`, lands);
+      refused(`package/package.j${String.fromCodePoint(cp)}son`, lands);
+    }
+  }
+  const dots = /has a segment that is empty or '\.' or '\.\.' on Windows or macOS/;
+  refused('package/x/.. /package.json', dots);
+  refused('package/ /package.json', dots);
+  refused('package/.../a.js', dots);
+  refused('package/\u200c/a.js', dots);
+  refused('package/PACKAG~1.JSO', /8\.3 short-name segment/);
+  refused('package/lib~2/x.js', /8\.3 short-name segment/);
+  refused('package/ABCDEF~1', /8\.3 short-name segment/);
+  refused('package/PACKA~10.JSO', /8\.3 short-name segment/); // more than one digit
+  refused('package/PACKAG~1.JSO.', /8\.3 short-name segment/);
+  refused('package/PACKAG~1.JSO ', /8\.3 short-name segment/);
+  refused('package/packag~1.jso. .', /8\.3 short-name segment/);
+  refused('package/PACKAG\u200c~1.JSO', /8\.3 short-name segment/);
+  refused('package/package.json::$DATA', /has a ':'/);
+  refused('package/a:b.js', /has a ':'/);
+  // Only the manifest is protected: Linux packages may ship both cases.
+  checkEntries(['package/package.json', 'package/lib/Foo.js', 'package/lib/foo.js', 'package/README.md', 'package/Readme.md'], 'a');
+  ok('package/package.jsonc');
+  ok('package/lib/package.json');
+  ok('package/package.json5');
+  ok('package/a~b.js');
+  ok('package/dist/vendors~app~20481234.js'); // webpack 4 chunk names
+  ok('package/ABCDEF~12.js'); // 9 characters before the extension
+  ok('package/a~1.json5'); // a 5-character extension
+  ok('package/a~1.json'); // a 4-character extension is not a short name
+  ok('package/.npmignore');
+  ok('package/x./a.js'); // trims to x, which is not the manifest
+  ok('package/caf\u00e9.js');
+  ok('package/caf\u0065\u0301.js');
+  ok('package/');
+});
+
 test('set: exactly the planned names at the planned version', () => {
   const e = (name, version = '1.0.0') => ({ file: `${name}.tgz`, name, version });
   checkSet([e('@singleton-sd/a'), e('@singleton-sd/b')], '@singleton-sd/a,@singleton-sd/b', '1.0.0');
