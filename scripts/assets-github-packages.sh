@@ -19,6 +19,8 @@
 #    (a re-run). With other contents: fail; release a new version.
 # 4. A version older than GitHub Packages' latest goes out under the backport
 #    dist-tag, as on npmjs (.github#188), so latest never moves back.
+# 5. npm publish runs with workflow commands stopped: its warnings quote the
+#    caller's manifest values, which may hold `##[` (.github#395).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH_REGISTRY=https://npm.pkg.github.com
@@ -34,6 +36,13 @@ fail() {
   echo "::error::$(encode "$*")" >&2
   exit 1
 }
+# After npm publish: on stdout, the stream that carries the wrapper's resume
+# line, so the runner reads the error after it. On stderr it could be read
+# while commands are still stopped, and lose its annotation (.github#395).
+fail_out() {
+  echo "::error::$(encode "$*")"
+  exit 1
+}
 
 : "${NAME:?}" "${VERSION:?}" "${ARTIFACT_DIR:?}" "${GITHUB_OUTPUT:?}"
 NPM_PUBLISH="${NPM_PUBLISH:-true}"
@@ -42,7 +51,11 @@ NPMJS_DELAY="${NPMJS_DELAY:-60}"
 spec="${NAME}@${VERSION}"
 scope="${NAME%%/*}"
 err="$(mktemp)"
-trap 'rm -f "${err}"' EXIT
+# The npm publish marker (.github#334): no file until npm has run, and gone
+# on any exit, a failed publish included.
+ran="$(mktemp)"
+rm -f "${ran}"
+trap 'rm -f "${err}" "${ran}"' EXIT
 
 checked="$(EXPECTED_NAMES="${NAME}" VERSION="${VERSION}" node "${here}/lib-publish-verify.mjs" "${ARTIFACT_DIR}")" \
   || fail "The tarball for ${spec} failed the GitHub Packages checks (see the error above)."
@@ -124,5 +137,15 @@ fi
 
 # GitHub Packages has no Trusted Publishing; GITHUB_TOKEN (packages: write)
 # is the only option (D-ST-3), and there is no provenance.
-npm publish "${tarball}" --ignore-scripts --registry "${GH_REGISTRY}" "--${scope}:registry=${GH_REGISTRY}" "${tag_args[@]}"
+# setup-node's problem matchers read every line, even while commands are
+# stopped: a tsc- or eslint-shaped npm warning quoting a caller's bin would
+# still make an annotation. No TypeScript or ESLint runs here (.github#395).
+echo "::remove-matcher owner=tsc::"
+echo "::remove-matcher owner=eslint-stylish::"
+echo "::remove-matcher owner=eslint-compact::"
+COMMANDS_STOPPED_RAN="${ran}" node "${here}/commands-stopped.mjs" \
+  npm publish "${tarball}" --ignore-scripts --registry "${GH_REGISTRY}" "--${scope}:registry=${GH_REGISTRY}" "${tag_args[@]}" \
+  || fail_out "npm publish failed for ${spec}; its output above is shown without workflow commands."
+# Exit 0 with no marker: the wrapper didn't run npm (.github#334).
+[ -f "${ran}" ] || fail_out "npm publish did not run for ${spec}; refusing to report it published."
 echo "published=true" >> "${GITHUB_OUTPUT}"
