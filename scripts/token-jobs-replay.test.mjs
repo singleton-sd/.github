@@ -558,3 +558,29 @@ test("plan's Validate inputs writes one line and refuses option-like or multi-li
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// self-test token-write-probe (.github#279): a Dependabot PR's token takes
+// the job's contents: write, so it must expect 422; only a fork PR expects
+// 403. Runs the step with a stub probe script that prints what it was asked.
+function probeExpect(env) {
+  const job = loadJob("self-test.yml", "token-write-probe");
+  const step = job.steps.find((s) => s.run && s.run.includes("token-write-probe.sh"));
+  const { dir } = workspace();
+  mkdirSync(join(dir, "scripts"));
+  writeFileSync(join(dir, "scripts", "token-write-probe.sh"), 'echo "expect=$1"\n');
+  const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+    cwd: dir,
+    env: { PATH: process.env.PATH, GITHUB_REPOSITORY: "singleton-sd/.github", ...env },
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim();
+}
+
+test("self-test token-write-probe: Dependabot expects a write token, a fork PR a read one", () => {
+  const pr = { GITHUB_EVENT_NAME: "pull_request", HEAD_REPO: "singleton-sd/.github" };
+  assert.equal(probeExpect({ ...pr, GITHUB_ACTOR: "dependabot[bot]" }), "expect=422");
+  assert.equal(probeExpect({ ...pr, GITHUB_ACTOR: "someone" }), "expect=422");
+  assert.equal(probeExpect({ ...pr, GITHUB_ACTOR: "someone", HEAD_REPO: "fork/.github" }), "expect=403");
+  assert.equal(probeExpect({ GITHUB_EVENT_NAME: "push", GITHUB_ACTOR: "dependabot[bot]" }), "expect=422");
+});

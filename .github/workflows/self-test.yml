@@ -314,7 +314,7 @@ jobs:
           node-version: "24"
       - name: Lock nested pin azure/login
         if: ${{ github.run_attempt == 0 }}
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: 00000000-0000-0000-0000-000000000000
           tenant-id: 00000000-0000-0000-0000-000000000000
@@ -2547,6 +2547,8 @@ jobs:
   # The #56 probe tells the two tokens apart: autofix's fix job expects 403
   # (read-only); this job holds contents: write and must get 422. Nothing is
   # written (it deletes a branch that does not exist).
+  # A Dependabot PR's token takes the job's permissions too, so it gets 422;
+  # only a fork PR's token stays read-only (.github#279).
   token-write-probe:
     name: token-write-probe
     runs-on: ubuntu-latest
@@ -2566,10 +2568,10 @@ jobs:
         run: |
           set -euo pipefail
           expect=422
-          # Fork PRs and Dependabot PRs get a read-only token whatever the
-          # job requests.
+          # A fork PR gets a read-only token whatever the job requests.
+          # Dependabot PRs come from this repository, and the permissions
+          # key raises their token, so they answer 422 like any other.
           if [ "${GITHUB_EVENT_NAME}" = pull_request ] && [ "${HEAD_REPO}" != "${GITHUB_REPOSITORY}" ]; then expect=403; fi
-          if [ "${GITHUB_ACTOR}" = "dependabot[bot]" ]; then expect=403; fi
           bash scripts/token-write-probe.sh "$expect"
 
   autofix-check:
