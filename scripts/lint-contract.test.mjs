@@ -360,6 +360,44 @@ function probeWorkflow(steps) {
   return `name: probe\non: push\npermissions: {}\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    steps:\n${steps}`;
 }
 
+test("job container: and services images must be pinned by digest (.github#414)", () => {
+  const digest = `sha256:${"c".repeat(64)}`;
+  const job = (extra) => `name: probe\non: push\npermissions: {}\njobs:\n  probe:\n    runs-on: ubuntu-latest\n${extra}    steps:\n      - run: "true"\n`;
+  const msg = (where, image) => `.github/workflows/probe.yml: unpinned ${where}: ${JSON.stringify(image)} (pin images by @sha256:<digest>; an expression is not checked, so it is refused)`;
+  const cases = [
+    // [name, job keys, refused where, refused value]
+    ["container tag", "    container: alpine:3\n", "jobs.probe.container", "alpine:3"],
+    ["container docker:// tag", "    container: docker://alpine:3\n", "jobs.probe.container", "docker://alpine:3"],
+    ["container.image tag", "    container:\n      image: node:24\n", "jobs.probe.container.image", "node:24"],
+    ["container expression", "    container: ${{ inputs.image }}\n", "jobs.probe.container", "${{ inputs.image }}"],
+    ["container short digest", "    container: alpine@sha256:abc\n", "jobs.probe.container", "alpine@sha256:abc"],
+    ["container upper-case digest", `    container: alpine@sha256:${"C".repeat(64)}\n`, "jobs.probe.container", `alpine@sha256:${"C".repeat(64)}`],
+    ["container.image number", "    container:\n      image: 7\n", "jobs.probe.container.image", 7],
+    ["service tag", "    services:\n      r:\n        image: redis:7\n", "jobs.probe.services.r.image", "redis:7"],
+    ["service expression", "    services:\n      r:\n        image: ${{ matrix.img }}\n", "jobs.probe.services.r.image", "${{ matrix.img }}"],
+    ["service string", "    services:\n      r: redis:7\n", "jobs.probe.services.r", "redis:7"],
+    ["second service only", `    services:\n      a:\n        image: redis@${digest}\n      b:\n        image: postgres:17\n`, "jobs.probe.services.b.image", "postgres:17"],
+    ["container digest", `    container: alpine@${digest}\n`],
+    ["container tag and digest", `    container: alpine:3@${digest}\n`],
+    ["container docker:// digest", `    container: docker://ghcr.io/o/i@${digest}\n`],
+    ["container.image digest", `    container:\n      image: node@${digest}\n      options: --cpus 1\n`],
+    ["service digest", `    services:\n      r:\n        image: redis@${digest}\n        ports: ["6379:6379"]\n`],
+    ["registry port", `    services:\n      r:\n        image: host:5000/redis@${digest}\n`],
+    ["null container", "    container:\n"],
+  ];
+  for (const [name, extra, where, value] of cases) {
+    const root = tempRoot();
+    passingTree(root);
+    write(root, ".github/workflows/probe.yml", job(extra));
+    const errors = lintRepo(root, { writeLock: true }).errors;
+    if (where) {
+      assert.deepEqual(errors.filter((e) => e.includes("unpinned jobs.")), [msg(where, value)], `${name}: ${errors.join("\n")}`);
+    } else {
+      assert.deepEqual(errors, [], name);
+    }
+  }
+});
+
 test("uses: text that isn't a job or step uses: is not a pin (.github#407)", () => {
   const root = tempRoot();
   passingTree(root);

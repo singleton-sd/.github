@@ -26,6 +26,46 @@ const SHA_USES = /^(.+)@([0-9a-fA-F]{40})$/;
 // A docker:// step pinned to an image digest. A tag can be moved, so the
 // image a job runs could change with no diff (.github#410).
 const DOCKER_DIGEST_USES = /^docker:\/\/[^@\s]+@sha256:[0-9a-f]{64}$/;
+// A job container or service image, with or without docker:// (.github#414).
+const IMAGE_DIGEST = /^(?:docker:\/\/)?[^@\s]+@sha256:[0-9a-f]{64}$/i;
+const IMAGE_DIGEST_HEX = /@sha256:[0-9a-f]{64}$/;
+
+// jobs.<id>.container (a string, or .image) and jobs.<id>.services.<id>.image
+// name an image by a tag that can move, as a docker:// step does
+// (.github#414). Each must be pinned by @sha256:<digest>. An expression is
+// refused too: the image it gives can't be checked here.
+export function jobImageErrors(rel, loaded) {
+  const errors = [];
+  const jobs = loaded && typeof loaded.jobs === "object" && !Array.isArray(loaded.jobs) ? loaded.jobs : null;
+  if (!jobs) return errors;
+  const check = (where, image) => {
+    if (image === undefined || image === null) return;
+    if (typeof image !== "string" || !IMAGE_DIGEST.test(image) || !IMAGE_DIGEST_HEX.test(image)) {
+      errors.push(`${rel}: unpinned ${where}: ${JSON.stringify(image)} (pin images by @sha256:<digest>; an expression is not checked, so it is refused)`);
+    }
+  };
+  for (const [jobId, job] of Object.entries(jobs)) {
+    if (!job || typeof job !== "object" || Array.isArray(job)) continue;
+    const { container, services } = job;
+    if (container && typeof container === "object" && !Array.isArray(container)) {
+      check(`jobs.${jobId}.container.image`, container.image);
+    } else {
+      check(`jobs.${jobId}.container`, container);
+    }
+    if (services && typeof services === "object" && !Array.isArray(services)) {
+      for (const [id, service] of Object.entries(services)) {
+        if (service && typeof service === "object" && !Array.isArray(service)) {
+          check(`jobs.${jobId}.services.${id}.image`, service.image);
+        } else {
+          check(`jobs.${jobId}.services.${id}`, service);
+        }
+      }
+    } else if (services !== undefined && services !== null) {
+      check(`jobs.${jobId}.services`, services);
+    }
+  }
+  return errors;
+}
 // A block-style uses: line. The key and the value may each be quoted
 // ("uses": "x@sha"); both are valid YAML and pass actionlint (.github#407).
 // Flow mappings ({ uses: x }) are not read.
@@ -1526,6 +1566,7 @@ export function lintRepo(root, options = {}) {
     ) {
       usesErrors.push(`${rel}: unpinned runs.image: ${image} (pin docker:// images by @sha256:<digest>)`);
     }
+    usesErrors.push(...jobImageErrors(rel, loaded));
     const reusable = hasWorkflowCall(onBlock(loaded));
     // The runner matches using: without regard to case (.github#411).
     const composite = loaded.runs && String(loaded.runs.using).toLowerCase() === "composite";
