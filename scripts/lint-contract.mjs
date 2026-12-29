@@ -101,13 +101,44 @@ export function actionFiles(root) {
     .sort();
 }
 
+// A SafeLoader that refuses a repeated mapping key, as actionlint does.
+// PyYAML would keep the last copy without a word, hiding the first (a
+// second dependencies: in actions.lock, a second uses: in a step) from
+// every check (.github#405, .github#407). Merge keys (<<) may still be
+// overridden by the mapping's own keys.
+const STRICT_LOADER_PY = `
+import yaml
+class StrictLoader(yaml.SafeLoader):
+    # flatten_mapping rewrites a node in place (merged pairs are added to
+    # it), so each node is checked once, on its own pairs, before that.
+    def flatten_mapping(self, node):
+        checked = self.__dict__.setdefault("_checked", set())
+        if id(node) not in checked:
+            checked.add(id(node))
+            seen = set()
+            for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    continue
+                key = self.construct_object(key_node, deep=True)
+                try:
+                    repeated = key in seen
+                    seen.add(key)
+                except TypeError:
+                    continue
+                if repeated:
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping", node.start_mark,
+                        "found duplicate key %r" % (key,), key_node.start_mark)
+        super().flatten_mapping(node)
+`;
+
 export function loadYaml(text) {
   const proc = spawnSync(
     "python3",
     [
       "-I",
       "-c",
-      "import json,sys,yaml; json.dump(yaml.safe_load(sys.stdin), sys.stdout)",
+      `${STRICT_LOADER_PY}\nimport json,sys\njson.dump(yaml.load(sys.stdin, Loader=StrictLoader), sys.stdout)`,
     ],
     { input: text, encoding: "utf8" },
   );
@@ -127,7 +158,8 @@ export function loadYaml(text) {
 const USES_NODES_PY = `
 import json, sys, yaml
 from yaml.nodes import MappingNode, SequenceNode, ScalarNode
-loader = yaml.SafeLoader(sys.stdin.read())
+${STRICT_LOADER_PY}
+loader = StrictLoader(sys.stdin.read())
 try:
     node = loader.get_single_node()
     data = loader.construct_document(node) if node is not None else None
@@ -138,8 +170,8 @@ except Exception as e:
 finally:
     loader.dispose()
 def get(m, key):
-    # The last pair wins, as in the constructed data: PyYAML keeps the last
-    # duplicate key, and flattening puts merged (<<) pairs first.
+    # The last pair wins, as in the constructed data: flattening puts
+    # merged (<<) pairs before the mapping's own (repeated keys are refused).
     if isinstance(m, MappingNode):
         for k, v in reversed(m.value):
             if isinstance(k, ScalarNode) and k.value == key:

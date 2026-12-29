@@ -15,6 +15,7 @@ import {
   lintRepo,
   parseLock,
   parseUsesLines,
+  loadYaml,
   collectThirdPartyPins,
 } from "./lint-contract.mjs";
 import { runnerCommands } from "./workflow-command.mjs";
@@ -391,13 +392,17 @@ test("a step reused through an alias or merge key is one pin (.github#407)", () 
     `name: probe\non: push\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - &co\n        uses: ${PIN_LINE}\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - *co\n      - <<: *co\n        name: merged\n`,
   );
   assert.deepEqual(lintRepo(root).errors, []);
+  // An anchored mapping that itself merges, merged again after PyYAML has
+  // flattened it in place: valid YAML, not a repeated key.
+  assert.deepEqual(loadYaml("base: &base {name: a, uses: x}\njobs: {a: {steps: [&s1 {<<: *base, name: x}]}, b: {<<: *s1}}\n").jobs.b, {
+    name: "x",
+    uses: "x",
+  });
 });
 
 test("the uses: YAML keeps is the one checked (.github#407)", () => {
   const pinned = `actions/checkout@${"a".repeat(40)}`;
   const cases = {
-    // PyYAML keeps the last duplicate key.
-    "duplicate key": probeWorkflow(`      - uses: ${pinned} # v1.0.0\n        uses: evil/x@main\n`),
     // A step's own key overrides the merged one.
     "merge override": `x: &b {name: b, uses: ${pinned}}\n` + probeWorkflow(`      - <<: *b\n        uses: evil/x@main\n`),
   };
@@ -432,6 +437,25 @@ test("a YAML parse error keeps its message on one line (.github#407)", () => {
   assert.ok(error);
   assert.doesNotMatch(error, /\n/);
   assert.match(error, /line \d+, column \d+/);
+});
+
+test("a repeated key in a workflow is an error, not a hidden value (.github#407)", () => {
+  const pinned = `actions/checkout@${"a".repeat(40)}`;
+  const cases = {
+    "uses twice": probeWorkflow(`      - uses: docker/login-action@v3\n        uses: ${pinned} # v1.0.0\n`),
+    "steps twice": probeWorkflow(`      - uses: docker/login-action@v3\n    steps:\n      - uses: ${pinned} # v1.0.0\n`),
+    "jobs twice": `${probeWorkflow(`      - uses: docker/login-action@v3\n`)}jobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ${pinned} # v1.0.0\n`,
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    const root = tempRoot();
+    passingTree(root);
+    write(root, ".github/workflows/probe.yml", text);
+    const errors = lintRepo(root).errors;
+    assert.ok(
+      errors.some((e) => e.startsWith(".github/workflows/probe.yml: YAML parse error: ") && e.includes("found duplicate key")),
+      `${name}: ${errors.join("\n")}`,
+    );
+  }
 });
 
 test("a hidden uses: turns off lock pruning (.github#407)", () => {
@@ -1420,6 +1444,13 @@ test("write-lock: a lock that isn't valid YAML is not overwritten", () => {
   assert.equal(buildLock([], head).unreadable, true);
   assert.equal(buildLock([], `${head}dependencies:\n`).unreadable, false);
   assert.equal(buildLock([], buildLock([], "").text).unreadable, false);
+  // A repeated key hides the first copy: a second dependencies: (a hand
+  // paste or a merge), or both sides of a conflict on one entry.
+  const deps = generated.lock.indexOf("dependencies:\n") + "dependencies:\n".length;
+  const entries = generated.lock.slice(deps);
+  const firstEntry = entries.slice(0, entries.search(/\n {4}'/) + 1 || entries.length);
+  assert.equal(buildLock([], `${generated.lock}dependencies:\n${firstEntry}`).unreadable, true);
+  assert.equal(buildLock([], `${generated.lock}${firstEntry}`).unreadable, true);
   write(root, ".github/workflows/actions.lock", dedented);
   assert.ok(lintRepo(root, { writeLock: true }).errors.some((error) => error.includes("not a readable lock")));
   assert.equal(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8"), dedented);
