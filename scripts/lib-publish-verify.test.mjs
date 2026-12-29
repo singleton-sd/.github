@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkEntries, checkFileName, checkManifest, checkSet } from './lib-publish-verify.mjs';
+import { gzipSync } from 'node:zlib';
+import { checkEntries, checkFileName, checkManifest, checkReadersAgree, checkSet, profileEntries } from './lib-publish-verify.mjs';
 import { runnerCommands } from './workflow-command.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./lib-publish-verify.mjs', import.meta.url));
@@ -329,4 +330,123 @@ test('archives outside the pack profile are refused', () => {
     assert.deepEqual(runnerCommands(r.stderr), ['error'], slug);
   }
   assert.equal(run('ok', '-', 'package/a.js').status, 0);
+});
+
+// .github#393: one crafted archive per pack-profile rule, read by
+// profileEntries directly, so deleting any single rule fails here even where
+// another rule or the cross-reader check would back it up in the CLI.
+const MANIFEST = Buffer.from('{"name":"@singleton-sd/a","version":"0.1.0"}');
+const octal = (n, width) => `${n.toString(8).padStart(width - 1, '0')}\0`;
+
+// A 512-byte ustar header. `fields` overrides raw field text by offset
+// name; `checksum: false` leaves a wrong checksum.
+function header(name, size, type, fields = {}) {
+  const h = Buffer.alloc(512);
+  const put = (at, len, text) => {
+    const b = Buffer.isBuffer(text) ? text : Buffer.from(text, 'latin1');
+    b.copy(h, at, 0, Math.min(len, b.length));
+  };
+  put(0, 100, fields.name ?? name);
+  put(100, 8, fields.mode ?? '000644 \0');
+  if (fields.uid !== undefined) put(108, 8, fields.uid); // npm leaves uid/gid NUL
+  put(124, 12, fields.size ?? octal(size, 12));
+  put(136, 12, fields.mtime ?? octal(499162500, 12));
+  h[156] = type.charCodeAt(0);
+  put(257, 8, fields.magic ?? 'ustar\u000000');
+  if (fields.prefix !== undefined) put(345, 155, fields.prefix);
+  let sum = 0;
+  for (let i = 0; i < 512; i += 1) sum += i >= 148 && i < 156 ? 32 : h[i];
+  if (fields.checksum !== false) put(148, 8, `${sum.toString(8).padStart(6, '0')}\0 `);
+  else put(148, 8, '000000\0 ');
+  if (fields.empty) h[0] = 0;
+  return h;
+}
+const padded = (data) => Buffer.concat([data, Buffer.alloc((512 - (data.length % 512)) % 512)]);
+function entry(name, data = Buffer.alloc(0), type = '0', fields = {}) {
+  const body = Buffer.isBuffer(data) ? data : Buffer.from(data);
+  return Buffer.concat([header(name, body.length, type, fields), padded(body)]);
+}
+function paxRecord(key, value) {
+  const body = ` ${key}=${value}\n`;
+  let len = body.length + 1;
+  while (String(len).length + body.length !== len) len += 1;
+  return `${len}${body}`;
+}
+const pax = (records, fields = {}) => entry('PaxHeader', Buffer.from(records.map(([k, v]) => paxRecord(k, v)).join('')), 'x', fields);
+const DIR = entry('package/', '', '5');
+const MAN = entry('package/package.json', MANIFEST);
+const ZEROS = Buffer.alloc(1024);
+const tgz = (...parts) => gzipSync(Buffer.concat(parts));
+const archive = (...entries) => tgz(DIR, MAN, ...entries, ZEROS);
+
+test('pack profile: each rule refuses its own archive (.github#393)', () => {
+  // The shape pack writes, with a pax header on one entry: accepted.
+  const ok = profileEntries(archive(pax([['path', 'package/long.js'], ['mtime', '499162500.5']]), entry('x', 'a'), entry('package/b.js', 'b')));
+  assert.deepEqual(ok.names, ['package/', 'package/package.json', 'package/long.js', 'package/b.js']);
+  assert.ok(ok.manifest.equals(MANIFEST));
+  const nines = '9'.repeat(40);
+  const cases = {
+    // Header fields
+    'GNU tar magic': [archive(entry('package/a.js', 'a', '0', { magic: 'ustar  \0' })), /is not POSIX ustar/],
+    'base-256 size': [archive(entry('package/a.js', 'a', '0', { size: Buffer.from([0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]) })), /size field is not octal/],
+    'size digit 8': [archive(entry('package/a.js', 'a', '0', { size: '00000000008\0' })), /size field is not octal/],
+    'size with no end': [archive(entry('package/a.js', 'a', '0', { size: '000000000001' })), /size field is not octal/],
+    // Only uid and gid may be left NUL, as npm leaves them.
+    'size all NUL': [archive(entry('package/a.js', '', '0', { size: Buffer.alloc(12) })), /size field is not octal/],
+    'size with junk': [archive(entry('package/a.js', 'a', '0', { size: '0000000001x\0' })), /size field is not octal/],
+    'mode not octal': [archive(entry('package/a.js', 'a', '0', { mode: '00064x \0' })), /mode field is not octal/],
+    'uid not octal': [archive(entry('package/a.js', 'a', '0', { uid: 'abc\0' })), /uid field is not octal/],
+    'mtime not octal': [archive(entry('package/a.js', 'a', '0', { mtime: '9\0' })), /mtime field is not octal/],
+    checksum: [archive(entry('package/a.js', 'a', '0', { checksum: false })), /checksum is wrong/],
+    'bytes after a name NUL': [archive(entry('package/a.js', 'a', '0', { name: 'package/a.js\0x' })), /name field has bytes after its end/],
+    'bytes after a prefix NUL': [archive(entry('a.js', 'a', '0', { prefix: 'package\0x' })), /name field has bytes after its end/],
+    'empty name': [archive(entry('package/a.js', 'a', '0', { empty: true })), /has an empty name/],
+    'truncated header': [tgz(DIR, MAN.subarray(0, 300)), /the tar archive is truncated\.$/],
+    'truncated data': [tgz(DIR, header('package/a.js', 2048, '0'), Buffer.alloc(512)), /is truncated in an entry's data/],
+    // Pax headers
+    'pax key not allowed': [archive(pax([['SCHILY.xattr.user.x', 'y']]), entry('package/a.js', 'a')), /pax header key "SCHILY\.xattr\.user\.x" is not allowed/],
+    'pax key twice': [archive(pax([['path', 'package/a.js'], ['path', 'package/b.js']]), entry('x', 'a')), /pax header key "path" is not allowed/],
+    'pax record without =': [archive(entry('PaxHeader', '8 mtime\n', 'x'), entry('package/a.js', 'a')), /pax header key "mtime" is not allowed/],
+    'pax record length': [archive(entry('PaxHeader', '99 mtime=1\n', 'x'), entry('package/a.js', 'a')), /pax header record is malformed/],
+    'pax over 64 KiB': [archive(pax([['path', `package/${'a'.repeat(66000)}`]]), entry('x', 'a')), /pax header is larger than 64 KiB/],
+    'pax time not a number': [archive(pax([['mtime', 'abc']]), entry('package/a.js', 'a')), /pax mtime "abc" is not a number/],
+    'pax time GNU tar refuses': [archive(pax([['mtime', nines]]), entry('package/a.js', 'a')), new RegExp(`pax mtime "${nines}" is not a number GNU tar reads`)],
+    'pax size differs': [archive(pax([['size', '5']]), entry('package/a.js', 'abc')), /pax size differs from its header/],
+    'pax not UTF-8': [archive(entry('PaxHeader', Buffer.concat([Buffer.from('15 path=pa'), Buffer.from([0xff]), Buffer.from('ck/\n')]), 'x'), entry('package/a.js', 'a')), /not valid/],
+    'two pax headers': [archive(pax([['mtime', '1']]), pax([['mtime', '2']]), entry('package/a.js', 'a')), /tar entry type "x"/],
+    'pax with no entry': [tgz(DIR, MAN, pax([['mtime', '1']]), ZEROS), /pax header has no entry/],
+    // Entry types and names
+    'directory with a size': [archive(entry('package/d/', 'x', '5')), /tar entry type "5" \(size 1\)/],
+    'directory with a pax size': [archive(pax([['size', '0']]), entry('package/d/', '', '5')), /tar entry type "5" \(size 0\)/],
+    symlink: [archive(entry('package/l', '', '2')), /tar entry type "2"/],
+    duplicate: [archive(entry('package/a.js', 'a'), entry('package/a.js', 'b')), /"package\/a\.js" is a duplicate/],
+    'file named like a directory': [archive(entry('package/d/', 'x')), /a directory without the directory type/],
+    'directory named like a file': [archive(entry('package/d', '', '5')), /a directory without the directory type/],
+    'file not under a folder': [archive(entry('a.js', 'a')), /file "a\.js" is not under a folder/],
+    './ path': [archive(entry('./package/a.js', 'a')), /starts with \.\//],
+    'file and folder': [archive(entry('package/x', 'a'), entry('package/x/y', 'b')), /"package\/x" is a file and also a folder/],
+    // The end of the archive
+    'one zero block': [tgz(DIR, MAN, Buffer.alloc(512)), /does not end with only zero blocks/],
+    'bytes after the zeros': [tgz(DIR, MAN, ZEROS, Buffer.from('junk')), /does not end with only zero blocks/],
+  };
+  for (const [name, [gz, message]] of Object.entries(cases)) {
+    assert.throws(() => profileEntries(gz), message, name);
+  }
+});
+
+test('cross-reader check: names, order and manifest bytes must agree (.github#393)', () => {
+  const npm = (names, type = 'File', data = MANIFEST) => names.map((entry) => ({ name: entry, type: entry === 'package/package.json' ? type : 'File', data: entry === 'package/package.json' ? data : Buffer.alloc(0) }));
+  const names = ['package/package.json', 'package/a.js'];
+  const profile = { names, manifest: MANIFEST };
+  assert.equal(checkReadersAgree('a.tgz', profile, npm(names)).data, MANIFEST);
+  for (const [label, entries, message] of [
+    ['one more entry', npm([...names, 'package/b.js']), /a\.tgz: tar readers list different entries/],
+    ['one fewer entry', npm(['package/package.json']), /tar readers list different entries/],
+    ['another order', npm(['package/a.js', 'package/package.json']), /tar readers list different entries/],
+    ['other bytes', npm(names, 'File', Buffer.from('{}')), /tar readers read different package\/package\.json bytes/],
+    ['a directory', npm(names, 'Directory'), /package\/package\.json is not a file/],
+  ]) {
+    assert.throws(() => checkReadersAgree('a.tgz', profile, entries), message, label);
+  }
+  assert.throws(() => checkReadersAgree('a.tgz', { names, manifest: null }, npm(names)), /read different package\/package\.json bytes/);
 });
