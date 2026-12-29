@@ -270,6 +270,44 @@ test("round 2: ./../x is outside the repository even when the file exists (.gith
   assert.ok(got[0].startsWith("../sibling is outside the repository"), got[0]);
 });
 
+test("a long chain of directory links is walked in linear time (.github#427)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", "on: push\njobs: {}\n");
+  const n = 400;
+  for (let i = 0; i <= n; i += 1) mkdirSync(join(root, "d", String(i)), { recursive: true });
+  for (let i = 0; i < n; i += 1) symlinkSync(`../${i + 1}`, join(root, "d", String(i), "n"));
+  write(root, `d/${n}/action.yml`, "runs:\n  using: composite\n  steps:\n    - uses: evil/end@main\n");
+  mkdirSync(join(root, "actions"));
+  symlinkSync("../d/0", join(root, "actions", "start"));
+  const started = process.hrtime.bigint();
+  const result = checkCallerContract(root);
+  const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.deepEqual(result.errors, []);
+  // The action at the end of the chain is read, under its link path.
+  assert.ok(result.warnings.some((w) => w.message.startsWith(`actions/start/${"n/".repeat(n)}action.yml: third-party action pinned by tag or branch: evil/end@main`)), JSON.stringify(result.warnings).slice(0, 500));
+  // About 0.1 s here; re-resolving the whole link path per entry took
+  // about 1.6 s, growing about 6.5 times per doubling.
+  assert.ok(ms < 600, `${ms} ms`);
+});
+
+test("the safety nets turn an unexpected exception into a warning (.github#427)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - uses: ./actions/x\n`));
+  write(root, "actions/x/action.yml", "runs:\n  using: composite\n  steps:\n    - run: echo hi\n      shell: bash\n");
+  const boom = [{ id: "x", replacement: "y", usesContains: [], enforce: false, runPattern: { test() { throw new Error("boom"); } } }];
+  const result = checkCallerContract(root, { bannedSteps: boom });
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.warnings.map((w) => `${w.rule} ${w.message.split(" (a warning")[0]}`), ["action-unread actions/x/action.yml could not be checked (Error), so its actions were not checked"]);
+});
+
+test("the plain copy of an error starts with error: (.github#427)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - uses: evil/x@main\n`));
+  const r = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^error: \.github\/workflows\/ci\.yml: third-party action pinned by tag or branch: evil\/x@main$/m);
+});
+
 test("jobs: null in a workflow or an action.yml is not a crash (.github#427)", () => {
   const root = tempRoot();
   write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - run: "true"\n`));

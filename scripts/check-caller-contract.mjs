@@ -125,11 +125,15 @@ export function walkCallerActionFiles(root, boundary = root) {
   const seen = new Set();
   let startReal = "";
   const isActionName = (name) => name === "action.yml" || name === "action.yaml";
-  const walk = (dir, start = false) => {
+  // `dir` is the path as the caller sees it, for messages; `known` is its
+  // real path when the caller already resolved it. Entries are resolved
+  // from the real path, so no call re-resolves a long chain of links
+  // (.github#427 round 5).
+  const walk = (dir, start = false, known = "") => {
     let real;
     let names;
     try {
-      real = realpathSync(dir);
+      real = known || realpathSync(dir);
       // The start directories too: actions/ itself may be a link.
       if (!inside(real)) {
         skipped.push({ path: dir, reason: "is a symbolic link out of the repository" });
@@ -166,20 +170,20 @@ export function walkCallerActionFiles(root, boundary = root) {
       // entry that can't be resolved, or leads out, is not reported.
       let isDir = false;
       try {
-        isDir = statSync(path).isDirectory();
+        isDir = statSync(join(real, name)).isDirectory();
       } catch {
         isDir = false;
       }
       const relevant = isDir || isActionName(name);
       try {
-        const target = realpathSync(path);
+        const target = realpathSync(join(real, name));
         if (!inside(target)) {
           if (relevant) skipped.push({ path, reason: "is a symbolic link out of the repository" });
           continue;
         }
         const stat = statSync(target);
         if (stat.isDirectory()) {
-          walk(path);
+          walk(path, false, target);
         } else if (stat.isFile() && isActionName(name)) {
           files.push(path);
         }
