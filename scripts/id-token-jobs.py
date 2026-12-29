@@ -27,8 +27,9 @@ and python files and local composite actions it runs) with a strict bash reader,
    only -e/-u/-x/-o options; node runs a .js/.mjs/.cjs file and python3 a .py file (or a quoted here-doc
    on `-`) with a few plain options; their code may not start a package manager, shell or path, import a
    local file that is not here, or name $GITHUB_ENV/$GITHUB_PATH (scripts/app-config-apply.mjs is
-   reviewed); start only az, gh, git or tar (CODE_SPAWN_OK), with no git option that runs a program,
-   and never under another name (renamed imports, bracket access, a reference that is not a call); nor
+   reviewed); start no process and change no environment variable at all (child_process, subprocess,
+   os.system/spawn/exec, process.env/os.environ writes) unless the file is in CODE_EXEC_REVIEWED, read by
+   hand; nor
    run a string through a shell (exec, execSync, os.system, getoutput), load a module
    named at run time or change where modules load from (sys.path, module.paths). Code that writes files
    counts as a write to the whole workspace unless CODE_WRITE_REVIEWED says where it writes (a here-doc
@@ -125,6 +126,43 @@ def env_of(owner, where, findings):
     return {}
 
 
+# shell options that change nothing the check reads (set -o NAME, bash -o NAME); keyword (-k) puts every
+# NAME=value word into the command's environment, so it is not here
+SAFE_SHOPT = {"pipefail", "errexit", "nounset", "xtrace", "verbose", "noglob", "noclobber", "errtrace", "functrace",
+              "allexport", "noexec", "posix"}
+# syntax dash (sh on ubuntu runners) reads differently from bash: $'…' and $"…" quoting, (( )) (two subshells
+# in dash), [[ ]], here-strings, process substitution, &> and |&, and the ;& / ;;& case terminators
+SH_BASHISM = re.compile(r"""\$'|\$"|(?<!\$)\(\(|\[\[|<<<|[<>]\(|&>|\|&|;;&|;&(?!&)""")
+
+
+def sh_problem(text):
+    m = SH_BASHISM.search(text)
+    return None if m is None else (f"is run by sh (dash) but uses bash-only syntax ({m.group(0)}), which dash "
+                                   "reads differently; use bash")
+
+
+def set_opts_problem(words):
+    """set/bash options: only literal flags without k, and -o/+o NAME from SAFE_SHOPT, before -- or a name."""
+    k = 0
+    while k < len(words):
+        w = words[k]
+        if w == "--":
+            return None
+        if w is None:
+            return "an option the check cannot read"
+        if not re.fullmatch(r"[-+][A-Za-z]+", w):
+            return None  # positional parameters
+        if "k" in w[1:]:
+            return f"{w} (keyword mode: every NAME=value word goes into the environment)"
+        if w[-1] == "o":
+            if k + 1 >= len(words) or words[k + 1] not in SAFE_SHOPT:
+                return f"{w} {words[k + 1] if k + 1 < len(words) and words[k + 1] else ''}".rstrip()
+            k += 2
+            continue
+        k += 1
+    return None
+
+
 def plain_shell(shell):
     """True for `bash`/`sh` with only options, -o NAME and {0}: nothing for the check to follow."""
     words = str(shell).split()
@@ -135,10 +173,15 @@ def plain_shell(shell):
         w = words[i]
         if w == "{0}":
             i += 1
-        elif re.fullmatch(r"-[a-zA-Z]+", w) and not re.search(r"[li]", w):
-            # -l and -i source profile or rc files, which the check does not read
-            # -o NAME (also -eo NAME): the next word names an option
-            i += 2 if w.endswith("o") and i + 1 < len(words) and re.fullmatch(r"[a-z]+", words[i + 1]) else 1
+        elif re.fullmatch(r"-[a-zA-Z]+", w) and not re.search(r"[lik]", w):
+            # -l and -i source profile or rc files, which the check does not read; -k is keyword mode
+            # -o NAME (also -eo NAME): the next word names an option, one of SAFE_SHOPT
+            if w.endswith("o"):
+                if i + 1 >= len(words) or words[i + 1] not in SAFE_SHOPT:
+                    return False
+                i += 2
+            else:
+                i += 1
         elif w in ("--noprofile", "--norc", "--posix"):
             i += 1
         else:
@@ -160,6 +203,28 @@ PY_FUNCS = r"(?:system|popen|getoutput|getstatusoutput|run|call|check_call|check
 def code_problems(lang, code, github_script=False, reviewed_exec=False):
     """python3/node code: processes it starts, code it builds, modules it loads, names it reads."""
     out = []
+    # fail closed: a process the code starts runs with arguments and makes writes the check does not read
+    # (git checkout, tar -x, gh extension install), and an environment change reaches every later process.
+    # Only a file in CODE_EXEC_REVIEWED, read by hand, may do either.
+    if not reviewed_exec:
+        if lang == "node" and re.search(r"child_process", code):
+            out.append("node code uses child_process; a process it starts is not read by the check (move the commands "
+                       "to shell, or review the file and add it to CODE_EXEC_REVIEWED)")
+        if lang == "node" and re.search(r"\bprocess\.env\s*(?:\.\s*[\w$]+|\[[^\]]*\])\s*(?:[-+*/|&]?=(?!=)|\+\+|--)"
+                                        r"|\bprocess\.env\s*=(?!=)|Object\.(?:assign|defineProperty|defineProperties)\s*\(\s*process\.env\b"
+                                        r"|\bdelete\s+process\.env\b|Reflect\.\w+\s*\(\s*process\.env\b", code):
+            out.append("node code changes process.env, which later processes inherit")
+        if lang.startswith("python") and re.search(
+                r"subprocess|\bpty\b|\bos\.(?:system|popen|spawn\w*|exec\w*|posix_spawn\w*|fork\w*)\b"
+                r"|^\s*from\s+os\s+import\b[^\n]*\b(?:system|popen|spawn\w*|exec\w*|posix_spawn\w*|fork\w*)\b", code, re.M):
+            out.append("python code starts processes (subprocess, os.system/spawn/exec); a process it starts is not read "
+                       "by the check (move the commands to shell, or review the file and add it to CODE_EXEC_REVIEWED)")
+        if lang.startswith("python") and re.search(
+                r"\bos\.environ\s*(?:\[[^\]]*\])?\s*(?:[|+]?=(?!=))|\bos\.environ\.(?:update|setdefault|pop|popitem|clear|__setitem__)\b"
+                r"|\bos\.(?:putenv|unsetenv)\b|\bdel\s+os\.environ\b", code):
+            out.append("python code changes os.environ, which later processes inherit")
+    if lang.startswith("python") and re.search(r"(?<![\w.])(?:exec|eval|compile)\b(?!\s*\()|\bbuiltins\b", code):
+        out.append("python code refers to exec/eval/compile/builtins without calling them by name")
     for m in JS_EXEC.finditer(code):
         cmd, sub = m.group(1), m.group(2)
         if reviewed_exec:
@@ -171,10 +236,10 @@ def code_problems(lang, code, github_script=False, reviewed_exec=False):
         out.append(f"{lang} code passes git a -c/--config/--upload-pack/--exec/--output/-O style option, which can run a program or write a file")
     # a spawn function under another name (renamed import, bracket access, a reference that is not a call)
     if lang == "node" and not reviewed_exec and re.search(r"child_process", code) and (
-            re.search(r"\{[^}]*\b" + CP_FUNCS + r"\s*:\s*[\w$]", code)
-            or re.search(r"""import\s*\{[^}]*\b""" + CP_FUNCS + r"""\s+as\b""", code)
+            re.search(r"\{[^{}]{0,2000}\b" + CP_FUNCS + r"\s*:\s*[\w$]", code)
+            or re.search(r"""import\s*\{[^{}]{0,2000}\b""" + CP_FUNCS + r"""\s+as\b""", code)
             or re.search(r"""child_process['"]\s*\)\s*\[""", code)
-            or re.search(r"(?<![.\w$'\"`])" + CP_FUNCS + r"\b(?!\s*[(:,}]|\s+as\b)", re.sub(r"\{[^}]*\}\s*(?:=\s*require|from)", "", code))):
+            or re.search(r"(?<![.\w$'\"`])" + CP_FUNCS + r"\b(?!\s*[(:,}]|\s+as\b)", re.sub(r"\{[^{}]{0,2000}\}\s*(?:=\s*require|from)", "", code))):
         out.append(f"{lang} code refers to a child_process function under another name or without calling it")
     if lang.startswith("python") and (
             re.search(r"^\s*import\s+(?:os|subprocess|pty|shutil|commands)\s+as\b|^\s*from\s+(?:os|subprocess|pty)\s+import\s+(?:\*|[^\n]*\bas\b)", code, re.M)
@@ -217,7 +282,7 @@ def code_problems(lang, code, github_script=False, reviewed_exec=False):
         # require() kept in a variable) hides its calls, so only named imports are read
         if lang == "node" and re.search(r"""(?:(?<!\.)\bexec|\b(?:execSync|execFile|execFileSync|spawn|spawnSync|fork))\s*\(\s*(?!['"][^'"`$\\]*['"]\s*[,)])""", code):
             out.append(f"{lang} code starts a process with a command that is not one string literal")
-        if lang == "node" and re.search(r"""import\s+(?:\*\s+as\s+\w+|\w+)\s*(?:,\s*\{[^}]*\}\s*)?from\s*['"](?:node:)?child_process['"]|require\s*\(\s*['"](?:node:)?child_process['"]\s*\)\s*(?![.\w])""", code) and not re.search(r"""(?:const|let|var)\s*\{[^}]*\}\s*=\s*require\s*\(\s*['"](?:node:)?child_process""", code):
+        if lang == "node" and re.search(r"""import\s+(?:\*\s+as\s+\w+|\w+)\s*(?:,\s*\{[^{}]{0,2000}\}\s*)?from\s*['"](?:node:)?child_process['"]|require\s*\(\s*['"](?:node:)?child_process['"]\s*\)\s*(?![.\w])""", code) and not re.search(r"""(?:const|let|var)\s*\{[^{}]{0,2000}\}\s*=\s*require\s*\(\s*['"](?:node:)?child_process""", code):
             out.append(f"{lang} code loads child_process whole, so the check cannot read which process it starts")
         if lang.startswith("python") and re.search(r"""\bsubprocess\.\w+\s*\(\s*(?!\[\s*['"][^'"{}]*['"]|['"][^'"{}]*['"])|\bshell\s*=\s*True""", code):
             out.append(f"{lang} code starts a process with a command that is not literal, or with shell=True")
@@ -333,10 +398,17 @@ CODE_ENV = re.compile(r"GITHUB_ENV|GITHUB_PATH|\bexportVariable\b|\baddPath\b")
 # code that writes files: the check does not follow where, so the write counts as one to the whole workspace
 # (every repo file run later in the job fails) unless CODE_WRITE_REVIEWED says where it writes
 CODE_WRITE = re.compile(
-    r"\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|copyFile|copyFileSync|cpSync|rename"
+    r"(?m)\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|copyFile|copyFileSync|cpSync|rename"
     r"|renameSync|outputFile|writeJson|move|moveSync)\s*\(|\bfs(?:Promises|\.promises)?\.(?:cp|write|open)\b"
     r"|\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?['\"][^'\"]*[wax+][^'\"]*['\"]|\.write_(?:text|bytes)\s*\(|\.open\s*\(\s*['\"][wax]"
-    r"|\bshutil\.\w+\s*\(|\bos\.(?:rename|replace|makedirs|mkdir|link|open)\s*\(|\.extract(?:all)?\s*\(|\bos\.fdopen\s*\(")
+    r"|\bshutil\.\w+\s*\(|\bos\.(?:rename|replace|makedirs|mkdir|link|open)\s*\(|\.extract(?:all)?\s*\(|\bos\.fdopen\s*\("
+    # named at all, not only called (import { writeFileSync as w }, Reflect.apply(cpSync, …)), and the
+    # fs/promises forms
+    r"|\b(?:writeFileSync|appendFileSync|createWriteStream|copyFileSync|cpSync|renameSync|openSync|writeSync|writevSync"
+    r"|symlinkSync|linkSync|truncateSync|ftruncateSync|outputFile|outputFileSync|writeJson|writeJsonSync|moveSync)\b"
+    r"|\b(?:fs|fsp|promises|fsPromises)\s*\.\s*(?:cp|open|write\w*|rename|link|symlink|copyFile|appendFile|truncate)\b"
+    r"|import\s*\{[^{}]{0,2000}\b(?:cp|open|link|rename|symlink|truncate|writeFile|appendFile|copyFile|write)\b[^}]*\}\s*from\s*['\"](?:node:)?fs"
+    r"|\bshutil\b|^\s*from\s+os\s+import\b[^\n]*\b(?:rename|replace|link|symlink|open|truncate|makedirs|mkdir|write)\b")
 # a write to the runner's step summary or output file, named straight from the environment: not a repo file
 RUNNER_FILE_WRITE = re.compile(
     r"""\b(?:appendFileSync|appendFile|writeFileSync|writeFile)\s*\(\s*process\.env\.GITHUB_(?:STEP_SUMMARY|OUTPUT)\s*,"""
@@ -1126,6 +1198,19 @@ GIT_READ = {
 }
 GIT_TREE = {"checkout", "switch", "reset", "restore", "pull", "merge", "rebase", "cherry-pick", "revert", "am", "apply",
             "stash", "read-tree", "checkout-index", "sparse-checkout", "mv", "clean", "clone"}
+# git long options that run a program, load hooks or config, or write a file the check does not place. git
+# takes any unique prefix of a long option (--temp is --template), so a prefix of one of these fails too
+GIT_REFUSED_LONG = ("--upload-pack", "--receive-pack", "--exec", "--template", "--config-env", "--output",
+                    "--open-files-in-pager", "--ext-diff", "--textconv", "--separate-git-dir")
+
+
+def git_refused_long(word):
+    opt = (word or "").split("=", 1)[0]
+    if not opt.startswith("--") or len(opt) < 3 or word == "--template=":
+        return False
+    return any(name.startswith(opt) for name in GIT_REFUSED_LONG)
+
+
 GIT_CONFIG_BAD = re.compile(
     r"^(?:alias\.|core\.(?:hookspath|sshcommand|fsmonitor|pager|editor|askpass|gitproxy|attributesfile|excludesfile)"
     r"|credential\.(?:.*\.)?helper|include\.|includeif\.|url\.|filter\.|diff\.\S*\.(?:command|textconv)|merge\.\S*\.driver"
@@ -1190,7 +1275,12 @@ SHELL_ENV_REVIEWED = {"scripts/azure-kv-read.sh"}
 # its own token, both after the caller's GIT_CONFIG_COUNT settings (reviewed).
 DYNAMIC_EXPORT_REVIEWED = {"scripts/git-auth-include.sh", "scripts/pages-publish-production.sh"}
 # node code that starts a process through a wrapper (run(file, args)), each call a literal command: reviewed.
-CODE_EXEC_REVIEWED = {"scripts/lib-release.mjs"}
+# files read by hand: every process they start, its arguments and what it writes
+CODE_EXEC_REVIEWED = {
+    "scripts/lib-release.mjs",  # git (reads, add/commit/tag/push of the release), npm view, gh api/release
+    "scripts/release-version-push.mjs",  # git with hooks off: reads, fetch from a bundle into refs, tag, push
+    "scripts/assets-publish.mjs",  # git log/merge-base (reads) and tar -xO (to stdout)
+}
 
 
 class Ctx:
@@ -1669,6 +1759,20 @@ class State:
             if w.lit is None or not re.fullmatch(r"[A-Za-z_]\w*(?:\[\d+\])?", w.lit):
                 self.fail(f"gives {head} the name {w.raw}, which the check cannot read (a subscript in it is arithmetic)")
                 return
+        # unsetting PATH changes lookup as setting it does: with PATH unset or empty, bash runs a bare command
+        # from the current folder (HOME likewise turns ~/… paths into /…). So do local/declare NAME with no
+        # value, export -n and declare +x. Unsetting other names (GIT_ASKPASS, the OIDC names) only removes.
+        flags = "".join((w.lit or "") for w in c.words[1:] if (w.lit or "").startswith(("-", "+")))
+        if head == "unset" or (head == "export" and "n" in flags) or \
+                head in ("declare", "typeset", "local"):
+            for w in c.words[1:]:
+                name = (w.lit or "").split("=", 1)[0]
+                if (w.lit or "").startswith(("-", "+")) or name not in ("PATH", "HOME"):
+                    continue
+                if head in ("declare", "typeset", "local") and "=" in (w.lit or w.raw) and "+x" not in flags:
+                    continue  # NAME=value: check_assign reads it
+                self.fail(f"runs {head} {w.raw}, which unsets or hides {name} and changes what commands load or run")
+                return
         if head == "let":
             self.fail("runs let, which evaluates its words as arithmetic; use (( )) on numbers")
             return
@@ -2023,6 +2127,10 @@ class State:
     def cmd_set(self, c, words, cwd):
         if len(words) == 1:
             self.env_dump(c, words, cwd)
+            return
+        problem = set_opts_problem([w.lit for w in words[1:]])
+        if problem:
+            self.fail(f"runs set {problem}, which the check does not allow")
 
     def cmd_compgen(self, c, words, cwd):
         self.env_dump(c, words, cwd)
@@ -2040,10 +2148,16 @@ class State:
         i = 1
         while i < len(words) and (words[i].lit or "").startswith("-"):
             opt = words[i].lit
-            if opt == "-o" and i + 1 < len(words):
+            if re.fullmatch(r"-[euxv]*o", opt) and i + 1 < len(words):
+                if words[i + 1].lit not in SAFE_SHOPT:
+                    self.fail(f"runs {words[0].lit} {opt} {words[i + 1].raw}, an option the check does not allow")
+                    return
                 i += 2
                 continue
             if opt == "-c" and i + 1 < len(words):
+                if words[0].lit == "sh" and words[i + 1].lit is not None and sh_problem(words[i + 1].lit):
+                    self.fail(f"runs sh -c with code that {sh_problem(words[i + 1].lit)}")
+                    return
                 if words[i + 1].lit is None:
                     self.fail(f"runs {words[0].lit} -c with code the check cannot read ({words[i + 1].raw})")
                 else:
@@ -2057,6 +2171,9 @@ class State:
         if i >= len(words):
             body = next((r[3] for r in c.redirs if r[0] in ("<<", "<<-") and r[3] is not None), None)
             if body is not None and not body[1]:
+                if words[0].lit == "sh" and sh_problem(body[0]):
+                    self.fail(f"runs sh on a here-doc that {sh_problem(body[0])}")
+                    return
                 check_text(self.ctx, body[0], f"{self.where} (here-doc)", cwd, self.script_dir, self.env)
                 return
             self.fail(f"runs {words[0].lit} on its input, which the check cannot read")
@@ -2065,6 +2182,12 @@ class State:
         if path is None:
             self.fail(f"runs {words[0].lit} {words[i].raw}, which is not a file in this repository")
             return
+        if words[0].lit == "sh":
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                problem = sh_problem(handle.read())
+            if problem:
+                self.fail(f"runs sh {words[i].raw}, which {problem}")
+                return
         self.run_file(c, path, words[i + 1:], cwd, "bash")
 
     cmd_sh = cmd_bash
@@ -2187,8 +2310,8 @@ class State:
             opt = (w.lit or "").split("=", 1)[0]
             if k and args[k - 1].lit in GIT_VALUE_OPTS:
                 continue  # the value of --branch, -m, … : git reads it as that value
-            if opt in ("--upload-pack", "--receive-pack", "--exec", "--template", "--config-env", "--output",
-                       "--open-files-in-pager", "--ext-diff", "--textconv") and w.lit != "--template=" or \
+            if git_refused_long(w.lit) or \
+                    (opt.startswith("--") and len(opt) > 2 and opt != "--config" and "--config".startswith(opt)) or \
                     (sub == "grep" and re.fullmatch(r"-\w*O.*", w.lit or "")) or \
                     (sub == "rebase" and re.fullmatch(r"-\w*x.*", w.lit or "")):
                 self.fail(f"runs git {sub} {w.raw}, an option that runs a program, writes a file or loads hooks")
@@ -2365,6 +2488,17 @@ class State:
                 self.record_write(out, cwd, "az download")
 
     CURL_SHORT_VALUE = set("oDcKdHuXAebTwxrmEFCYyzUQPt")  # short options that take a value
+    # curl options the check allows, by exact name: curl takes any unique prefix of a long option (--conf is
+    # --config) and has options that load code (--engine) or config, so anything else fails
+    CURL_SHORT_OK = set("fsSLvIiGg46#oDwXHdrmuAe")
+    CURL_LONG_FLAGS = {"--fail", "--fail-with-body", "--silent", "--show-error", "--location", "--verbose", "--head",
+                       "--include", "--get", "--compressed", "--retry-all-errors", "--retry-connrefused", "--globoff",
+                       "--ipv4", "--ipv6", "--no-progress-meter", "--http1.1", "--http2", "--tlsv1.2", "--tlsv1.3",
+                       "--remote-name", "--remote-name-all", "--remote-header-name", "--location-trusted"}
+    CURL_LONG_VALUES = {"--retry", "--retry-delay", "--retry-max-time", "--max-time", "--connect-timeout", "--header",
+                        "--data", "--data-binary", "--data-raw", "--data-urlencode", "--request", "--user-agent",
+                        "--output", "--write-out", "--url", "--proto", "--proto-redir", "--range", "--max-filesize",
+                        "--dump-header", "--oauth2-bearer", "--referer", "--form-string", "--json", "--user"}
     CURL_LONG_WRITE = {"--output", "--dump-header", "--cookie-jar", "--trace", "--trace-ascii", "--stderr",
                        "--libcurl", "--etag-save", "--hsts", "--alt-svc"}
 
@@ -2381,8 +2515,15 @@ class State:
                 continue
             if a.startswith("--"):
                 name, _, attached = a.partition("=")
-                if name in ("--config", "--output-dir", "--create-dirs"):
-                    self.fail(f"runs curl {name}, which the check does not follow")
+                if a == "--":
+                    i += 1
+                    continue
+                if name not in self.CURL_LONG_FLAGS and name not in self.CURL_LONG_VALUES:
+                    self.fail(f"runs curl {name}, an option the check does not allow (only exact names it lists)")
+                    return
+                if name in self.CURL_LONG_VALUES and "=" not in a and name not in self.CURL_LONG_WRITE and name != "--write-out":
+                    i += 2
+                    continue
                 if name == "--write-out":
                     value = attached if "=" in a else (words[i + 1].lit if i + 1 < len(words) else "")
                     if value is None or "%output" in value or value.startswith("@"):
@@ -2403,6 +2544,9 @@ class State:
                 k = 1
                 while k < len(a):
                     ch = a[k]
+                    if ch not in self.CURL_SHORT_OK:
+                        self.fail(f"runs curl -{ch}, an option the check does not allow")
+                        return
                     if ch in ("O", "J"):
                         self.ctx.writes.append((here, f"{self.where} (curl -{ch})", "write"))
                     if ch in self.CURL_SHORT_VALUE:
@@ -2687,6 +2831,9 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
         rest = re.sub(r"\b(appendFileSync|appendFile)\s*\(\s*" + re.escape(m.group(1)) + r"\s*,",
                       f"\\1(process.env.GITHUB_{m.group(2)},", rest)
     rest = RUNNER_FILE_WRITE.sub("", rest)
+    # an import that renames nothing is not a write; each use of the name is still read below
+    rest = re.sub(r"""\bimport\s*\{([^{}]{0,2000})\}\s*from\s*['"](?:node:)?fs(?:/promises)?['"]|\b(?:const|let|var)\s*\{([^{}]{0,2000})\}\s*=\s*require\s*\(\s*['"](?:node:)?fs(?:/promises)?['"]\s*\)""",
+                  lambda m: m.group(0) if re.search(r"\bas\b|:", m.group(1) or m.group(2) or "") else "", rest)
     if CODE_WRITE.search(rest) and rel not in CODE_WRITE_REVIEWED:
         ctx.writes.append((None, f"{where} ({lang} code that writes files)", "write"))
     if CODE_ENV.search(code) and rel not in CODE_ENV_REVIEWED:
@@ -2748,6 +2895,9 @@ def scan_file(ctx, path, where, cwd, env, runner, parse_=None, unreadable_=None)
             return {}, False
         if lang == "shell" and args and not plain_shell(" ".join([interp] + args)):
             ctx.fail(rel, f"its #! line ({first!r}) passes shell options the check does not follow")
+            return {}, False
+        if interp == "sh" and sh_problem(text):
+            ctx.fail(rel, sh_problem(text))
             return {}, False
     key = (path, lang, cwd if lang == "shell" else None, tuple(sorted((str(k), str(v)) for k, v in env.items())) if lang == "shell" else ())
     if key in ctx.seen:
@@ -2850,7 +3000,7 @@ def action_writes(ctx, uses, given, where):
             mark(given.get("path", "."), f"checkout of {repo or 'this repository'}@{ref or 'default'}")
 
 
-def scan_steps(ctx, steps, env, where, cwd, depth=0):
+def scan_steps(ctx, steps, env, where, cwd, depth=0, job_shell=""):
     for index, step in enumerate(steps or []):
         label = step.get("name") or step.get("uses") or f"step {index + 1}"
         swhere = f"{where} step '{label}'"
@@ -2880,6 +3030,9 @@ def scan_steps(ctx, steps, env, where, cwd, depth=0):
             ctx.fail(swhere, f"shell {step['shell']!r} is not bash or sh, so the check cannot read its run:")
         elif step.get("shell") and not plain_shell(step["shell"]):
             ctx.fail(swhere, f"shell {step['shell']!r} passes options the check does not follow")
+        step_shell = str(step.get("shell") or job_shell or "")
+        if step_shell.split()[:1] == ["sh"] and step.get("run") is not None and sh_problem(str(step["run"])):
+            ctx.fail(swhere, f"run: {sh_problem(str(step['run']))}")
         if step.get("run") is not None and not isinstance(step["run"], (str, int, float)):
             ctx.fail(swhere, f"run is a {type(step['run']).__name__}, not a string, so the check cannot read it")
         elif step.get("run") is not None:
@@ -2951,7 +3104,8 @@ def scan_job(root, path, doc, name, job, findings):
         if run.get("working-directory"):
             wd = str(run["working-directory"])
             cwd = None if "$" in wd else os.path.join(root, wd)
-    scan_steps(ctx, job.get("steps"), env, where, cwd)
+    shells = [str(((d or {}).get("run") or {}).get("shell") or "") for d in (doc.get("defaults"), job.get("defaults"))]
+    scan_steps(ctx, job.get("steps"), env, where, cwd, job_shell=shells[1] or shells[0])
     for run, rwhere in dict.fromkeys(ctx.runs):
         for mark, wwhere, _ in ctx.writes:
             if conflicts(mark, run):

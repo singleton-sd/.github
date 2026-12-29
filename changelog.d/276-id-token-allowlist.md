@@ -37,7 +37,16 @@
   check does not know, `find -exec … {}`, `tar` with several `-C`,
   `gh repo clone --` and action writes into `.git` or absolute paths fail.
   `scripts/azure-kv-read.sh` refuses every upper-case name DANGER refuses,
-  and a test keeps the two lists in step. A job that mounts `$RUNNER_TEMP` into a container may
+  and a test keeps the two lists in step.
+  Node and python code that starts a process or changes the environment
+  fails unless the file is in `CODE_EXEC_REVIEWED` (read by hand:
+  `lib-release.mjs`, `release-version-push.mjs`, `assets-publish.mjs`), and
+  fs write functions count as writes wherever they are named. curl takes
+  only the long and short options the check lists, by exact name, and git
+  long options are refused by any prefix (`--temp`, `--conf`,
+  `--upload-pa`). `set -k`, `-o keyword` (also in `shell:` and `#!`),
+  `unset PATH`/`HOME`, `export -n`/`declare +x`/`local` of them, and
+  bash-only syntax in text that `sh` (dash) runs fail. A job that mounts `$RUNNER_TEMP` into a container may
   not read the OIDC request token or dump the environment. A reusable
   workflow called with job-level `uses:` must be local, SHA-pinned, or one of
   this repo's at `@vN`; this repo's actions at `@vN` are allowed only for

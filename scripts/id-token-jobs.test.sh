@@ -91,10 +91,11 @@ for cmd in \
   'registry="$(npm config get registry)"' \
   'npm view "x@1.0.0" version' \
   'npm publish x.tgz --access public --ignore-scripts' \
-  'echo "npm is only a word in this message"' \
-  'set -o pipefail; node scripts/view.mjs'; do
+  'echo "npm is only a word in this message"'; do
   accept "$ID" "$cmd"
 done
+# .github#418 round 1: a node file that starts a process (here npm view) needs a CODE_EXEC_REVIEWED entry
+refuse "$ID" 'set -o pipefail; node scripts/view.mjs'
 accept '{contents: read}' 'npx --yes tool'
 
 # Docker: digest-pinned, no environment, read-only mounts only.
@@ -1318,6 +1319,25 @@ printf "eval('1');\n" >"$T/r12/evil.js"
 printf "import * as cp from 'node:child_process';\ncp.exec(process.argv[2]);\n" >"$T/r12/ns.mjs"
 printf "import os\nprint(os.environ['GITHUB_ENV'])\n" >"$T/r12/env.py"
 printf '#!/usr/bin/env bash\nTARGET_FILE="${GITHUB_ENV}"\necho "N=./x" >> "$TARGET_FILE"\n' >"$T/r12/alias.sh"
+# .github#418 round 1: code that starts processes or changes the environment, sh scripts with bash syntax
+printf "import { execFileSync } from 'node:child_process';\nexecFileSync('git', ['checkout', 'FETCH_HEAD']);\n" >"$T/r12/checkout-pr.mjs"
+printf "import subprocess, sys\nsubprocess.run(['tar', '-xzf', sys.argv[1], '-C', 'scripts'], check=True)\n" >"$T/r12/unpack.py"
+printf "from subprocess import run\nrun([open('t').read(), 'x'])\n" >"$T/r12/run.py"
+printf "import asyncio\nasyncio.run(asyncio.create_subprocess_exec('x'))\n" >"$T/r12/aio.py"
+printf "import os\nos.environ['PATH'] = '/tmp'\n" >"$T/r12/envset.py"
+printf "import os\nos.environ.update(BASH_ENV='/tmp/x')\n" >"$T/r12/envupd.py"
+printf "import builtins\nbuiltins.exec(open('x').read())\n" >"$T/r12/bexec.py"
+printf "x = exec\nx('1')\n" >"$T/r12/xexec.py"
+printf "process.env.PATH = '/tmp';\n" >"$T/r12/envset.mjs"
+printf "Object.assign(process.env, { BASH_ENV: '/tmp/x' });\n" >"$T/r12/envassign.mjs"
+printf "import { openSync, writeSync } from 'node:fs';\nwriteSync(openSync('r12/ok.sh', 'w'), 'x');\n" >"$T/r12/fdwrite.mjs"
+printf "import { writeFileSync as w } from 'node:fs';\nw('r12/ok.sh', 'x');\n" >"$T/r12/renamed.mjs"
+printf "import fs from 'node:fs';\nfs.cpSync('/tmp/x', 'r12/ok.sh');\n" >"$T/r12/cp.mjs"
+printf "import fs from 'node:fs';\nfs.symlinkSync('/tmp/x', 'r12/ok.sh');\n" >"$T/r12/sym.mjs"
+printf "import { appendFileSync } from 'node:fs';\nconst s = process.env.GITHUB_STEP_SUMMARY;\nappendFileSync(s, 'x');\n" >"$T/r12/summary.mjs"
+printf "#!/bin/sh\necho \$'\\\\' ; npx evil ; #'\n" >"$T/r12/dash.sh"
+printf '#!/bin/sh\nset -eu\necho "$((1 + 2))"\n' >"$T/r12/posix.sh"
+chmod +x "$T/r12/dash.sh" "$T/r12/posix.sh"
 for steps in \
   $'      - run: |\n          cat <<\\EOF\n          it\'s\n          EOF\n          npx --yes tool' \
   $'      - run: |\n          cat <<\'END-NOTES\'\n          it\'s\n          END-NOTES\n          npx --yes tool' \
@@ -1556,6 +1576,49 @@ for steps in \
   $'      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16\n        with:\n          path: /home/runner/.local/bin' \
   $'      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809\n        with:\n          path: ~/.gitconfig\n          key: k' \
   $'      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16\n        with:\n          path: ${{ runner.temp }}/../work\n      - run: ./r12/ok.sh' \
+  $'      - run: node r12/checkout-pr.mjs && ./r12/ok.sh' \
+  $'      - run: python3 -I r12/unpack.py "$RUNNER_TEMP/a.tgz" && ./r12/ok.sh' \
+  $'      - run: python3 -I r12/run.py' \
+  $'      - run: python3 -I r12/aio.py' \
+  $'      - run: python3 -I r12/envset.py' \
+  $'      - run: python3 -I r12/envupd.py' \
+  $'      - run: python3 -I r12/bexec.py' \
+  $'      - run: python3 -I r12/xexec.py' \
+  $'      - run: node r12/envset.mjs' \
+  $'      - run: node r12/envassign.mjs' \
+  $'      - run: node r12/fdwrite.mjs && ./r12/ok.sh' \
+  $'      - run: node r12/renamed.mjs && ./r12/ok.sh' \
+  $'      - run: node r12/cp.mjs && ./r12/ok.sh' \
+  $'      - run: node r12/sym.mjs && ./r12/ok.sh' \
+  $'      - run: node -e \'require("child_process").spawn("git", ["status"], { shell })\'' \
+  $'      - run: git clone --conf core.hooksPath="$RUNNER_TEMP/h" https://x/y "$RUNNER_TEMP/eng"' \
+  $'      - run: git clone --temp "$RUNNER_TEMP/art" https://x/y "$RUNNER_TEMP/eng"' \
+  $'      - run: git fetch --upload-pa=x origin' \
+  $'      - run: git clone --separate-git-dir=x https://x/y "$RUNNER_TEMP/r"' \
+  $'      - run: curl --engine "$RUNNER_TEMP/art/e.so" https://x' \
+  $'      - run: curl --config "$RUNNER_TEMP/c" https://x' \
+  $'      - run: curl --conf "$RUNNER_TEMP/c" https://x' \
+  $'      - run: curl --lib r12/ok.sh https://x && ./r12/ok.sh' \
+  $'      - run: curl --dump-h r12/ok.sh https://x && ./r12/ok.sh' \
+  $'      - run: curl -E "$RUNNER_TEMP/c.pem" https://x' \
+  $'      - run: |\n          set -k\n          bash r12/ok.sh BASH_ENV="$RUNNER_TEMP/art/env.sh"' \
+  $'      - run: |\n          set -o keyword\n          git status GIT_SSH_COMMAND=x' \
+  $'      - run: |\n          set -ek\n          bash r12/ok.sh' \
+  $'      - run: set "$X"' \
+  $'      - shell: bash -ek {0}\n        run: bash r12/ok.sh' \
+  $'      - shell: bash -o keyword {0}\n        run: bash r12/ok.sh' \
+  $'      - run: bash -o keyword r12/ok.sh' \
+  $'      - run: |\n          cd "$RUNNER_TEMP/art"\n          unset PATH\n          git status' \
+  $'      - run: unset -v PATH' \
+  $'      - run: unset HOME' \
+  $'      - run: export -n PATH' \
+  $'      - run: declare +x PATH' \
+  $'      - run: |\n          f() { local PATH; git status; }\n          f' \
+  $'      - shell: sh\n        run: echo $\'\\\\\' ; npx evil ; #\'' \
+  $'      - run: sh -c \'echo $"x"; ((1))\'' \
+  $'      - run: ./r12/dash.sh' \
+  $'      - run: sh r12/dash.sh' \
+  $'      - shell: sh\n        run: echo a &> /dev/null' \
   $'      - run: wget --use-askpass=/tmp/x -O "$RUNNER_TEMP/x" https://x' \
   $'      - run: gh api "$EP" && ./r12/ok.sh' \
   $'      - run: echo "BASH_ENV=/tmp/e" >> "$GITHUB_ENV"' \
@@ -1636,6 +1699,14 @@ for steps in \
   $'      - run: node r13/ok.mjs > "$RUNNER_TEMP/o"' \
   $'      - run: git -C caller config --local --unset-all http.https://github.com/.extraheader' \
   $'      - run: printf HOME' \
+  $'      - run: node r12/summary.mjs && ./r12/ok.sh' \
+  $'      - run: ./r12/posix.sh && sh r12/posix.sh' \
+  $'      - shell: sh\n        run: echo "$((1 + 2))"' \
+  $'      - run: |\n          set -euo pipefail\n          set +x\n          set -- a "$X"' \
+  $'      - shell: bash -eo pipefail {0}\n        run: echo ok' \
+  $'      - run: unset GIT_ASKPASS ACTIONS_ID_TOKEN_REQUEST_URL' \
+  $'      - run: curl -fsSL --retry 3 --max-time 10 -H "a:b" -o "$RUNNER_TEMP/x" https://x' \
+  $'      - run: git clone --depth 1 --branch main --single-branch https://x/y "$RUNNER_TEMP/r"' \
   $'      - run: echo "AZURE_CONFIG_DIR=${RUNNER_TEMP}/azure" >> "$GITHUB_ENV"' \
   $'      - run: export AZURE_CONFIG_DIR="${RUNNER_TEMP}/azure" && az account show' \
   $'      - env:\n          AZURE_CONFIG_DIR: ${{ runner.temp }}/azure\n        run: az account show' \
