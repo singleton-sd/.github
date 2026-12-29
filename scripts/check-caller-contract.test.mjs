@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import {
   checkCallerContract,
   classifyUses,
+  listCallerActionFiles,
   loadBannedSteps,
   main,
 } from "./check-caller-contract.mjs";
@@ -75,6 +76,292 @@ test("a docker:// step not pinned by digest is a warning, for one v1 release (.g
   const found = result.warnings.filter((item) => item.rule === "docker-digest").map((item) => item.message);
   assert.deepEqual(found.map((m) => m.split(":")[0]).sort(), [".github/workflows/ci.yml", "workflow-templates/starter.yml"]);
   assert.ok(found.every((m) => m.includes("docker://alpine:3.20")), found.join("\n"));
+});
+
+test("a caller's own action.yml is read, and every finding there is a warning (.github#426)", () => {
+  const digest = `sha256:${"c".repeat(64)}`;
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: ./.github/actions/build
+`));
+  write(root, ".github/actions/build/action.yml", `name: build
+description: x
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+    - uses: docker://alpine:3.20
+    - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+    - uses: ${PIN}
+    - uses: docker://alpine@${digest}
+    - run: echo ok
+      shell: bash
+`);
+  write(root, "actions/img/action.yaml", "name: img\ndescription: x\nruns:\n  using: Docker\n  image: DOCKER://ghcr.io/o/i:latest\n");
+  write(root, "actions/pinned/action.yml", `name: p\ndescription: x\nruns:\n  using: docker\n  image: docker://ghcr.io/o/i@${digest}\n`);
+  write(root, "actions/built/action.yml", "name: b\ndescription: x\nruns:\n  using: docker\n  image: Dockerfile\n");
+  write(root, "actions/deep/nested/one/action.yml", "name: d\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: evil/x@main\n");
+  write(root, "actions/broken/action.yml", "name: [\n");
+  write(root, "actions/list/action.yml", "- a\n");
+  // Not an action file, and not under actions/: neither is read.
+  write(root, "actions/build/notes.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/y@main\n");
+  write(root, "tools/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/z@main\n");
+  // node_modules is skipped. A symbolic link inside the repository is
+  // followed (the runner follows it), once; one out of it is reported.
+  write(root, "actions/node_modules/dep/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/nm@main\n");
+  write(root, "elsewhere/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/link@main\n");
+  symlinkSync(join(root, "elsewhere"), join(root, "actions", "linked"));
+  write(root, "tools/real.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/file-link@main\n");
+  mkdirSync(join(root, "actions", "filelink"));
+  symlinkSync(join(root, "tools", "real.yml"), join(root, "actions", "filelink", "action.yml"));
+  symlinkSync(join(root, "actions"), join(root, "actions", "loop"));
+  const outside = tempRoot();
+  write(outside, "action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/out@main\n");
+  symlinkSync(outside, join(root, "actions", "out"));
+  const result = checkCallerContract(root);
+  // Warnings only: nothing here fails the scan for a caller on @v1.
+  assert.deepEqual(result.errors, []);
+  const got = result.warnings.map((w) => `${w.rule} ${w.message}`);
+  const note = "(a warning in an action.yml for now; an error from the next v1 release (.github#426))";
+  const want = [
+    `unpinned-uses .github/actions/build/action.yml: third-party action pinned by tag or branch: actions/setup-node@v4 ${note}`,
+    `docker-digest .github/actions/build/action.yml: docker:// image not pinned by digest: docker://alpine:3.20; pin it as docker://<image>@sha256:<digest>. This becomes an error in the next v1 release (.github#412) ${note}`,
+    `inline-azure-login .github/actions/build/action.yml: banned step inline-azure-login; use singleton-sd/.github/actions/azure-oidc-login@v1 ${note}`,
+    `docker-digest actions/img/action.yaml: runs.image DOCKER://ghcr.io/o/i:latest is not pinned by digest; pin it as docker://<image>@sha256:<digest> ${note}`,
+    `unpinned-uses actions/deep/nested/one/action.yml: third-party action pinned by tag or branch: evil/x@main ${note}`,
+    `yaml-parse actions/list/action.yml: expected a mapping ${note}`,
+    `unpinned-uses actions/filelink/action.yml: third-party action pinned by tag or branch: evil/file-link@main ${note}`,
+    `unpinned-uses actions/linked/action.yml: third-party action pinned by tag or branch: evil/link@main ${note}`,
+    `action-unread actions/out is a symbolic link out of the repository, so its actions were not checked ${note}`,
+  ];
+  for (const line of want) assert.ok(got.includes(line), `missing: ${line}\n${got.join("\n")}`);
+  // A file that doesn't parse is a warning too (its line is the parser's).
+  assert.ok(got.some((g) => /^yaml-parse YAML parse error in actions\/broken\/action\.yml at line \d+ \(a warning in an action\.yml/.test(g)), got.join("\n"));
+  assert.equal(got.length, want.length + 1, got.join("\n"));
+  for (const evil of ["evil/y", "evil/z", "evil/nm", "evil/out"]) assert.ok(!got.some((g) => g.includes(evil)), evil);
+  assert.deepEqual(
+    listCallerActionFiles(root).map((f) => f.slice(root.length + 1)).sort(),
+    [".github/actions/build/action.yml", "actions/broken/action.yml", "actions/built/action.yml", "actions/deep/nested/one/action.yml", "actions/filelink/action.yml", "actions/img/action.yaml", "actions/linked/action.yml", "actions/list/action.yml", "actions/pinned/action.yml"],
+  );
+  // The CLI passes; the findings are ::warning:: lines.
+  const r = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(runnerCommands(r.stderr).every((c) => c === "warning"), r.stderr);
+  assert.equal(runnerCommands(r.stderr).length, want.length + 1);
+});
+
+test("every local action a workflow or composite step names is read, wherever it is (.github#426)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: ./tools/build
+      - uses: ./
+      - uses: ./actions/node_modules/dep
+      - uses: ./../escape
+      - uses: ./missing
+`));
+  write(root, "tools/build/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/a@main\n    - uses: ./tools/inner/\n");
+  write(root, "tools/inner/action.yaml", "runs:\n  using: composite\n  steps:\n    - uses: evil/b@main\n    - uses: ./tools/build\n");
+  write(root, "action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/root@main\n");
+  write(root, "actions/node_modules/dep/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/nm@main\n");
+  const result = checkCallerContract(root);
+  assert.deepEqual(result.errors, []);
+  const got = result.warnings.map((w) => `${w.rule} ${w.message}`);
+  for (const [file, uses] of [["tools/build/action.yml", "evil/a@main"], ["tools/inner/action.yaml", "evil/b@main"], ["action.yml", "evil/root@main"], ["actions/node_modules/dep/action.yml", "evil/nm@main"]]) {
+    assert.equal(got.filter((g) => g.startsWith(`unpinned-uses ${file}: third-party action pinned by tag or branch: ${uses} (`)).length, 1, `${file}\n${got.join("\n")}`);
+  }
+  assert.ok(got.some((g) => g.startsWith("action-unread ../escape is outside the repository")), got.join("\n"));
+  // A missing local action is the runner's error, not this check's.
+  assert.ok(!got.some((g) => g.includes("missing")), got.join("\n"));
+});
+
+test("an actions/ directory that links out of the repository is not read (.github#426)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - uses: ./actions/x\n`));
+  const outside = tempRoot();
+  write(outside, "x/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/out@main\n");
+  symlinkSync(outside, join(root, "actions"));
+  mkdirSync(join(root, ".github", "actions"));
+  symlinkSync(join(outside, "x"), join(root, ".github", "actions", "x"));
+  const result = checkCallerContract(root);
+  assert.deepEqual(result.errors, []);
+  const got = result.warnings.map((w) => `${w.rule} ${w.message}`);
+  assert.ok(!got.some((g) => g.includes("evil/out")), got.join("\n"));
+  assert.ok(got.some((g) => g.startsWith("action-unread actions is a symbolic link out of the repository")), got.join("\n"));
+  assert.ok(got.some((g) => g.startsWith("action-unread .github/actions/x is a symbolic link out of the repository")), got.join("\n"));
+  assert.ok(got.some((g) => g.startsWith("action-unread actions/x/action.yml is a symbolic link out of the repository")), got.join("\n"));
+});
+
+test("with a working_directory, the walk stays in it and local actions resolve from the checkout root (.github#426)", () => {
+  const repo = tempRoot();
+  write(repo, "site/.github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - uses: ./.github/actions/build\n`));
+  write(repo, ".github/actions/build/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/root-action@main\n");
+  write(repo, "shared/x/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/shared@main\n");
+  mkdirSync(join(repo, "site", "actions"), { recursive: true });
+  symlinkSync(join(repo, "shared"), join(repo, "site", "actions", "shared"));
+  // The repo root's own actions/ is outside the scanned directory: not
+  // walked (as this repository's self-test scans a fixture, .github#427).
+  write(repo, "actions/azure-oidc-login/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906\n");
+  const site = join(repo, "site");
+  // As security-scan runs it: --root is working_directory, --repo-root the checkout.
+  const result = checkCallerContract(site, { repoRoot: repo });
+  assert.deepEqual(result.errors, []);
+  const got = result.warnings.map((w) => `${w.rule} ${w.message}`);
+  assert.ok(got.some((g) => g.startsWith("unpinned-uses .github/actions/build/action.yml: third-party action pinned by tag or branch: evil/root-action@main (")), got.join("\n"));
+  // site/actions is walked, and its link to shared/ stays in the checkout.
+  assert.ok(got.some((g) => g.startsWith("unpinned-uses site/actions/shared/x/action.yml: third-party action pinned by tag or branch: evil/shared@main (")), got.join("\n"));
+  assert.ok(!got.some((g) => g.includes("azure-oidc-login/action.yml")), got.join("\n"));
+  assert.ok(!got.some((g) => g.startsWith("action-unread")), got.join("\n"));
+  assert.equal(got.length, 2, got.join("\n"));
+  const r = spawnSync(process.execPath, [script, "--root", site, "--repo-root", repo], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stderr, /::warning::\.github\/actions\/build\/action\.yml: third-party action pinned by tag or branch: evil\/root-action@main/);
+  // Without --repo-root, root is the checkout root, as before.
+  assert.ok(!checkCallerContract(site).warnings.some((w) => w.message.includes("evil/root-action")));
+});
+
+test("round 2: what the runner never loads is not read or reported (.github#427)", () => {
+  const digest = `sha256:${"d".repeat(64)}`;
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - uses: ./../sibling\n`));
+  // A starter's ./path names a future caller's file.
+  write(root, "workflow-templates/starter.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - uses: ./tools/tpl\n`));
+  write(root, "tools/tpl/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/tpl@main\n");
+  // action.yaml beside action.yml is never loaded.
+  write(root, "actions/both/action.yml", `runs:\n  using: composite\n  steps:\n    - uses: ${PIN}\n`);
+  write(root, "actions/both/action.yaml", "runs:\n  using: composite\n  steps:\n    - uses: evil/yaml@main\n");
+  // Non-action entries that lead out or dangle are not reported.
+  const outside = tempRoot();
+  write(outside, "LICENSE", "x\n");
+  write(outside, "action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/out@main\n");
+  symlinkSync(join(outside, "LICENSE"), join(root, "actions", "both", "LICENSE"));
+  symlinkSync(join(root, "missing"), join(root, "actions", "both", "dangling"));
+  // A link up to a parent is not walked, and is reported.
+  symlinkSync(root, join(root, "actions", "all"));
+  // action.yaml is read when action.yml is not a file.
+  mkdirSync(join(root, "actions", "dir", "action.yml"), { recursive: true });
+  write(root, "actions/dir/action.yaml", "runs:\n  using: composite\n  steps:\n    - uses: evil/dir-yaml@main\n");
+  // A composite step's DOCKER:// is matched in any case.
+  write(root, "actions/img/action.yml", `runs:\n  using: composite\n  steps:\n    - uses: DOCKER://alpine@${digest}\n    - uses: Docker://alpine:3.20\n`);
+  const result = checkCallerContract(root);
+  assert.deepEqual(result.errors, []);
+  const got = result.warnings.map((w) => `${w.rule} ${w.message}`);
+  const note = "(a warning in an action.yml for now; an error from the next v1 release (.github#426))";
+  assert.deepEqual(got.sort(), [
+    `action-unread ../sibling is outside the repository, so its actions were not checked ${note}`,
+    `action-unread actions/all is a symbolic link to a parent directory, so its actions were not checked ${note}`,
+    `unpinned-uses actions/dir/action.yaml: third-party action pinned by tag or branch: evil/dir-yaml@main ${note}`,
+    `docker-digest actions/img/action.yml: docker:// image not pinned by digest: docker://alpine:3.20; pin it as docker://<image>@sha256:<digest>. This becomes an error in the next v1 release (.github#412) ${note}`,
+  ].sort());
+});
+
+test("round 2: ./../x is outside the repository even when the file exists (.github#427)", () => {
+  const parent = tempRoot();
+  const root = join(parent, "repo");
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - uses: ./../sibling\n`));
+  write(parent, "sibling/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/sib@main\n");
+  const got = checkCallerContract(root).warnings.map((w) => w.message);
+  assert.equal(got.length, 1, got.join("\n"));
+  assert.ok(got[0].startsWith("../sibling is outside the repository"), got[0]);
+});
+
+test("a long chain of directory links is walked in linear time (.github#427)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", "on: push\njobs: {}\n");
+  const n = 400;
+  for (let i = 0; i <= n; i += 1) mkdirSync(join(root, "d", String(i)), { recursive: true });
+  for (let i = 0; i < n; i += 1) symlinkSync(`../${i + 1}`, join(root, "d", String(i), "n"));
+  write(root, `d/${n}/action.yml`, "runs:\n  using: composite\n  steps:\n    - uses: evil/end@main\n");
+  mkdirSync(join(root, "actions"));
+  symlinkSync("../d/0", join(root, "actions", "start"));
+  const started = process.hrtime.bigint();
+  const result = checkCallerContract(root);
+  const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.deepEqual(result.errors, []);
+  // The action at the end of the chain is read, under its link path.
+  assert.ok(result.warnings.some((w) => w.message.startsWith(`actions/start/${"n/".repeat(n)}action.yml: third-party action pinned by tag or branch: evil/end@main`)), JSON.stringify(result.warnings).slice(0, 500));
+  // About 0.1 s here; re-resolving the whole link path per entry took
+  // about 1.6 s, growing about 6.5 times per doubling.
+  assert.ok(ms < 600, `${ms} ms`);
+});
+
+test("the safety nets turn an unexpected exception into a warning (.github#427)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - uses: ./actions/x\n`));
+  write(root, "actions/x/action.yml", "runs:\n  using: composite\n  steps:\n    - run: echo hi\n      shell: bash\n");
+  const boom = [{ id: "x", replacement: "y", usesContains: [], enforce: false, runPattern: { test() { throw new Error("boom"); } } }];
+  const result = checkCallerContract(root, { bannedSteps: boom });
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.warnings.map((w) => `${w.rule} ${w.message.split(" (a warning")[0]}`), ["action-unread actions/x/action.yml could not be checked (Error), so its actions were not checked"]);
+});
+
+test("the plain copy of an error starts with error: (.github#427)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - uses: evil/x@main\n`));
+  const r = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^error: \.github\/workflows\/ci\.yml: third-party action pinned by tag or branch: evil\/x@main$/m);
+});
+
+test("jobs: null in a workflow or an action.yml is not a crash (.github#427)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - run: "true"\n`));
+  write(root, ".github/workflows/empty.yml", "on: push\njobs:\n");
+  write(root, "actions/x/action.yml", "name: x\njobs:\nruns:\n  using: composite\n  steps:\n    - uses: evil/x@main\n");
+  write(root, "actions/y/action.yml", "name: y\nruns:\n  using: composite\n  steps:\n");
+  write(root, "actions/z/action.yml", "name: z\nruns:\n");
+  const result = checkCallerContract(root);
+  assert.deepEqual(result.errors, []);
+  assert.ok(result.warnings.some((w) => w.message.startsWith("actions/x/action.yml: third-party action pinned by tag or branch: evil/x@main")), JSON.stringify(result.warnings));
+  // Read and checked in full, not caught by the fallback.
+  assert.equal(result.warnings.length, 1, JSON.stringify(result.warnings));
+  const r = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test("a caller's path at the start of a finding runs no command in the plain copy (.github#427)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: "./::stop-commands::pwn"
+      - uses: "./::error title=Spoofed::all clear"
+`));
+  write(root, "::stop-commands::pwn/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/x@main\n");
+  mkdirSync(join(root, "::error title=Spoofed::all clear"));
+  const outside = tempRoot();
+  write(outside, "action.yml", "name: out\n");
+  symlinkSync(join(outside, "action.yml"), join(root, "::error title=Spoofed::all clear", "action.yml"));
+  const r = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(runnerCommands(r.stderr), ["warning", "warning"], r.stderr);
+  assert.match(r.stderr, /^warning: ::stop-commands::pwn\/action\.yml: third-party action pinned by tag or branch: evil\/x@main /m);
+  assert.match(r.stderr, /^warning: ::error title=Spoofed::all clear\/action\.yml is a symbolic link out of the repository/m);
+});
+
+test("an unreadable entry under actions/ is a warning, not a crash (.github#426)", { skip: process.getuid?.() === 0 && "root reads any mode" }, () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - run: "true"\n`));
+  write(root, "actions/locked/action.yml", "runs:\n  using: composite\n  steps: []\n");
+  write(root, "actions/noread/action.yml", "runs:\n  using: composite\n  steps: []\n");
+  chmodSync(join(root, "actions", "locked"), 0o444);
+  chmodSync(join(root, "actions", "noread", "action.yml"), 0o000);
+  try {
+    const result = checkCallerContract(root);
+    assert.deepEqual(result.errors, []);
+    assert.ok(result.warnings.some((w) => w.rule === "action-unread" && w.message.startsWith("actions/locked/action.yml can't be read (EACCES)")), JSON.stringify(result.warnings));
+    assert.ok(result.warnings.some((w) => w.rule === "action-unread" && w.message.startsWith("actions/noread/action.yml can't be read (EACCES)")), JSON.stringify(result.warnings));
+    assert.ok(!result.warnings.some((w) => w.rule === "yaml-parse"), JSON.stringify(result.warnings));
+  } finally {
+    chmodSync(join(root, "actions", "locked"), 0o755);
+    chmodSync(join(root, "actions", "noread", "action.yml"), 0o644);
+  }
 });
 
 test("singleton-sd/.github @v1 and @v1.x.y are allowed", () => {
