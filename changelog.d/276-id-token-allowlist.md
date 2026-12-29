@@ -9,7 +9,7 @@
   and a non-literal word passed to a tool with dangerous options must follow
   `--`. A variable, `$( )`, glob or `${{ }}` in command position fails, and
   `${{ }}` anywhere in `run:` fails except `github.workspace` and
-  `runner.temp`. Also failing: as do `eval`, `exec CMD`, `xargs`, `sudo`, `su`, `chroot`,
+  `runner.temp`. Also failing: `eval`, `exec CMD`, `xargs`, `sudo`, `su`, `chroot`,
   `flock`, `dash`/`zsh`/`ksh`, and any interpreter but `bash`/`sh` (a repo
   file, a quoted here-doc or `-c` with literal code), `node` and `python3`
   (a repo file, a quoted here-doc or literal `-e`/`-c` code). Writes are
@@ -25,15 +25,21 @@
   `$GITHUB_PATH` fail. Loader names now include `HOME`, `XDG_*`, `TMPDIR`,
   `GH_CONFIG_DIR`, `OPENSSL_*`, `CURL_HOME` and most `npm_config_*`, and an
   `env:` key must be a plain name. Arithmetic (`(( ))`, `$(( ))`,
-  `[[ -eq ]]`, `${a[i]}`) may only read names that hold numbers; `let` and
-  `declare -i` fail. A job that mounts `$RUNNER_TEMP` into a container may
+  `[[ -eq ]]`, `${a[i]}`, `${s:i}`, `a[i]=`) may only read names that hold
+  numbers; `let`, `declare -i`, `$[ ]`, `${x@P}` and `${!x}` fail. Node and
+  python code may start only `az`, `gh`, `git` or `tar`, never under a
+  renamed binding, and `GIT_*` names other than a short safe list fail. A job that mounts `$RUNNER_TEMP` into a container may
   not read the OIDC request token or dump the environment. A reusable
-  workflow called with job-level `uses:` must be local or SHA-pinned. Now
+  workflow called with job-level `uses:` must be local, SHA-pinned, or one of
+  this repo's at `@vN`; this repo's actions at `@vN` are allowed only for
+  `azure-oidc-login`, `app-config-read`, `release-app-token` and
+  `npm-publish`, which the tests scan in an id-token job. Now
   refused: `sed` scripts other than stream edits
   (`e`, `w`, `r` and non-literal scripts), `awk -f` and `@load`, `git`
   settings outside a list of safe keys, `--upload-pack`/`--receive-pack`/
-  `--template`, `git config -f`, `git -C` outside the workspace, `git
-  worktree`/`submodule`, `curl -K` and `-w %output{}`, docker global options, `az config set` other than turning
+  `--template`/`--output`/`--ext-diff`, `git grep -O`, `git rebase -x`,
+  `git config -f`, `git -C` outside the workspace, `git
+  worktree`/`submodule`, `curl -K` and `-w %output{}` or `-w @file`, docker global options, `az config set` other than turning
   dynamic install off, unpinned remote actions (40-hex SHA only), node/python
   code that builds code (`eval`, `Function`, `vm`, `exec`, `compile`), runs a
   string through a shell (`execSync`, `os.system`, `getoutput`), loads a
@@ -46,4 +52,4 @@
   arguments, `openssl dgst` reads the tarball on stdin, and the self-test
   npm fixture steps write through shell redirects instead of python file
   writes. Tests in `scripts/id-token-jobs.test.sh`: one per hole listed on
-  #276 and #262, and one per hole the first review reproduced.
+  #276 and #262, and one per hole the two reviews reproduced.

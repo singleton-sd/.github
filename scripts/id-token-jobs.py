@@ -19,19 +19,24 @@ and python files and local composite actions it runs) with a strict bash reader,
    that only read or write data, each with the options TOOL_OPTS lists for it (any other option fails,
    so sort --compress-program, tar --to-command or cp -tDIR cannot pass); a non-literal word passed to a
    tool with such options fails unless it follows -- or is known not to start with -. let, declare -i,
-   and names in (( )), $(( )), [[ -eq ]] or ${a[i]} that the check cannot show hold a number fail (bash
-   runs a[$(cmd)] in such a value; ARITH_REVIEWED lists files checked by hand). Rules for the rest: eval, exec CMD, command CMD (command -v passes), xargs, env CMD, sudo, timeout, nohup and
+   $[ ], ${x@P}, ${!x} (but ${!a[@]}), and names in (( )), $(( )), [[ -eq ]], ${a[i]}, ${s:i:n} or
+   a[i]=… that the check cannot show hold a number fail (bash runs a[$(cmd)] in such a value;
+   ARITH_REVIEWED lists files checked by hand); so does a name the check cannot read given to read,
+   mapfile, getopts, printf -v, unset, test -v or [[ -v ]]. Rules for the rest: eval, exec CMD, command CMD (command -v passes), xargs, env CMD, sudo, timeout, nohup and
    any interpreter but bash/sh, node and python3 fail. bash/sh run a repo file (or a quoted here-doc) with
    only -e/-u/-x/-o options; node runs a .js/.mjs/.cjs file and python3 a .py file (or a quoted here-doc
    on `-`) with a few plain options; their code may not start a package manager, shell or path, import a
    local file that is not here, or name $GITHUB_ENV/$GITHUB_PATH (scripts/app-config-apply.mjs is
-   reviewed); nor run a string through a shell (exec, execSync, os.system, getoutput), load a module
+   reviewed); start only az, gh, git or tar (CODE_SPAWN_OK), with no git option that runs a program,
+   and never under another name (renamed imports, bracket access, a reference that is not a call); nor
+   run a string through a shell (exec, execSync, os.system, getoutput), load a module
    named at run time or change where modules load from (sys.path, module.paths). Code that writes files
    counts as a write to the whole workspace unless CODE_WRITE_REVIEWED says where it writes (a here-doc
    whose writes name only sys.argv[N]/process.argv[N] is placed by those argument words). trap takes
    a literal string, read as commands. sed scripts with e/w/r commands, awk programs with system(),
    getline or pipes, find -exec, git settings outside GIT_SAFE_KEY (by -c, GIT_CONFIG_KEY_n or git
-   config), git --upload-pack/--receive-pack/--exec/--template/clone -u, git -C on a folder that is not
+   config), git --upload-pack/--receive-pack/--exec/--template/--output/--ext-diff/--textconv/clone -u,
+   grep -O and rebase -x, git -C on a folder that is not
    a plain relative path in the workspace or cloned by the same text, gh extension/alias, az extension
    add and az config set, curl --config and -w %output{} fail. openssl runs only dgst and base64. npm runs only:
      npm ci --ignore-scripts [--no-audit] [--no-fund] [--prefix DIR]
@@ -63,8 +68,8 @@ and python files and local composite actions it runs) with a strict bash reader,
    fail in env:, in $GITHUB_ENV, in export and in NAME=value; so does an env: key that is not a plain
    name (BASH_FUNC_name%%).
 6. Steps. A remote action, and a reusable workflow a job calls with uses:, must be pinned to a 40-hex
-   commit SHA (a reusable workflow of singleton-sd/.github may use its major tag, @v1: this check runs on
-   it there); a container action (docker://) or a
+   commit SHA (a reusable workflow of singleton-sd/.github, or one of its actions in OWN_ACTIONS_AT_TAG,
+   may use its major tag, @v1: this check runs on it there); a container action (docker://) or a
    local action that is not composite fails; a job container needs a digest; shell: and defaults.run.shell
    must be plain bash or sh; github-script code follows rule 3 and may not load local code.
 
@@ -145,15 +150,37 @@ def grants(perms):
     return perms == "write-all" or (isinstance(perms, dict) and perms.get("id-token") == "write")
 
 
+# programs node/python code may start (by a literal name, with an argument list): none of them runs code
+# from its arguments. git and gh options that do are refused below; npm only for view and config.
+CODE_SPAWN_OK = {"git", "gh", "tar", "az"}
+CP_FUNCS = r"(?:execSync|execFileSync|execFile|spawnSync|spawn|fork|exec)"
+PY_FUNCS = r"(?:system|popen|getoutput|getstatusoutput|run|call|check_call|check_output|Popen|spawn\w*|exec[lv]\w*)"
+
+
 def code_problems(lang, code, github_script=False, reviewed_exec=False):
-    """python3/node code: a subprocess of a package manager, shell or path."""
+    """python3/node code: processes it starts, code it builds, modules it loads, names it reads."""
     out = []
     for m in JS_EXEC.finditer(code):
         cmd, sub = m.group(1), m.group(2)
-        base = cmd.rsplit("/", 1)[-1]
-        if re.fullmatch(PMS, base) or base in SHELLS or base in INTERPRETERS or re.fullmatch(r"python[\d.]*", base) or "/" in cmd:
-            if not (base == "npm" and sub in ("view", "config") and "/" not in cmd):
-                out.append(f"{lang} code runs {cmd} {sub or ''} outside the allowlist".rstrip())
+        if reviewed_exec:
+            break
+        if not (cmd in CODE_SPAWN_OK or cmd == "npm" and sub in ("view", "config")):
+            out.append(f"{lang} code runs {cmd} {sub or ''}, which is not one of {', '.join(sorted(CODE_SPAWN_OK))}".rstrip())
+    if not reviewed_exec and re.search(r"""['"`](?:-c|--config(?:=|['"`])|--upload-pack|--receive-pack|--exec\b|--output\b|--template\b|-O|--open-files-in-pager|--ext-diff|-u)['"`=]""", code) \
+            and JS_EXEC.search(code):
+        out.append(f"{lang} code passes git a -c/--config/--upload-pack/--exec/--output/-O style option, which can run a program or write a file")
+    # a spawn function under another name (renamed import, bracket access, a reference that is not a call)
+    if lang == "node" and not reviewed_exec and re.search(r"child_process", code) and (
+            re.search(r"\{[^}]*\b" + CP_FUNCS + r"\s*:\s*[\w$]", code)
+            or re.search(r"""import\s*\{[^}]*\b""" + CP_FUNCS + r"""\s+as\b""", code)
+            or re.search(r"""child_process['"]\s*\)\s*\[""", code)
+            or re.search(r"(?<![.\w$'\"`])" + CP_FUNCS + r"\b(?!\s*[(:,}]|\s+as\b)", re.sub(r"\{[^}]*\}\s*(?:=\s*require|from)", "", code))):
+        out.append(f"{lang} code refers to a child_process function under another name or without calling it")
+    if lang.startswith("python") and (
+            re.search(r"^\s*import\s+(?:os|subprocess|pty|shutil|commands)\s+as\b|^\s*from\s+(?:os|subprocess|pty)\s+import\s+(?:\*|[^\n]*\bas\b)", code, re.M)
+            or re.search(r"\bgetattr\s*\(\s*(?:os|subprocess|pty|builtins|__builtins__)\b|\b(?:globals|locals|vars)\s*\(\s*\)\s*\[|__builtins__", code)
+            or re.search(r"\b(?:os|subprocess)\." + PY_FUNCS + r"\b(?!\s*\()", code)):
+        out.append(f"{lang} code refers to an os/subprocess function under another name or without calling it")
     if lang == "node" and re.search(r"\b(?:fork|execaNode)\s*\(|(?:^|[\s=(,;])\$\s*(?:\([^)]*\))?\s*`|\bexeca\s*\([^)]*\)\s*`", code, re.M):
         out.append(f"{lang} code runs a script or command through fork, execaNode or an execa template; review and allowlist")
     if lang == "node" and re.search(r"""(?:\bfrom|\bimport\s*\(?|\brequire\s*\()\s*["'`](?:npm:|jsr:|https?:)""", code):
@@ -309,6 +336,13 @@ CODE_WRITE = re.compile(
     r"|renameSync|outputFile|writeJson|move|moveSync)\s*\(|\bfs(?:Promises|\.promises)?\.(?:cp|write|open)\b"
     r"|\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?['\"][^'\"]*[wax+][^'\"]*['\"]|\.write_(?:text|bytes)\s*\(|\.open\s*\(\s*['\"][wax]"
     r"|\bshutil\.\w+\s*\(|\bos\.(?:rename|replace|makedirs|mkdir|link|open)\s*\(|\.extract(?:all)?\s*\(|\bos\.fdopen\s*\(")
+# a write to the runner's step summary or output file, named straight from the environment: not a repo file
+RUNNER_FILE_WRITE = re.compile(
+    r"""\b(?:appendFileSync|appendFile|writeFileSync|writeFile)\s*\(\s*process\.env\.GITHUB_(?:STEP_SUMMARY|OUTPUT)\s*,"""
+    r"""|\bopen\s*\(\s*os\.environ\[\s*['"]GITHUB_(?:STEP_SUMMARY|OUTPUT)['"]\s*\]\s*,\s*['"]a['"]""")
+# this repo's composite actions that callers may use at a major tag (singleton-sd/.github/actions/X@vN) in an
+# id-token job: id-token-jobs.test.sh scans each one in an id-token job, so a tag only moves to one that passes
+OWN_ACTIONS_AT_TAG = {"azure-oidc-login", "app-config-read", "release-app-token", "npm-publish"}
 # reads of the OIDC request token, or of the whole environment (which holds it)
 TOKEN_READ = re.compile(r"ACTIONS_ID_TOKEN_REQUEST_TOKEN|/environ\b|\bgetIDToken\b|\bprocess\.env\b(?!\s*(?:\.\s*\w|\[\s*['\"]))"
                         r"|\bos\.environ\b(?!\s*(?:\[\s*['\"]|\.get\s*\(\s*['\"]))")
@@ -374,6 +408,8 @@ def _dollar(s, i, subs, in_dq=False):
     c = s[i + 1]
     if in_dq and c in "'\"":
         return i + 1, False
+    if c == "[":
+        raise Unreadable("$[ ] arithmetic")  # the old form of $(( )): it evaluates names as code
     if s.startswith("$((", i):
         j = _arith_end(s, i + 3, subs)
         return j, True
@@ -1031,8 +1067,9 @@ def _setter(name, func_stack, loop_stack, sub_depth):
 DANGER = re.compile(
     r"^(?:PATH|BASH_ENV|ENV|BASHOPTS|SHELLOPTS|PS4|PROMPT_COMMAND|CDPATH|GLOBIGNORE|LD_\w+|DYLD_\w+"
     r"|NODE_OPTIONS|NODE_PATH|PYTHON\w*|PERL5\w*|PERLLIB|RUBYOPT|RUBYLIB|GCONV_PATH"
-    r"|GIT_CONFIG(?!_COUNT$|_KEY_\d+$|_VALUE_\d+$)\w*|GIT_EXEC_PATH|GIT_SSH\w*|GIT_ASKPASS|GIT_EDITOR|GIT_PAGER|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND"
-    r"|GIT_TEMPLATE_DIR|GIT_DIR|GIT_WORK_TREE|SSH_ASKPASS|EDITOR|VISUAL|PAGER|BROWSER|(?i:npm_config_)(?!(?i:registry|cache|loglevel|audit|fund|provenance|access|tag|dry_run|yes|userconfig|fetch_retries|fetch_timeout|fetch_retry_\w+)$)\w+"
+    # git reads many GIT_* names (GIT_ALLOW_PROTOCOL, GIT_TRACE=FILE, GIT_SEQUENCE_EDITOR, …): only these pass
+    r"|GIT_(?!CONFIG_COUNT$|CONFIG_KEY_\d+$|CONFIG_VALUE_\d+$|TERMINAL_PROMPT$|CEILING_DIRECTORIES$|AUTH_TOKEN$"
+    r"|(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)$|HTTP_LOW_SPEED_(?:LIMIT|TIME)$|LFS_SKIP_SMUDGE$)\w+|SSH_ASKPASS|EDITOR|VISUAL|PAGER|BROWSER|(?i:npm_config_)(?!(?i:registry|cache|loglevel|audit|fund|provenance|access|tag|dry_run|yes|userconfig|fetch_retries|fetch_timeout|fetch_retry_\w+)$)\w+"
     r"|HOME|XDG_\w+|TMPDIR|GH_CONFIG_DIR|GH_\w*PAGER|GH_BROWSER|OPENSSL_\w+|CURL_HOME|WGETRC"
     r"|DOCKER_CONFIG|DOCKER_HOST|BASH_FUNC_\S*|COREPACK_\w+|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|CLASSPATH|DOTNET_\w+|AZURE_EXTENSION_\w+"
     r"|GITHUB_(?:ENV|PATH|WORKSPACE|OUTPUT|STATE|STEP_SUMMARY|ACTION_PATH)|RUNNER_(?:TEMP|TOOL_CACHE)|ACTIONS_\w+)$"
@@ -1173,6 +1210,9 @@ def check_text(ctx, text, where, cwd, script_dir, env, outer=None):
         cmds, funcs = parse(text)
     except Unreadable as e:
         ctx.fail(where, f"has shell the check cannot read ({e})")
+        return {}, False
+    except RecursionError:
+        ctx.fail(where, "has shell nested deeper than the check reads")
         return {}, False
     # the token itself (its URL is not secret), a name read through another (${!name}), or /proc/*/environ
     if re.search(r"ACTIONS_ID_TOKEN_REQUEST_TOKEN|\$\{!|/environ\b", text):
@@ -1459,6 +1499,8 @@ class State:
         raw = word.lit if word.lit is not None else word.raw
         if raw in ("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty") or SAFE_FD.match(raw or ""):
             return "null"
+        if re.match(r"/dev/(?:fd|stdin)\b|/proc/", raw or ""):
+            return ("any", None)  # reopens whatever file a redirect bound to that descriptor
         if word.lit is not None and re.match(r"^/(?:tmp|dev)/", word.lit):
             return "outside"
         if PATH_DIRS.match(raw) or HOME_LOADS.match(raw):
@@ -1477,6 +1519,10 @@ class State:
         return ("any", None)
 
     def record_write(self, word, cwd, what, kind="write"):
+        if word.glob:
+            # a glob or {a,b} list: the check does not expand it, so it could name any file
+            self.ctx.writes.append((None, f"{self.where} ({what}: {word.raw} expands)", kind))
+            return
         cls = self.write_class(word, cwd)
         if cls in ("null", "outside"):
             return
@@ -1513,9 +1559,12 @@ class State:
         self.check_arith(c)
         if c.words and c.words[0].lit in ("read", "mapfile", "readarray", "getopts", "printf"):
             for w in c.words[1:]:
-                if w.lit is not None and re.fullmatch(r"[A-Za-z_]\w*", w.lit) and DANGER.match(w.lit) and (c.words[0].lit != "printf" or w is c.words[2]):
+                if w.lit is not None and re.fullmatch(r"[A-Za-z_]\w*", w.lit) and DANGER.match(w.lit) and (c.words[0].lit != "printf" or len(c.words) > 2 and c.words[1].lit == "-v" and w is c.words[2]):
                     self.fail(f"sets {w.lit} with {c.words[0].lit}, which changes what commands load or run")
         for op, fd, target, body in c.redirs:
+            if op in ("<", "<>") and fd in ("1", "2"):
+                self.fail(f"binds descriptor {fd} to {target.raw} for reading; /dev/stdout or /dev/stderr would then write it")
+                continue
             if op in (">", ">>", ">|", "&>", "&>>", "<>") or (op == ">&" and not SAFE_FD.match(target.lit or "")):
                 if not self.env_write_ok(c, op, target):
                     self.record_write(target, cwd, f"{(c.words[0].raw + ' ') if c.words else ''}{op} {target.raw}".strip())
@@ -1544,10 +1593,18 @@ class State:
                     depth += {"(": 1, ")": -1}.get(w.raw[j], 0)
                     j += 1
                 out.append(w.raw[m.end():j])
+            # ${name:offset:length}: both are arithmetic
+            for m in re.finditer(r"\$\{#?[A-Za-z_]\w*(?:\[[^\]]*\])?:(?![-=?+])([^}]*)\}", w.raw):
+                out.append(m.group(1).replace(":", "+"))
             # ${name[subscript]} of an indexed array: the subscript is arithmetic
             for m in re.finditer(r"\$\{#?!?[A-Za-z_]\w*\[([^\]]*)\]", w.raw):
                 if m.group(1) not in ("@", "*") and not self.assoc(w.raw[m.start():m.start(1)]):
                     out.append(m.group(1))
+        # NAME[subscript]=value of an indexed array
+        for w in c.assigns + (c.words[1:] if c.words and c.words[0].lit in ("local", "declare", "typeset", "export", "readonly") else []):
+            m = re.match(r"""['"]?([A-Za-z_]\w*)\[([^\]]*)\]\+?=""", w.raw)
+            if m and not self.assoc("${" + m.group(1) + "["):
+                out.append(m.group(2))
         if c.words and c.words[0].lit == "[[":
             ws = c.arrays
             for k, w in enumerate(ws):
@@ -1557,6 +1614,48 @@ class State:
 
     def check_arith(self, c):
         head = c.words[0].lit if c.words else None
+        # forms that evaluate a value as code: $[ ], ${x@P}, ${!x} (but ${!a[@]} and ${!prefix*}), and a name
+        # given to -v/-R (a[$(cmd)] in it runs)
+        for w in c.assigns + c.words + c.arrays + [r[2] for r in c.redirs]:
+            raw = w.raw
+            if w.lit is not None:
+                continue  # nothing in it expands
+            if re.search(r"\$\{[^}]*@[PAaKk]\}", raw):
+                self.fail(f"uses a ${{name@P}}-style transform ({raw}), which can expand code in the value")
+                return
+            for m in re.finditer(r"\$\{!([^}]*)\}", raw):
+                if not re.fullmatch(r"[A-Za-z_]\w*(?:\[[@*]\]|[@*])", m.group(1)):
+                    self.fail(f"uses an indirect expansion ${{!{m.group(1)}}}, which evaluates a name read at run time")
+                    return
+        ws = c.arrays if head == "[[" else c.words if head in ("test", "[") else []
+        for k, w in enumerate(ws[:-1]):
+            if w.lit in ("-v", "-R") and (ws[k + 1].lit is None or "[" in ws[k + 1].lit):
+                self.fail(f"tests {w.lit} {ws[k + 1].raw}: bash evaluates a subscript in the name as arithmetic")
+                return
+        # builtins that take variable names: a name the check cannot read could be a[$(cmd)]
+        names = []
+        if head in ("read", "mapfile", "readarray"):
+            valued = "adinNptu" if head == "read" else "dnOsuCc"
+            k = 1
+            while k < len(c.words):
+                a = c.words[k].lit
+                if a is not None and a.startswith("-") and len(a) > 1:
+                    if a[-1] in valued:
+                        k += 1  # its value
+                    k += 1
+                    continue
+                names.append(c.words[k])
+                k += 1
+        elif head == "getopts" and len(c.words) > 2:
+            names.append(c.words[2])
+        elif head == "printf" and len(c.words) > 2 and c.words[1].lit == "-v":
+            names.append(c.words[2])
+        elif head == "unset":
+            names = [w for w in c.words[1:] if not (w.lit or "").startswith("-")]
+        for w in names:
+            if w.lit is None or not re.fullmatch(r"[A-Za-z_]\w*(?:\[\d+\])?", w.lit):
+                self.fail(f"gives {head} the name {w.raw}, which the check cannot read (a subscript in it is arithmetic)")
+                return
         if head == "let":
             self.fail("runs let, which evaluates its words as arithmetic; use (( )) on numbers")
             return
@@ -1874,6 +1973,8 @@ class State:
         opts = [a for a in args if a is not None and a.startswith("-")]
         if args[:1] == ["dgst"] and all(a in ("-sha256", "-sha512", "-binary") for a in opts):
             return
+        if len(args) == 3 and args[:2] == ["rand", "-hex"] and re.fullmatch(r"\d{1,3}", args[2] or ""):
+            return  # random hex digits (a here-doc delimiter)
         if args[:1] == ["base64"] and len(args) == len(opts) + 1 and None not in args and all(a in ("-A", "-d") for a in opts):
             return
         self.fail(f"runs openssl {' '.join(a or '?' for a in args[:3])}, a form the check does not allow")
@@ -2043,13 +2144,30 @@ class State:
                 not (target.lit and re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*", target.lit) and ".." not in target.lit.split("/")):
             self.fail(f"runs git -C {target.raw}, a repository whose config the check cannot read (only one this text clones)")
             return
+        if target is not None and target.lit and cwd is not None and self.dir_of(target, cwd) is None:
+            # a workspace folder a step makes (a checkout path): git reads its .git/config, so no step may write
+            # into it but git itself
+            rel = os.path.relpath(os.path.normpath(os.path.join(cwd, target.lit)), os.path.realpath(self.ctx.root))
+            self.ctx.runs.append((rel + "/.git/config", self.where))
+        elif target is not None and target.lit and cwd is None:
+            self.fail(f"runs git -C {target.raw} where the check does not know the folder")
+            return
         for k, w in enumerate(args):
             opt = (w.lit or "").split("=", 1)[0]
             if k and args[k - 1].lit in GIT_VALUE_OPTS:
                 continue  # the value of --branch, -m, … : git reads it as that value
-            if opt in ("--upload-pack", "--receive-pack", "--exec", "--template", "--config-env") and w.lit != "--template=":
-                self.fail(f"runs git {sub} {w.raw}, an option that runs a program or loads hooks")
+            if opt in ("--upload-pack", "--receive-pack", "--exec", "--template", "--config-env", "--output",
+                       "--open-files-in-pager", "--ext-diff", "--textconv") and w.lit != "--template=" or \
+                    (sub == "grep" and re.fullmatch(r"-\w*O.*", w.lit or "")) or \
+                    (sub == "rebase" and re.fullmatch(r"-\w*x.*", w.lit or "")):
+                self.fail(f"runs git {sub} {w.raw}, an option that runs a program, writes a file or loads hooks")
                 return
+            if opt == "--config" or (sub == "clone" and (w.lit or "").startswith("-c") and len(w.lit) > 2):
+                kv = w.lit.split("=", 1)[1] if opt == "--config" and "=" in w.lit else \
+                    w.lit[2:] if opt != "--config" else (args[k + 1].lit if k + 1 < len(args) else None)
+                if kv is None or not git_setting_ok(kv.split("=", 1)[0], kv.split("=", 1)[1] if "=" in kv else "true"):
+                    self.fail(f"runs git {sub} {w.raw}, a setting that runs commands or the check cannot read")
+                    return
             if sub == "clone" and w.lit == "-u":
                 self.fail("runs git clone -u, which runs a program")
                 return
@@ -2231,7 +2349,7 @@ class State:
                     self.fail(f"runs curl {name}, which the check does not follow")
                 if name == "--write-out":
                     value = attached if "=" in a else (words[i + 1].lit if i + 1 < len(words) else "")
-                    if value is None or "%output" in value:
+                    if value is None or "%output" in value or value.startswith("@"):
                         self.fail("runs curl --write-out with %output{file} or a format the check cannot read")
                     i += 1 if "=" not in a else 0
                 if name in ("--remote-name", "--remote-name-all", "--remote-header-name"):
@@ -2261,7 +2379,7 @@ class State:
                             value = None
                         if ch == "K":
                             self.fail("runs curl -K, which the check does not read")
-                        elif ch == "w" and (value is None or value.lit is None or "%output" in value.lit):
+                        elif ch == "w" and (value is None or value.lit is None or "%output" in value.lit or value.lit.startswith("@")):
                             self.fail("runs curl -w with %output{file} or a format the check cannot read")
                         elif ch in ("o", "D", "c") and value is not None and value.lit not in ("-", "/dev/null"):
                             self.record_write(value, cwd, f"curl -{ch}")
@@ -2374,7 +2492,21 @@ class State:
             for w in pos:
                 self.record_write(w, cwd, "tee")
         elif name in ("cp", "mv", "ln") and pos:
+            if any(w.glob for w in pos):
+                # {src,dest} or a glob expands to several words, the destination among them
+                self.ctx.writes.append((None, f"{self.where} ({name} with a word that expands)", "write"))
+                return
             dest = pos[-1]
+            if name == "ln" and len(pos) == 1:
+                # ln [-s] SRC: the link is made in the current folder, named after SRC
+                base = os.path.basename((dest.lit or "").rstrip("/"))
+                if not base or cwd is None:
+                    self.ctx.writes.append((None, f"{self.where} (ln {dest.raw} into the current folder)", "write"))
+                else:
+                    self.ctx.writes.append((os.path.relpath(os.path.join(cwd, base), os.path.realpath(self.ctx.root)),
+                                            f"{self.where} (ln {dest.raw})", "write"))
+                    self.ctx.symlink = True
+                return
             self.record_write(dest, cwd, name)
             if name == "ln" and any(a and re.fullmatch(r"-\w*s\w*", a) for a in lits):
                 self.ctx.symlink = True
@@ -2506,6 +2638,11 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
             if not argv_write(int(m.group(1) or m.group(2))):
                 ctx.writes.append((None, f"{where} ({lang} code that writes an argument the check cannot place)", "write"))
         rest = ARGV_WRITE.sub("", code)
+    # const NAME = process.env.GITHUB_STEP_SUMMARY; … appendFileSync(NAME, …): the same runner file
+    for m in re.finditer(r"\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*process\.env\.GITHUB_(STEP_SUMMARY|OUTPUT)\s*;", rest):
+        rest = re.sub(r"\b(appendFileSync|appendFile)\s*\(\s*" + re.escape(m.group(1)) + r"\s*,",
+                      f"\\1(process.env.GITHUB_{m.group(2)},", rest)
+    rest = RUNNER_FILE_WRITE.sub("", rest)
     if CODE_WRITE.search(rest) and rel not in CODE_WRITE_REVIEWED:
         ctx.writes.append((None, f"{where} ({lang} code that writes files)", "write"))
     if CODE_ENV.search(code) and rel not in CODE_ENV_REVIEWED:
@@ -2665,7 +2802,10 @@ def scan_steps(ctx, steps, env, where, cwd, depth=0):
         if uses.startswith("docker://"):
             ctx.fail(swhere, f"uses a container action ({uses}), which gets the OIDC request variables")
         elif uses and not uses.startswith("./"):
-            if not re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", uses):
+            own = re.fullmatch(r"singleton-sd/\.github/actions/([\w-]+)@v\d+", uses)
+            if own and own.group(1) in OWN_ACTIONS_AT_TAG:
+                pass  # scanned in an id-token job by this repo's tests before the tag moves
+            elif not re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", uses):
                 ctx.fail(swhere, f"uses {uses}, which is not pinned to a commit SHA")
             if re.match(r"^actions/github-script@", uses):
                 script = str(given.get("script") or "")
@@ -2773,7 +2913,10 @@ def main(root, paths):
             else:
                 held = reusable
             if held:
-                scan_job(root, path, doc, name, job, findings)
+                try:
+                    scan_job(root, path, doc, name, job, findings)
+                except RecursionError:
+                    findings.append(f"{os.path.relpath(path, root)}: job '{name}': nests deeper than the check reads")
     for line in dict.fromkeys(findings):
         print(f"::error::{line}")
     if findings:

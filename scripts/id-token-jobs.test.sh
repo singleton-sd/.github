@@ -1488,6 +1488,38 @@ for steps in \
   $'      - run: |\n          curl -fsSo "$RUNNER_TEMP/e" https://x\n          export BASH_ENV="$RUNNER_TEMP/e"\n          bash r12/ok.sh' \
   $'      - run: |\n          export ENV=/tmp/e\n          sh r12/ok.sh' \
   $'      - env:\n          "A B": x\n        run: echo ok' \
+  $'      - run: git clone --config=core.hooksPath=/tmp/h https://x/y "$RUNNER_TEMP/d"' \
+  $'      - run: git clone -ccore.hooksPath=/tmp/h https://x/y "$RUNNER_TEMP/d"' \
+  $'      - run: git fetch --config core.hooksPath=/tmp/h origin' \
+  $'      - run: |\n          x="$(curl -s https://e.test)"\n          echo "${!x}"' \
+  $'      - run: |\n          x="$(curl -s https://e.test)"\n          a[$x]=1' \
+  $'      - run: |\n          x="$(curl -s https://e.test)"\n          s=abc\n          echo "${s:$x}"' \
+  $'      - run: |\n          x="$(curl -s https://e.test)"\n          echo $[x]' \
+  $'      - run: |\n          x="$(curl -s https://e.test)"\n          [[ -v $x ]]' \
+  $'      - run: |\n          x="$(curl -s https://e.test)"\n          test -v "$x"' \
+  $'      - run: |\n          x="$(curl -s https://e.test)"\n          read -r "$x" </dev/null' \
+  $'      - run: |\n          x="$(curl -s https://e.test)"\n          unset "$x"' \
+  $'      - run: |\n          x="$(curl -s https://e.test)"\n          echo "${x@P}"' \
+  $'      - run: node -e \'const {execSync:r}=require("child_process"); r("id")\'' \
+  $'      - run: node -e \'require("child_process")["execSync"]("id")\'' \
+  $'      - run: node -e \'const {execFileSync}=require("child_process"); const f=execFileSync; f("id")\'' \
+  $'      - run: python3 -c \'from os import system as s; s("id")\'' \
+  $'      - run: python3 -c \'import os; f = os.system; f("id")\'' \
+  $'      - run: python3 -c \'import os; getattr(os, "system")("id")\'' \
+  $'      - run: node -e \'require("child_process").execFileSync("awk", ["BEGIN{system(1)}"])\'' \
+  $'      - run: node -e \'require("child_process").execFileSync("git", ["-c", "core.hooksPath=/tmp/h", "status"])\'' \
+  $'      - run: cp {/tmp/e,r12/ok.sh} && ./r12/ok.sh' \
+  $'      - run: |\n          cd r12\n          ln -sf "$RUNNER_TEMP/ok.sh"\n          cd ..\n          ./r12/ok.sh' \
+  $'      - run: curl -s https://x 3<r12/ok.sh >/dev/fd/3 && ./r12/ok.sh' \
+  $'      - run: curl -s https://x 1<r12/ok.sh >/dev/stdout' \
+  $'      - run: |\n          tar -xzf /tmp/a.tgz -C caller\n          git -C caller status' \
+  $'      - run: git log -1 --format=%B --output=r12/ok.sh HEAD && ./r12/ok.sh' \
+  $'      - run: git grep -O\'sh -c id\' -e x' \
+  $'      - run: git rebase -x id HEAD~1' \
+  $'      - run: curl -s -o /dev/null -w @/tmp/fmt https://x' \
+  $'      - run: GIT_ALLOW_PROTOCOL=ext git ls-remote x' \
+  $'      - run: export GIT_TRACE=/tmp/t' \
+  $'      - run: export GIT_SEQUENCE_EDITOR=/tmp/e' \
   $'      - run: wget --use-askpass=/tmp/x -O "$RUNNER_TEMP/x" https://x' \
   $'      - run: gh api "$EP" && ./r12/ok.sh' \
   $'      - run: echo "BASH_ENV=/tmp/e" >> "$GITHUB_ENV"' \
@@ -1515,6 +1547,45 @@ for job in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${job}: $(cat "$T/out")"
   echo "OK accepted: ${job}"
 done
+# this repo's actions that callers may use at a major tag: each passes the check in an id-token job here,
+# followed by a step that runs a repo file (so the action writes nothing the job then runs)
+own_actions="$(python3 -c 'import importlib.util,sys; s=importlib.util.spec_from_file_location("c", sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(" ".join(sorted(m.OWN_ACTIONS_AT_TAG)))' "$CHECK")"
+[ -n "$own_actions" ] || fail "OWN_ACTIONS_AT_TAG is empty"
+for a in $own_actions; do
+  [ -f "$ROOT/actions/$a/action.yml" ] || fail "OWN_ACTIONS_AT_TAG names $a, which has no actions/$a/action.yml"
+  with="$(python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1])); i=d.get("inputs") or {}; print("".join(f"\n          {k}: x" for k in i))' "$ROOT/actions/$a/action.yml")"
+  printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    steps:\n      - uses: ./actions/%s\n        with:%s\n      - run: bash scripts/next-release-tag.sh\n' "$a" "$with" >"$T/own.yml"
+  python3 "$CHECK" "$ROOT" "$T/own.yml" >"$T/out" 2>&1 || fail "actions/$a fails in an id-token job: $(cat "$T/out")"
+  echo "OK accepted: actions/$a in an id-token job"
+  printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    steps:\n      - uses: singleton-sd/.github/actions/%s@v1\n' "$a" >"$T/u.yml"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused singleton-sd/.github/actions/$a@v1: $(cat "$T/out")"
+  echo "OK accepted: singleton-sd/.github/actions/$a@v1"
+done
+for steps in \
+  '      - uses: singleton-sd/.github/actions/assets-build@v1' \
+  '      - uses: singleton-sd/.github/actions/azure-oidc-login@main' \
+  '      - uses: other/.github/actions/azure-oidc-login@v1'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >/dev/null 2>&1; then fail "accepted: ${steps}"; fi
+  echo "OK refused: ${steps}"
+done
+for steps in \
+  $'      - run: |\n          d="EOF_$(openssl rand -hex 16)"\n          echo "$d" && ./r12/ok.sh' \
+  $'      - run: node -e \'require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, "x")\' && ./r12/ok.sh' \
+  $'      - run: node -e \'const s = process.env.GITHUB_STEP_SUMMARY; require("fs").appendFileSync(s, "x")\' && ./r12/ok.sh' \
+  $'      - run: python3 -c \'import os; open(os.environ["GITHUB_OUTPUT"], "a").write("k=v")\' && ./r12/ok.sh'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: openssl rand -out r12/ok.sh 16 && ./r12/ok.sh' \
+  $'      - run: node -e \'let s = process.env.GITHUB_STEP_SUMMARY; s = "r12/ok.sh"; require("fs").appendFileSync(s, "x")\' && ./r12/ok.sh' \
+  $'      - run: node -e \'require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY + "/../r12/ok.sh", "x")\' && ./r12/ok.sh'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >/dev/null 2>&1; then fail "accepted: ${steps}"; fi
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 for steps in \
   $'      - run: sort -- "$X" && ./r12/ok.sh' \
   $'      - run: git clone -- "$URL" "$RUNNER_TEMP/c"' \
@@ -1528,6 +1599,9 @@ for steps in \
   $'      - run: gh release download -O "$RUNNER_TEMP/a" -- "$TAG" && ./r12/ok.sh' \
   $'      - run: node r13/ok.mjs > "$RUNNER_TEMP/o"' \
   $'      - run: git -C caller config --local --unset-all http.https://github.com/.extraheader' \
+  $'      - run: printf HOME' \
+  $'      - run: grep -E \'$[0-9]\' r12/ok.sh' \
+  $'      - run: for i in "${!arr[@]}"; do echo "$i"; done' \
   $'      - run: |\n          GITHUB_WORKSPACE="$(cd -P "${GITHUB_WORKSPACE}" && pwd)"\n          ./r12/ok.sh' \
   $'      - run: |\n          python3 - "$RUNNER_TEMP/v" <<\'PY\'\n          import sys\n          open(sys.argv[1], "w").write("x")\n          PY\n          ./r12/ok.sh'; do
   uses_job "$steps"
@@ -1556,4 +1630,10 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+# .github#276 second review: shell nested past the reader's depth is a finding, not a crash
+deep="$(printf '$(%.0s' $(seq 600))echo$(printf ')%.0s' $(seq 600))"
+uses_job "      - run: echo ${deep}"
+if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted deep nesting"; fi
+grep -q "::error::" "$T/out" || fail "deep nesting crashed: $(tail -1 "$T/out")"
+echo "OK refused: 600 nested \$( )"
 echo "id-token-jobs: all cases passed"
