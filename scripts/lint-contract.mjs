@@ -26,9 +26,9 @@ const SHA_USES = /^(.+)@([0-9a-fA-F]{40})$/;
 // A docker:// step pinned to an image digest. A tag can be moved, so the
 // image a job runs could change with no diff (.github#410).
 const DOCKER_DIGEST_USES = /^docker:\/\/[^@\s]+@sha256:[0-9a-f]{64}$/;
-// A job container or service image, with or without docker:// (.github#414).
-const IMAGE_DIGEST = /^(?:docker:\/\/)?[^@\s]+@sha256:[0-9a-f]{64}$/i;
-const IMAGE_DIGEST_HEX = /@sha256:[0-9a-f]{64}$/;
+// A job container or service image ending in a literal lowercase digest
+// (.github#414). A docker:// prefix is part of the name the class allows.
+const IMAGE_DIGEST = /^[^@\s]+@sha256:[0-9a-f]{64}$/;
 
 // jobs.<id>.container (a string, or .image) and jobs.<id>.services.<id>.image
 // name an image by a tag that can move, as a docker:// step does
@@ -40,7 +40,9 @@ export function jobImageErrors(rel, loaded) {
   if (!jobs) return errors;
   const check = (where, image) => {
     if (image === undefined || image === null) return;
-    if (typeof image !== "string" || !IMAGE_DIGEST.test(image) || !IMAGE_DIGEST_HEX.test(image)) {
+    // Any expression is refused, even one before a literal digest: the
+    // rule is a literal image reference.
+    if (typeof image !== "string" || image.includes("${{") || !IMAGE_DIGEST.test(image)) {
       errors.push(`${rel}: unpinned ${where}: ${JSON.stringify(image)} (pin images by @sha256:<digest>; an expression is not checked, so it is refused)`);
     }
   };

@@ -370,6 +370,9 @@ test("job container: and services images must be pinned by digest (.github#414)"
     ["container docker:// tag", "    container: docker://alpine:3\n", "jobs.probe.container", "docker://alpine:3"],
     ["container.image tag", "    container:\n      image: node:24\n", "jobs.probe.container.image", "node:24"],
     ["container expression", "    container: ${{ inputs.image }}\n", "jobs.probe.container", "${{ inputs.image }}"],
+    ["container expression before a digest", `    container: \${{matrix.reg}}/alpine@${digest}\n`, "jobs.probe.container", `\${{matrix.reg}}/alpine@${digest}`],
+    ["service expression before a digest", `    services:\n      r:\n        image: redis:\${{matrix.v}}@${digest}\n`, "jobs.probe.services.r.image", `redis:\${{matrix.v}}@${digest}`],
+    ["services expression", "    services: ${{ fromJSON(inputs.s) }}\n", "jobs.probe.services", "${{ fromJSON(inputs.s) }}"],
     ["container short digest", "    container: alpine@sha256:abc\n", "jobs.probe.container", "alpine@sha256:abc"],
     ["container upper-case digest", `    container: alpine@sha256:${"C".repeat(64)}\n`, "jobs.probe.container", `alpine@sha256:${"C".repeat(64)}`],
     ["container.image number", "    container:\n      image: 7\n", "jobs.probe.container.image", 7],
@@ -396,6 +399,22 @@ test("job container: and services images must be pinned by digest (.github#414)"
       assert.deepEqual(errors, [], name);
     }
   }
+});
+
+test("an unpinned job image turns off lock pruning (.github#414)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  // A pin only this file uses, locked while the file is clean.
+  write(root, ".github/workflows/probe.yml", probeWorkflow(`      - uses: only/here@${PROBE_SHA} # v1.0.0\n`));
+  assert.deepEqual(lintRepo(root, { writeLock: true }).errors, []);
+  const locked = readFileSync(join(root, ".github/workflows/actions.lock"), "utf8");
+  assert.match(locked, /only\/here@/);
+  // The step is gone and the job has an unpinned container: the error stops
+  // --write-lock from pruning the entry.
+  write(root, ".github/workflows/probe.yml", probeWorkflow(`      - run: "true"\n`).replace("    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-latest\n    container: alpine:3\n"));
+  const result = lintRepo(root, { writeLock: true });
+  assert.ok(result.errors.some((e) => e.includes("unpinned jobs.probe.container")), result.errors.join("\n"));
+  assert.match(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8"), /only\/here@/);
 });
 
 test("uses: text that isn't a job or step uses: is not a pin (.github#407)", () => {
