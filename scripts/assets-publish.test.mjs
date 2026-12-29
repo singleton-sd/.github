@@ -224,7 +224,12 @@ test('npm never moves latest back to an older version (#188)', () => {
   assert.match(step, /tag="\$\(bash "\$\{GITHUB_WORKSPACE\}\/\.github-workflows-src\/scripts\/npm-backport-tag\.sh" "\$\{VERSION\}" "\$\{latest\}"\)" \|\| tag_rc=\$\?\n/);
   assert.doesNotMatch(step, /bash \.github-workflows-src\//, 'no relative tooling path in the RUNNER_TEMP step');
   assert.match(wf, /tag_args=\(--tag backport\)/);
-  assert.match(wf, /npm publish "\$\{TARBALL\}" --provenance --access public --ignore-scripts "\$\{tag_args\[@\]\}"\n/);
+  // Run through commands-stopped.mjs (.github#395).
+  // Nothing may follow tag_args: the continuation line is only the failure.
+  assert.match(
+    wf,
+    /commands-stopped\.mjs" \\\n\s+npm publish "\$\{TARBALL\}" --provenance --access public --ignore-scripts "\$\{tag_args\[@\]\}" \\\n\s+\|\| fail "npm publish failed for /,
+  );
 });
 
 // .github#230: run the publish step's script with a stub npm. `latest` is
@@ -241,8 +246,13 @@ function runPublishStep({ version = '0.9.0', latest = '', viewErr = '', tagScrip
   const ws = join(dir, 'ws');
   mkdirSync(join(ws, '.github-workflows-src'), { recursive: true });
   if (tagScript) {
-    mkdirSync(join(ws, '.github-workflows-src', 'scripts'));
-    writeFileSync(join(ws, '.github-workflows-src', 'scripts', 'npm-backport-tag.sh'), tagScript);
+    const scripts = join(ws, '.github-workflows-src', 'scripts');
+    mkdirSync(scripts);
+    writeFileSync(join(scripts, 'npm-backport-tag.sh'), tagScript);
+    // npm publish runs through commands-stopped.mjs (.github#395).
+    for (const name of ['commands-stopped.mjs', 'workflow-command.mjs', 'run-directly.mjs']) {
+      symlinkSync(new URL(name, import.meta.url).pathname, join(scripts, name));
+    }
   } else {
     symlinkSync(new URL('.', import.meta.url).pathname, join(ws, '.github-workflows-src', 'scripts'));
   }
@@ -325,7 +335,13 @@ test('npm publish step: a latest that is not X.Y.Z warns and publishes with no b
   const r = runPublishStep({ version: '0.9.0', latest: 'a%b\rc\n::stop-commands::x' });
   assert.equal(r.status, 0, r.log);
   assert.match(r.log, /::warning::npm latest is 'a%25b%0Dc%0A::stop-commands::x', not X\.Y\.Z;/);
-  assert.doesNotMatch(r.log, /^::stop-commands::/m, 'no raw line from the step or the script');
+  // The only stop-commands line is the publish wrapper's own (.github#395).
+  assert.doesNotMatch(r.log, /^::stop-commands::x$/m, 'no raw line from the step or the script');
+  assert.deepEqual(
+    runnerCommands(r.log).filter((name) => name !== 'remove-matcher'),
+    ['warning', 'stop-commands', 'resume'],
+    r.log,
+  );
 });
 
 test('npm publish step: registry errors and other script failures still fail (#230)', () => {

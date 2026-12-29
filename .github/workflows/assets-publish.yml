@@ -294,6 +294,13 @@ jobs:
           set -euo pipefail
           # Encode %, CR and LF for the workflow command (.github#197).
           fail() { local m="$*"; m="${m//'%'/%25}"; m="${m//$'\r'/%0D}"; m="${m//$'\n'/%0A}"; echo "::error::${m}" >&2; exit 1; }
+          # setup-node's problem matchers read every line, even while commands
+          # are stopped: a tsc- or eslint-shaped npm warning quoting a caller's
+          # bin would still make an annotation. No TypeScript or ESLint runs
+          # here (.github#395).
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
           # Trusted Publishing needs npm 11.5.1 or later.
           npm_version="$(npm --version)"
           if [ "$(printf '%s\n%s\n' 11.5.1 "${npm_version}" | sort -V | head -n1)" != 11.5.1 ]; then
@@ -348,7 +355,16 @@ jobs:
             echo "::notice::npm latest is ${latest}; publishing ${VERSION} under the backport dist-tag."
             tag_args=(--tag backport)
           fi
-          npm publish "${TARBALL}" --provenance --access public --ignore-scripts "${tag_args[@]}"
+          # Workflow commands are stopped while npm runs: its warnings and file
+          # list quote the caller's manifest and file names, which may hold
+          # `##[` (.github#395).
+          ran="${RUNNER_TEMP}/assets-publish-npm-ran"
+          rm -f "${ran}"
+          COMMANDS_STOPPED_RAN="${ran}" node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/commands-stopped.mjs" \
+            npm publish "${TARBALL}" --provenance --access public --ignore-scripts "${tag_args[@]}" \
+            || fail "npm publish failed for ${NAME}@${VERSION}; its output above is shown without workflow commands."
+          # Exit 0 with no marker: the wrapper didn't run npm (.github#334).
+          [ -f "${ran}" ] || fail "npm publish did not run for ${NAME}@${VERSION}; refusing to report it published."
           echo "published=true" >> "${GITHUB_OUTPUT}"
 
   pages:

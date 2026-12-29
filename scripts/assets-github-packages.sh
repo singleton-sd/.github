@@ -19,6 +19,8 @@
 #    (a re-run). With other contents: fail; release a new version.
 # 4. A version older than GitHub Packages' latest goes out under the backport
 #    dist-tag, as on npmjs (.github#188), so latest never moves back.
+# 5. npm publish runs with workflow commands stopped: its warnings quote the
+#    caller's manifest values, which may hold `##[` (.github#395).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH_REGISTRY=https://npm.pkg.github.com
@@ -124,5 +126,18 @@ fi
 
 # GitHub Packages has no Trusted Publishing; GITHUB_TOKEN (packages: write)
 # is the only option (D-ST-3), and there is no provenance.
-npm publish "${tarball}" --ignore-scripts --registry "${GH_REGISTRY}" "--${scope}:registry=${GH_REGISTRY}" "${tag_args[@]}"
+# setup-node's problem matchers read every line, even while commands are
+# stopped: a tsc- or eslint-shaped npm warning quoting a caller's bin would
+# still make an annotation. No TypeScript or ESLint runs here (.github#395).
+echo "::remove-matcher owner=tsc::"
+echo "::remove-matcher owner=eslint-stylish::"
+echo "::remove-matcher owner=eslint-compact::"
+ran="$(mktemp)"
+rm -f "${ran}"
+COMMANDS_STOPPED_RAN="${ran}" node "${here}/commands-stopped.mjs" \
+  npm publish "${tarball}" --ignore-scripts --registry "${GH_REGISTRY}" "--${scope}:registry=${GH_REGISTRY}" "${tag_args[@]}" \
+  || fail "npm publish failed for ${spec}; its output above is shown without workflow commands."
+# Exit 0 with no marker: the wrapper didn't run npm (.github#334).
+[ -f "${ran}" ] || fail "npm publish did not run for ${spec}; refusing to report it published."
+rm -f "${ran}"
 echo "published=true" >> "${GITHUB_OUTPUT}"
