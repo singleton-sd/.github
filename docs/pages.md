@@ -309,8 +309,9 @@ inputs differ from a marketing site:
     `+sha256`/`+sha512` hash). The pull request picks the pnpm that runs
     with the token, so a URL, tarball or git spec is refused, and so is
     anything older than pnpm 10 (the fetch flags are tested on pnpm 10).
-  - Dependabot pull requests: their `GITHUB_TOKEN` is read-only, and
-    `packages: read` is read access, so the fetch runs there too. No secret
+  - Dependabot pull requests: their `GITHUB_TOKEN` gets the job's
+    permissions (.github#399), and `packages: read` is read access, so the
+    fetch runs there too. No secret
     is involved. The package must grant the repository read access (the
     package's **Manage Actions access** setting), as for
     `pages-build-app.yml`.
@@ -843,10 +844,9 @@ dedicated Entra app `ssd-gha-pages-deploy-prod` (repo variables
 **only on a push to `main`** (production of both projects). No pull request
 run gets the deploy token (Pato, engineering#147; #136): every pull request,
 fork, same-repo or Dependabot, runs it with `dry_run: true`, so there is no
-OIDC login. A push to `main` runs live (a Dependabot push stays dry, with a
-warning, because it gets no OIDC token or variables; such a commit can move
-the tag with no live proof, and the next push to `main` proves it again; any
-other dry run on `main` fails the check), and
+OIDC login. Every push to `main` runs live, whoever the actor (#404: the old
+exception for a Dependabot push assumed it gets no OIDC token or variables,
+which #401 showed is wrong); a dry run on `main` fails the check, and
 `pages-deploy-app-live-check` then smokes each production URL for this run's
 commit. A failed live deploy or smoke fails `self-test` on `main`, so
 `self-release` does not move the tag. A broken live deploy therefore shows

@@ -11,11 +11,13 @@
  * or retarget `npm publish`). Prints "<file>\t<name>@<version>\t<integrity>"
  * per tarball; integrity is npm's dist.integrity (sha512 of the tarball).
  */
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { runDirectly } from './run-directly.mjs';
+import { errorText, escapeData } from './workflow-command.mjs';
 
 export const REGISTRY = 'https://npm.pkg.github.com';
 // Keys pnpm leaves in a packed manifest that cannot redirect where or how
@@ -92,6 +94,12 @@ export function checkEntries(entries, file) {
     if (parts.some((part) => part === '' || part === '.' || part === '..') || parts[0] !== 'package') {
       throw new Error(`${file}: entry ${JSON.stringify(entry)} is outside package/ or not a plain path.`);
     }
+    // npm publish prints every entry in its "Tarball Contents" notice: no
+    // control character (a lone CR the runner splits on, a NUL tar readers
+    // disagree about), no backslash and no legacy `##[` command (.github#311).
+    if (/[\u0000-\u001f\u007f\u0085\u2028\u2029\\]|##\[/.test(entry)) {
+      throw new Error(`${file}: entry ${JSON.stringify(entry)} has a control character, a backslash or "##[".`);
+    }
     if (clean === 'package/package.json') manifests += 1;
   }
   if (manifests !== 1) throw new Error(`${file}: expected one package/package.json, found ${manifests}.`);
@@ -99,18 +107,240 @@ export function checkEntries(entries, file) {
 
 export const tarballIntegrity = (bytes) => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
 
-function readManifest(file) {
-  const list = execFileSync('tar', ['-tzf', file], { encoding: 'utf8' }).split('\n').filter(Boolean);
-  checkEntries(list, path.basename(file));
-  const raw = execFileSync('tar', ['-xOzf', file, 'package/package.json'], { encoding: 'utf8' });
-  return JSON.parse(raw);
+// The tarball is read with npm's own bundled node-tar, from the npm on PATH.
+// In lib-publish's publish job that is the npm (Node 24) that runs `npm
+// publish` next, so the names checked are the names npm prints and the
+// manifest checked is the one it publishes (.github#311). The pack job's
+// early check uses the caller's Node and npm: for an odd archive pnpm never
+// makes, its tar version could judge differently, and the publish job's
+// check is the one that counts.
+// GNU tar and a hand-written reader both disagree with node-tar about odd
+// archives (a NUL in a pax path, one zero block, a directory with a size).
+// Nothing is run, so no tool prints archive text raw.
+function npmFromRoot(root) {
+  const manifest = path.join(root, 'package.json');
+  if (!existsSync(manifest) || !existsSync(path.join(root, 'node_modules', 'tar', 'package.json'))) return null;
+  const require = createRequire(manifest);
+  return require(manifest).name === 'npm' ? require('tar') : null;
 }
 
-const isCli = runDirectly(import.meta.url);
-if (isCli) {
+function npmTar() {
+  // The npm on PATH, as bash runs `npm publish`: an install's bin/npm-cli.js.
+  // A wrapper or shim named npm (corepack, Volta, a test stub) is skipped,
+  // and then the npm next to this node (setup-node's layout) is used. The
+  // publish job has setup-node's real npm on PATH, so the fallback only
+  // reaches the pack job's early check, which is advisory (see above).
+  for (const dir of String(process.env.PATH ?? '').split(path.delimiter)) {
+    const bin = path.join(dir, 'npm');
+    if (!dir || !existsSync(bin)) continue;
+    const tar = npmFromRoot(path.resolve(path.dirname(realpathSync(bin)), '..'));
+    if (tar) return tar;
+  }
+  const tar = npmFromRoot(path.resolve(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'npm'));
+  if (tar) return tar;
+  throw new Error("npm's bundled tar was not found (npm on PATH, or next to node): it reads the tarballs as npm publish will.");
+}
+
+/**
+ * [{ name, type, data }] for a .tgz, as npm reads it. strict: a node-tar
+ * warning is an error. An entry node-tar skips (a type it doesn't know) is
+ * refused too: nothing here would check it, and another extractor might
+ * write it as a file.
+ */
+export function tarEntries(file) {
+  const tar = npmTar();
+  const entries = [];
+  let failure = null;
+  // tar 7 (npm 11) exports Parser; tar 6 (npm 10, Node 20 and 22) exports Parse.
+  const parser = new (tar.Parser ?? tar.Parse)({ strict: true });
+  parser.on('entry', (entry) => {
+    const chunks = [];
+    entry.on('data', (chunk) => chunks.push(chunk));
+    entries.push({ name: entry.path, type: entry.type, chunks });
+  });
+  parser.on('ignoredEntry', (entry) => {
+    failure ??= new Error(`entry ${JSON.stringify(entry.path)} has a tar type npm's tar skips (${JSON.stringify(entry.type)}).`);
+  });
+  parser.on('error', (error) => {
+    failure ??= error;
+  });
+  parser.end(readFileSync(file));
+  if (failure) throw failure;
+  return entries.map(({ name, type, chunks }) => ({ name, type, data: Buffer.concat(chunks) }));
+}
+
+// Other installers (pnpm, yarn, GNU tar) read the published bytes with their
+// own tar readers, and readers disagree about odd archives: a '0' entry named
+// x/ is a size-0 directory to node-tar, whose data it then reads as headers.
+// So the archive must also have exactly the shape pnpm pack and npm pack
+// write, which every reader reads the same way (.github#311): ustar headers
+// with octal fields, only files ('0'), empty directories ('5') and pax headers
+// ('x', strict records, a few keys), no links or GNU extensions, no duplicate names,
+// and only zero blocks after the last entry. Returns the names and the
+// bytes of package/package.json, which must equal node-tar's.
+const PROFILE_PAX_KEYS = new Set(['path', 'size', 'mtime', 'atime', 'ctime']);
+const utf8 = new TextDecoder('utf-8', { fatal: true });
+
+// npm leaves uid and gid empty (all NUL), which every reader takes as 0.
+function profileNumber(header, start, length, label, optional = false) {
+  const text = header.subarray(start, start + length).toString('latin1');
+  if (optional && /^\0+$/.test(text)) return 0;
+  const match = /^ *([0-7]+)[ \0]+$/.exec(text);
+  if (!match) throw new Error(`the tar header ${label} field is not octal.`);
+  return Number.parseInt(match[1], 8);
+}
+
+function profileString(header, start, length) {
+  const field = header.subarray(start, start + length);
+  const end = field.indexOf(0);
+  if (end >= 0 && field.subarray(end).some((byte) => byte !== 0)) throw new Error('a tar header name field has bytes after its end.');
+  return utf8.decode(field.subarray(0, end < 0 ? field.length : end));
+}
+
+function profilePax(data) {
+  if (data.length > 65536) throw new Error('a pax header is larger than 64 KiB.');
+  const keys = {};
+  for (let at = 0; at < data.length; ) {
+    const space = data.indexOf(0x20, at);
+    const digits = space < 0 ? '' : data.subarray(at, space).toString('latin1');
+    const length = /^[1-9][0-9]*$/.test(digits) ? Number(digits) : 0;
+    const record = data.subarray(at, at + length);
+    const newline = record.indexOf(0x0a);
+    if (!length || record.length !== length || newline !== length - 1) throw new Error('a pax header record is malformed.');
+    const body = utf8.decode(record.subarray(space - at + 1, length - 1));
+    const eq = body.indexOf('=');
+    const key = eq < 0 ? body : body.slice(0, eq);
+    if (eq < 0 || !PROFILE_PAX_KEYS.has(key) || key in keys) throw new Error(`pax header key ${JSON.stringify(key)} is not allowed.`);
+    keys[key] = body.slice(eq + 1);
+    // GNU tar refuses a malformed time; pack writes seconds, maybe fractional.
+    if (key !== 'path' && !/^[0-9]+(\.[0-9]+)?$/.test(keys[key])) throw new Error(`pax ${key} ${JSON.stringify(keys[key])} is not a number.`);
+    at += length;
+  }
+  return keys;
+}
+
+export function profileEntries(gz) {
+  const tar = gunzipSync(gz);
+  const names = [];
+  let manifest = null;
+  let pax = null;
+  let at = 0;
+  for (;;) {
+    const header = tar.subarray(at, at + 512);
+    if (header.length !== 512) throw new Error('the tar archive is truncated.');
+    if (header.every((byte) => byte === 0)) break;
+    // pnpm's reader ends the archive at a header whose name starts with NUL.
+    if (header[0] === 0) throw new Error('a tar header has an empty name.');
+    if (header.subarray(257, 265).toString('latin1') !== 'ustar\u000000') throw new Error('a tar header is not POSIX ustar.');
+    for (const [start, length, label] of [[100, 8, 'mode'], [108, 8, 'uid'], [116, 8, 'gid'], [136, 12, 'mtime']]) {
+      profileNumber(header, start, length, label, true);
+    }
+    const size = profileNumber(header, 124, 12, 'size');
+    let sum = 0;
+    for (let i = 0; i < 512; i += 1) sum += i >= 148 && i < 156 ? 32 : header[i];
+    if (profileNumber(header, 148, 8, 'checksum') !== sum) throw new Error('a tar header checksum is wrong.');
+    const data = tar.subarray(at + 512, at + 512 + size);
+    if (data.length !== size) throw new Error('the tar archive is truncated.');
+    at += 512 + Math.ceil(size / 512) * 512;
+    const flag = String.fromCharCode(header[156]);
+    if (flag === 'x' && !pax) {
+      pax = profilePax(data);
+      continue;
+    }
+    // A directory ('5') only with no data, so readers agree where the next
+    // header starts.
+    if (flag !== '0' && !(flag === '5' && size === 0 && pax?.size === undefined)) {
+      throw new Error(`tar entry type ${JSON.stringify(flag)} (size ${size}) is not one pnpm or npm pack writes.`);
+    }
+    const prefix = profileString(header, 345, 155);
+    const short = profileString(header, 0, 100);
+    const name = pax?.path ?? (prefix ? `${prefix}/${short}` : short);
+    if (pax?.size !== undefined && pax.size !== String(size)) throw new Error('a pax size differs from its header.');
+    // Exact names: collisions on case-insensitive or Windows file systems
+    // are .github#392.
+    if (name.endsWith('/') !== (flag === '5') || names.includes(name)) {
+      throw new Error(`entry ${JSON.stringify(name)} is a duplicate, or a directory without the directory type.`);
+    }
+    // pnpm strips the first segment at a '/', npm's tar strips it whole:
+    // a file needs a path under package/.
+    if (flag === '0' && !/^[^/]+\/./.test(name)) throw new Error(`file ${JSON.stringify(name)} is not under a folder.`);
+    // Pack never writes ./ (tar readers strip it, npm's and pnpm's don't).
+    if (name.startsWith('./')) throw new Error(`entry ${JSON.stringify(name)} starts with ./.`);
+    names.push(name);
+    if (name === 'package/package.json') manifest = data;
+    pax = null;
+  }
+  if (pax) throw new Error('a pax header has no entry.');
+  // A path that is a file and also a folder of another entry (x and x/, or
+  // x and x/y): installers resolve that differently.
+  const files = new Set(names.filter((entry) => !entry.endsWith('/')));
+  for (const entry of names) {
+    const parts = entry.replace(/\/$/, '').split('/');
+    for (let i = 1; i <= parts.length; i += 1) {
+      const prefix = parts.slice(0, i).join('/');
+      if (prefix !== entry && files.has(prefix)) throw new Error(`${JSON.stringify(prefix)} is a file and also a folder in ${JSON.stringify(entry)}.`);
+    }
+  }
+  if (tar.length - at < 1024 || tar.subarray(at).some((byte) => byte !== 0)) {
+    throw new Error('the tar archive does not end with only zero blocks.');
+  }
+  return { names, manifest };
+}
+
+function readManifest(file) {
+  const name = path.basename(file);
+  let entries;
+  try {
+    entries = tarEntries(file);
+  } catch (error) {
+    throw new Error(`${name}: npm's tar can't read it (${errorText(error)}).`);
+  }
+  for (const entry of entries) {
+    if (entry.type !== 'File' && entry.type !== 'OldFile' && entry.type !== 'Directory') {
+      throw new Error(`${name}: entry ${JSON.stringify(entry.name)} is a ${entry.type} (only files and directories).`);
+    }
+  }
+  checkEntries(
+    entries.map((entry) => entry.name),
+    name,
+  );
+  let profile;
+  try {
+    profile = profileEntries(readFileSync(file));
+  } catch (error) {
+    throw new Error(`${name}: not shaped like pnpm or npm pack output: ${errorText(error)}`);
+  }
+  if (profile.names.join('\n') !== entries.map((entry) => entry.name).join('\n')) {
+    throw new Error(`${name}: tar readers list different entries; an archive they read differently is refused.`);
+  }
+  // Normalised as checkEntries does, which found exactly one.
+  const manifest = entries.find((entry) => entry.name.replace(/^\.\//, '').replace(/\/$/, '') === 'package/package.json');
+  if (manifest.type === 'Directory') throw new Error(`${name}: package/package.json is not a file.`);
+  if (!profile.manifest?.equals(manifest.data)) throw new Error(`${name}: tar readers read different package/package.json bytes.`);
+  try {
+    return JSON.parse(manifest.data.toString('utf8'));
+  } catch (error) {
+    throw new Error(`${name}: package/package.json is not valid JSON (${errorText(error)}).`);
+  }
+}
+
+// Each output line is "<file>\t<spec>\t<integrity>", read by the publish
+// loop: a tab, CR or LF in a caller-made file name would add a column or a
+// row (.github#311). pnpm pack names look like singleton-sd-ui-1.2.3.tgz.
+export function checkFileName(name) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._@+-]*\.tgz$/.test(name)) {
+    throw new Error(`tarball name ${JSON.stringify(name)} is not a plain file name (letters, digits, '.', '_', '@', '+', '-').`);
+  }
+  return name;
+}
+
+function main() {
   const dir = process.argv[2];
   if (!dir) throw new Error('usage: lib-publish-verify.mjs <dir>');
-  const files = readdirSync(dir).filter((name) => name.endsWith('.tgz')).sort();
+  const files = readdirSync(dir)
+    .filter((name) => name.endsWith('.tgz'))
+    .map(checkFileName)
+    .sort();
   const entries = files.map((name) => {
     const file = path.join(dir, name);
     return { file: name, ...checkManifest(readManifest(file), name), path: file };
@@ -118,5 +348,16 @@ if (isCli) {
   checkSet(entries, process.env.EXPECTED_NAMES, process.env.VERSION);
   for (const entry of entries) {
     process.stdout.write(`${entry.path}\t${entry.name}@${entry.version}\t${tarballIntegrity(readFileSync(entry.path))}\n`);
+  }
+}
+
+if (runDirectly(import.meta.url)) {
+  try {
+    main();
+  } catch (error) {
+    // Caller-made manifests and names end up in these messages: one encoded
+    // line, so a CR or LF can't start a workflow command (.github#311).
+    console.error(`::error::${escapeData(errorText(error))}`);
+    process.exit(1);
   }
 }

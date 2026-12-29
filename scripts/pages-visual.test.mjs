@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { runnerCommands } from "./workflow-command.mjs";
 
 import {
   BLOCK_END,
@@ -19,6 +20,7 @@ import {
   reportTime,
   pickArtifact,
   removeBlock,
+  summaryText,
   transient,
   safeRoute,
   upsertBlock,
@@ -973,4 +975,65 @@ test("::error:: lines encode the artifact name, the label and API errors; plain 
   // The plain verdict line before the gate's ::error:: is printable.
   for (const line of logged) assert.doesNotMatch(line, /[\r\n]/);
   assert.ok(logged.some((l) => l.includes("x\\u000d\\u000a::stop-commands::y%")), logged.join("\n"));
+});
+
+// .github#311: env values and API text in plain lines are printable too.
+test("plain lines print the head, the moved head, the artifact and a request path printable", async (t) => {
+  const BAD = "x\r\n::stop-commands::y%";
+  const logged = [];
+  t.mock.method(console, "log", (line) => logged.push(String(line)));
+  t.mock.method(console, "error", () => {});
+  // find-report names the artifact and its run.
+  const found = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [art(BAD, REPORT_AT)] } });
+  assert.equal(await main(["find-report"], baseEnv({ VISUAL_WAIT_SECONDS: "0" }), found, noWait), 0);
+  // comment names the head the pull request moved to.
+  const moved = fakeApi({ "GET /repos/o/r/pulls/7": { state: "open", head: { sha: BAD } } });
+  assert.equal(await main(["comment"], baseEnv({}), moved, noWait), 0);
+  // The merged event names the head (the lookup after it is not set up here).
+  await lastVerdict(baseEnv({ VISUAL_HEAD_SHA: BAD, VISUAL_EVENT_MERGED: "true" }), fakeApi({})).catch(() => {});
+  // A retried request names its path.
+  const reset = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+  const c = clientWith([reset, reply(502), ok()]);
+  await c.client.request("GET", `/repos/o/r/${BAD}`);
+  for (const text of [
+    "Report artifact x\\u000d\\u000a::stop-commands::y% from run 90",
+    "The pull request head moved to x\\u000d\\u000a::stop-commands::y%;",
+    "The event says pull request #7 is merged at x\\u000d\\u000a::stop-commands::y%.",
+    "GET /repos/o/r/x\\u000d\\u000a::stop-commands::y%: network error; retrying.",
+    "GET /repos/o/r/x\\u000d\\u000a::stop-commands::y% returned 502; retrying",
+  ]) {
+    assert.ok(logged.some((l) => l.startsWith(text)), `${text} not in:\n${logged.join("\n")}`);
+  }
+  assert.deepEqual(runnerCommands(logged.join("\n")), []);
+});
+
+// .github#388: caller text in the job summary is shown as written.
+test("summaryText escapes every ASCII punctuation character, joins lines and breaks e-mail links", () => {
+  assert.equal(summaryText("[x](https://e.invalid) <b>\n# h\r\n`c` a@b.c"), "\\[x\\]\\(https\\:\\/\\/e\\.invalid\\) \\<b\\> \\# h \\`c\\` a\\@\u2060b\\.c");
+  assert.equal(summaryText("No changed or new pages against the base"), "No changed or new pages against the base");
+  // Every ASCII punctuation character is escaped; letters, digits, spaces and others are not.
+  for (let c = 0x21; c <= 0x7e; c += 1) {
+    const ch = String.fromCharCode(c);
+    const expected = /[A-Za-z0-9]/.test(ch) ? ch : ch === "@" ? "\\@\u2060" : `\\${ch}`;
+    assert.equal(summaryText(ch), expected, JSON.stringify(ch));
+  }
+  assert.equal(summaryText("a\u2028b\u0085c\u2029d"), "a b c d");
+});
+
+test("the gate's job summary shows a label as written, not as markdown", async () => {
+  const MD = "[x](https://e.invalid) <img src=x>\n# h www.e.invalid a@e.invalid";
+  const dir = mkdtempSync(join(tmpdir(), "pv-summary-"));
+  const summary = join(dir, "summary.md");
+  writeFileSync(summary, "");
+  const labels = fakeApi({ "GET /repos/o/r/issues/7/labels": [], "GET /repos/o/r/issues/7/events": [] });
+  const env = baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()), VISUAL_ACCEPT_LABEL: MD, VISUAL_REPORT_RUN_ID: "42", GITHUB_STEP_SUMMARY: summary });
+  assert.equal(await quiet(() => main(["gate"], env, labels, noWait)), 1);
+  const text = readFileSync(summary, "utf8");
+  const [heading, blank, line, end] = text.split("\n");
+  assert.deepEqual([heading, blank, end], ["## visual-review", "", ""], text);
+  assert.ok(line.startsWith("❌ Changed or new pages need review\\. Open the report\\, then add "), text);
+  assert.ok(line.includes(summaryText(MD)), text);
+  assert.ok(line.endsWith(" \\(report from run 42\\)"), text);
+  // No markdown can start: with escape pairs removed, no ASCII punctuation is left.
+  assert.doesNotMatch(line.replace(/\\[!-/:-@[-`{-~]/g, ""), /[!-/:-@[-`{-~]/, line);
 });

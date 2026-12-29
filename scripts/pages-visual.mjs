@@ -231,7 +231,7 @@ export function githubClient({
         if (res.ok) text = await res.text();
       } catch (cause) {
         if (idempotent && left) {
-          console.log(`${what}: network error; retrying.`);
+          console.log(printable(`${what}: network error; retrying.`));
           await sleep(backoff[attempt] ?? 3000);
           continue;
         }
@@ -270,7 +270,7 @@ export function githubClient({
         }
         rateWaited += ms;
       }
-      console.log(`${what} returned ${res.status}${limited ? " (rate limit)" : ""}; retrying in ${Math.ceil(ms / 1000)}s.`);
+      console.log(printable(`${what} returned ${res.status}${limited ? " (rate limit)" : ""}; retrying in ${Math.ceil(ms / 1000)}s.`));
       await sleep(ms);
     }
   }
@@ -294,6 +294,18 @@ function out(env, name, value) {
 function summaryLine(env, text) {
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${text}\n`);
 }
+/**
+ * Text for one markdown line of the job summary, shown as written: line
+ * breaks become spaces and every ASCII punctuation character is
+ * backslash-escaped (CommonMark allows that for all of them), so a head,
+ * label or base status cannot add a link, image, HTML, emphasis or a bare
+ * URL that GitHub links (.github#388). GitHub (cmark-gfm) still links an
+ * escaped e-mail address, so a word joiner (U+2060, invisible) follows @.
+ */
+export const summaryText = (text) =>
+  String(text)
+    .replace(/[\r\n\u0085\u2028\u2029]+/g, " ")
+    .replace(/[!-/:-@[-`{-~]/g, (ch) => (ch === "@" ? "\\@\u2060" : `\\${ch}`));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function need(env, name) {
@@ -421,7 +433,7 @@ export async function lastVerdict(env, api) {
     const describe = (err) => (err.network ? "a network error" : err.rateLimited ? "a rate limit" : `HTTP ${Number(err.status)}`);
     let mergedHead = env.VISUAL_EVENT_MERGED === "true";
     if (mergedHead) {
-      console.log(`The event says pull request #${pr} is merged at ${head}.`);
+      console.log(printable(`The event says pull request #${pr} is merged at ${head}.`));
     } else {
       try {
         const { data: pull } = await api.request("GET", `/repos/${repo}/pulls/${pr}`);
@@ -583,7 +595,7 @@ export async function gate(env, api, wait = sleep) {
   out(env, "accepted", verdict.accepted);
   out(env, "reason", verdict.reason);
   const from = env.VISUAL_REPORT_RUN_ID ? ` (report from run ${String(env.VISUAL_REPORT_RUN_ID).replace(/[^0-9]/g, "")})` : "";
-  summaryLine(env, `## visual-review\n\n${verdict.pass ? "✅" : "❌"} ${verdict.reason}${from}`);
+  summaryLine(env, `## visual-review\n\n${verdict.pass ? "✅" : "❌"} ${summaryText(verdict.reason)}${summaryText(from)}`);
   return verdict;
 }
 
@@ -597,7 +609,7 @@ export async function comment(env, api, wait = sleep) {
     return "closed";
   }
   if (pull.head?.sha !== head) {
-    console.log(`The pull request head moved to ${pull.head?.sha}; that run posts the comment.`);
+    console.log(printable(`The pull request head moved to ${pull.head?.sha}; that run posts the comment.`));
     return "moved";
   }
   const m = markers(env.VISUAL_REPORT_NAME || undefined);
@@ -679,7 +691,7 @@ export async function main(argv = process.argv.slice(2), env = process.env, api 
         out(env, "artifact_id", found.id);
         out(env, "run_id", found.workflow_run.id);
         out(env, "created_at", reportTime(found));
-        console.log(`Report artifact ${found.id} from run ${found.workflow_run.id}, finished ${reportTime(found)}.`);
+        console.log(printable(`Report artifact ${found.id} from run ${found.workflow_run.id}, finished ${reportTime(found)}.`));
         return 0;
       }
       case "gate": {

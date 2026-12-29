@@ -347,7 +347,7 @@ jobs:
       # GitHub job-setup expansion. if: github.run_attempt == 0 never runs.
       - name: Lock nested pin actions/create-github-app-token
         if: ${{ github.run_attempt == 0 }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           permission-contents: write
       - name: Lock nested pin actions/setup-node
@@ -357,7 +357,7 @@ jobs:
           node-version: "24"
       - name: Lock nested pin azure/login
         if: ${{ github.run_attempt == 0 }}
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: 00000000-0000-0000-0000-000000000000
           tenant-id: 00000000-0000-0000-0000-000000000000
@@ -575,7 +575,9 @@ jobs:
           fi
           # Same check the publish job makes, here so a bad tarball fails
           # before the tag job pushes anything. The publish job re-checks
-          # with a fresh helper checkout: caller code ran in this job.
+          # with a fresh helper checkout: caller code ran in this job. This
+          # one reads tarballs with the caller's npm, publish with Node 24's
+          # (.github#311); they agree on anything pnpm pack makes.
           node "${RUNNER_TEMP}/github-workflows-src/scripts/lib-publish-verify.mjs" "${out}" \
             > "${RUNNER_TEMP}/lib-pack-checked.tsv"
           while IFS=$'\t' read -r _file spec integrity; do
@@ -926,6 +928,13 @@ jobs:
           EXPECTED_NAMES: ${{ needs.plan.outputs.publish_names }}
         run: |
           set -euo pipefail
+          # setup-node's problem matchers stay on for the job and read every
+          # line, even while commands are stopped: a tsc- or eslint-shaped
+          # npm warning quoting a caller's bin would still make an annotation.
+          # No TypeScript or ESLint runs here (.github#387).
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
           # Exactly the planned package set, at VERSION, with no publishConfig
           # that could redirect npm publish (caller pack code made these).
           checked="${RUNNER_TEMP}/lib-publish-checked.tsv"
@@ -942,7 +951,11 @@ jobs:
             if [ -n "${existing}" ]; then
               # Only this exact tarball counts as published (#41 part 2).
               if [ "${existing}" != "${integrity}" ]; then
-                echo "::error::${spec} is already on the registry with other contents (${existing}, this run packed ${integrity}). Release a new version instead."
+                # The registry's answer is shown only if it is an integrity:
+                # any other text could hold a newline and a command (.github#387).
+                shown="an unexpected value"
+                if [[ "${existing}" =~ ^sha512-[A-Za-z0-9+/]+=*$ ]]; then shown="${existing}"; fi
+                echo "::error::${spec} is already on the registry with other contents (${shown}, this run packed ${integrity}). Release a new version instead."
                 exit 1
               fi
               echo "Skip ${spec}: already published (same integrity)."
@@ -950,7 +963,20 @@ jobs:
               continue
             fi
             # GitHub Packages has no Trusted Publishing; GITHUB_TOKEN is the only option (D-ST-3).
-            npm publish "${file}" --ignore-scripts --registry https://npm.pkg.github.com
+            # Workflow commands are stopped while npm runs: its warnings quote
+            # caller manifest values, which may hold `##[` (.github#387).
+            ran="${RUNNER_TEMP}/lib-publish-ran"
+            rm -f "${ran}"
+            if ! COMMANDS_STOPPED_RAN="${ran}" node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/commands-stopped.mjs" \
+              npm publish "${file}" --ignore-scripts --registry https://npm.pkg.github.com; then
+              echo "::error::npm publish failed for ${spec}; its output above is shown without workflow commands."
+              exit 1
+            fi
+            # Exit 0 with no marker: the wrapper didn't run npm (.github#334).
+            if [ ! -f "${ran}" ]; then
+              echo "::error::npm publish did not run for ${spec}; refusing to report it published."
+              exit 1
+            fi
             echo "- \`${spec}\` published" >> "${RUNNER_TEMP}/published.md"
           done < "${checked}"
 
