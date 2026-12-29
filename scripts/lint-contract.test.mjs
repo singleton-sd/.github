@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -239,6 +239,29 @@ test("parseUsesLines matches compact list-item uses", () => {
   assert.equal(pins[0].uses, "./actions/sample");
 });
 
+test("parseUsesLines reads quoted keys and quoted values (.github#407)", () => {
+  const sha = "a".repeat(40);
+  const pins = parseUsesLines(
+    [
+      `      - "uses": actions/checkout@${sha} # v6.0.0`,
+      `        'uses': actions/checkout@${sha} # v6.0.1`,
+      `        uses: "actions/checkout@${sha}" # v6.0.2`,
+      `      - "uses": 'actions/checkout@${sha}'`,
+      `        uses: actions/checkout@v6`,
+      `        uses: # a comment, no value`,
+      `        notuses: actions/checkout@${sha} # v1`,
+      `        "uses"x: actions/checkout@${sha} # v1`,
+    ].join("\n"),
+  );
+  assert.deepEqual(pins, [
+    { uses: `actions/checkout@${sha}`, version: "v6.0.0" },
+    { uses: `actions/checkout@${sha}`, version: "v6.0.1" },
+    { uses: `actions/checkout@${sha}`, version: "v6.0.2" },
+    { uses: `actions/checkout@${sha}`, version: "" },
+    { uses: "actions/checkout@v6", version: "" },
+  ]);
+});
+
 test("passing tree is clean", () => {
   const root = tempRoot();
   const result = passingTree(root);
@@ -270,6 +293,27 @@ test("unpinned uses fail", () => {
   );
   const result = lintRepo(root);
   assert.ok(result.errors.some((error) => error.includes("unpinned uses")));
+});
+
+test("a quoted uses: key is linted and locked like a bare one (.github#407)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  const quote = (text) => text.replace(/^([ \t]*(?:- )?)uses: /gm, '$1"uses": ');
+  // Every pin quoted: each is still collected, so its lock entry isn't
+  // called unused.
+  const dir = join(root, ".github/workflows");
+  for (const name of readdirSync(dir).filter((n) => n.endsWith(".yml"))) {
+    write(root, `.github/workflows/${name}`, quote(readFileSync(join(dir, name), "utf8")));
+  }
+  assert.match(readFileSync(join(dir, "pages-build.yml"), "utf8"), /"uses": /);
+  assert.deepEqual(lintRepo(root).errors, []);
+  // Tag-pinned and quoted: still refused.
+  write(
+    root,
+    ".github/workflows/pages-build.yml",
+    quote(reusableWorkflow().replace(PIN_LINE, "actions/checkout@v4")),
+  );
+  assert.ok(lintRepo(root).errors.some((error) => error.includes("unpinned uses: actions/checkout@v4")));
 });
 
 test("missing permissions: {} fails", () => {
@@ -1025,7 +1069,7 @@ test("verify: an unused dependency entry fails", () => {
   );
   const result = lintRepo(root);
   assert.ok(
-    result.errors.some((error) => error === `.github/workflows/actions.lock: unused dependency ${OLD_LOGIN} (no uses: line this lint reads pins it); run node scripts/lint-contract.mjs --write-lock`),
+    result.errors.some((error) => error === `.github/workflows/actions.lock: unused dependency ${OLD_LOGIN} (no uses: line this lint reads pins it; flow mappings aren't read); run node scripts/lint-contract.mjs --write-lock`),
     result.errors.join("\n"),
   );
   assert.deepEqual(lintRepo(root, { writeLock: true }).errors, []);

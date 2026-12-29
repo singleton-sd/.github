@@ -23,8 +23,11 @@ const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(THIS_DIR, "..");
 const LOCK_REL = join(".github", "workflows", "actions.lock");
 const SHA_USES = /^(.+)@([0-9a-fA-F]{40})$/;
+// A block-style uses: line. The key and the value may each be quoted
+// ("uses": "x@sha"); both are valid YAML and pass actionlint (.github#407).
+// Flow mappings ({ uses: x }) are not read.
 const USES_LINE =
-  /^[ \t]*(?:-[ \t]+)?uses:[ \t]*(\S+)(?:[ \t]+#[ \t]*(\S+).*?)?[ \t]*$/;
+  /^[ \t]*(?:-[ \t]+)?(?:uses|"uses"|'uses'):[ \t]*(?:"([^"\s]+)"|'([^'\s]+)'|([^\s"'#]\S*))(?:[ \t]+#[ \t]*(\S+).*?)?[ \t]*$/;
 const FORBIDDEN_PERM_STRINGS = new Set(["read-all", "write-all"]);
 const INTERPOLATED_INPUT = /\$\{\{\s*(inputs|secrets)\./;
 
@@ -297,7 +300,7 @@ export function parseUsesLines(raw) {
     if (!match) {
       continue;
     }
-    pins.push({ uses: match[1], version: match[2] || "" });
+    pins.push({ uses: match[1] ?? match[2] ?? match[3], version: match[4] || "" });
   }
   return pins;
 }
@@ -938,7 +941,8 @@ function lintReusableWorkflow(rel, raw, loaded, root, errors) {
   }
   const selfTest = selfTestCallers(root);
   const localUses = `uses: ./${rel.replace(/\\/g, "/")}`;
-  if (!selfTest.includes(localUses)) {
+  // Parsed, so a quoted key counts too (.github#407).
+  if (!parseUsesLines(selfTest).some((pin) => `uses: ${pin.uses}` === localUses)) {
     errors.push(`${rel}: self-test.yml must call this workflow via ${localUses}`);
   }
   const base = rel.split("/").pop() || "";
@@ -1185,7 +1189,7 @@ export function lintRepo(root, options = {}) {
   if (!options.writeLock) {
     for (const key of built.dropped) {
       errors.push(
-        `${LOCK_REL}: unused dependency ${key} (no uses: line this lint reads pins it); run node scripts/lint-contract.mjs --write-lock`,
+        `${LOCK_REL}: unused dependency ${key} (no uses: line this lint reads pins it; flow mappings aren't read); run node scripts/lint-contract.mjs --write-lock`,
       );
     }
   }
