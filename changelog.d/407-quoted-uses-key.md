@@ -1,7 +1,14 @@
-- **lint-contract reads quoted `uses` keys and values** (.github#407).
-  `"uses": owner/repo@sha # vX.Y.Z` and `uses: "owner/repo@sha"` are valid
-  YAML and pass actionlint, but the pin collector skipped them. Such a pin
-  escaped the SHA-pin rule, and since .github#400 its lock entry was called
-  unused. They are now collected like a bare `uses:`, and the self-test
-  caller check reads them too. Flow mappings (`{ uses: ... }`) are still not
-  read, and the unused-entry message says so.
+- **lint-contract collects pins only where GitHub reads them, and fails on
+  any other shape** (.github#407). Pins were read from every line that
+  looked like `uses:`, so:
+  - a valid `uses` in another shape (`"uses":`, `uses :`, a flow mapping,
+    an anchor or tag, the value on the next line) escaped the SHA-pin rule,
+    and since .github#400 its lock entry was called unused and pruned;
+  - a `uses:` line inside a `run:` script was read as a pin.
+  Now YAML gives the line of each `jobs.<id>.uses`, `jobs.<id>.steps[*].uses`
+  and `runs.steps[*].uses` value, and that line must be a block
+  `uses: <value> # vX.Y.Z` line (quoted key or value allowed), or the lint
+  fails. Other `uses:` text is not collected as a pin, and a step reused
+  through an alias counts once. (The nested-pin and app-config checks still
+  read `uses:` lines; .github#409.) A failing file, or one that doesn't parse, turns off lock
+  pruning. The self-test caller check reads the parsed `jobs.<id>.uses`.

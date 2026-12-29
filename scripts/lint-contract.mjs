@@ -121,6 +121,83 @@ export function loadYaml(text) {
   return JSON.parse(proc.stdout);
 }
 
+// Where GitHub reads a uses: (jobs.<id>.uses, jobs.<id>.steps[*].uses,
+// runs.steps[*].uses), with the line YAML puts each value on. A node reached
+// through an alias or merge key is the same node, so it is listed once.
+const USES_NODES_PY = `
+import json, sys, yaml
+from yaml.nodes import MappingNode, SequenceNode, ScalarNode
+loader = yaml.SafeLoader(sys.stdin.read())
+try:
+    node = loader.get_single_node()
+    data = loader.construct_document(node) if node is not None else None
+    json.dumps(data)
+except Exception as e:
+    print(" ".join(str(e).split()) or type(e).__name__, file=sys.stderr)
+    sys.exit(1)
+finally:
+    loader.dispose()
+def get(m, key):
+    # The last pair wins, as in the constructed data: PyYAML keeps the last
+    # duplicate key, and flattening puts merged (<<) pairs first.
+    if isinstance(m, MappingNode):
+        for k, v in reversed(m.value):
+            if isinstance(k, ScalarNode) and k.value == key:
+                return v
+    return None
+def items(n, seq):
+    if seq:
+        return n.value if isinstance(n, SequenceNode) else []
+    return [v for _, v in n.value] if isinstance(n, MappingNode) else []
+found, seen = [], set()
+def add(v):
+    if v is None or id(v) in seen:
+        return
+    seen.add(id(v))
+    found.append({"line": v.start_mark.line, "value": v.value if isinstance(v, ScalarNode) else None})
+def steps(n):
+    for step in items(n, True):
+        add(get(step, "uses"))
+for job in items(get(node, "jobs"), False):
+    add(get(job, "uses"))
+    steps(get(job, "steps"))
+steps(get(get(node, "runs"), "steps"))
+json.dump({"data": data, "uses": found}, sys.stdout)
+`;
+
+// loadYaml plus where each uses: value sits (.github#407).
+export function loadYamlWithUses(text) {
+  const proc = spawnSync("python3", ["-I", "-c", USES_NODES_PY], { input: text, encoding: "utf8" });
+  if (proc.status !== 0) {
+    const err = (proc.stderr || proc.stdout || "yaml parse failed").trim();
+    throw new Error(err);
+  }
+  return JSON.parse(proc.stdout);
+}
+
+// Pins are read line by line, to keep the # vX.Y.Z comment. A pin counts
+// only where YAML puts a uses: value on a block "uses: <value>" line;
+// any other shape (flow mapping, "uses :", anchor, tag, value on the next
+// line, ...) is an error, and uses: text elsewhere (a run: script, a
+// matrix or with: key) is not a pin (.github#407).
+export function pinsFromUsesNodes(rel, raw, nodes) {
+  // Line breaks as YAML counts them, so node.line points at the right line.
+  const lines = raw.split(/\r\n|[\r\n\x85\u2028\u2029]/);
+  const pins = [];
+  const errors = [];
+  for (const node of nodes) {
+    const match = USES_LINE.exec(lines[node.line] ?? "");
+    const uses = match ? (match[1] ?? match[2] ?? match[3]) : undefined;
+    if (typeof node.value === "string" && uses === node.value) {
+      pins.push({ uses, version: match[4] || "" });
+    } else {
+      const shown = typeof node.value === "string" ? node.value : "(not a string)";
+      errors.push(`${rel}: uses: ${shown} at line ${node.line + 1} must be written as a block "uses: <value> # vX.Y.Z" line; this lint reads pins line by line`);
+    }
+  }
+  return { pins, errors };
+}
+
 function onBlock(loaded) {
   if (!loaded || typeof loaded !== "object") {
     return undefined;
@@ -864,22 +941,71 @@ export function duplicateLockKeys(workflows) {
   return errors;
 }
 
+// Parsed once per file content: every reusable workflow asks.
+const selfTestCallersCache = new Map();
 function selfTestCallers(root) {
   const path = join(root, ".github", "workflows", "self-test.yml");
+  const uses = new Set();
   if (!existsSync(path)) {
-    return "";
+    return uses;
   }
-  return readFileSync(path, "utf8");
+  const raw = readFileSync(path, "utf8");
+  if (selfTestCallersCache.has(raw)) {
+    return selfTestCallersCache.get(raw);
+  }
+  selfTestCallersCache.set(raw, uses);
+  let loaded;
+  try {
+    loaded = loadYaml(raw);
+  } catch {
+    // Its parse error is reported for self-test.yml itself; the caller
+    // check is skipped rather than failing every reusable workflow.
+    selfTestCallersCache.set(raw, null);
+    return null;
+  }
+  const jobs = loaded && typeof loaded.jobs === "object" && loaded.jobs ? Object.values(loaded.jobs) : [];
+  for (const job of jobs) {
+    if (job && typeof job.uses === "string") {
+      uses.add(job.uses);
+    }
+  }
+  return uses;
 }
 
-export function collectThirdPartyPins(root) {
+// pinsByFile: rel -> {raw, pins, errors} from pinsFromUsesNodes, or
+// {raw, parseError}. A file
+// changed since (the --write-lock nested-pin rewrite) or not in it is parsed
+// again. One that doesn't parse falls back to reading every uses: line; if
+// it parsed before the rewrite, that is an error here too, so nothing is
+// pruned on an incomplete pin list.
+export function collectThirdPartyPins(root, pinsByFile = new Map()) {
   const files = [...workflowFiles(root), ...actionFiles(root)];
   const pins = [];
   const errors = [];
   for (const file of files) {
-    const rel = relative(root, file);
+    const rel = relative(root, file).replace(/\\/g, "/");
     const raw = readFileSync(file, "utf8");
-    for (const pin of parseUsesLines(raw)) {
+    const stored = pinsByFile.get(rel);
+    let filePins;
+    if (stored && stored.raw === raw && stored.parseError !== undefined) {
+      filePins = parseUsesLines(raw);
+      errors.push(`${rel}: YAML parse error: ${stored.parseError}`);
+    } else if (stored && stored.raw === raw) {
+      filePins = stored.pins;
+      errors.push(...stored.errors);
+    } else {
+      try {
+        const fromNodes = pinsFromUsesNodes(rel, raw, loadYamlWithUses(raw).uses);
+        filePins = fromNodes.pins;
+        errors.push(...fromNodes.errors);
+      } catch (err) {
+        filePins = parseUsesLines(raw);
+        if (stored) {
+          errors.push(`${rel}: YAML parse error: ${err.message}`);
+        }
+      }
+    }
+    for (const pin of filePins) {
       if (isLocalUses(pin.uses)) {
         continue;
       }
@@ -949,10 +1075,11 @@ function lintReusableWorkflow(rel, raw, loaded, root, errors) {
   if (!hasJobSummary(raw)) {
     errors.push(`${rel}: job summary must include the workflow ref and SHA`);
   }
-  const selfTest = selfTestCallers(root);
+  const selfTestJobUses = selfTestCallers(root);
   const localUses = `uses: ./${rel.replace(/\\/g, "/")}`;
-  // Parsed, so a quoted key counts too (.github#407).
-  if (!parseUsesLines(selfTest).some((pin) => `uses: ${pin.uses}` === localUses)) {
+  // A job-level uses: in the parsed file, so text in a run: script doesn't
+  // count and any YAML shape does (.github#407).
+  if (selfTestJobUses && !selfTestJobUses.has(`./${rel.replace(/\\/g, "/")}`)) {
     errors.push(`${rel}: self-test.yml must call this workflow via ${localUses}`);
   }
   const base = rel.split("/").pop() || "";
@@ -1146,22 +1273,33 @@ function lintSelfWorkflow(rel, loaded, errors) {
 
 export function lintRepo(root, options = {}) {
   const errors = [];
+  const usesErrors = [];
+  const pinsByFile = new Map();
   const files = [...workflowFiles(root), ...actionFiles(root)];
   if (files.length === 0) {
     errors.push("no workflows or composite actions to lint");
   }
+  // First, so a --write-lock rewrite is in place before any file is linted:
+  // every check below then reads the files as they will be committed.
+  errors.push(...lintGeneratedNestedPins(root, { writeLock: options.writeLock }));
   for (const file of files) {
     const rel = relative(root, file).replace(/\\/g, "/");
     const raw = readFileSync(file, "utf8");
     let loaded;
     try {
-      loaded = loadYaml(raw);
+      const parsed = loadYamlWithUses(raw);
+      loaded = parsed.data;
+      // Its shape errors are reported by collectThirdPartyPins, against
+      // the file as it is then (after any --write-lock rewrite).
+      pinsByFile.set(rel, { raw, ...pinsFromUsesNodes(rel, raw, parsed.uses) });
     } catch (err) {
-      errors.push(`${rel}: YAML parse error: ${err.message}`);
+      // Reported by collectThirdPartyPins if the file still doesn't parse
+      // then (a --write-lock rewrite may fix it); that also stops pruning.
+      pinsByFile.set(rel, { raw, parseError: err.message });
       continue;
     }
     if (!loaded || typeof loaded !== "object") {
-      errors.push(`${rel}: expected a mapping`);
+      usesErrors.push(`${rel}: expected a mapping`);
       continue;
     }
     const reusable = hasWorkflowCall(onBlock(loaded));
@@ -1177,14 +1315,13 @@ export function lintRepo(root, options = {}) {
   }
 
   lintPagesBuildIdTokenContract(root, errors);
-  errors.push(...lintGeneratedNestedPins(root, { writeLock: options.writeLock }));
   lintAppConfigNestedLoginLock(root, errors);
 
-  const collected = collectThirdPartyPins(root);
-  errors.push(...collected.errors);
+  const collected = collectThirdPartyPins(root, pinsByFile);
+  errors.push(...usesErrors, ...collected.errors);
   const lockPath = join(root, LOCK_REL);
   const existingText = existsSync(lockPath) ? readFileSync(lockPath, "utf8") : "";
-  const built = buildLock(collected.pins, existingText, { prune: collected.errors.length === 0 });
+  const built = buildLock(collected.pins, existingText, { prune: collected.errors.length === 0 && usesErrors.length === 0 });
   const expectedLock = built.text;
   const warnings = [
     ...built.nestedUnknown.map(
@@ -1199,7 +1336,7 @@ export function lintRepo(root, options = {}) {
   if (!options.writeLock) {
     for (const key of built.dropped) {
       errors.push(
-        `${LOCK_REL}: unused dependency ${key} (no uses: line this lint reads pins it; flow mappings aren't read); run node scripts/lint-contract.mjs --write-lock`,
+        `${LOCK_REL}: unused dependency ${key} (no job or step uses: pins it); run node scripts/lint-contract.mjs --write-lock`,
       );
     }
   }
