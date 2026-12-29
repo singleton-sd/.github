@@ -1347,8 +1347,15 @@ export function lintRepo(root, options = {}) {
     }
     // A Docker container action names its image under runs.image, not
     // uses: (.github#410).
-    const image = loaded.runs && loaded.runs.using === "docker" ? loaded.runs.image : undefined;
-    if (typeof image === "string" && image.startsWith("docker://") && !DOCKER_DIGEST_USES.test(image)) {
+    // The runner matches using: docker and the docker:// prefix without
+    // regard to case (actions/runner ActionManifestManager, ActionManager);
+    // the digest itself must stay lowercase hex.
+    const image = loaded.runs && String(loaded.runs.using).toLowerCase() === "docker" ? loaded.runs.image : undefined;
+    if (
+      typeof image === "string" &&
+      image.slice(0, 9).toLowerCase() === "docker://" &&
+      !DOCKER_DIGEST_USES.test(`docker://${image.slice(9)}`)
+    ) {
       usesErrors.push(`${rel}: unpinned runs.image: ${image} (pin docker:// images by @sha256:<digest>)`);
     }
     const reusable = hasWorkflowCall(onBlock(loaded));

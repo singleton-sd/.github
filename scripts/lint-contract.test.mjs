@@ -546,10 +546,22 @@ test("docker:// uses must be pinned by digest and stay out of the lock (.github#
   }
   // A Docker container action's runs.image too; a Dockerfile is built from
   // the repository, so it isn't an image reference.
-  for (const [image, refused] of [["docker://ghcr.io/org/img:latest", true], [`docker://ghcr.io/org/img@${digest}`, false], ["Dockerfile", false]]) {
+  // The runner reads using: and the docker:// prefix in any case.
+  const images = [
+    ["docker", "docker://ghcr.io/org/img:latest", true],
+    ["Docker", "docker://alpine:3", true],
+    ["DOCKER", "docker://alpine:3", true],
+    ["docker", "DOCKER://alpine:3", true],
+    ["docker", "Docker://alpine:3", true],
+    ["docker", `docker://ghcr.io/org/img@${digest}`, false],
+    ["Docker", `DOCKER://ghcr.io/org/img@${digest}`, false],
+    ["docker", `docker://img@sha256:${"C".repeat(64)}`, true],
+    ["docker", "Dockerfile", false],
+  ];
+  for (const [using, image, refused] of images) {
     const root = tempRoot();
     passingTree(root);
-    write(root, "actions/img/action.yml", `name: img\ndescription: x\nruns:\n  using: docker\n  image: ${image}\n`);
+    write(root, "actions/img/action.yml", `name: img\ndescription: x\nruns:\n  using: ${using}\n  image: ${image}\n`);
     const errors = lintRepo(root).errors;
     assert.equal(errors.includes(`actions/img/action.yml: unpinned runs.image: ${image} (pin docker:// images by @sha256:<digest>)`), refused, `${image}: ${errors.join("\n")}`);
     if (!refused) {
