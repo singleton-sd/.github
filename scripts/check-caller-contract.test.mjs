@@ -225,6 +225,51 @@ test("with a working_directory, the walk stays in it and local actions resolve f
   assert.ok(!checkCallerContract(site).warnings.some((w) => w.message.includes("evil/root-action")));
 });
 
+test("round 2: what the runner never loads is not read or reported (.github#427)", () => {
+  const digest = `sha256:${"d".repeat(64)}`;
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - uses: ./../sibling\n`));
+  // A starter's ./path names a future caller's file.
+  write(root, "workflow-templates/starter.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - uses: ./tools/tpl\n`));
+  write(root, "tools/tpl/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/tpl@main\n");
+  // action.yaml beside action.yml is never loaded.
+  write(root, "actions/both/action.yml", `runs:\n  using: composite\n  steps:\n    - uses: ${PIN}\n`);
+  write(root, "actions/both/action.yaml", "runs:\n  using: composite\n  steps:\n    - uses: evil/yaml@main\n");
+  // Non-action entries that lead out or dangle are not reported.
+  const outside = tempRoot();
+  write(outside, "LICENSE", "x\n");
+  write(outside, "action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/out@main\n");
+  symlinkSync(join(outside, "LICENSE"), join(root, "actions", "both", "LICENSE"));
+  symlinkSync(join(root, "missing"), join(root, "actions", "both", "dangling"));
+  // A link up to a parent is not walked, and is reported.
+  symlinkSync(root, join(root, "actions", "all"));
+  // action.yaml is read when action.yml is not a file.
+  mkdirSync(join(root, "actions", "dir", "action.yml"), { recursive: true });
+  write(root, "actions/dir/action.yaml", "runs:\n  using: composite\n  steps:\n    - uses: evil/dir-yaml@main\n");
+  // A composite step's DOCKER:// is matched in any case.
+  write(root, "actions/img/action.yml", `runs:\n  using: composite\n  steps:\n    - uses: DOCKER://alpine@${digest}\n    - uses: Docker://alpine:3.20\n`);
+  const result = checkCallerContract(root);
+  assert.deepEqual(result.errors, []);
+  const got = result.warnings.map((w) => `${w.rule} ${w.message}`);
+  const note = "(a warning in an action.yml for now; an error from the next v1 release (.github#426))";
+  assert.deepEqual(got.sort(), [
+    `action-unread ../sibling is outside the repository, so its actions were not checked ${note}`,
+    `action-unread actions/all is a symbolic link to a parent directory, so its actions were not checked ${note}`,
+    `unpinned-uses actions/dir/action.yaml: third-party action pinned by tag or branch: evil/dir-yaml@main ${note}`,
+    `docker-digest actions/img/action.yml: docker:// image not pinned by digest: docker://alpine:3.20; pin it as docker://<image>@sha256:<digest>. This becomes an error in the next v1 release (.github#412) ${note}`,
+  ].sort());
+});
+
+test("round 2: ./../x is outside the repository even when the file exists (.github#427)", () => {
+  const parent = tempRoot();
+  const root = join(parent, "repo");
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - uses: ./../sibling\n`));
+  write(parent, "sibling/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/sib@main\n");
+  const got = checkCallerContract(root).warnings.map((w) => w.message);
+  assert.equal(got.length, 1, got.join("\n"));
+  assert.ok(got[0].startsWith("../sibling is outside the repository"), got[0]);
+});
+
 test("jobs: null in a workflow or an action.yml is not a crash (.github#427)", () => {
   const root = tempRoot();
   write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - run: "true"\n`));

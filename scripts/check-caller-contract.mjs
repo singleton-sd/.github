@@ -123,7 +123,9 @@ export function walkCallerActionFiles(root, boundary = root) {
   }
   const inside = (real) => real === realRoot || real.startsWith(realRoot + sep);
   const seen = new Set();
-  const walk = (dir) => {
+  let startReal = "";
+  const isActionName = (name) => name === "action.yml" || name === "action.yaml";
+  const walk = (dir, start = false) => {
     let real;
     let names;
     try {
@@ -133,6 +135,13 @@ export function walkCallerActionFiles(root, boundary = root) {
         skipped.push({ path: dir, reason: "is a symbolic link out of the repository" });
         return;
       }
+      if (start) startReal = real;
+      // A link up to a parent (actions/all -> ..) would walk the whole
+      // checkout, the shared one security-scan adds included: report it.
+      else if (startReal.startsWith(real + sep)) {
+        skipped.push({ path: dir, reason: "is a symbolic link to a parent directory" });
+        return;
+      }
       if (!statSync(real).isDirectory() || seen.has(real)) return;
       seen.add(real);
       names = readdirSync(real).sort();
@@ -140,28 +149,47 @@ export function walkCallerActionFiles(root, boundary = root) {
       if (existsSync(dir)) skipped.push({ path: dir, reason: `can't be read (${err && err.code ? err.code : "error"})` });
       return;
     }
+    // The runner loads action.yml, and action.yaml only when there is no
+    // action.yml file (the same test as resolveLocalAction).
+    let hasYml = false;
+    try {
+      const yml = realpathSync(join(real, "action.yml"));
+      hasYml = inside(yml) && statSync(yml).isFile();
+    } catch {
+      hasYml = false;
+    }
     for (const name of names) {
       if (name === "node_modules" || name === ".git") continue;
+      if (name === "action.yaml" && hasYml) continue;
       const path = join(dir, name);
+      // Only a directory or an action file can hold an action: any other
+      // entry that can't be resolved, or leads out, is not reported.
+      let isDir = false;
+      try {
+        isDir = statSync(path).isDirectory();
+      } catch {
+        isDir = false;
+      }
+      const relevant = isDir || isActionName(name);
       try {
         const target = realpathSync(path);
         if (!inside(target)) {
-          skipped.push({ path, reason: "is a symbolic link out of the repository" });
+          if (relevant) skipped.push({ path, reason: "is a symbolic link out of the repository" });
           continue;
         }
         const stat = statSync(target);
         if (stat.isDirectory()) {
           walk(path);
-        } else if (stat.isFile() && (name === "action.yml" || name === "action.yaml")) {
+        } else if (stat.isFile() && isActionName(name)) {
           files.push(path);
         }
       } catch (err) {
-        skipped.push({ path, reason: `can't be read (${err && err.code ? err.code : "error"})` });
+        if (relevant) skipped.push({ path, reason: `can't be read (${err && err.code ? err.code : "error"})` });
       }
     }
   };
-  walk(join(root, "actions"));
-  walk(join(root, ".github", "actions"));
+  walk(join(root, "actions"), true);
+  walk(join(root, ".github", "actions"), true);
   return { files, skipped };
 }
 
@@ -195,6 +223,10 @@ function localStepUses(loaded) {
 // the repository.
 function resolveLocalAction(root, uses) {
   const dir = join(root, uses.slice(2));
+  const lexical = relative(root, dir);
+  if (lexical === ".." || lexical.startsWith(`..${sep}`)) {
+    return { skipped: { path: dir, reason: "is outside the repository" } };
+  }
   let realRoot;
   try {
     realRoot = realpathSync(root);
@@ -217,10 +249,6 @@ function resolveLocalAction(root, uses) {
     } catch {
       continue;
     }
-  }
-  const lexical = relative(root, dir);
-  if (lexical === ".." || lexical.startsWith(`..${sep}`)) {
-    return { skipped: { path: dir, reason: "is outside the repository" } };
   }
   return { file: null };
 }
@@ -412,7 +440,14 @@ function collectActionFindings(rel, loaded, banned, enforceBannedSteps) {
   let found = { errors: [], warnings: [] };
   if (using === "composite" && Array.isArray(runs.steps)) {
     // The same step checks as a workflow job's, without job-level rules.
-    found = collectFindings(rel, { jobs: { composite: { permissions: {}, steps: runs.steps } } }, banned, enforceBannedSteps);
+    // The runner matches docker:// in any case, so the prefix is folded
+    // here (a workflow file keeps its current, stricter rule).
+    const steps = runs.steps.map((step) =>
+      step && typeof step === "object" && typeof step.uses === "string" && step.uses.slice(0, 9).toLowerCase() === "docker://"
+        ? { ...step, uses: `docker://${step.uses.slice(9)}` }
+        : step,
+    );
+    found = collectFindings(rel, { jobs: { composite: { permissions: {}, steps } } }, banned, enforceBannedSteps);
   }
   const warnings = [...found.errors, ...found.warnings];
   const image = runs.image;
@@ -475,8 +510,9 @@ export function checkCallerContract(root, options = {}) {
     const found = collectFindings(rel, loaded, banned, enforceBannedSteps);
     errors.push(...found.errors);
     warnings.push(...found.warnings);
+    // A starter's uses: ./path names a path in a future caller, not here.
     try {
-      localRefs.push(...localStepUses(loaded));
+      if (rel.startsWith(".github/workflows/")) localRefs.push(...localStepUses(loaded));
     } catch {
       // A malformed workflow is the workflow checks' to report.
     }
