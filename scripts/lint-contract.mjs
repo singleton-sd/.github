@@ -108,10 +108,22 @@ export function actionFiles(root) {
 // PyYAML would keep the last copy without a word, hiding the first (a
 // second dependencies: in actions.lock, a second uses: in a step) from
 // every check (.github#405, .github#407). Merge keys (<<) may still be
-// overridden by the mapping's own keys.
+// overridden by the mapping's own keys, but one mapping takes one <<.
+// Booleans resolve as GitHub reads them (YAML 1.2): only true/false, so
+// on/yes/ON are strings and two of them are two keys, not one True that
+// keeps the last. A bare = and a date are strings too (a date has no JSON
+// form). Other YAML 1.1 number forms (0o12, 1:30) still differ, which only
+// changes values or refuses a key as repeated (.github#411).
 const STRICT_LOADER_PY = `
-import yaml
+import json, re, yaml
+from yaml.nodes import ScalarNode
+BOOL, VALUE, TIMESTAMP = "tag:yaml.org,2002:bool", "tag:yaml.org,2002:value", "tag:yaml.org,2002:timestamp"
+MERGE = ("<<",)
 class StrictLoader(yaml.SafeLoader):
+    yaml_implicit_resolvers = {
+        first: [(tag, regexp) for tag, regexp in resolvers if tag not in (BOOL, VALUE, TIMESTAMP)]
+        for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    }
     # flatten_mapping rewrites a node in place (merged pairs are added to
     # it), so each node is checked once, on its own pairs, before that.
     def flatten_mapping(self, node):
@@ -121,28 +133,43 @@ class StrictLoader(yaml.SafeLoader):
             seen = set()
             for key_node, _ in node.value:
                 if key_node.tag == "tag:yaml.org,2002:merge":
-                    continue
-                key = self.construct_object(key_node, deep=True)
-                try:
-                    repeated = key in seen
-                    seen.add(key)
-                except TypeError:
-                    continue
-                if repeated:
+                    # A tuple: no SafeLoader key constructs to one.
+                    forms = [MERGE]
+                    shown = "'<<'"
+                else:
+                    # Compared both as Python keeps it (1 == 1.0 == true)
+                    # and as the JSON it is passed on in (1 and "1"), so
+                    # no two keys fold into one.
+                    key = self.construct_object(key_node, deep=True)
+                    try:
+                        forms = [("value", key), ("json", key if isinstance(key, str) else json.dumps(key))]
+                        hash(key)
+                    except (TypeError, ValueError):
+                        continue
+                    shown = repr(key)
+                if any(form in seen for form in forms):
                     raise yaml.constructor.ConstructorError(
                         "while constructing a mapping", node.start_mark,
-                        "found duplicate key %r" % (key,), key_node.start_mark)
+                        "found duplicate key %s" % shown, key_node.start_mark)
+                seen.update(forms)
         super().flatten_mapping(node)
+StrictLoader.add_implicit_resolver(BOOL, re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
+`;
+
+// Read stdin as UTF-8 whatever the locale: -I ignores PYTHONUTF8 and
+// PYTHONIOENCODING, and a mis-decoded byte can be a YAML line break
+// (U+0085) that moves every line number after it (.github#411).
+const READ_STDIN_PY = `sys.stdin.buffer.read().decode("utf-8")`;
+
+export const LOAD_YAML_PY = `${STRICT_LOADER_PY}
+import json, sys
+json.dump(yaml.load(${READ_STDIN_PY}, Loader=StrictLoader), sys.stdout)
 `;
 
 export function loadYaml(text) {
   const proc = spawnSync(
     "python3",
-    [
-      "-I",
-      "-c",
-      `${STRICT_LOADER_PY}\nimport json,sys\njson.dump(yaml.load(sys.stdin, Loader=StrictLoader), sys.stdout)`,
-    ],
+    ["-I", "-c", LOAD_YAML_PY],
     { input: text, encoding: "utf8" },
   );
   if (proc.status !== 0) {
@@ -158,12 +185,16 @@ export function loadYaml(text) {
 // Where GitHub reads a uses: (jobs.<id>.uses, jobs.<id>.steps[*].uses,
 // runs.steps[*].uses), with the line YAML puts each value on. A node reached
 // through an alias or merge key is the same node, so it is listed once.
-const USES_NODES_PY = `
+// A document, jobs:, job, runs: or steps: of the wrong kind (a list of
+// jobs, a mapping of steps) is listed under "shape": its uses: would be read by nothing,
+// and GitHub rejects the file (.github#411).
+export const USES_NODES_PY = `
 import json, sys, yaml
 from yaml.nodes import MappingNode, SequenceNode, ScalarNode
 ${STRICT_LOADER_PY}
-loader = StrictLoader(sys.stdin.read())
+loader = None
 try:
+    loader = StrictLoader(${READ_STDIN_PY})
     node = loader.get_single_node()
     data = loader.construct_document(node) if node is not None else None
     json.dumps(data)
@@ -171,7 +202,8 @@ except Exception as e:
     print(" ".join(str(e).split()) or type(e).__name__, file=sys.stderr)
     sys.exit(1)
 finally:
-    loader.dispose()
+    if loader is not None:
+        loader.dispose()
 def get(m, key):
     # The last pair wins, as in the constructed data: flattening puts
     # merged (<<) pairs before the mapping's own (repeated keys are refused).
@@ -184,20 +216,33 @@ def items(n, seq):
     if seq:
         return n.value if isinstance(n, SequenceNode) else []
     return [v for _, v in n.value] if isinstance(n, MappingNode) else []
-found, seen = [], set()
+found, seen, shape = [], set(), []
+def kind(n, want, where):
+    # Absent or null is no jobs/steps; any other wrong kind is reported.
+    if n is None or (isinstance(n, ScalarNode) and n.tag == "tag:yaml.org,2002:null"):
+        return None
+    if not isinstance(n, want):
+        shape.append({"line": n.start_mark.line, "where": where, "want": "mapping" if want is MappingNode else "list"})
+        return None
+    return n
 def add(v):
     if v is None or id(v) in seen:
         return
     seen.add(id(v))
     found.append({"line": v.start_mark.line, "value": v.value if isinstance(v, ScalarNode) else None})
-def steps(n):
-    for step in items(n, True):
+def steps(n, where):
+    for step in items(kind(n, SequenceNode, where), True):
         add(get(step, "uses"))
-for job in items(get(node, "jobs"), False):
+root = kind(node, MappingNode, "the document")
+jobs = kind(get(root, "jobs"), MappingNode, "jobs")
+for job_key, job in (jobs.value if jobs is not None else []):
+    where = "jobs.%s" % (job_key.value if isinstance(job_key, ScalarNode) else "?")
+    job = kind(job, MappingNode, where)
     add(get(job, "uses"))
-    steps(get(job, "steps"))
-steps(get(get(node, "runs"), "steps"))
-json.dump({"data": data, "uses": found}, sys.stdout)
+    steps(get(job, "steps"), where + ".steps")
+runs = kind(get(root, "runs"), MappingNode, "runs")
+steps(get(runs, "steps"), "runs.steps")
+json.dump({"data": data, "uses": found, "shape": shape}, sys.stdout)
 `;
 
 // loadYaml plus where each uses: value sits (.github#407).
@@ -215,11 +260,13 @@ export function loadYamlWithUses(text) {
 // any other shape (flow mapping, "uses :", anchor, tag, value on the next
 // line, ...) is an error, and uses: text elsewhere (a run: script, a
 // matrix or with: key) is not a pin (.github#407).
-export function pinsFromUsesNodes(rel, raw, nodes) {
+export function pinsFromUsesNodes(rel, raw, nodes, shape = []) {
   // Line breaks as YAML counts them, so node.line points at the right line.
   const lines = raw.split(/\r\n|[\r\n\x85\u2028\u2029]/);
   const pins = [];
-  const errors = [];
+  const errors = shape.map(
+    (bad) => `${rel}: ${bad.where} at line ${bad.line + 1} must be a ${bad.want}; uses: under it is not read (.github#411)`,
+  );
   for (const node of nodes) {
     const match = USES_LINE.exec(lines[node.line] ?? "");
     const uses = match ? (match[1] ?? match[2] ?? match[3]) : undefined;
@@ -419,9 +466,16 @@ export function parseUsesLines(raw) {
   return pins;
 }
 
+// A marker counts only as a comment line of its own, so the same text in a
+// run: script (grep "# BEGIN ...") doesn't cut real steps out (.github#409).
+function markerLineIndex(raw, marker) {
+  const match = new RegExp(`^[ \\t]*${marker}[ \\t]*\\r?$`, "m").exec(raw);
+  return match ? match.index : -1;
+}
+
 export function generatedNestedPinBlockBounds(raw) {
-  const beginIdx = raw.indexOf(GENERATED_NESTED_PIN_BEGIN);
-  const endIdx = raw.indexOf(GENERATED_NESTED_PIN_END);
+  const beginIdx = markerLineIndex(raw, GENERATED_NESTED_PIN_BEGIN);
+  const endIdx = markerLineIndex(raw, GENERATED_NESTED_PIN_END);
   if (beginIdx === -1 && endIdx === -1) {
     return { present: false, malformed: false, from: -1, to: -1 };
   }
@@ -460,7 +514,32 @@ function compositeActionPath(root, actionDir) {
   return "";
 }
 
-function collectPinsFromActionFile(root, actionPath, seen, pins) {
+// The uses: values GitHub would run in a workflow or action, read from
+// YAML as the pin collector reads them, so a uses: line in a run: script or
+// a with: value counts nowhere (.github#409). Memoized by content: the same
+// composite is read for every workflow that calls it. A file whose list
+// may be short (it doesn't parse, has a jobs:/steps: of the wrong kind, or
+// a uses: not on a block line) has pins: null; collectThirdPartyPins
+// reports why.
+const usesPinsCache = new Map();
+function usesPinsOf(raw) {
+  if (!usesPinsCache.has(raw)) {
+    let pins = null;
+    try {
+      const parsed = loadYamlWithUses(raw);
+      const read = pinsFromUsesNodes("", raw, parsed.uses, parsed.shape);
+      pins = read.errors.length === 0 ? read.pins : null;
+    } catch {
+      // pins stays null.
+    }
+    usesPinsCache.set(raw, pins);
+  }
+  return usesPinsCache.get(raw);
+}
+
+// unreadable collects the files usesPinsOf can't read, so the caller can tell
+// a short list from a complete one.
+function collectPinsFromActionFile(root, actionPath, seen, pins, unreadable) {
   const rel = relative(root, actionPath).replace(/\\/g, "/");
   if (seen.has(rel)) {
     return;
@@ -469,14 +548,18 @@ function collectPinsFromActionFile(root, actionPath, seen, pins) {
   if (!existsSync(actionPath)) {
     return;
   }
-  const raw = readFileSync(actionPath, "utf8");
-  for (const pin of parseUsesLines(raw)) {
+  const filePins = usesPinsOf(readFileSync(actionPath, "utf8"));
+  if (filePins === null) {
+    unreadable.push(rel);
+    return;
+  }
+  for (const pin of filePins) {
     if (isLocalUses(pin.uses)) {
       const local = LOCAL_COMPOSITE.exec(pin.uses);
       if (local) {
         const nestedPath = compositeActionPath(root, local[1]);
         if (nestedPath) {
-          collectPinsFromActionFile(root, nestedPath, seen, pins);
+          collectPinsFromActionFile(root, nestedPath, seen, pins, unreadable);
         }
       }
       continue;
@@ -485,7 +568,7 @@ function collectPinsFromActionFile(root, actionPath, seen, pins) {
     if (self) {
       const nestedPath = compositeActionPath(root, self[1]);
       if (nestedPath) {
-        collectPinsFromActionFile(root, nestedPath, seen, pins);
+        collectPinsFromActionFile(root, nestedPath, seen, pins, unreadable);
       }
       continue;
     }
@@ -497,17 +580,32 @@ function collectPinsFromActionFile(root, actionPath, seen, pins) {
   }
 }
 
+// Throws NestedPinsUnreadable when the uses: of the workflow (without its
+// generated block, which --write-lock may be repairing) or of a composite
+// it reaches can't all be read: a short list would drop generated pins.
+export class NestedPinsUnreadable extends Error {
+  constructor(files) {
+    super(`${files.join(", ")} can't be read (see its own errors)`);
+    this.files = files;
+  }
+}
+
 export function nestedPinsForWorkflow(root, raw) {
   const stripped = stripGeneratedNestedPinBlock(raw);
   const pins = [];
   const seen = new Set();
   const keys = new Set();
-  for (const pin of parseUsesLines(stripped)) {
+  const unreadable = [];
+  const workflowPins = usesPinsOf(stripped);
+  if (workflowPins === null) {
+    throw new NestedPinsUnreadable(["the workflow (read without its generated block)"]);
+  }
+  for (const pin of workflowPins) {
     const local = LOCAL_COMPOSITE.exec(pin.uses);
     if (local) {
       const actionPath = compositeActionPath(root, local[1]);
       if (actionPath) {
-        collectPinsFromActionFile(root, actionPath, seen, pins);
+        collectPinsFromActionFile(root, actionPath, seen, pins, unreadable);
       }
       continue;
     }
@@ -515,9 +613,12 @@ export function nestedPinsForWorkflow(root, raw) {
     if (self) {
       const actionPath = compositeActionPath(root, self[1]);
       if (actionPath) {
-        collectPinsFromActionFile(root, actionPath, seen, pins);
+        collectPinsFromActionFile(root, actionPath, seen, pins, unreadable);
       }
     }
+  }
+  if (unreadable.length > 0) {
+    throw new NestedPinsUnreadable(unreadable);
   }
   const unique = [];
   for (const pin of pins) {
@@ -592,8 +693,21 @@ export function lintGeneratedNestedPins(root, options = {}) {
   for (const file of workflowFiles(root)) {
     const rel = relative(root, file).replace(/\\/g, "/");
     let raw = readFileSync(file, "utf8");
-    const pins = nestedPinsForWorkflow(root, raw);
     const bounds = generatedNestedPinBlockBounds(raw);
+    let pins;
+    try {
+      pins = nestedPinsForWorkflow(root, raw);
+    } catch (err) {
+      if (!(err instanceof NestedPinsUnreadable)) {
+        throw err;
+      }
+      // With no block there is nothing to rewrite; the file's own errors
+      // say what can't be read.
+      if (bounds.present) {
+        errors.push(`${rel}: generated-nested-pins block not checked: ${err.message}`);
+      }
+      continue;
+    }
     const indent = indentOfGeneratedBlock(raw, bounds);
     const expected = formatGeneratedNestedPinBlock(pins, indent);
     if (pins.length > 0 && !bounds.present) {
@@ -1030,7 +1144,8 @@ export function collectThirdPartyPins(root, pinsByFile = new Map()) {
       errors.push(...stored.errors);
     } else {
       try {
-        const fromNodes = pinsFromUsesNodes(rel, raw, loadYamlWithUses(raw).uses);
+        const parsed = loadYamlWithUses(raw);
+        const fromNodes = pinsFromUsesNodes(rel, raw, parsed.uses, parsed.shape);
         filePins = fromNodes.pins;
         errors.push(...fromNodes.errors);
       } catch (err) {
@@ -1195,7 +1310,11 @@ export function lintAppConfigNestedLoginLock(root, errors) {
     if (!raw.includes("actions/app-config-read")) {
       continue;
     }
-    const uses = parseUsesLines(raw);
+    const uses = usesPinsOf(raw);
+    if (uses === null) {
+      // Its parse error is reported by collectThirdPartyPins.
+      continue;
+    }
     if (!uses.some((pin) => NESTED_AZURE_LOGIN_PIN.test(pin.uses))) {
       errors.push(
         `${rel}: must SHA-pin nested azure/login so actions.lock lists azure/login@sha for this workflow (GitHub expands nested composites at job setup)`,
@@ -1334,7 +1453,7 @@ export function lintRepo(root, options = {}) {
       loaded = parsed.data;
       // Its shape errors are reported by collectThirdPartyPins, against
       // the file as it is then (after any --write-lock rewrite).
-      pinsByFile.set(rel, { raw, ...pinsFromUsesNodes(rel, raw, parsed.uses) });
+      pinsByFile.set(rel, { raw, ...pinsFromUsesNodes(rel, raw, parsed.uses, parsed.shape) });
     } catch (err) {
       // Reported by collectThirdPartyPins if the file still doesn't parse
       // then (a --write-lock rewrite may fix it); that also stops pruning.
@@ -1359,7 +1478,8 @@ export function lintRepo(root, options = {}) {
       usesErrors.push(`${rel}: unpinned runs.image: ${image} (pin docker:// images by @sha256:<digest>)`);
     }
     const reusable = hasWorkflowCall(onBlock(loaded));
-    const composite = loaded.runs && loaded.runs.using === "composite";
+    // The runner matches using: without regard to case (.github#411).
+    const composite = loaded.runs && String(loaded.runs.using).toLowerCase() === "composite";
     const selfWf = isSelfWorkflowName(loaded.name, rel);
     if (reusable) {
       lintReusableWorkflow(rel, raw, loaded, root, errors);
