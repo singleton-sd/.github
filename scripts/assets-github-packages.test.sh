@@ -29,7 +29,11 @@ case "$1" in
     if [ "${registry}" = https://registry.npmjs.org/ ]; then answer "${NPMJS_VIEW}"
     elif [ "$3" = dist-tags.latest ]; then answer "${GH_LATEST}"
     else answer "${GH_VIEW}"; fi ;;
-  publish) [ -z "${PUBLISH_OUT-}" ] || printf '%b\n' "${PUBLISH_OUT}"; exit "${PUBLISH_RC:-0}" ;;
+  publish)
+    [ -z "${PUBLISH_OUT-}" ] || printf '%b\n' "${PUBLISH_OUT}"
+    # npm writes its warn and notice lines to stderr.
+    [ -z "${PUBLISH_ERR-}" ] || printf '%b\n' "${PUBLISH_ERR}" >&2
+    exit "${PUBLISH_RC:-0}" ;;
   *) echo "unexpected npm $*" >&2; exit 9 ;;
 esac
 STUB
@@ -53,12 +57,12 @@ run() {
   local name="${7:-@singleton-sd/demo-assets}" extra="${8-}"
   INTEGRITY="$(make_tarball "${T}/art" "${name}" 1.2.0 "${extra}")"
   npmjs="${npmjs//SAME/${INTEGRITY}}"; gh="${gh//SAME/${INTEGRITY}}"
-  : > "${T}/log"; : > "${T}/gho"
+  : > "${T}/log"; : > "${T}/gho"; rm -rf "${T}/tmp"; mkdir "${T}/tmp"
   local rc=0
   (cd "${T}" && env PATH="${T}/bin:${PATH}" NPM_LOG="${T}/log" NAME="${name}" VERSION=1.2.0 \
     ARTIFACT_DIR="${T}/art" REPO_PRIVATE="${private}" GITHUB_OUTPUT="${T}/gho" \
     NPMJS_VIEW="${npmjs}" GH_VIEW="${gh}" GH_LATEST="${latest}" NPM_PUBLISH="${NPM_PUBLISH_IN:-true}" \
-    NPMJS_ATTEMPTS=3 NPMJS_DELAY=0 PUBLISH_OUT="${PUBLISH_OUT-}" PUBLISH_RC="${PUBLISH_RC:-0}" \
+    NPMJS_ATTEMPTS=3 NPMJS_DELAY=0 PUBLISH_OUT="${PUBLISH_OUT-}" PUBLISH_ERR="${PUBLISH_ERR-}" PUBLISH_RC="${PUBLISH_RC:-0}" TMPDIR="${T}/tmp" \
     bash "${SCRIPT:-${script}}") > "${T}/out" 2>&1 || rc=$?
   if { [ "${expect}" = ok ] && [ "${rc}" -ne 0 ]; } || { [ "${expect}" = fail ] && [ "${rc}" -eq 0 ]; }; then
     echo "not ok - ${case}: exit ${rc}, expected ${expect}"; cat "${T}/out"; exit 1
@@ -159,14 +163,15 @@ MATCHERS="remove-matcher remove-matcher remove-matcher"
 
 # npm publish prints caller manifest values (a warning quotes `bin`): it runs
 # with workflow commands stopped and setup-node's matchers removed (.github#395).
-PUBLISH_OUT='npm warn package-json No bin file found at ##[warning]pwned\n::error::spoofed\nx\r::warning::cr\nnpm warn x(1,1): error TS1: forged' \
+PUBLISH_OUT='::error::spoofed\nx\r::warning::cr' \
+  PUBLISH_ERR='npm warn package-json No bin file found at ##[warning]pwned\nnpm warn x(1,1): error TS1: forged' \
   run publish-output ok true ERR E404 E404
 check "npm publish output runs no workflow command" \
   '[ "$(commands)" = "${MATCHERS} stop-commands resume" ] && grep -q pwned "${T}/out" && grep -qx published=true "${T}/gho"'
 
 PUBLISH_OUT='##[error]fake' PUBLISH_RC=2 run publish-fails fail true ERR E404 E404
-check "a failed npm publish resumes commands, then errors" \
-  '[ "$(commands)" = "${MATCHERS} stop-commands resume error" ] && grep -q "::error::npm publish failed for @singleton-sd/demo-assets@1.2.0" "${T}/out" && ! grep -q published=true "${T}/gho"'
+check "a failed npm publish resumes commands, then errors, and leaves no temp file" \
+  '[ "$(commands)" = "${MATCHERS} stop-commands resume error" ] && grep -q "::error::npm publish failed for @singleton-sd/demo-assets@1.2.0" "${T}/out" && ! grep -q published=true "${T}/gho" && [ -z "$(ls -A "${T}/tmp")" ]'
 
 # A commands-stopped.mjs that exits 0 without running npm must not count as
 # a publish: the script's own directory, with that one file replaced.

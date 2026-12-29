@@ -44,7 +44,11 @@ NPMJS_DELAY="${NPMJS_DELAY:-60}"
 spec="${NAME}@${VERSION}"
 scope="${NAME%%/*}"
 err="$(mktemp)"
-trap 'rm -f "${err}"' EXIT
+# The npm publish marker (.github#334): no file until npm has run, and gone
+# on any exit, a failed publish included.
+ran="$(mktemp)"
+rm -f "${ran}"
+trap 'rm -f "${err}" "${ran}"' EXIT
 
 checked="$(EXPECTED_NAMES="${NAME}" VERSION="${VERSION}" node "${here}/lib-publish-verify.mjs" "${ARTIFACT_DIR}")" \
   || fail "The tarball for ${spec} failed the GitHub Packages checks (see the error above)."
@@ -132,12 +136,9 @@ fi
 echo "::remove-matcher owner=tsc::"
 echo "::remove-matcher owner=eslint-stylish::"
 echo "::remove-matcher owner=eslint-compact::"
-ran="$(mktemp)"
-rm -f "${ran}"
 COMMANDS_STOPPED_RAN="${ran}" node "${here}/commands-stopped.mjs" \
   npm publish "${tarball}" --ignore-scripts --registry "${GH_REGISTRY}" "--${scope}:registry=${GH_REGISTRY}" "${tag_args[@]}" \
   || fail "npm publish failed for ${spec}; its output above is shown without workflow commands."
 # Exit 0 with no marker: the wrapper didn't run npm (.github#334).
 [ -f "${ran}" ] || fail "npm publish did not run for ${spec}; refusing to report it published."
-rm -f "${ran}"
 echo "published=true" >> "${GITHUB_OUTPUT}"
