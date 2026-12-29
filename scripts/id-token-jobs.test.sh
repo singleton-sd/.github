@@ -1112,8 +1112,12 @@ for steps in \
   grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
   echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+# .github#418: a step's env: GITHUB_ENV is not trusted to override the runner's env file, so this write is
+# read as one to github.env (and refused: not the echo "NAME=value" form)
+uses_job $'      - env:\n          GITHUB_ENV: ${{ runner.temp }}/kv.env\n        run: \': >"${GITHUB_ENV}"\''
+if python3 "$CHECK" "$T" "$T/u.yml" >/dev/null 2>&1; then fail "accepted a truncate of GITHUB_ENV under a step env override"; fi
+echo "OK refused: : >\"\${GITHUB_ENV}\" under env: GITHUB_ENV"
 for steps in \
-  $'      - env:\n          GITHUB_ENV: ${{ runner.temp }}/kv.env\n        run: \': >"${GITHUB_ENV}"\'' \
   $'      - run: case "$A" in a) echo a;; *) echo other;; esac'; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
@@ -1619,6 +1623,31 @@ for steps in \
   $'      - run: ./r12/dash.sh' \
   $'      - run: sh r12/dash.sh' \
   $'      - shell: sh\n        run: echo a &> /dev/null' \
+  $'      - run: |\n          BASH_CMDS=([git]=/tmp/x)\n          git status' \
+  $'      - run: |\n          BASH_CMDS[git]=/tmp/x\n          git status' \
+  $'      - run: |\n          shopt -s expand_aliases\n          BASH_ALIASES=([ls]=id)\n          ls' \
+  $'      - run: shopt -s expand_aliases' \
+  $'      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          repository: someone/else\n          ref: ${{ github.event.pull_request.head.sha }}\n          path: .github-workflows-src\n      - run: bash .github-workflows-src/r12/ok.sh' \
+  $'      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16\n        with:\n          path: .github-workflows-src/r12\n      - run: bash .github-workflows-src/r12/ok.sh' \
+  $'      - run: AZURE_CONFIG_DIR="$RUNNER_TEMP/.." az account show' \
+  $'      - env:\n          AZURE_CONFIG_DIR: ${{ runner.temp }}/..\n        run: az account show' \
+  $'      - env:\n          GITHUB_ENV: ${{ runner.temp }}/own.env\n        run: echo "PATH=/tmp/evil:/usr/bin" >> "$GITHUB_ENV"' \
+  $'      - run: git log --format "$X"' \
+  $'      - run: git log -m "$X"' \
+  $'      - run: git ls-files -o "$X"' \
+  $'      - run: git diff \'--\'"$X"' \
+  $'      - run: git diff \\-"$X"' \
+  $'      - run: cp \'-\'"$X" a b' \
+  $'      - run: python3 -I -c "import os; os.remove(\'r12/ok.sh\'); os.symlink(\'/tmp/x\', \'r12/ok.sh\')" && ./r12/ok.sh' \
+  $'      - run: |\n          python3 -I - <<\'PY\'\n          w = "w"\n          open("r12/ok.sh", w).write("x")\n          PY\n          ./r12/ok.sh' \
+  $'      - run: python3 -I -c "f = open; f(\'r12/ok.sh\', \'a\')" && ./r12/ok.sh' \
+  $'      - run: python3 -I -c "import urllib.request as u; u.urlretrieve(\'https://x\', \'r12/ok.sh\')" && ./r12/ok.sh' \
+  $'      - run: node -e "const f = require(\'fs\'); f[\'write\' + \'FileSync\'](\'r12/ok.sh\', \'x\')" && ./r12/ok.sh' \
+  $'      - run: az bicep install' \
+  $'      - run: az deployment group create -g x --template-file main.bicep' \
+  $'      - run: az aks install-cli' \
+  $'      - run: |\n          printf \'git=/tmp/x\\n\' > r12/.npmrc\n          npm ci --ignore-scripts --prefix r12' \
+  $'      - run: |\n          cp /tmp/lock.json r12/package-lock.json\n          npm ci --ignore-scripts --prefix r12' \
   $'      - run: wget --use-askpass=/tmp/x -O "$RUNNER_TEMP/x" https://x' \
   $'      - run: gh api "$EP" && ./r12/ok.sh' \
   $'      - run: echo "BASH_ENV=/tmp/e" >> "$GITHUB_ENV"' \
@@ -1699,6 +1728,11 @@ for steps in \
   $'      - run: node r13/ok.mjs > "$RUNNER_TEMP/o"' \
   $'      - run: git -C caller config --local --unset-all http.https://github.com/.extraheader' \
   $'      - run: printf HOME' \
+  $'      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          repository: ${{ job.workflow_repository }}\n          ref: ${{ job.workflow_sha }}\n          path: .github-workflows-src\n      - run: bash .github-workflows-src/r12/ok.sh' \
+  $'      - run: git clone --depth 1 --branch "$BR" --single-branch -- "$URL" "$RUNNER_TEMP/r"' \
+  $'      - run: git log -1 --format=%s -- "$X"' \
+  $'      - run: AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no az appconfig kv list --endpoint x' \
+  $'      - run: shopt -s nullglob' \
   $'      - run: node r12/summary.mjs && ./r12/ok.sh' \
   $'      - run: ./r12/posix.sh && sh r12/posix.sh' \
   $'      - shell: sh\n        run: echo "$((1 + 2))"' \

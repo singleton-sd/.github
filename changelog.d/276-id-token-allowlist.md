@@ -46,7 +46,13 @@
   long options are refused by any prefix (`--temp`, `--conf`,
   `--upload-pa`). `set -k`, `-o keyword` (also in `shell:` and `#!`),
   `unset PATH`/`HOME`, `export -n`/`declare +x`/`local` of them, and
-  bash-only syntax in text that `sh` (dash) runs fail. A job that mounts `$RUNNER_TEMP` into a container may
+  bash-only syntax in text that `sh` (dash) runs fail. So do `BASH_CMDS`,
+  `BASH_ALIASES` and `shopt -s expand_aliases`, `az bicep`, Bicep template
+  deploys and `az aks install-cli`, and a write to the `.npmrc`, package or
+  lock file `npm ci --prefix` reads. A step's `env: GITHUB_ENV` no longer
+  makes `"$GITHUB_ENV"` writes private. `scripts/app-config-list.sh` turns
+  off dynamic extension install with `AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no`
+  for its own az calls instead of saving it with `az config set`. A job that mounts `$RUNNER_TEMP` into a container may
   not read the OIDC request token or dump the environment. A reusable
   workflow called with job-level `uses:` must be local, SHA-pinned, or one of
   this repo's at `@vN`; this repo's actions at `@vN` are allowed only for
@@ -65,7 +71,7 @@
   non-literal command (`scripts/lib-release.mjs` is
   reviewed), or reads an env name built at run time. This repo's
   `pages-deploy-app.yml` now runs wrangler by its literal path, `scripts/azure-kv-read.sh` refuses loader names, and
-  `scripts/app-config-list.sh` sets `extension.use_dynamic_install=no`.
+  `scripts/app-config-list.sh` turns dynamic extension install off.
   Callers put `--` before non-literal `git`, `gh`, `cp` and `grep`
   arguments, `openssl dgst` reads the tarball on stdin, and the self-test
   npm fixture steps write through shell redirects instead of python file

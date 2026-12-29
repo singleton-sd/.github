@@ -44,7 +44,9 @@ case "${APP_CONFIG_ENDPOINT}" in
     ;;
 esac
 
-az config set extension.use_dynamic_install=no >/dev/null
+# This run's az calls only: never install an extension at run time. Not az config set,
+# which with login: false would change the caller's own ~/.azure for later steps.
+export AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no
 
 # A private folder, removed on exit: the app prefix and snapshot reads
 # list keys that are not public (internal settings, Key Vault reference

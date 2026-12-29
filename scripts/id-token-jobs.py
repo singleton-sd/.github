@@ -408,7 +408,12 @@ CODE_WRITE = re.compile(
     r"|symlinkSync|linkSync|truncateSync|ftruncateSync|outputFile|outputFileSync|writeJson|writeJsonSync|moveSync)\b"
     r"|\b(?:fs|fsp|promises|fsPromises)\s*\.\s*(?:cp|open|write\w*|rename|link|symlink|copyFile|appendFile|truncate)\b"
     r"|import\s*\{[^{}]{0,2000}\b(?:cp|open|link|rename|symlink|truncate|writeFile|appendFile|copyFile|write)\b[^}]*\}\s*from\s*['\"](?:node:)?fs"
-    r"|\bshutil\b|^\s*from\s+os\s+import\b[^\n]*\b(?:rename|replace|link|symlink|open|truncate|makedirs|mkdir|write)\b")
+    r"|\bshutil\b|^\s*from\s+os\s+import\b[^\n]*\b(?:rename|replace|link|symlink|open|truncate|makedirs|mkdir|write)\b"
+    # os.symlink / Path.symlink_to (also after os.remove), urlretrieve, open() with a mode that is not a
+    # literal, open bound to another name, and fs reached by a computed name (fs['write' + 'FileSync'])
+    r"|\bos\.symlink\b|\.symlink_to\b|\.hardlink_to\b|\burlretrieve\b"
+    r"|\bopen\s*\([^,()]*,\s*(?!(?:encoding|errors|newline|buffering|closefd|opener)\s*=)[A-Za-z_][\w.]*\s*[,)]"
+    r"|\bmode\s*=\s*[A-Za-z_]|=\s*open\b(?!\s*\()|\b(?:fs|fsp|promises|fsPromises)\s*\[")
 # a write to the runner's step summary or output file, named straight from the environment: not a repo file
 RUNNER_FILE_WRITE = re.compile(
     r"""\b(?:appendFileSync|appendFile|writeFileSync|writeFile)\s*\(\s*process\.env\.GITHUB_(?:STEP_SUMMARY|OUTPUT)\s*,"""
@@ -1148,7 +1153,7 @@ DANGER = re.compile(
     r"|GIT_(?!CONFIG_COUNT$|CONFIG_KEY_\d+$|CONFIG_VALUE_\d+$|TERMINAL_PROMPT$|CEILING_DIRECTORIES$|AUTH_TOKEN$"
     r"|(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)$|HTTP_LOW_SPEED_(?:LIMIT|TIME)$|LFS_SKIP_SMUDGE$)\w+|SSH_ASKPASS|EDITOR|VISUAL|PAGER|BROWSER|(?i:npm_config_)(?!(?i:registry|cache|loglevel|audit|fund|provenance|access|tag|dry_run|yes|userconfig|fetch_retries|fetch_timeout|fetch_retry_\w+)$)\w+"
     r"|HOME|XDG_\w+|TMPDIR|GH_CONFIG_DIR|GH_\w*PAGER|GH_BROWSER|OPENSSL_\w+|CURL_HOME|WGETRC"
-    r"|DOCKER_CONFIG|DOCKER_HOST|BASH_FUNC_\S*|COREPACK_\w+|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|CLASSPATH|DOTNET_\w+|AZURE_EXTENSION_\w+"
+    r"|DOCKER_CONFIG|DOCKER_HOST|BASH_FUNC_\S*|BASH_(?:CMDS|ALIASES|ARGV0|COMPAT|LOADABLES_PATH|XTRACEFD)|COREPACK_\w+|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|CLASSPATH|DOTNET_\w+|AZURE_EXTENSION_\w+"
     r"|GITHUB_(?:ENV|PATH|WORKSPACE|OUTPUT|STATE|STEP_SUMMARY|ACTION_PATH)|RUNNER_(?:TEMP|TOOL_CACHE)|ACTIONS_\w+)$"
 )
 # builtins that run nothing else (trap, eval, exec with a command, command, source, mapfile -C are read apart)
@@ -1231,8 +1236,15 @@ ENV_NEUTRAL = {("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no"), ("GIT_CONFIG_GLOBA
 
 # git settings that only change data, names or messages; any other key fails (diff.external, trailer.*.command,
 # gpg.*, core.sshCommand, … run programs, and new ones appear in new git versions)
-GIT_VALUE_OPTS = {"--branch", "-b", "-B", "--orphan", "--depth", "--origin", "-o", "--format", "--pretty", "-m",
-                  "--message", "--filter", "--jobs", "-j", "--shallow-since", "--reference"}
+# options that take the next word as their value, per subcommand (git log --format needs =, so log has none)
+GIT_VALUE_OPTS_BY_SUB = {
+    "clone": {"--branch", "-b", "--depth", "--origin", "-o", "--filter", "--jobs", "-j", "--shallow-since", "--reference"},
+    "checkout": {"-b", "-B", "--orphan"}, "switch": {"-c", "-C", "--orphan"},
+    "commit": {"-m", "--message"}, "tag": {"-m", "--message", "--format"}, "notes": {"-m", "--message"},
+    "fetch": {"--depth", "--jobs", "-j", "--shallow-since", "--filter"}, "pull": {"--depth"},
+    "for-each-ref": {"--format"}, "branch": {"--format"},
+}
+GIT_VALUE_OPTS = set().union(*GIT_VALUE_OPTS_BY_SUB.values())
 GIT_SAFE_KEY = re.compile(
     r"(?:user\.(?:name|email)|init\.defaultbranch|advice\.\w+|core\.(?:quotepath|autocrlf|safecrlf|filemode)"
     r"|merge\.directoryrenames|(?:commit|tag)\.gpgsign|color\.\w+|pull\.(?:rebase|ff)|push\.(?:default|autosetupremote)"
@@ -1556,7 +1568,9 @@ class State:
         if name in OUTSIDE_VARS:
             return "outside"
         if name == "GITHUB_ENV":
-            return "outside" if env_in_temp(self.env) else "env"
+            # always the env file: a step's env: GITHUB_ENV may not override the runner's own (file-command
+            # variables are set by the runner), so a write is read as one to github.env
+            return "env"
         if name == "GITHUB_PATH":
             return "path"
         if name in seen:
@@ -1878,7 +1892,7 @@ class State:
         if name in ("GITHUB_WORKSPACE", "RUNNER_TEMP") and \
                 w.raw == f'{name}="$(cd -P "${{{name}}}" && pwd)"':
             return  # the same folder with its symlinks resolved
-        if name == "AZURE_CONFIG_DIR" and AZ_DIR.fullmatch(w.raw.split("=", 1)[1]):
+        if name == "AZURE_CONFIG_DIR" and AZ_DIR.fullmatch(w.raw.split("=", 1)[1]) and ".." not in re.split(r'[/"]', w.raw):
             return
         ref = re.fullmatch(r'AZURE_CONFIG_DIR="\$\{?(\w+)\}?"', w.raw)
         if ref and ref.group(1) not in self.assigned and AZ_DIR.fullmatch(str(self.env.get(ref.group(1), ""))):
@@ -1924,7 +1938,7 @@ class State:
         if re.sub(r"\$\{?(?:GITHUB_WORKSPACE|RUNNER_TEMP)\}?", "", m.group(2)).count("$"):
             self.fail(f"writes $GITHUB_ENV with a value that expands ({c.words[1].raw}); a value can hold a newline and add names")
             return True
-        if DANGER.match(m.group(1)) and not (m.group(1) == "AZURE_CONFIG_DIR" and AZ_DIR.fullmatch(m.group(2))):
+        if DANGER.match(m.group(1)) and not (m.group(1) == "AZURE_CONFIG_DIR" and AZ_DIR.fullmatch(m.group(2)) and ".." not in m.group(2).split("/")):
             self.fail(f"sets {m.group(1)} for later steps, which changes what they load or run")
         return True
 
@@ -2124,6 +2138,11 @@ class State:
         else:
             self.ctx.token.append(f"{self.where} (env prints the environment)")
 
+    def cmd_shopt(self, c, words, cwd):
+        # expand_aliases makes an alias (any shell text, set with alias or BASH_ALIASES) run as a command
+        if any(w.lit is None or w.lit == "expand_aliases" for w in words[1:]):
+            self.fail("runs shopt expand_aliases (or a name the check cannot read), which turns aliases into commands")
+
     def cmd_set(self, c, words, cwd):
         if len(words) == 1:
             self.env_dump(c, words, cwd)
@@ -2258,6 +2277,9 @@ class State:
             prefix = from_tokens[from_tokens.index("--prefix") + 1] if "--prefix" in from_tokens else "."
             p, _ = self.strip_prefix(prefix)
             self.ctx.npm_ci.add(os.path.normpath(p))
+            # npm reads its config and the lock from the prefix: a step that writes them changes what npm runs
+            for name in (".npmrc", "package.json", "package-lock.json", "npm-shrinkwrap.json"):
+                self.ctx.runs.append((os.path.normpath(os.path.join(p, name)), self.where))
 
     def cmd_docker(self, c, words, cwd):
         sub = words[1].lit if len(words) > 1 else None  # a global option (-H, --config, …) is no subcommand: it fails
@@ -2308,7 +2330,7 @@ class State:
             return
         for k, w in enumerate(args):
             opt = (w.lit or "").split("=", 1)[0]
-            if k and args[k - 1].lit in GIT_VALUE_OPTS:
+            if k and args[k - 1].lit in GIT_VALUE_OPTS_BY_SUB.get(sub, ()) and w.lit != "--":
                 continue  # the value of --branch, -m, … : git reads it as that value
             if git_refused_long(w.lit) or \
                     (opt.startswith("--") and len(opt) > 2 and opt != "--config" and "--config".startswith(opt)) or \
@@ -2474,7 +2496,8 @@ class State:
         self.cli_writes("az", words, cwd)
         args = [w.lit for w in words[1:]]
         safe_set = args[:2] == ["config", "set"] and all(a in ("extension.use_dynamic_install=no", "core.collect_telemetry=false", "core.only_show_errors=true") for a in args[2:] if a != ">/dev/null")
-        if (args[:2] in (["extension", "add"], ["extension", "update"], ["config", "set"]) and not safe_set) or args[:1] == ["upgrade"]:
+        if (args[:2] in (["extension", "add"], ["extension", "update"], ["config", "set"]) and not safe_set) or args[:1] in (["upgrade"], ["bicep"]) \
+                or args[:2] == ["aks", "install-cli"] or any(a is None or a.endswith(".bicep") or a.endswith(".bicepparam") for a in args if a and a.endswith(("bicep", "bicepparam"))):
             self.fail(f"runs az {' '.join(a or '?' for a in args[:2])}, which installs or enables code at run time")
             return
         if any(a and a.startswith("download") for a in args):
@@ -2770,9 +2793,13 @@ class State:
     def may_be_option(self, w, seen=()):
         """A non-literal word whose value could start with -: not a quoted value that starts with a literal
         character, a runner path variable or a variable only ever set to something that does not start with -."""
+        # the literal text before the first expansion, quotes and backslashes removed: '-'"$X" and \-"$X" start
+        # with a dash as -"$X" does
+        head = re.split(r"(?<!\\)[$`]", w.raw, maxsplit=1)[0]
+        head = re.sub(r"\\(.)", r"\1", head.replace("'", "").replace('"', ""))
+        if head:
+            return head[0] == "-"
         raw = w.raw.strip('"')
-        if raw and raw[0] not in "$`":
-            return raw[0] == "-"
         m = re.match(r"\$\{?([A-Za-z_]\w*)\}?", raw)
         if not m:
             return True
@@ -2834,6 +2861,11 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
     # an import that renames nothing is not a write; each use of the name is still read below
     rest = re.sub(r"""\bimport\s*\{([^{}]{0,2000})\}\s*from\s*['"](?:node:)?fs(?:/promises)?['"]|\b(?:const|let|var)\s*\{([^{}]{0,2000})\}\s*=\s*require\s*\(\s*['"](?:node:)?fs(?:/promises)?['"]\s*\)""",
                   lambda m: m.group(0) if re.search(r"\bas\b|:", m.group(1) or m.group(2) or "") else "", rest)
+    # fs under any name (const f = require('fs'); import * as f from 'node:fs') reached by a computed name
+    for m in re.finditer(r"""\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['"](?:node:)?fs(?:/promises)?['"]\s*\)"""
+                         r"""|\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*['"](?:node:)?fs(?:/promises)?['"]""", rest):
+        if re.search(r"(?<![\w$.])" + re.escape(m.group(1) or m.group(2)) + r"\s*\[", rest):
+            rest += "\nfs['computed']"
     if CODE_WRITE.search(rest) and rel not in CODE_WRITE_REVIEWED:
         ctx.writes.append((None, f"{where} ({lang} code that writes files)", "write"))
     if CODE_ENV.search(code) and rel not in CODE_ENV_REVIEWED:
@@ -2949,7 +2981,7 @@ def env_checks(ctx, env, where):
             continue
         if str(k) == "GITHUB_ENV" and env_in_temp({k: v}):
             continue
-        if str(k) == "AZURE_CONFIG_DIR" and AZ_DIR.fullmatch(str(v)):
+        if str(k) == "AZURE_CONFIG_DIR" and AZ_DIR.fullmatch(str(v)) and ".." not in str(v).split("/"):
             continue
         if DANGER.match(str(k)) and (str(k), "" if v is None else str(v)) not in ENV_NEUTRAL:
             ctx.fail(where, f"env sets {k}, which changes what commands load or run")
@@ -2978,6 +3010,12 @@ def action_writes(ctx, uses, given, where):
             ctx.writes.append((None if value not in ("", ".", "./") else ".", f"{where} ({what})", "write"))
             return
         norm = os.path.normpath(value)
+        if norm == ".github-workflows-src" or norm.startswith(".github-workflows-src/"):
+            # strip_prefix reads runs under it as repo paths: compare the write the same way
+            norm = os.path.normpath(norm[len(".github-workflows-src"):].lstrip("/") or ".")
+            if norm == ".":
+                ctx.writes.append((".", f"{where} ({what})", "write"))
+                return
         if norm == ".git" or norm.startswith((".git/", "../")) or norm == "..":
             ctx.fail(where, f"{what} writes {value}, into .git or above the workspace")
             return
@@ -2992,10 +3030,10 @@ def action_writes(ctx, uses, given, where):
     elif name == "actions/checkout":
         repo = str(given.get("repository", "")).strip()
         ref = str(given.get("ref", "")).strip()
-        same = repo in ("", "${{ github.repository }}") or re.fullmatch(r"singleton-sd/\.github", repo)
+        same = repo in ("", "${{ github.repository }}", "${{ job.workflow_repository }}") or re.fullmatch(r"singleton-sd/\.github", repo)
         # this repository's own commits: a literal SHA, github.sha/workflow_sha, or a SHA an earlier job of
         # the workflow computed (needs.*); a ref from inputs or the event (a fork's branch) counts as a write
-        pinned = ref == "" or re.fullmatch(r"[0-9a-f]{40}|\$\{\{\s*(?:github\.(?:sha|job_workflow_sha|workflow_sha)|needs\.[\w-]+\.outputs\.[\w-]+)\s*\}\}", ref)
+        pinned = ref == "" or re.fullmatch(r"[0-9a-f]{40}|\$\{\{\s*(?:github\.(?:sha|job_workflow_sha|workflow_sha)|job\.workflow_sha|needs\.[\w-]+\.outputs\.[\w-]+)\s*\}\}", ref)
         if not (same and pinned):
             mark(given.get("path", "."), f"checkout of {repo or 'this repository'}@{ref or 'default'}")
 
