@@ -380,7 +380,7 @@ test('check-caller-contract: a warning that names the file, and its plain copy',
   );
   const r = run('check-caller-contract.mjs', ['--root', root, '--enforce-banned-steps', 'false']);
   assertEncoded(r.log, '::warning::.github/workflows/');
-  assert.match(r.log, /^\.github\/workflows\/x\\u000d\\u000a::stop-commands::y%\.yml: banned step /m, 'the plain copy is printable');
+  assert.match(r.log, /^warning: \.github\/workflows\/x\\u000d\\u000a::stop-commands::y%\.yml: banned step /m, 'the plain copy is printable');
 });
 
 test('check-caller-contract: a ##[add-mask] file name runs no command in the plain copy (.github#299)', () => {
@@ -392,7 +392,7 @@ test('check-caller-contract: a ##[add-mask] file name runs no command in the pla
   );
   const r = run('check-caller-contract.mjs', ['--root', root, '--enforce-banned-steps', 'false']);
   assert.deepEqual(runnerCommands(r.log), ['warning'], r.log);
-  assert.match(r.log, /^\.github\/workflows\/a #\\u0023\[add-mask\]b\.yml: banned step /m);
+  assert.match(r.log, /^warning: \.github\/workflows\/a #\\u0023\[add-mask\]b\.yml: banned step /m);
 });
 
 test('lint-contract: an error naming file content, and its plain copy', () => {

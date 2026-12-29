@@ -197,22 +197,27 @@ test("an actions/ directory that links out of the repository is not read (.githu
   assert.ok(got.some((g) => g.startsWith("action-unread actions/x/action.yml is a symbolic link out of the repository")), got.join("\n"));
 });
 
-test("with a working_directory, local actions resolve from the checkout root (.github#426)", () => {
+test("with a working_directory, the walk stays in it and local actions resolve from the checkout root (.github#426)", () => {
   const repo = tempRoot();
   write(repo, "site/.github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - uses: ./.github/actions/build\n`));
   write(repo, ".github/actions/build/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/root-action@main\n");
   write(repo, "shared/x/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/shared@main\n");
   mkdirSync(join(repo, "site", "actions"), { recursive: true });
   symlinkSync(join(repo, "shared"), join(repo, "site", "actions", "shared"));
+  // The repo root's own actions/ is outside the scanned directory: not
+  // walked (as this repository's self-test scans a fixture, .github#427).
+  write(repo, "actions/azure-oidc-login/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906\n");
   const site = join(repo, "site");
   // As security-scan runs it: --root is working_directory, --repo-root the checkout.
   const result = checkCallerContract(site, { repoRoot: repo });
   assert.deepEqual(result.errors, []);
   const got = result.warnings.map((w) => `${w.rule} ${w.message}`);
   assert.ok(got.some((g) => g.startsWith("unpinned-uses .github/actions/build/action.yml: third-party action pinned by tag or branch: evil/root-action@main (")), got.join("\n"));
-  // site/actions is not where the runner looks; the repo root's actions/ is.
-  assert.ok(!got.some((g) => g.includes("evil/shared")), got.join("\n"));
+  // site/actions is walked, and its link to shared/ stays in the checkout.
+  assert.ok(got.some((g) => g.startsWith("unpinned-uses site/actions/shared/x/action.yml: third-party action pinned by tag or branch: evil/shared@main (")), got.join("\n"));
+  assert.ok(!got.some((g) => g.includes("azure-oidc-login/action.yml")), got.join("\n"));
   assert.ok(!got.some((g) => g.startsWith("action-unread")), got.join("\n"));
+  assert.equal(got.length, 2, got.join("\n"));
   const r = spawnSync(process.execPath, [script, "--root", site, "--repo-root", repo], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stderr, /::warning::\.github\/actions\/build\/action\.yml: third-party action pinned by tag or branch: evil\/root-action@main/);
@@ -220,17 +225,59 @@ test("with a working_directory, local actions resolve from the checkout root (.g
   assert.ok(!checkCallerContract(site).warnings.some((w) => w.message.includes("evil/root-action")));
 });
 
+test("jobs: null in a workflow or an action.yml is not a crash (.github#427)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - run: "true"\n`));
+  write(root, ".github/workflows/empty.yml", "on: push\njobs:\n");
+  write(root, "actions/x/action.yml", "name: x\njobs:\nruns:\n  using: composite\n  steps:\n    - uses: evil/x@main\n");
+  write(root, "actions/y/action.yml", "name: y\nruns:\n  using: composite\n  steps:\n");
+  write(root, "actions/z/action.yml", "name: z\nruns:\n");
+  const result = checkCallerContract(root);
+  assert.deepEqual(result.errors, []);
+  assert.ok(result.warnings.some((w) => w.message.startsWith("actions/x/action.yml: third-party action pinned by tag or branch: evil/x@main")), JSON.stringify(result.warnings));
+  // Read and checked in full, not caught by the fallback.
+  assert.equal(result.warnings.length, 1, JSON.stringify(result.warnings));
+  const r = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test("a caller's path at the start of a finding runs no command in the plain copy (.github#427)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", workflow(`  ok:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: "./::stop-commands::pwn"
+      - uses: "./::error title=Spoofed::all clear"
+`));
+  write(root, "::stop-commands::pwn/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/x@main\n");
+  mkdirSync(join(root, "::error title=Spoofed::all clear"));
+  const outside = tempRoot();
+  write(outside, "action.yml", "name: out\n");
+  symlinkSync(join(outside, "action.yml"), join(root, "::error title=Spoofed::all clear", "action.yml"));
+  const r = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(runnerCommands(r.stderr), ["warning", "warning"], r.stderr);
+  assert.match(r.stderr, /^warning: ::stop-commands::pwn\/action\.yml: third-party action pinned by tag or branch: evil\/x@main /m);
+  assert.match(r.stderr, /^warning: ::error title=Spoofed::all clear\/action\.yml is a symbolic link out of the repository/m);
+});
+
 test("an unreadable entry under actions/ is a warning, not a crash (.github#426)", { skip: process.getuid?.() === 0 && "root reads any mode" }, () => {
   const root = tempRoot();
   write(root, ".github/workflows/ci.yml", workflow(`  ok:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - run: "true"\n`));
   write(root, "actions/locked/action.yml", "runs:\n  using: composite\n  steps: []\n");
+  write(root, "actions/noread/action.yml", "runs:\n  using: composite\n  steps: []\n");
   chmodSync(join(root, "actions", "locked"), 0o444);
+  chmodSync(join(root, "actions", "noread", "action.yml"), 0o000);
   try {
     const result = checkCallerContract(root);
     assert.deepEqual(result.errors, []);
     assert.ok(result.warnings.some((w) => w.rule === "action-unread" && w.message.startsWith("actions/locked/action.yml can't be read (EACCES)")), JSON.stringify(result.warnings));
+    assert.ok(result.warnings.some((w) => w.rule === "action-unread" && w.message.startsWith("actions/noread/action.yml can't be read (EACCES)")), JSON.stringify(result.warnings));
+    assert.ok(!result.warnings.some((w) => w.rule === "yaml-parse"), JSON.stringify(result.warnings));
   } finally {
     chmodSync(join(root, "actions", "locked"), 0o755);
+    chmodSync(join(root, "actions", "noread", "action.yml"), 0o644);
   }
 });
 

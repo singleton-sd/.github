@@ -112,12 +112,12 @@ export function listCallerWorkflowFiles(root) {
 // to targets inside the repository and never into a directory twice. A
 // link out of the repository, or an entry that can't be read, is returned
 // in `skipped` with the reason, so it is reported rather than passed.
-export function walkCallerActionFiles(root) {
+export function walkCallerActionFiles(root, boundary = root) {
   const files = [];
   const skipped = [];
   let realRoot;
   try {
-    realRoot = realpathSync(root);
+    realRoot = realpathSync(boundary);
   } catch {
     return { files, skipped };
   }
@@ -180,11 +180,11 @@ function localStepUses(loaded) {
       if (step && typeof step === "object" && typeof step.uses === "string" && step.uses.startsWith("./")) out.push(step.uses);
     }
   };
-  const jobs = loaded && typeof loaded.jobs === "object" && !Array.isArray(loaded.jobs) ? loaded.jobs : {};
+  const jobs = loaded && loaded.jobs && typeof loaded.jobs === "object" && !Array.isArray(loaded.jobs) ? loaded.jobs : {};
   for (const job of Object.values(jobs)) {
     if (job && typeof job === "object") add(job.steps);
   }
-  const runs = loaded && typeof loaded.runs === "object" && !Array.isArray(loaded.runs) ? loaded.runs : null;
+  const runs = loaded && loaded.runs && typeof loaded.runs === "object" && !Array.isArray(loaded.runs) ? loaded.runs : null;
   if (runs) add(runs.steps);
   return out;
 }
@@ -475,14 +475,21 @@ export function checkCallerContract(root, options = {}) {
     const found = collectFindings(rel, loaded, banned, enforceBannedSteps);
     errors.push(...found.errors);
     warnings.push(...found.warnings);
-    localRefs.push(...localStepUses(loaded));
+    try {
+      localRefs.push(...localStepUses(loaded));
+    } catch {
+      // A malformed workflow is the workflow checks' to report.
+    }
   }
 
   // Every finding here, a parse error included, is a warning (.github#426).
   // The action files are those under actions/ and .github/actions/, plus
   // every local action a workflow or a composite step names, wherever it
-  // is (the runner loads ./tools/x as readily as ./actions/x).
-  const walked = walkCallerActionFiles(repoRoot);
+  // is (the runner loads ./tools/x as readily as ./actions/x). The walk is
+  // scoped to the scan root (working_directory); a uses: ./path resolves
+  // from the checkout root, as the runner resolves it. Links may point
+  // anywhere in the checkout.
+  const walked = walkCallerActionFiles(root, repoRoot);
   const actionFiles = [];
   const seenFiles = new Set();
   const skippedKeys = new Set();
@@ -499,7 +506,13 @@ export function checkCallerContract(root, options = {}) {
   walked.skipped.forEach(unread);
   const enqueueRefs = (refs) => {
     for (const ref of refs) {
-      const resolved = resolveLocalAction(repoRoot, ref);
+      let resolved;
+      try {
+        resolved = resolveLocalAction(repoRoot, ref);
+      } catch (err) {
+        unread({ path: join(repoRoot, ref.slice(2)), reason: `could not be checked (${err && err.name ? err.name : "error"})` });
+        continue;
+      }
       if (resolved.skipped) unread(resolved.skipped);
       else if (resolved.file) queue.push(resolved.file);
     }
@@ -517,9 +530,16 @@ export function checkCallerContract(root, options = {}) {
     seenFiles.add(key);
     actionFiles.push(file);
     const rel = relative(repoRoot, file).replace(/\\/g, "/");
+    let raw;
+    try {
+      raw = readFileSync(key, "utf8");
+    } catch (err) {
+      unread({ path: file, reason: `can't be read (${err && err.code ? err.code : "error"})` });
+      continue;
+    }
     let loaded;
     try {
-      loaded = loadYaml(readFileSync(file, "utf8"));
+      loaded = loadYaml(raw);
     } catch (err) {
       const line = err && typeof err.line === "number" && err.line > 0 ? err.line : 0;
       warnings.push({
@@ -532,8 +552,13 @@ export function checkCallerContract(root, options = {}) {
       warnings.push({ rule: "yaml-parse", message: `${rel}: expected a mapping (${ACTION_FILE_NOTE})` });
       continue;
     }
-    warnings.push(...collectActionFindings(rel, loaded, banned, enforceBannedSteps));
-    enqueueRefs(localStepUses(loaded));
+    // Whatever the file holds, a finding here never fails the scan.
+    try {
+      warnings.push(...collectActionFindings(rel, loaded, banned, enforceBannedSteps));
+      enqueueRefs(localStepUses(loaded));
+    } catch (err) {
+      unread({ path: file, reason: `could not be checked (${err && err.name ? err.name : "error"})` });
+    }
   }
 
   return { errors, warnings, files: [...files, ...actionFiles] };
@@ -605,11 +630,12 @@ export function main(argv = process.argv.slice(2)) {
   });
   for (const warning of result.warnings) {
     process.stderr.write(`::warning::${escapeData(warning.message)}\n`);
-    process.stderr.write(`${printable(warning.message)}\n`);
+    // A fixed prefix: a message can start with a caller's path (.github#427).
+    process.stderr.write(`warning: ${printable(warning.message)}\n`);
   }
   for (const error of result.errors) {
     process.stderr.write(`::error::${escapeData(error.message)}\n`);
-    process.stderr.write(`${printable(error.message)}\n`);
+    process.stderr.write(`error: ${printable(error.message)}\n`);
   }
   const payload = {
     fileCount: result.files.length,
