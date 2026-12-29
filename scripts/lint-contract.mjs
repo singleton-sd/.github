@@ -632,27 +632,64 @@ function commitSha(commit) {
   return commit.startsWith("sha1-") ? commit.slice("sha1-".length).toLowerCase() : commit.toLowerCase();
 }
 
-export function formatLock(pins, existingText = "") {
+// Action of a lock key, without the SHA ("github/codeql-action/init@sha" ->
+// "github/codeql-action/init"), and its owner/repo ("github/codeql-action"):
+// owner_id and repo_id belong to the repository.
+function lockKeyAction(key) {
+  return String(key).slice(0, String(key).lastIndexOf("@")).toLowerCase();
+}
+
+function lockKeyRepo(key) {
+  return lockKeyAction(key).split("/").slice(0, 2).join("/");
+}
+
+export function formatLock(pins, existingText = "", options = {}) {
+  return buildLock(pins, existingText, options).text;
+}
+
+// The lock text plus what changed in dependencies (.github#400), matching
+// gh actions-lock:
+// - dropped: entries no pin reaches, directly or through a kept entry's uses:
+//   (nested actions of a third-party composite, which only gh actions-lock
+//   resolves);
+// - owner_id and repo_id carry over to a new SHA of the same repository;
+// - nestedUnknown: entries with no uses: while an unpinned older version of
+//   the same action lists some. This offline lint can't know the new nested actions, so
+//   it keeps the old entry and its nested ones, and warns on every run until
+//   gh actions-lock refreshes them.
+// - nestedPartial: the same, but the version that lists uses: is still
+//   pinned elsewhere (a partial bump). The new version may truly have none,
+//   so the warning says it clears once one version is pinned everywhere.
+// prune: false keeps every existing entry (the pin list is incomplete when
+// collecting it reported errors, and pruning would lose entries).
+export function buildLock(pins, existingText = "", { prune = true } = {}) {
   let existingDeps = {};
+  let unreadable = false;
   if (existingText) {
     try {
       const loaded = loadYaml(existingText);
-      if (loaded && typeof loaded === "object") {
-        if (loaded.dependencies && typeof loaded.dependencies === "object") {
-          existingDeps = loaded.dependencies;
-        }
+      const deps = loaded && typeof loaded === "object" && !Array.isArray(loaded) ? loaded.dependencies : undefined;
+      if (deps && typeof deps === "object" && !Array.isArray(deps)) {
+        existingDeps = deps;
+      } else if (loaded != null && (deps != null || typeof loaded !== "object" || Array.isArray(loaded))) {
+        // An empty or comment-only lock loads as null: regenerate it.
+        // A lock of the wrong shape can't be read either (.github#400).
+        unreadable = true;
       }
     } catch {
       existingDeps = {};
+      unreadable = true;
     }
   }
   const dependencies = { ...existingDeps };
+  const pinKeys = new Set();
   // Rebuild workflow pin lists from collected uses only. Seeding from the
   // previous lock left stale pins (e.g. azure/login after a nested-pin
   // remove) that gh actions-lock --verify-local rejects as unused.
   const workflowSets = {};
   for (const pin of pins) {
     const key = lockKeyForPin(pin);
+    pinKeys.add(key);
     const match = SHA_USES.exec(pin.uses);
     const sha = match ? match[2].toLowerCase() : "";
     const prev = dependencies[key] && typeof dependencies[key] === "object" ? dependencies[key] : {};
@@ -669,6 +706,74 @@ export function formatLock(pins, existingText = "") {
       // GitHub rejects duplicate keys in a workflow's pin list.
       workflowSets[rel].add(key);
     }
+  }
+  // Keep what pins reach, directly or through kept entries' uses:.
+  const keep = new Set();
+  const reach = (roots) => {
+    const queue = [...roots];
+    while (queue.length > 0) {
+      const key = queue.shift();
+      // An entry with an empty body is still an entry: keep it if reached.
+      if (keep.has(key) || !Object.hasOwn(dependencies, key)) {
+        continue;
+      }
+      keep.add(key);
+      const nested = dependencies[key] && dependencies[key].uses;
+      if (Array.isArray(nested)) {
+        queue.push(...nested.map((child) => String(child)));
+      }
+    }
+  };
+  reach(pinKeys);
+  // What pins reach, before !prune keeps everything: the partial-bump check
+  // must tell a pinned older version from a merely kept one.
+  const pinned = new Set(keep);
+  if (!prune) {
+    reach(Object.keys(dependencies));
+  }
+  const hasNested = (dep) => Array.isArray(dep && dep.uses) && dep.uses.length > 0;
+  const nestedUnknown = [];
+  const nestedPartial = [];
+  for (const key of [...pinned].sort()) {
+    if (hasNested(dependencies[key])) {
+      continue;
+    }
+    const action = lockKeyAction(key);
+    // Any other version counts, also one still pinned elsewhere (a partial
+    // bump): its uses: say this action has nested ones.
+    const olds = Object.keys(dependencies).filter(
+      (old) => old !== key && lockKeyAction(old) === action && hasNested(dependencies[old]),
+    );
+    const unpinned = olds.filter((old) => !pinned.has(old));
+    if (unpinned.length > 0) {
+      nestedUnknown.push(key);
+      reach(unpinned);
+    } else if (olds.length > 0) {
+      nestedPartial.push(key);
+    }
+  }
+  const dropped = Object.keys(dependencies).filter((key) => !keep.has(key)).sort();
+  // IDs belong to the repository: take them from any entry of it, dropped
+  // ones first (the version this one replaces).
+  for (const key of keep) {
+    const dep = dependencies[key];
+    if (!dep || typeof dep !== "object" || dep.owner_id != null || dep.repo_id != null) {
+      continue;
+    }
+    const repo = lockKeyRepo(key);
+    const same = Object.keys(dependencies)
+      .filter((other) => other !== key && lockKeyRepo(other) === repo)
+      .sort((a, b) => Number(keep.has(a)) - Number(keep.has(b)))
+      .map((other) => dependencies[other])
+      .filter((other) => other && typeof other === "object");
+    const ids = same.find((other) => other.owner_id != null && other.repo_id != null);
+    if (ids) {
+      dep.owner_id = ids.owner_id;
+      dep.repo_id = ids.repo_id;
+    }
+  }
+  for (const key of dropped) {
+    delete dependencies[key];
   }
   const workflowNames = Object.keys(workflowSets).sort();
   let body = `${LOCK_HEADER}\nversion: 'v0.0.3'\nworkflows:\n`;
@@ -702,7 +807,7 @@ export function formatLock(pins, existingText = "") {
       }
     }
   }
-  return body;
+  return { text: body, dropped, nestedUnknown, nestedPartial, unreadable };
 }
 
 export function parseLock(text) {
@@ -1065,8 +1170,30 @@ export function lintRepo(root, options = {}) {
   errors.push(...collected.errors);
   const lockPath = join(root, LOCK_REL);
   const existingText = existsSync(lockPath) ? readFileSync(lockPath, "utf8") : "";
-  const expectedLock = formatLock(collected.pins, existingText);
-  if (options.writeLock) {
+  const built = buildLock(collected.pins, existingText, { prune: collected.errors.length === 0 });
+  const expectedLock = built.text;
+  const warnings = [
+    ...built.nestedUnknown.map(
+      (key) =>
+        `${LOCK_REL}: ${key} lists no nested actions (uses:), but an older entry of its repository did; this lint can't resolve them offline, so the older entry stays until gh actions-lock refreshes them`,
+    ),
+    ...built.nestedPartial.map(
+      (key) =>
+        `${LOCK_REL}: ${key} lists no nested actions (uses:), but another version of it, still pinned elsewhere, does; refresh with gh actions-lock if it has some too. This warning clears once one version is pinned everywhere`,
+    ),
+  ];
+  if (!options.writeLock) {
+    for (const key of built.dropped) {
+      errors.push(
+        `${LOCK_REL}: unused dependency ${key} (no uses: line this lint reads pins it); run node scripts/lint-contract.mjs --write-lock`,
+      );
+    }
+  }
+  if (options.writeLock && built.unreadable) {
+    // Rewriting from nothing would drop every owner_id/repo_id and nested
+    // entry, as pruning on an incomplete pin list would.
+    errors.push(`${LOCK_REL}: not valid YAML; fix or remove it before node scripts/lint-contract.mjs --write-lock`);
+  } else if (options.writeLock) {
     mkdirSync(dirname(lockPath), { recursive: true });
     writeFileSync(lockPath, expectedLock);
   }
@@ -1082,7 +1209,7 @@ export function lintRepo(root, options = {}) {
     }
   }
 
-  return { errors, lock: expectedLock, pins: collected.pins };
+  return { errors, warnings, lock: expectedLock, pins: collected.pins };
 }
 
 function parseArgs(argv) {
@@ -1112,6 +1239,9 @@ function main(argv = process.argv.slice(2)) {
     return 0;
   }
   const result = lintRepo(args.root, { writeLock: args.writeLock });
+  for (const warning of result.warnings) {
+    process.stderr.write(`::warning::${escapeData(warning)}\n`);
+  }
   if (result.errors.length > 0) {
     for (const error of result.errors) {
       process.stderr.write(`::error::${escapeData(error)}\n`);
