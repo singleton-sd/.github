@@ -62,6 +62,14 @@ test('entries: a second name that is package/package.json on macOS or Windows is
   refused('package/pac\u212aage.json', lands); // Kelvin sign, k on APFS and NTFS
   refused('package/package.j\u200cson', lands); // HFS+ ignores it
   refused('package/\ufeffpackage.json', lands);
+  // Every code point HFS+ ignores, so no range of the fold can be dropped.
+  const ignored = [[0x200c, 0x200f], [0x202a, 0x202e], [0x206a, 0x206f], [0xfeff, 0xfeff]];
+  for (const [first, last] of ignored) {
+    for (let cp = first; cp <= last; cp += 1) {
+      refused(`package/package.json${String.fromCodePoint(cp)}`, lands);
+      refused(`package/package.j${String.fromCodePoint(cp)}son`, lands);
+    }
+  }
   const dots = /has a segment that is empty or '\.' or '\.\.' on Windows or macOS/;
   refused('package/x/.. /package.json', dots);
   refused('package/ /package.json', dots);
@@ -70,6 +78,7 @@ test('entries: a second name that is package/package.json on macOS or Windows is
   refused('package/PACKAG~1.JSO', /8\.3 short-name segment/);
   refused('package/lib~2/x.js', /8\.3 short-name segment/);
   refused('package/ABCDEF~1', /8\.3 short-name segment/);
+  refused('package/PACKA~10.JSO', /8\.3 short-name segment/); // more than one digit
   refused('package/PACKAG~1.JSO.', /8\.3 short-name segment/);
   refused('package/PACKAG~1.JSO ', /8\.3 short-name segment/);
   refused('package/packag~1.jso. .', /8\.3 short-name segment/);
@@ -85,6 +94,7 @@ test('entries: a second name that is package/package.json on macOS or Windows is
   ok('package/dist/vendors~app~20481234.js'); // webpack 4 chunk names
   ok('package/ABCDEF~12.js'); // 9 characters before the extension
   ok('package/a~1.json5'); // a 5-character extension
+  ok('package/a~1.json'); // a 4-character extension is not a short name
   ok('package/.npmignore');
   ok('package/x./a.js'); // trims to x, which is not the manifest
   ok('package/caf\u00e9.js');
