@@ -5,4 +5,6 @@
   `@sha256:<digest>` is now the `docker-digest` warning, in caller workflows
   and in `workflow-templates/`. Pato chose option A: the warning becomes an
   error in the next `v1` release. The starter workflows have no `docker://`
-  steps. Callers on `@v1` see a warning only.
+  steps. Callers on `@v1` see a warning only. Known gap: a `docker://` step
+  inside the caller's own composite or container action is not read yet
+  (.github#426).
