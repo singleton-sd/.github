@@ -776,6 +776,15 @@ function scriptRuns(text, mode = "workflow", entry = BASH, workingDir = false) {
   return runs;
 }
 
+/** Reads a followed file; an error names it, relative to root (.github#417). */
+function readFollowed(path, root, parse = (text) => text) {
+  try {
+    return parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new Error(`${relative(root, path) || path}: ${errorText(error)}`);
+  }
+}
+
 /**
  * The Node command scripts/NAME.sh runs at the start of a command,
  * directly or through a script it calls, or null.
@@ -783,7 +792,7 @@ function scriptRuns(text, mode = "workflow", entry = BASH, workingDir = false) {
 export function scriptNodeCommand(name, root, seen = new Set(), entry = BASH) {
   const path = join(root, "scripts", basename(name));
   if (!existsSync(path)) return null;
-  const source = readFileSync(path, "utf8");
+  const source = readFollowed(path, root);
   if (entry.shell === "shebang") {
     // With no #! line, exec fails and the calling shell runs the file.
     const sh = /^#!/.test(source)
@@ -868,7 +877,7 @@ function loadComposite(uses, root) {
   const name = m[1];
   const path = join(root, "actions", name, "action.yml");
   if (!existsSync(path)) return null;
-  const action = loadYaml(readFileSync(path, "utf8"));
+  const action = readFollowed(path, root, loadYaml);
   return { name, steps: Array.isArray(action?.runs?.steps) ? action.runs.steps : [] };
 }
 

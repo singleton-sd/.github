@@ -731,3 +731,29 @@ test("the CLI prints an uncaught error as one encoded ::error:: line", () => {
   assert.equal(opt.status, 2);
   assert.deepEqual(runnerCommands(opt.stdout + opt.stderr), [], opt.stderr);
 });
+
+// .github#417: an error reading a followed file names that file.
+test("the CLI names a followed composite or script that cannot be read", () => {
+  const script = fileURLToPath(new URL("./check-node-setup.mjs", import.meta.url));
+  const cases = [
+    ["actions/x/action.yml", (root) => {
+      mkdirSync(join(root, "actions", "x"), { recursive: true });
+      writeFileSync(join(root, "actions", "x", "action.yml"), "runs: [unclosed\n");
+    }, "uses: ./actions/x"],
+    ["scripts/d.sh", (root) => mkdirSync(join(root, "scripts", "d.sh"), { recursive: true }), "run: bash \"${RUNNER_TEMP}/github-workflows-src/scripts/d.sh\""],
+  ];
+  for (const [rel, make, step] of cases) {
+    const root = mkdtempSync(join(tmpdir(), "node-setup-417-"));
+    mkdirSync(join(root, ".github", "workflows"), { recursive: true });
+    make(root);
+    writeFileSync(
+      join(root, ".github", "workflows", "w.yml"),
+      `on:\n  workflow_call: {}\njobs:\n  j:\n    runs-on: x\n    steps:\n      - ${step}\n`,
+    );
+    const r = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+    const log = r.stdout + r.stderr;
+    assert.equal(r.status, 2, log);
+    assert.deepEqual(runnerCommands(log), ["error"], log);
+    assert.ok(r.stderr.startsWith(`::error::check-node-setup: ${rel}: `), log);
+  }
+});
