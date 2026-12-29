@@ -46,7 +46,19 @@
   `str.format`, no local imports, a module reached through another one,
   such as `glob.os`, is held to that module's list, and a module may not be
   used as a value or have its name rebound). Every `python3` run needs
-  `-I`, so a python script run by its `#!` line fails. fs write functions
+  `-I`, so a python script run by its `#!` line fails. Python writes are
+  read from the tree (`open` and its kin with a mode that is not a literal,
+  spread arguments, pathlib, `os`, `shutil` and `urlretrieve`): a literal
+  path or an argument of the run is placed, any other path fails; the
+  environment is read only as `os.environ['NAME']`/`.get('NAME')`/
+  `os.getenv('NAME')`. git, gh and `actions/checkout` read `.git/config`,
+  so a write to the whole workspace, or a folder write into a clone in the
+  runner's temp dir, fails with them; a relative path that leaves the
+  workspace (`../../../.gitconfig`) fails. An upper-case name set in an
+  id-token job must be outside every allowed tool's namespace (`TOOL_ENV`:
+  `TAR_OPTIONS`, `NPM_CONFIG_*` including `USERCONFIG`, `AZURE_EXTENSION_*`,
+  `LESSOPEN`, `*_OPTIONS`) unless `ENV_REVIEWED` lists it, and
+  `azure-kv-read.sh` refuses the same names. fs write functions
   count as writes wherever they are named. curl and git take only the
   options the check lists for them (git per subcommand), by exact name, so
   an abbreviation or a glued short value fails. `sh` fails outright

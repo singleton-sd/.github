@@ -63,13 +63,20 @@ and python files and local composite actions it runs) with a strict bash reader,
    Paths are compared after symlinks are resolved; a node file also reads node_modules and package.json
    in every folder above it.
    Writes into .git, PATH directories, ~/.local/bin, shell rc files, ~/.gitconfig, ~/.npmrc or any other
-   absolute path fail.
+   absolute path fail, and so does a relative path that leaves the workspace (../../.. is HOME). git, gh
+   and actions/checkout read .git/config in their folder and every folder above it, so a write there, to
+   its folder or to the whole workspace fails; a folder write into the runner's temp dir (tar x -C, cp -r,
+   mv, gh … download -D) fails with git -C on a clone there. Python writes are read from the syntax tree:
+   a literal path or an argument of the run is placed like a shell write; any other path fails.
 5. Environment. $GITHUB_ENV is read only as echo "NAME=value" >> "$GITHUB_ENV" with a value that does
    not expand (but for $GITHUB_WORKSPACE and $RUNNER_TEMP); any other write, and any write to
    $GITHUB_PATH, fails. Names that change what commands load or run (PATH, BASH_ENV, LD_*, NODE_OPTIONS,
    PYTHON*, GIT_CONFIG*, most npm_config_*, HOME, XDG_*, TMPDIR, GH_CONFIG_DIR, OPENSSL_*, CURL_HOME, …)
    fail in env:, in $GITHUB_ENV, in export and in NAME=value; so does an env: key that is not a plain
-   name (BASH_FUNC_name%%).
+   name (BASH_FUNC_name%%). An upper-case name must also be outside every allowed tool's namespace
+   (TOOL_ENV: TAR_OPTIONS, NPM_CONFIG_*, AZURE_<SECTION>_*, LESSOPEN, *_OPTIONS, …) unless ENV_REVIEWED
+   lists it. Python reads the environment only as os.environ['NAME'], os.environ.get('NAME') or
+   os.getenv('NAME') with a literal NAME.
 6. Steps. A remote action, and a reusable workflow a job calls with uses:, must be pinned to a 40-hex
    commit SHA (a reusable workflow of singleton-sd/.github, or one of its actions in OWN_ACTIONS_AT_TAG,
    may use its major tag, @v1: this check runs on it there); a container action (docker://) or a
@@ -254,11 +261,30 @@ def py_module_attr(module, attr):
         mod = importlib.import_module(module)
     except Exception:
         return None
-    return mod if attr is None else getattr(mod, attr, None)
+    if attr is None:
+        return mod
+    obj = getattr(mod, attr, None)
+    if obj is None and isinstance(mod, types.ModuleType) and hasattr(mod, "__path__") and re.fullmatch(r"[a-z]\w*", attr):
+        # a submodule the checker itself has not imported yet (http.client): resolve it the same way every run
+        # (.github#418 round 3)
+        try:
+            obj = importlib.import_module(f"{module}.{attr}")
+        except Exception:
+            obj = None
+    return obj
 
 
-def py_ast_problems(code):
-    """Why python code is outside the allowlist (empty if inside)."""
+PY_PATH_WRITE_METHODS = {"write_text", "write_bytes", "touch", "mkdir", "unlink", "rmdir", "chmod", "lchmod",
+                         "symlink_to", "hardlink_to", "rename", "link_to"}
+PY_OS_WRITE = {"makedirs", "mkdir", "remove", "unlink", "rename", "renames", "replace", "rmdir", "removedirs", "chmod",
+               "symlink", "link", "truncate", "utime", "mkfifo", "mknod", "chown", "lchown"}
+PY_SHUTIL_WRITE = {"copy", "copy2", "copyfile", "copytree", "move", "rmtree", "copymode", "copystat"}
+
+
+def py_ast_problems(code, writes=None):
+    """Why python code is outside the allowlist (empty if inside). writes, if a list, gets each file the code may
+    write: ("lit", path), ("argv", n) for sys.argv[n], ("runner", NAME) for $GITHUB_OUTPUT/$GITHUB_STEP_SUMMARY, or
+    ("unknown", text)."""
     import ast
     try:
         tree = ast.parse(code)
@@ -280,6 +306,12 @@ def py_ast_problems(code):
                 out.append(f"python code imports from {'.' * node.level}{node.module or ''}, which is not on the id-token allowlist")
                 continue
             for a in node.names:
+                if node.module in ("os", "shutil", "io", "codecs") and a.name in PY_OS_WRITE | PY_SHUTIL_WRITE | {"open"}:
+                    out.append(f"python code imports {a.name} from {node.module} by name; call {node.module}.{a.name}")
+                    continue
+                if node.module == "os" and a.name in ("environ", "environb", "getenv", "getenvb"):
+                    out.append(f"python code imports {a.name} from os by name; read os.environ['NAME'] or os.getenv('NAME')")
+                    continue
                 obj = py_module_attr(node.module, a.name) if a.name != "*" else None
                 if a.name == "*" or a.name.startswith("_") or (node.module in PY_RESTRICTED and a.name not in PY_RESTRICTED[node.module]):
                     out.append(f"python code imports {a.name} from {node.module}, which is not on the id-token allowlist")
@@ -353,6 +385,116 @@ def py_ast_problems(code):
             parent = parents.get(node)
             if m is not None and not (isinstance(parent, ast.Attribute) and parent.value is node):
                 out.append(f"python code uses the module {m} as a value, not as module.attribute")
+    if writes is None:
+        writes = []
+    pathlib_used = "pathlib" in aliases.values() or any(isinstance(n, ast.ImportFrom) and n.module == "pathlib" for n in ast.walk(tree))
+
+    def const_str(n):
+        if isinstance(n, getattr(ast, "Index", ())):
+            n = n.value
+        return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
+
+    def env_name(n):
+        """NAME for os.environ['NAME'], os.environ.get('NAME') or os.getenv('NAME'), else None."""
+        if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Attribute) and n.value.attr == "environ" and mod_of(n.value.value) == "os":
+            return const_str(n.slice)
+        if isinstance(n, ast.Call) and n.args and isinstance(n.func, ast.Attribute):
+            f = n.func
+            if f.attr == "getenv" and mod_of(f.value) == "os" or \
+                    f.attr == "get" and isinstance(f.value, ast.Attribute) and f.value.attr == "environ" and mod_of(f.value.value) == "os":
+                return const_str(n.args[0])
+        return None
+
+    def target(n):
+        v = const_str(n)
+        if v is not None:
+            return ("lit", v)
+        if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Attribute) and n.value.attr == "argv" and \
+                mod_of(n.value.value) == "sys":
+            sl = n.slice.value if isinstance(n.slice, getattr(ast, "Index", ())) else n.slice
+            if isinstance(sl, ast.Constant) and isinstance(sl.value, int):
+                return ("argv", sl.value)
+        name = env_name(n)
+        if name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
+            return ("runner", name)
+        if isinstance(n, ast.Call) and len(n.args) == 1 and not n.keywords and (
+                isinstance(n.func, ast.Name) and n.func.id in imported and n.func.id in ("Path", "PurePath", "PosixPath")
+                or isinstance(n.func, ast.Attribute) and n.func.attr in ("Path", "PurePath", "PosixPath") and mod_of(n.func.value) == "pathlib"):
+            return target(n.args[0])
+        return ("unknown", ast.unparse(n)[:60] if hasattr(ast, "unparse") else type(n).__name__)
+
+    def spread(call):
+        return any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords)
+
+    def read_only(mode):
+        v = const_str(mode) if mode is not None else "r"
+        return v is not None and set(v) <= set("rbtU")
+    for node in ast.walk(tree):
+        parent = parents.get(node)
+        called = isinstance(parent, ast.Call) and parent.func is node
+        # .github#418 round 3: os.environ only as os.environ['NAME'] or os.environ.get('NAME'[, default]), and
+        # os.getenv('NAME'[, default]): a name built at run time (GITHUB_ + ENV) or a scan over the environment fails
+        if isinstance(node, ast.Attribute) and node.attr in ("environ", "getenv") and mod_of(node.value) == "os":
+            ok = False
+            if node.attr == "environ":
+                if isinstance(parent, ast.Subscript) and parent.value is node and const_str(parent.slice) is not None:
+                    ok = True
+                elif isinstance(parent, ast.Attribute) and parent.value is node and parent.attr == "get":
+                    call = parents.get(parent)
+                    ok = isinstance(call, ast.Call) and call.func is parent and 1 <= len(call.args) <= 2 and \
+                        not call.keywords and not spread(call) and const_str(call.args[0]) is not None
+            else:
+                ok = called and 1 <= len(parent.args) <= 2 and not parent.keywords and not spread(parent) and \
+                    const_str(parent.args[0]) is not None
+            if not ok:
+                out.append("python code reads the environment other than as os.environ['NAME'], os.environ.get('NAME') "
+                           "or os.getenv('NAME') with a literal NAME")
+        # files the code may write, read from the tree: open() and its kin with a mode that is not a literal of
+        # r, b and t only, spread arguments, pathlib, os and shutil writes, and any of them named but not called
+        if isinstance(node, ast.Name) and node.id == "open" and isinstance(node.ctx, ast.Load) and \
+                node.id not in bound and node.id not in aliases and node.id not in imported:
+            if not called:
+                writes.append(("unknown", "open used as a value"))
+            elif spread(parent) or not read_only(parent.args[1] if len(parent.args) > 1 else
+                                                 next((k.value for k in parent.keywords if k.arg == "mode"), None)):
+                writes.append(target(parent.args[0]) if parent.args and not spread(parent) else ("unknown", "open(*…)"))
+        elif isinstance(node, ast.Attribute):
+            base = mod_of(node.value)
+            if node.attr == "open" and base in ("io", "codecs"):
+                if not called:
+                    writes.append(("unknown", f"{base}.open used as a value"))
+                elif spread(parent) or not read_only(parent.args[1] if len(parent.args) > 1 else
+                                                     next((k.value for k in parent.keywords if k.arg == "mode"), None)):
+                    writes.append(target(parent.args[0]) if parent.args and not spread(parent) else ("unknown", f"{base}.open(*…)"))
+            elif node.attr == "open" and base is None:
+                # Path(…).open(mode): the receiver is the file
+                if not called:
+                    writes.append(("unknown", "a .open method used as a value"))
+                elif spread(parent) or not read_only(parent.args[0] if parent.args else
+                                                     next((k.value for k in parent.keywords if k.arg == "mode"), None)):
+                    writes.append(target(node.value))
+            elif base == "urllib.request" and node.attr == "urlretrieve":
+                if not called or spread(parent):
+                    writes.append(("unknown", "urllib.request.urlretrieve"))
+                else:
+                    dest = parent.args[1] if len(parent.args) > 1 else next((k.value for k in parent.keywords if k.arg == "filename"), None)
+                    if dest is not None:  # with no filename it writes a temp file
+                        writes.append(target(dest))
+            elif base == "os" and node.attr in PY_OS_WRITE or base == "shutil" and node.attr in PY_SHUTIL_WRITE:
+                if not called or spread(parent):
+                    writes.append(("unknown", f"{base}.{node.attr}"))
+                else:
+                    args = list(parent.args) + [k.value for k in parent.keywords if k.arg in ("dst", "dest", "path", "name")]
+                    if base == "shutil" and node.attr not in ("move", "rmtree") and len(parent.args) > 1:
+                        args = args[1:]  # the source is only read
+                    writes.extend(target(a) for a in args) if args else writes.append(("unknown", f"{base}.{node.attr}()"))
+            elif base is None and (node.attr in PY_PATH_WRITE_METHODS or node.attr == "replace" and pathlib_used):
+                if not called or spread(parent):
+                    writes.append(("unknown", f".{node.attr}"))
+                else:
+                    writes.append(target(node.value))
+                    if node.attr in ("rename", "replace", "symlink_to", "hardlink_to", "link_to") and parent.args:
+                        writes.append(target(parent.args[0]))
     return sorted(set(out))
 
 def code_problems(lang, code, github_script=False, reviewed_exec=False):
@@ -1300,7 +1442,7 @@ def _setter(name, func_stack, loop_stack, sub_depth):
 
 # names that change what later commands load or run: never set in an id-token job (env:, $GITHUB_ENV,
 # export, NAME=value)
-DANGER = re.compile(
+DANGER_NAMES = re.compile(
     # the Azure CLI's config folder (extensions, config); the TLS trust and proxy names (a CA the job wrote
     # lets a proxy read the OIDC token)
     # IFS changes how expansions split into words (only IFS=… read is allowed: check_assign); POSIXLY_CORRECT
@@ -1311,11 +1453,61 @@ DANGER = re.compile(
     r"|NODE_OPTIONS|NODE_PATH|PYTHON\w*|PERL5\w*|PERLLIB|RUBYOPT|RUBYLIB|GCONV_PATH"
     # git reads many GIT_* names (GIT_ALLOW_PROTOCOL, GIT_TRACE=FILE, GIT_SEQUENCE_EDITOR, …): only these pass
     r"|GIT_(?!CONFIG_COUNT$|CONFIG_KEY_\d+$|CONFIG_VALUE_\d+$|TERMINAL_PROMPT$|CEILING_DIRECTORIES$|AUTH_TOKEN$"
-    r"|(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)$|HTTP_LOW_SPEED_(?:LIMIT|TIME)$|LFS_SKIP_SMUDGE$)\w+|SSH_ASKPASS|EDITOR|VISUAL|PAGER|BROWSER|(?i:npm_config_)(?!(?i:registry|cache|loglevel|audit|fund|provenance|access|tag|dry_run|yes|userconfig|fetch_retries|fetch_timeout|fetch_retry_\w+)$)\w+"
+    r"|(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)$|HTTP_LOW_SPEED_(?:LIMIT|TIME)$|LFS_SKIP_SMUDGE$)\w+|SSH_ASKPASS|EDITOR|VISUAL|PAGER|BROWSER|(?i:npm_config_)(?!(?i:registry|cache|loglevel|audit|fund|provenance|access|tag|dry_run|yes|fetch_retries|fetch_timeout|fetch_retry_\w+)$)\w+"
     r"|HOME|XDG_\w+|TMPDIR|GH_CONFIG_DIR|GH_\w*PAGER|GH_BROWSER|OPENSSL_\w+|CURL_HOME|WGETRC"
     r"|DOCKER_CONFIG|DOCKER_HOST|BASH_FUNC_\S*|BASH_(?:CMDS|ALIASES|ARGV0|COMPAT|LOADABLES_PATH|XTRACEFD)|COREPACK_\w+|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|CLASSPATH|DOTNET_\w+|AZURE_EXTENSION_\w+"
     r"|GITHUB_(?:ENV|PATH|WORKSPACE|OUTPUT|STATE|STEP_SUMMARY|ACTION_PATH)|RUNNER_(?:TEMP|TOOL_CACHE)|ACTIONS_\w+)$"
 )
+# .github#418 round 3: a name set in an id-token job must be a plain upper-case data name outside every
+# allowed tool's namespace. A tool reads its options from names under its own prefix (TAR_OPTIONS, GZIP,
+# NPM_CONFIG_*, AZURE_<SECTION>_<KEY>, LESSOPEN) and libc, openssl and bash read a fixed set: those fail unless
+# reviewed in ENV_REVIEWED, so a name no tool reads is the only kind that passes.
+TOOL_ENV = re.compile(
+    # npm reads npm_config_* in any case; az reads AZURE_<SECTION>_<KEY> for its config sections and azure-identity
+    # AZURE_AUTHORITY_HOST, AZURE_FEDERATED_TOKEN_FILE and the client credential names
+    r"^(?:AZURE_(?:CORE|EXTENSION|LOGGING|DEFAULTS|CLIENTS|CLOUD|CONFIG|CLI|HTTP|AUTHORITY|FEDERATED|CLIENT_SECRET"
+    r"|CLIENT_CERTIFICATE|USERNAME|PASSWORD|MSAL|IDENTITY|STORAGE)(?:_\w*)?"
+    r"|(?:NPM_CONFIG|NODE|NVM|YARN|PNPM|COREPACK|PYTHON|PIP|UV|GIT|GH|AZ|LD|DYLD|TAR|XZ|ZSTD|BZIP2?|LZ4?|CURL|WGET"
+    r"|SSL|OPENSSL|REQUESTS|JQ|GREP|AWK|SED|SORT|FIND|XDG|LC|TERMINFO|MALLOC|GLIBC|BASH|DOCKER|SSH|GPG|GNUPG|KRB5"
+    r"|PERL5?|RUBY|JAVA|DOTNET|AWS|GOOGLE|CLOUDSDK|KUBE|HELM|GO|CARGO|RUSTUP|HIST|COMP|ACTIONS|RUNNER)_\w*"
+    r"|PYTHON\w*|PERL\w*|LESS\w*|MAN(?:PAGER|PATH|OPT|SECT|WIDTH)|SSLKEYLOG\w*|GNUPGHOME|GZIP|BZIP2?|LANG|LANGUAGE"
+    r"|LOCPATH|GCONV_PATH|NLSPATH|TZ|TZDIR|TERM|SHELL|TMP|TEMP|TMPDIR|HOSTALIASES|RES_OPTIONS|LOCALDOMAIN|EDITOR"
+    r"|VISUAL|PAGER|BROWSER|INPUTRC|(?:WGET|NET|CURL)RC|KUBECONFIG|CLASSPATH|AWKPATH|INFOPATH|CDPATH|PATH|HOME"
+    r"|\w*(?:_OPTIONS|_OPTS|_OPT|CONFIG|_CONF|HOME|PAGER|EDITOR|BROWSER|ASKPASS|_PROGRAM|_COMMAND|_CMD|_HOOK|_PROXY"
+    r"|_PRELOAD|_LIBRARY|_LIBRARY_PATH|_EXEC_PATH|_PLUGINS?))$")
+# names under a tool's prefix that only carry data, each read by hand: what the tool does with it
+ENV_REVIEWED = re.compile(
+    # git identity, the -c pairs (each value checked by git_setting_ok), prompts and timeouts
+    r"^(?:GIT_(?:CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|TERMINAL_PROMPT|CEILING_DIRECTORIES|AUTH_TOKEN"
+    r"|(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)|HTTP_LOW_SPEED_(?:LIMIT|TIME)|LFS_SKIP_SMUDGE)"
+    # gh's token and the repository it acts on (GH_HOST is not: it moves where the token goes)
+    r"|GH_TOKEN|GH_REPO|GH_PROMPT_DISABLED|GH_NO_UPDATE_NOTIFIER"
+    # setup-node's registry token (written into the npmrc setup-node made), npm's registry, cache and flags
+    r"|NODE_AUTH_TOKEN|(?i:npm_config_(?:registry|cache|loglevel|audit|fund|provenance|access|tag|dry_run|yes"
+    r"|fetch_retries|fetch_timeout|fetch_retry_\w+))"
+    # azure/login and az's identity names: which tenant, client and subscription to sign in to
+    r"|AZURE_(?:CLIENT_ID|TENANT_ID|SUBSCRIPTION_ID)"
+    r")$")
+
+
+class _Danger:
+    """DANGER.match(name): a name that changes what later commands load or run, or one in a tool's namespace."""
+
+    @staticmethod
+    def match(name):
+        name = str(name)
+        if DANGER_NAMES.match(name):
+            return True
+        if ENV_REVIEWED.match(name):
+            return False
+        if re.search(r"[a-z]", name):
+            # tools read upper-case names; the lower-case ones they read are the proxy names and npm's, yarn's and
+            # pnpm's config in any case (npm_config_userconfig)
+            return bool(re.match(r"(?i)(?:npm_config_|yarn_|pnpm_|.*_proxy$)", name))
+        return bool(TOOL_ENV.match(name))
+
+
+DANGER = _Danger()
 # builtins that run nothing else (trap, eval, exec with a command, command, source, mapfile -C are read apart)
 BUILTINS = {
     "echo", "printf", "test", "[", "[[", "((", "true", "false", ":", "exit", "return", "break", "continue", "set",
@@ -1390,7 +1582,7 @@ GIT_NEUTRAL = {("core.hookspath", "/dev/null"), ("core.fsmonitor", "false"), ("c
 # there): ${{ runner.temp }}/NAME, or that path only when the action logs in itself
 AZ_DIR = re.compile(r"\$\{\{\s*runner\.temp\s*\}\}/[\w.-]+|\$\{?RUNNER_TEMP\}?/[\w.-]+|\"\$\{?RUNNER_TEMP\}?/[\w.-]+\""
                     r"|\$\{\{ inputs\.login == 'true' && format\('\{0\}/[\w.-]+', runner\.temp\) \|\| '' \}\}")
-ENV_NEUTRAL = {("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_SYSTEM", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1"),
+ENV_NEUTRAL = {("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no"), ("YARN_IGNORE_PATH", "1"), ("LC_ALL", "C"), ("LANG", "C"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_SYSTEM", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1"),
                ("GIT_CONFIG_NOSYSTEM", "true"), ("GIT_TEMPLATE_DIR", ""), ("GIT_PAGER", "cat"), ("PAGER", "cat")}
 
 
@@ -1920,19 +2112,32 @@ class State:
         path = self.resolve(word, cwd, must_exist=False)
         if path is not None:
             rel = os.path.relpath(path, os.path.realpath(self.ctx.root))
+            if rel == ".." or rel.startswith("../"):
+                return "unplaced"  # ../../.. from the workspace is HOME (~/.gitconfig, ~/.local/bin) (.github#418 round 3)
             return ("repo", rel)
+        if ".." in re.split(r"""[/"']""", raw or ""):
+            return "unplaced"
         if word.subs or "${{" in word.raw or "$" in word.raw.split("/", 1)[0]:
             return "unplaced"  # its value names the file: it could be $GITHUB_ENV, $GITHUB_PATH or a PATH dir
         if cwd is None:
             return "unplaced"  # a relative path after cd to a folder the check does not know (~, /usr/local/bin)
         return ("any", None)
 
-    def record_write(self, word, cwd, what, kind="write"):
+    def record_write(self, word, cwd, what, kind="write", folder=False):
+        """folder: the write can create any file under the word (tar x -C, cp -r, mv, gh … download -D), so a git
+        repository's .git/config among them."""
+        if ".git" in re.split(r"""[/"']""", word.raw or ""):
+            self.fail(f"writes {word.raw} ({what}), into a .git folder git reads config from")
+            return
         if word.glob:
             # a glob or {a,b} list: the check does not expand it, so it could name any file
             self.ctx.writes.append((None, f"{self.where} ({what}: {word.raw} expands)", kind))
             return
         cls = self.write_class(word, cwd)
+        if cls == "outside" and folder and self.where not in FOLDER_WRITE_REVIEWED:
+            # a folder in the runner's temp dir: it could be a clone git -C runs in (.github#418 round 3)
+            self.ctx.writes.append(("@outside", f"{self.where} ({what})", kind))
+            return
         if cls in ("null", "outside"):
             return
         if cls == "env" and self.where in SHELL_ENV_REVIEWED:
@@ -2339,7 +2544,15 @@ class State:
     def run_file(self, c, path, args, cwd, runner):
         ctx = self.ctx
         rel = os.path.relpath(path, os.path.realpath(ctx.root))
-        _, runs_args = scan_file(ctx, path, self.where, cwd, self.env, runner)
+        first = 1 if runner.startswith("python") else 2  # python3 F A: sys.argv[1] is A; node F A: process.argv[2]
+
+        def argv_write(k, args=args, first=first):
+            if not first <= k < first + len(args):
+                return False
+            self.record_write(args[k - first], cwd, f"{rel} writes it")
+            return True
+        _, runs_args = scan_file(ctx, path, self.where, cwd, self.env, runner, argv_write=argv_write,
+                                 argv_key=tuple(w.raw for w in args))
         n = CODE_WRITE_REVIEWED.get(rel)
         if isinstance(n, dict):  # {subcommand: argument}: other subcommands write nothing
             sub = args[0].lit if args else None
@@ -2554,7 +2767,16 @@ class State:
                 if words[i + 1].lit is None:
                     self.fail(f"runs {words[0].lit} {words[i].lit} with code the check cannot read ({words[i + 1].raw})")
                 else:
-                    scan_code(self.ctx, lang, words[i + 1].lit, f"{self.where} ({words[0].lit} {words[i].lit})")
+                    rest_args = words[i + 2:]
+                    first = 1 if lang.startswith("python") else 1
+
+                    def argv_write(k, args=rest_args, first=first):
+                        if not first <= k < first + len(args):
+                            return False
+                        self.record_write(args[k - first], cwd, f"{words[0].lit} code writes it")
+                        return True
+                    scan_code(self.ctx, lang, words[i + 1].lit, f"{self.where} ({words[0].lit} {words[i].lit})",
+                              argv_write=argv_write, cwd=cwd)
                 return
             if words[i].lit not in opts_ok:
                 self.fail(f"runs {words[0].lit} {words[i].raw}, which is not on the id-token allowlist")
@@ -2572,7 +2794,7 @@ class State:
                         return False
                     self.record_write(args[k - first], cwd, f"{words[0].lit} code writes it")
                     return True
-                scan_code(self.ctx, lang, body[0], f"{self.where} (here-doc)", argv_write=argv_write)
+                scan_code(self.ctx, lang, body[0], f"{self.where} (here-doc)", argv_write=argv_write, cwd=cwd)
                 self.module_dir(lang, words, cwd)
                 return
             self.fail(f"runs {words[0].lit} on its input, which the check cannot read")
@@ -2645,6 +2867,14 @@ class State:
                 not (target.lit and re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*", target.lit) and ".." not in target.lit.split("/")):
             self.fail(f"runs git -C {target.raw}, a repository whose config the check cannot read (only one this text clones)")
             return
+        # .github#418 round 3: git reads .git/config (core.fsmonitor, filters, credential helpers run programs) in
+        # the repository it finds from its folder up: no step may write any of them but git itself
+        if target is None:
+            self.git_config_read(cwd)
+        elif self.dir_of(target, cwd) is not None:
+            self.git_config_read(self.dir_of(target, cwd))
+        elif target.raw in self.clone_dests() and not (target.lit and cwd is not None and not target.lit.startswith("/")):
+            self.ctx.runs.append(("@outside/.git/config", self.where))
         if target is not None and target.lit and cwd is not None and self.dir_of(target, cwd) is None:
             # a workspace folder a step makes (a checkout path): git reads its .git/config, so no step may write
             # into it but git itself
@@ -2706,9 +2936,9 @@ class State:
             if all((a.lit or "").startswith("-") and a.lit not in ("--source", "-s") for a in before) and args[k + 1:]:
                 for a in args[k + 1:]:
                     if a.glob or a.lit is None or a.lit.startswith(":"):
-                        self.ctx.writes.append((None, f"{self.where} (git {sub} -- {a.raw})", "write"))
+                        self.ctx.writes.append((None, f"{self.where} (git {sub} -- {a.raw})", "git"))
                     else:
-                        self.record_write(a, cwd if target is None else self.dir_of(target, cwd), f"git {sub} -- {a.raw}")
+                        self.record_write(a, cwd if target is None else self.dir_of(target, cwd), f"git {sub} -- {a.raw}", kind="git")
                 return
         if sub in GIT_TREE:
             if sub == "clone":
@@ -2733,14 +2963,14 @@ class State:
                     k += 1
                 dest = pos[1] if len(pos) > 1 else None
                 if dest is None:
-                    self.ctx.writes.append((None, f"{self.where} (git clone)", "write"))
+                    self.ctx.writes.append((None, f"{self.where} (git clone)", "git"))
                 else:
-                    self.record_write(dest, cwd, "git clone")
+                    self.record_write(dest, cwd, "git clone", kind="git")
                 return
             if target is not None:
-                self.record_write(target, cwd, f"git -C {target.raw} {sub}")
+                self.record_write(target, cwd, f"git -C {target.raw} {sub}", kind="git")
             else:
-                self.ctx.writes.append((None if cwd is None else os.path.relpath(cwd, os.path.realpath(self.ctx.root)), f"{self.where} (git {sub})", "write"))
+                self.ctx.writes.append((None if cwd is None else os.path.relpath(cwd, os.path.realpath(self.ctx.root)), f"{self.where} (git {sub})", "git"))
             return
         self.fail(f"runs git {sub}, which is not on the id-token allowlist")
 
@@ -2763,6 +2993,23 @@ class State:
         if len(rest) != 2 or rest[0].startswith("-") or not git_setting_ok(rest[0], None if rest[1] == "\0value" else rest[1]):
             self.fail(f"runs git config {' '.join(lits)}, a setting or form the check does not allow")
 
+    def git_config_read(self, folder):
+        """git (or gh, which runs git) in folder: it reads .git/config there or in the first folder above it."""
+        root = os.path.realpath(self.ctx.root)
+        if folder is None:
+            self.ctx.runs.append(("./*", self.where))
+            self.ctx.runs.append(("@outside/.git/config", self.where))
+            return
+        rel = os.path.relpath(folder, root)
+        if rel == ".." or rel.startswith("../"):
+            self.ctx.runs.append(("@outside/.git/config", self.where))
+            return
+        while True:
+            self.ctx.runs.append((os.path.normpath(os.path.join(rel, ".git/config")), self.where))
+            if rel in (".", ""):
+                break
+            rel = os.path.dirname(rel) or "."
+
     def clone_dests(self):
         """The raw words this text clones into (git clone … DEST), the only folders git -C may name outside the
         workspace: git wrote their config itself."""
@@ -2780,6 +3027,7 @@ class State:
 
     def cmd_gh(self, c, words, cwd):
         self.cli_writes("gh", words, cwd)
+        self.git_config_read(cwd)  # gh runs git to find the repository and for clone, checkout and sync
         args = [w.lit for w in words[1:]]
         if not args or args[0] is None:
             self.fail("runs gh with a subcommand the check cannot read")
@@ -2797,16 +3045,18 @@ class State:
             return
         if args[:2] in (["release", "download"], ["run", "download"], ["repo", "clone"], ["gist", "clone"]):
             out = None
+            folder = False
             for flag in ("-D", "--dir", "-O", "--output"):
                 if flag in args and args.index(flag) + 2 <= len(args):
                     out = words[1 + args.index(flag) + 1]
+                    folder = flag in ("-D", "--dir")
             if args[1] == "clone":
                 pos = [w for w in words[3:] if not w.raw.startswith("-")]
                 out = pos[1] if len(pos) > 1 else None
             if out is None:
                 self.ctx.writes.append((None if cwd is None else os.path.relpath(cwd, os.path.realpath(self.ctx.root)), f"{self.where} (gh {args[0]} {args[1]})", "write"))
             else:
-                self.record_write(out, cwd, f"gh {args[0]} {args[1]}")
+                self.record_write(out, cwd, f"gh {args[0]} {args[1]}", folder=folder or args[1] in ("clone", "download") and args[0] != "release")
 
     WRITE_OPT = re.compile(r"--?(?:o|O|D|f|d|p|output|output-file|output-dir|file|dir|directory|destination|path|"
                            r"download-path|archive|log-file|cache-dir)(?:=.*)?$")
@@ -2846,7 +3096,7 @@ class State:
             if out is None:
                 self.ctx.writes.append((None, f"{self.where} (az download)", "write"))
             else:
-                self.record_write(out, cwd, "az download")
+                self.record_write(out, cwd, "az download", folder=any(a and a.endswith("download-batch") for a in args))
 
     CURL_SHORT_VALUE = set("oDcKdHuXAebTwxrmEFCYyzUQPt")  # short options that take a value
     # curl options the check allows, by exact name: curl takes any unique prefix of a long option (--conf is
@@ -3050,7 +3300,7 @@ class State:
                                             f"{self.where} (ln {dest.raw})", "write"))
                     self.ctx.symlink = True
                 return
-            self.record_write(dest, cwd, name)
+            self.record_write(dest, cwd, name, folder=name == "mv" or (name == "cp" and any(a and re.fullmatch(r"-\w*[aRr]\w*|--recursive|--archive", a) for a in lits)))
             if name == "ln" and any(a and re.fullmatch(r"-\w*s\w*", a) for a in lits):
                 self.ctx.symlink = True
             if name == "cp" and any(a and re.fullmatch(r"-\w*[aRrPd]\w*", a) for a in lits):
@@ -3084,7 +3334,7 @@ class State:
                 if cval is None:
                     self.ctx.writes.append((None if cwd is None else os.path.relpath(cwd, os.path.realpath(self.ctx.root)), f"{self.where} (tar x)", "write"))
                 else:
-                    self.record_write(cval, cwd, "tar x")
+                    self.record_write(cval, cwd, "tar x", folder=True)
             elif "c" in letters and fval is not None and fval.lit != "-":
                 self.record_write(fval, cwd, "tar c")
 
@@ -3174,7 +3424,35 @@ class State:
         return False
 
 
-def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write=None):
+def py_place_write(ctx, where, rel, kind, val, cwd, argv_write):
+    """A file python code writes (py_ast_problems): a literal path or an argument is placed like a shell write; any
+    other path could be $GITHUB_ENV, ~/.gitconfig or .git/config, so it fails (.github#418 round 3)."""
+    root = os.path.realpath(ctx.root)
+    if kind == "runner":
+        return
+    if kind == "argv" and argv_write is not None and argv_write(val):
+        return
+    if kind == "lit":
+        parts = val.split("/")
+        if ".git" in parts:
+            ctx.fail(where, f"python code writes {val}, into a .git folder git reads config from")
+            return
+        if ".." not in parts and (val in ("/dev/null", "/dev/stdout", "/dev/stderr") or val.startswith("/tmp/")):
+            return
+        if val.startswith(("/", "~")):
+            ctx.fail(where, f"python code writes {val}, outside the workspace and the runner's temp dir")
+            return
+        if cwd is not None and ".." not in parts:
+            ctx.writes.append((os.path.relpath(os.path.normpath(os.path.join(cwd, val)), root), f"{where} (python code writes {val})", "write"))
+            return
+    what = f"sys.argv[{val}]" if kind == "argv" else val
+    if rel in CODE_WRITE_REVIEWED:
+        ctx.writes.append((None, f"{where} (python code writes {what})", "write"))
+        return
+    ctx.fail(where, f"python code writes {what}, a path the check cannot place (only a literal path or an argument of the run is placed)")
+
+
+def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write=None, cwd=None):
     """node or python code: no package manager, shell or path subprocess; no $GITHUB_ENV/$GITHUB_PATH write
     unless the file is reviewed; local imports are read too."""
     rel = os.path.relpath(path, os.path.realpath(ctx.root)) if path else None
@@ -3191,8 +3469,11 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
                 ctx.fail(where, f"runs {rel}, a node file not reviewed in NODE_REVIEWED at this content (sha256 {digest}); "
                                 "review every process it starts and file it writes, then pin it there")
     elif lang.startswith("python"):
-        for problem in py_ast_problems(code):
+        writes = []
+        for problem in py_ast_problems(code, writes):
             ctx.fail(where, problem)
+        for kind, val in sorted(set(writes), key=str):
+            py_place_write(ctx, where, rel, kind, val, cwd, argv_write)
     for problem in code_problems(lang, code, github_script, rel in CODE_EXEC_REVIEWED):
         ctx.fail(where, problem)
     if SYMLINK_CODE.search(code):
@@ -3200,7 +3481,7 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
     if TOKEN_READ.search(code):
         ctx.token.append(f"{where} ({lang} code)")
     rest = code
-    if argv_write is not None:
+    if argv_write is not None and lang == "node":
         # inline code: a write to its own argument is placed by that word; any other write is not
         for m in ARGV_WRITE.finditer(code):
             if not argv_write(int(m.group(1) or m.group(2))):
@@ -3219,7 +3500,7 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
                          r"""|\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*['"](?:node:)?fs(?:/promises)?['"]""", rest):
         if re.search(r"(?<![\w$.])" + re.escape(m.group(1) or m.group(2)) + r"\s*\[", rest):
             rest += "\nfs['computed']"
-    if CODE_WRITE.search(rest) and rel not in CODE_WRITE_REVIEWED:
+    if lang == "node" and CODE_WRITE.search(rest) and rel not in CODE_WRITE_REVIEWED:
         ctx.writes.append((None, f"{where} ({lang} code that writes files)", "write"))
     if CODE_ENV.search(code) and rel not in CODE_ENV_REVIEWED:
         ctx.fail(where, "code writes or names $GITHUB_ENV/$GITHUB_PATH (or exportVariable/addPath), which the check does not read")
@@ -3250,7 +3531,7 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
                 ctx.fail(where, f"node code imports {m.group(1)}, which is not a file in this repository")
 
 
-def scan_file(ctx, path, where, cwd, env, runner, parse_=None, unreadable_=None):
+def scan_file(ctx, path, where, cwd, env, runner, parse_=None, unreadable_=None, argv_write=None, argv_key=()):
     """Read a repo file as the command that runs it would. Returns (functions it defines, runs its arguments)."""
     rel = os.path.relpath(path, os.path.realpath(ctx.root))
     ctx.runs.append((rel, where))
@@ -3286,12 +3567,13 @@ def scan_file(ctx, path, where, cwd, env, runner, parse_=None, unreadable_=None)
         if interp == "sh":
             ctx.fail(rel, f"its #! line ({first!r}) names sh, which runs dash on ubuntu runners: dash reads shell text differently from bash (the check reads bash), so use bash")
             return {}, False
-    key = (path, lang, cwd if lang == "shell" else None, tuple(sorted((str(k), str(v)) for k, v in env.items())) if lang == "shell" else ())
+    key = (path, lang, cwd if lang in ("shell", "python") else None, tuple(sorted((str(k), str(v)) for k, v in env.items())) if lang == "shell" else (),
+           argv_key if lang == "python" else ())
     if key in ctx.seen:
         return ctx.seen[key]
     ctx.seen[key] = ({}, False)
     if lang != "shell":
-        scan_code(ctx, lang, text, rel, path)
+        scan_code(ctx, lang, text, rel, path, argv_write=argv_write if lang == "python" else None, cwd=cwd)
         result = ({}, False)
     else:
         result = check_text(ctx, text, rel, cwd, os.path.dirname(path), env)
@@ -3329,8 +3611,20 @@ def env_in_temp(env):
     return bool(re.fullmatch(r"\$\{\{\s*runner\.temp\s*\}\}/[\w./-]+", v)) and ".." not in v
 
 
+# files whose copies into a clone in the runner's temp dir were read by hand: each refuses a .git entry (and
+# symlinks) in what it copies before it copies, so the copy cannot replace the clone's .git/config
+FOLDER_WRITE_REVIEWED = {
+    "scripts/pages-publish-production.sh",  # find "$SITE_DIST" -iname .git (and -type l) fails first; then cp -R
+}
+# NPM_CONFIG_USERCONFIG points npm at an npmrc, which can name programs (git=…): only where a person read every
+# step that writes that file. self-test's npm-publish-ok writes it once, from fixed text (python3 -I - >"$NPMRC").
+USERCONFIG_REVIEWED = {(".github/workflows/self-test.yml: job 'npm-publish-ok'", "${{ runner.temp }}/npm-publish.npmrc")}
+
+
 def env_checks(ctx, env, where):
     for k, v in env.items():
+        if str(k) == "NPM_CONFIG_USERCONFIG" and any(where.startswith(j) and str(v) == val for j, val in USERCONFIG_REVIEWED):
+            continue
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(k)):
             ctx.fail(where, f"env sets {k!r}, which is not a plain name (BASH_FUNC_name%% defines a function)")
             continue
@@ -3419,6 +3713,17 @@ def scan_steps(ctx, steps, env, where, cwd, depth=0, job_shell=""):
                 if LOCAL_LOAD.search(script):
                     ctx.fail(swhere, "github-script loads local code, which the check does not follow")
             action_writes(ctx, uses, given, swhere)
+            if re.match(r"^actions/checkout@", uses):
+                p = str((given if isinstance(given, dict) else {}).get("path") or ".")
+                if "$" in p or ".." in p.split("/") or p.startswith("/"):
+                    ctx.runs.append(("./*", swhere))
+                else:
+                    rel = os.path.normpath(p)
+                    while True:
+                        ctx.runs.append((os.path.normpath(os.path.join(rel, ".git/config")), swhere))
+                        if rel in (".", ""):
+                            break
+                        rel = os.path.dirname(rel) or "."
         if step.get("shell") and not re.match(r"^(?:bash|sh)(?:\s|$)", str(step["shell"])):
             ctx.fail(swhere, f"shell {step['shell']!r} is not bash or sh, so the check cannot read its run:")
         elif step.get("shell") and not plain_shell(step["shell"]):
@@ -3500,7 +3805,9 @@ def scan_job(root, path, doc, name, job, findings):
     shells = [str(((d or {}).get("run") or {}).get("shell") or "") for d in (doc.get("defaults"), job.get("defaults"))]
     scan_steps(ctx, job.get("steps"), env, where, cwd, job_shell=shells[1] or shells[0])
     for run, rwhere in dict.fromkeys(ctx.runs):
-        for mark, wwhere, _ in ctx.writes:
+        for mark, wwhere, kind in ctx.writes:
+            if kind == "git" and run.endswith(".git/config"):
+                continue  # git writes only index paths, and git refuses any path with a .git part (verify_path)
             if conflicts(mark, run):
                 ctx.fail(rwhere, f"runs or reads {run}, which this job may write ({wwhere})")
                 break

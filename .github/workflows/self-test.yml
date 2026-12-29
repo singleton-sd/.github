@@ -1125,14 +1125,14 @@ jobs:
 
       - name: Assert failure steps failed
         env:
-          NODE_AUTH: ${{ steps.node-auth.outcome }}
+          AUTH_OUTCOME: ${{ steps.node-auth.outcome }}
           NPM_TOKEN_OUTCOME: ${{ steps.npm-token.outcome }}
           PRIVATE: ${{ steps.private.outcome }}
         run: |
           set -euo pipefail
           failed=0
-          if [ "$NODE_AUTH" != failure ]; then
-            echo "::error::node-auth outcome is ${NODE_AUTH}, expected failure"
+          if [ "$AUTH_OUTCOME" != failure ]; then
+            echo "::error::node-auth outcome is ${AUTH_OUTCOME}, expected failure"
             failed=1
           else
             echo "OK NODE_AUTH_TOKEN failed"
