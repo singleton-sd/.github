@@ -112,16 +112,20 @@ export function listCallerWorkflowFiles(root) {
 // to targets inside the repository and never into a directory twice. A
 // link out of the repository, or an entry that can't be read, is returned
 // in `skipped` with the reason, so it is reported rather than passed.
-export function walkCallerActionFiles(root, boundary = root) {
+export function walkCallerActionFiles(root, boundary = root, exclude = []) {
   const files = [];
   const skipped = [];
   let realRoot;
+  let realScan;
   try {
     realRoot = realpathSync(boundary);
+    realScan = realpathSync(root);
   } catch {
     return { files, skipped };
   }
-  const inside = (real) => real === realRoot || real.startsWith(realRoot + sep);
+  const within = (real, base) => real === base || real.startsWith(base + sep);
+  const inside = (real) => within(real, realRoot);
+  const excluded = (real) => exclude.some((base) => within(real, base));
   const seen = new Set();
   let startReal = "";
   const isActionName = (name) => name === "action.yml" || name === "action.yaml";
@@ -139,6 +143,17 @@ export function walkCallerActionFiles(root, boundary = root) {
         skipped.push({ path: dir, reason: "is a symbolic link out of the repository" });
         return;
       }
+      if (excluded(real)) {
+        skipped.push({ path: dir, reason: EXCLUDED_REASON });
+        return;
+      }
+      // A start directory that is the scan root or a parent of it
+      // (actions -> . or ..) would walk all of it, the checkout root
+      // included (.github#428).
+      if (start && within(realScan, real)) {
+        skipped.push({ path: dir, reason: "is a symbolic link to a parent directory" });
+        return;
+      }
       if (start) startReal = real;
       // A link up to a parent (actions/all -> ..) would walk the whole
       // checkout, the shared one security-scan adds included: report it.
@@ -154,11 +169,11 @@ export function walkCallerActionFiles(root, boundary = root) {
       return;
     }
     // The runner loads action.yml, and action.yaml only when there is no
-    // action.yml file (the same test as resolveLocalAction).
+    // action.yml file, wherever a link to it leads (the same test as
+    // resolveLocalAction; .github#428).
     let hasYml = false;
     try {
-      const yml = realpathSync(join(real, "action.yml"));
-      hasYml = inside(yml) && statSync(yml).isFile();
+      hasYml = statSync(join(real, "action.yml")).isFile();
     } catch {
       hasYml = false;
     }
@@ -179,6 +194,10 @@ export function walkCallerActionFiles(root, boundary = root) {
         const target = realpathSync(join(real, name));
         if (!inside(target)) {
           if (relevant) skipped.push({ path, reason: "is a symbolic link out of the repository" });
+          continue;
+        }
+        if (excluded(target)) {
+          if (relevant) skipped.push({ path, reason: EXCLUDED_REASON });
           continue;
         }
         const stat = statSync(target);
@@ -225,7 +244,7 @@ function localStepUses(loaded) {
 // repository root: <path>/action.yml, else <path>/action.yaml. Returns
 // { file } (null when there is none) or { skipped } when the path leaves
 // the repository.
-function resolveLocalAction(root, uses) {
+function resolveLocalAction(root, uses, exclude = []) {
   const dir = join(root, uses.slice(2));
   const lexical = relative(root, dir);
   if (lexical === ".." || lexical.startsWith(`..${sep}`)) {
@@ -248,6 +267,9 @@ function resolveLocalAction(root, uses) {
     if (real !== realRoot && !real.startsWith(realRoot + sep)) {
       return { skipped: { path: file, reason: "is a symbolic link out of the repository" } };
     }
+    if (exclude.some((base) => real === base || real.startsWith(base + sep))) {
+      return { skipped: { path: file, reason: EXCLUDED_REASON } };
+    }
     try {
       if (statSync(real).isFile()) return { file };
     } catch {
@@ -255,6 +277,21 @@ function resolveLocalAction(root, uses) {
     }
   }
   return { file: null };
+}
+
+// security-scan's own checkout of this repository sits inside the
+// caller's workspace; its actions are not the caller's (.github#428).
+const EXCLUDED_REASON = "is in a directory the scan excludes (the shared checkout)";
+
+// A real path, or the resolved path when it can't be resolved (.github#428:
+// a symbolic link in the workspace path would otherwise make every message
+// a ../ path).
+function realOrResolved(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
 }
 
 // Findings from a caller's action.yml are warnings for one v1 release, then
@@ -478,7 +515,9 @@ export function checkCallerContract(root, options = {}) {
   const localRefs = [];
   // The runner resolves uses: ./path from the checkout root, which differs
   // from root when security-scan's working_directory is set.
-  const repoRoot = options.repoRoot ? resolve(options.repoRoot) : root;
+  const repoRoot = realOrResolved(options.repoRoot ? options.repoRoot : root);
+  const scanRoot = realOrResolved(root);
+  const exclude = (options.exclude || []).filter(Boolean).map(realOrResolved);
 
   if (files.length === 0) {
     errors.push({
@@ -529,7 +568,7 @@ export function checkCallerContract(root, options = {}) {
   // scoped to the scan root (working_directory); a uses: ./path resolves
   // from the checkout root, as the runner resolves it. Links may point
   // anywhere in the checkout.
-  const walked = walkCallerActionFiles(root, repoRoot);
+  const walked = walkCallerActionFiles(scanRoot, repoRoot, exclude);
   const actionFiles = [];
   const seenFiles = new Set();
   const skippedKeys = new Set();
@@ -548,7 +587,7 @@ export function checkCallerContract(root, options = {}) {
     for (const ref of refs) {
       let resolved;
       try {
-        resolved = resolveLocalAction(repoRoot, ref);
+        resolved = resolveLocalAction(repoRoot, ref, exclude);
       } catch (err) {
         unread({ path: join(repoRoot, ref.slice(2)), reason: `could not be checked (${err && err.name ? err.name : "error"})` });
         continue;
@@ -608,6 +647,7 @@ function parseArgs(argv) {
   const args = {
     root: process.cwd(),
     repoRoot: "",
+    exclude: [],
     bannedStepsPath: DEFAULT_BANNED,
     enforceBannedSteps: true,
     jsonOut: "",
@@ -622,6 +662,11 @@ function parseArgs(argv) {
       i += 1;
     } else if (arg.startsWith("--root=")) {
       args.root = arg.slice("--root=".length);
+    } else if (arg === "--exclude") {
+      if (argv[i + 1]) args.exclude.push(argv[i + 1]);
+      i += 1;
+    } else if (arg.startsWith("--exclude=")) {
+      args.exclude.push(arg.slice("--exclude=".length));
     } else if (arg === "--repo-root") {
       args.repoRoot = argv[i + 1] || "";
       i += 1;
@@ -659,7 +704,7 @@ export function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   if (args.help) {
     process.stdout.write(
-      "Usage: node scripts/check-caller-contract.mjs [--root DIR] [--repo-root DIR] [--banned-steps PATH] [--enforce-banned-steps true|false] [--json-out PATH]\n",
+      "Usage: node scripts/check-caller-contract.mjs [--root DIR] [--repo-root DIR] [--exclude DIR]... [--banned-steps PATH] [--enforce-banned-steps true|false] [--json-out PATH]\n",
     );
     return 0;
   }
@@ -667,6 +712,7 @@ export function main(argv = process.argv.slice(2)) {
     bannedStepsPath: args.bannedStepsPath,
     enforceBannedSteps: args.enforceBannedSteps,
     repoRoot: args.repoRoot,
+    exclude: args.exclude,
   });
   for (const warning of result.warnings) {
     process.stderr.write(`::warning::${escapeData(warning.message)}\n`);
