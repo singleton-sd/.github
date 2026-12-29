@@ -118,7 +118,7 @@ import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { loadYaml } from "./check-caller-contract.mjs";
-import { escapeData, escapeProperty, printable } from "./workflow-command.mjs";
+import { errorText, escapeData, escapeProperty, printable } from "./workflow-command.mjs";
 
 // A command word, not part of a path or name (node_modules, .node, --node).
 const NODE_COMMAND = /(?:^|[\s;&|(`"'])(node|npm|npx|pnpm|corepack)(?=[\s"']|$)/;
@@ -776,6 +776,15 @@ function scriptRuns(text, mode = "workflow", entry = BASH, workingDir = false) {
   return runs;
 }
 
+/** Reads a followed file; an error names it, relative to root (.github#417). */
+function readFollowed(path, root, parse = (text) => text) {
+  try {
+    return parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new Error(`${relative(root, path) || path}: ${errorText(error)}`);
+  }
+}
+
 /**
  * The Node command scripts/NAME.sh runs at the start of a command,
  * directly or through a script it calls, or null.
@@ -783,7 +792,7 @@ function scriptRuns(text, mode = "workflow", entry = BASH, workingDir = false) {
 export function scriptNodeCommand(name, root, seen = new Set(), entry = BASH) {
   const path = join(root, "scripts", basename(name));
   if (!existsSync(path)) return null;
-  const source = readFileSync(path, "utf8");
+  const source = readFollowed(path, root);
   if (entry.shell === "shebang") {
     // With no #! line, exec fails and the calling shell runs the file.
     const sh = /^#!/.test(source)
@@ -868,7 +877,7 @@ function loadComposite(uses, root) {
   const name = m[1];
   const path = join(root, "actions", name, "action.yml");
   if (!existsSync(path)) return null;
-  const action = loadYaml(readFileSync(path, "utf8"));
+  const action = readFollowed(path, root, loadYaml);
   return { name, steps: Array.isArray(action?.runs?.steps) ? action.runs.steps : [] };
 }
 
@@ -994,7 +1003,7 @@ export function main(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--root") root = argv[++i];
     else if (argv[i].startsWith("-")) {
-      console.error(`unknown option ${argv[i]}`);
+      console.error(printable(`unknown option ${argv[i]}`));
       return 2;
     } else files.push(argv[i]);
   }
@@ -1037,6 +1046,16 @@ export function main(argv) {
   return 0;
 }
 
+// .github#311: anything main does not catch (a missing workflows folder, a
+// followed file that cannot be read) is one encoded ::error:: line, not
+// Node's raw report; exit 2, as for an unreadable workflow.
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  process.exit(main(process.argv.slice(2)));
+  let code;
+  try {
+    code = main(process.argv.slice(2));
+  } catch (error) {
+    console.error(`::error::${escapeData(`check-node-setup: ${errorText(error)}`)}`);
+    code = 2;
+  }
+  process.exit(code);
 }
