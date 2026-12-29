@@ -23,6 +23,9 @@ const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(THIS_DIR, "..");
 const LOCK_REL = join(".github", "workflows", "actions.lock");
 const SHA_USES = /^(.+)@([0-9a-fA-F]{40})$/;
+// A docker:// step pinned to an image digest. A tag can be moved, so the
+// image a job runs could change with no diff (.github#410).
+const DOCKER_DIGEST_USES = /^docker:\/\/[^@\s]+@sha256:[0-9a-f]{64}$/;
 // A block-style uses: line. The key and the value may each be quoted
 // ("uses": "x@sha"); both are valid YAML and pass actionlint (.github#407).
 // Flow mappings ({ uses: x }) are not read.
@@ -1038,6 +1041,14 @@ export function collectThirdPartyPins(root, pinsByFile = new Map()) {
       }
     }
     for (const pin of filePins) {
+      if (pin.uses.startsWith("docker://")) {
+        // Digest-pinned images are not lock entries: actions.lock (schema
+        // v0.0.3) lists repository actions only.
+        if (!DOCKER_DIGEST_USES.test(pin.uses)) {
+          errors.push(`${rel}: unpinned uses: ${pin.uses} (pin docker:// images by @sha256:<digest>)`);
+        }
+        continue;
+      }
       if (isLocalUses(pin.uses)) {
         continue;
       }
@@ -1333,6 +1344,19 @@ export function lintRepo(root, options = {}) {
     if (!loaded || typeof loaded !== "object") {
       usesErrors.push(`${rel}: expected a mapping`);
       continue;
+    }
+    // A Docker container action names its image under runs.image, not
+    // uses: (.github#410).
+    // The runner matches using: docker and the docker:// prefix without
+    // regard to case (actions/runner ActionManifestManager, ActionManager);
+    // the digest itself must stay lowercase hex.
+    const image = loaded.runs && String(loaded.runs.using).toLowerCase() === "docker" ? loaded.runs.image : undefined;
+    if (
+      typeof image === "string" &&
+      image.slice(0, 9).toLowerCase() === "docker://" &&
+      !DOCKER_DIGEST_USES.test(`docker://${image.slice(9)}`)
+    ) {
+      usesErrors.push(`${rel}: unpinned runs.image: ${image} (pin docker:// images by @sha256:<digest>)`);
     }
     const reusable = hasWorkflowCall(onBlock(loaded));
     const composite = loaded.runs && loaded.runs.using === "composite";

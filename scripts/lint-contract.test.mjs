@@ -521,6 +521,55 @@ test("self-test caller check reads job uses:, not text in a run: script (.github
 });
 
 
+test("docker:// uses must be pinned by digest and stay out of the lock (.github#410)", () => {
+  const digest = `sha256:${"c".repeat(64)}`;
+  const cases = {
+    tag: ["docker://alpine:3.20", true],
+    bare: ["docker://alpine", true],
+    "registry and tag": ["docker://ghcr.io/org/img:latest", true],
+    "short digest": ["docker://alpine@sha256:abc", true],
+    "tag and digest": [`docker://alpine:3.20@${digest}`, false],
+    digest: [`docker://ghcr.io/org/img@${digest}`, false],
+  };
+  for (const [name, [uses, refused]] of Object.entries(cases)) {
+    const root = tempRoot();
+    passingTree(root);
+    write(root, ".github/workflows/probe.yml", probeWorkflow(`      - uses: ${uses}\n`));
+    const result = lintRepo(root, { writeLock: true });
+    const message = `.github/workflows/probe.yml: unpinned uses: ${uses} (pin docker:// images by @sha256:<digest>)`;
+    if (refused) {
+      assert.ok(result.errors.includes(message), `${name}: ${result.errors.join("\n")}`);
+    } else {
+      assert.deepEqual(result.errors, [], name);
+      assert.doesNotMatch(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8"), /docker:/, name);
+    }
+  }
+  // A Docker container action's runs.image too; a Dockerfile is built from
+  // the repository, so it isn't an image reference.
+  // The runner reads using: and the docker:// prefix in any case.
+  const images = [
+    ["docker", "docker://ghcr.io/org/img:latest", true],
+    ["Docker", "docker://alpine:3", true],
+    ["DOCKER", "docker://alpine:3", true],
+    ["docker", "DOCKER://alpine:3", true],
+    ["docker", "Docker://alpine:3", true],
+    ["docker", `docker://ghcr.io/org/img@${digest}`, false],
+    ["Docker", `DOCKER://ghcr.io/org/img@${digest}`, false],
+    ["docker", `docker://img@sha256:${"C".repeat(64)}`, true],
+    ["docker", "Dockerfile", false],
+  ];
+  for (const [using, image, refused] of images) {
+    const root = tempRoot();
+    passingTree(root);
+    write(root, "actions/img/action.yml", `name: img\ndescription: x\nruns:\n  using: ${using}\n  image: ${image}\n`);
+    const errors = lintRepo(root).errors;
+    assert.equal(errors.includes(`actions/img/action.yml: unpinned runs.image: ${image} (pin docker:// images by @sha256:<digest>)`), refused, `${image}: ${errors.join("\n")}`);
+    if (!refused) {
+      assert.deepEqual(errors, [], image);
+    }
+  }
+});
+
 test("missing permissions: {} fails", () => {
   const root = tempRoot();
   passingTree(root);
