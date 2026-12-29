@@ -630,11 +630,16 @@ test("self-test release-oidc-subject: Dependabot runs are probed; only Dependabo
   assert.equal(out({ ...pr, ...ready, GITHUB_ACTOR: "dependabot[bot]" }), "probe=reject");
   assert.equal(out({ ...pr, ...ready, GITHUB_ACTOR: "someone" }), "probe=reject");
   assert.equal(out({ ...main, ...ready, GITHUB_ACTOR: "dependabot[bot]" }), "probe=accept");
-  const skipped = /^::warning::This Dependabot run got no OIDC token or no release variables/;
-  for (const drop of ["ACTIONS_ID_TOKEN_REQUEST_URL", "AZURE_RELEASE_CLIENT_ID", "AZURE_TENANT_ID"]) {
-    assert.match(out({ ...pr, ...ready, [drop]: "", GITHUB_ACTOR: "dependabot[bot]" }), skipped, drop);
+  const skipped = (names) =>
+    `::warning::This Dependabot run is missing: ${names}; the OIDC subject was not checked (.github#401).`;
+  const named = { ACTIONS_ID_TOKEN_REQUEST_URL: "OIDC-token", AZURE_RELEASE_CLIENT_ID: "AZURE_RELEASE_CLIENT_ID", AZURE_TENANT_ID: "AZURE_TENANT_ID" };
+  for (const [drop, name] of Object.entries(named)) {
+    assert.equal(out({ ...pr, ...ready, [drop]: "", GITHUB_ACTOR: "dependabot[bot]" }), skipped(name), drop);
   }
-  assert.match(out({ ...main, GITHUB_ACTOR: "dependabot[bot]" }), skipped);
+  assert.equal(
+    out({ ...main, GITHUB_ACTOR: "dependabot[bot]" }),
+    skipped("OIDC-token AZURE_RELEASE_CLIENT_ID AZURE_TENANT_ID"),
+  );
   assert.equal(out({ ...pr, ...ready, HEAD_REPO: "fork/.github" }), "Fork PR: no OIDC token; skipping.");
   assert.equal(out({ ...pr, HEAD_REPO: "" }), "Fork PR: no OIDC token; skipping.");
 });
@@ -658,4 +663,31 @@ test("self-test release-oidc-subject: anyone else without a token fails in the r
   );
   assert.equal(noVars.status, 1);
   assert.match(noVars.stderr, /::error::AZURE_RELEASE_CLIENT_ID must be a GUID/);
+});
+
+// self-test pages-deploy-app-live (.github#404): every push to main runs the
+// live deploy, whoever the actor, and the check refuses a dry run there.
+test("self-test pages live deploy: no push to main may run dry, Dependabot's included", () => {
+  const site = loadJob("self-test.yml", "pages-deploy-app-live-site");
+  const mode = site.steps.find((s) => s.id === "mode");
+  assert.equal(mode.env.DRY_RUN, "${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}");
+  assert.doesNotMatch(JSON.stringify(site), /dependabot/i);
+  const check = loadJob("self-test.yml", "pages-deploy-app-live-check");
+  const step = check.steps.find((s) => s.run && s.run.includes("smoke-live.mjs"));
+  const { dir } = workspace();
+  const run = (env) =>
+    spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+      cwd: dir,
+      env: { PATH: process.env.PATH, GITHUB_STEP_SUMMARY: join(dir, "summary.md"), GITHUB_SHA: "abc", ...env },
+      encoding: "utf8",
+    });
+  const main = { DRY_RUN: "true", GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
+  for (const actor of ["dependabot[bot]", "someone"]) {
+    const r = run({ ...main, GITHUB_ACTOR: actor });
+    assert.equal(r.status, 1, actor);
+    assert.match(r.stdout, /::error::A push to main ran the live deploy dry/);
+  }
+  const pr = run({ DRY_RUN: "true", GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge", GITHUB_ACTOR: "dependabot[bot]" });
+  assert.equal(pr.status, 0, pr.stderr);
+  assert.match(pr.stdout, /^OK pull_request on refs\/pull\/1\/merge: dry run/);
 });
