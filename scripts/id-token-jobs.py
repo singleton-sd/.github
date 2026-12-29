@@ -1736,6 +1736,7 @@ CODE_WRITE_REVIEWED = {
     "scripts/release-version-push.mjs": None,  # $GITHUB_OUTPUT
     "scripts/lib-release.mjs": None,  # $GITHUB_OUTPUT, a mkdtemp folder, package.json "version" (writeVersions)
     "scripts/assets-publish.mjs": {"sync-pages": 1},  # sync-pages SITE …: copies into SITE; $GITHUB_OUTPUT
+    "scripts/commands-stopped.mjs": None,  # the file $COMMANDS_STOPPED_RAN names (NODE_RUNS_ARGS places it)
 }  # node code that writes $GITHUB_ENV: reviewed (.github#271)
 # shell that writes $GITHUB_ENV in another form: reviewed. azure-kv-read.sh writes NAME<<DELIM blocks through
 # $TARGET_FILE and refuses the DANGER names itself.
@@ -1765,6 +1766,9 @@ NODE_REVIEWED = {
     "scripts/run-directly.mjs": "9b79a2efce5cab4086211aae9981f813e3677cd26d5c0b27101634ca835d9ceb",
     # singleton-sd/db-template's: GitHub API reads (fetch), a GITHUB_STEP_SUMMARY append; no process
     "scripts/audit-direct-pushes.mjs": "d4258b40400a29bd4d1a47f6a97b19e30df96862de992de86a03e51dbc5a81a1",
+    # runs its arguments (spawnSync(argv[0], argv.slice(1)), no shell) between ::stop-commands:: lines and writes
+    # only the file $COMMANDS_STOPPED_RAN names; imports run-directly.mjs and workflow-command.mjs
+    "scripts/commands-stopped.mjs": "b5fd33d23f46c38d57a62a4ae661643e91de59496da6c78d48c6da6916e96a4a",
     # string escaping for workflow commands; no process, no write
     "scripts/workflow-command.mjs": "61608c0bf94fb7a8a29063a6c85b3251a9a69019bf71462e316ff616d75e4f65",
 }
@@ -1772,7 +1776,11 @@ CODE_EXEC_REVIEWED = {
     "scripts/lib-release.mjs",  # git (reads, add/commit/tag/push of the release), npm view, gh api/release
     "scripts/release-version-push.mjs",  # git with hooks off: reads, fetch from a bundle into refs, tag, push
     "scripts/assets-publish.mjs",  # git log/merge-base (reads) and tar -xO (to stdout)
+    "scripts/commands-stopped.mjs",  # its arguments, read as a command (NODE_RUNS_ARGS)
 }
+# node files that run their arguments as a command (no shell): the check reads the arguments as one, and the
+# name of the env variable that names the one file each writes (its value must be in the runner's temp dir)
+NODE_RUNS_ARGS = {"scripts/commands-stopped.mjs": "COMMANDS_STOPPED_RAN"}
 
 
 class Ctx:
@@ -2564,6 +2572,17 @@ class State:
                 self.record_write(args[n], cwd, f"{rel} writes into it")
             else:
                 ctx.writes.append((None, f"{self.where} ({rel} with no folder argument)", "write"))
+        if rel in NODE_RUNS_ARGS:
+            name = NODE_RUNS_ARGS[rel]
+            raw = next((w.raw.split("=", 1)[1] for w in c.assigns if w.raw.startswith(name + "=")), None)
+            if raw is None and name in self.env:
+                raw = str(self.env[name])
+            if raw is not None and self.value_class(raw) != "outside":
+                self.fail(f"runs {rel} with {name}={raw}, a file it writes outside the runner's temp dir or the check cannot place")
+            if not args:
+                self.fail(f"runs {rel} with no command")
+            else:
+                self.command(c, args, cwd)
         if runs_args and args:
             self.command(c, args, cwd)
 

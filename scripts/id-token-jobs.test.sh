@@ -2014,4 +2014,20 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+# commands-stopped.mjs (main, .github#387) runs its arguments: they are read as a command, and the file it writes
+# must be in the runner's temp dir
+cp "$ROOT/scripts/commands-stopped.mjs" "$ROOT/scripts/run-directly.mjs" "$ROOT/scripts/workflow-command.mjs" "$T/scripts/"
+for steps in \
+  $'      - run: COMMANDS_STOPPED_RAN="$RUNNER_TEMP/r" node scripts/commands-stopped.mjs npx evil' \
+  $'      - run: COMMANDS_STOPPED_RAN="$RUNNER_TEMP/r" node scripts/commands-stopped.mjs bash -c "npx evil"' \
+  $'      - run: |\n          COMMANDS_STOPPED_RAN=r12/ok.sh node scripts/commands-stopped.mjs git status\n          ./r12/ok.sh' \
+  $'      - run: node scripts/commands-stopped.mjs'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+uses_job $'      - run: COMMANDS_STOPPED_RAN="$RUNNER_TEMP/r" node scripts/commands-stopped.mjs git status'
+python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused commands-stopped git status: $(cat "$T/out")"
+echo "OK accepted: commands-stopped.mjs git status"
 echo "id-token-jobs: all cases passed"
