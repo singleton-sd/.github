@@ -17,6 +17,8 @@ import {
   parseUsesLines,
   loadYaml,
   collectThirdPartyPins,
+  LOAD_YAML_PY,
+  USES_NODES_PY,
 } from "./lint-contract.mjs";
 import { runnerCommands } from "./workflow-command.mjs";
 
@@ -486,12 +488,12 @@ test("a file that doesn't parse turns off lock pruning (.github#407)", () => {
   const locked = readFileSync(join(root, ".github/workflows/actions.lock"), "utf8");
   assert.match(locked, /only\/here@/);
   assert.notEqual(locked, generated.lock);
-  // Valid for GitHub, but a date isn't JSON: loadYaml fails on it. The pin
-  // is now a flow mapping, which the line fallback can't see either.
+  // A repeated key: loadYaml fails on it. The pin is now a flow mapping,
+  // which the line fallback can't see either.
   write(
     root,
     ".github/workflows/probe.yml",
-    probeWorkflow(`      - {uses: only/here@${PROBE_SHA}}\n`).replace("permissions: {}\n", "permissions: {}\nenv: {SINCE: 2026-01-01}\n"),
+    probeWorkflow(`      - {uses: only/here@${PROBE_SHA}}\n`).replace("permissions: {}\n", "permissions: {}\nenv: {A: 1, A: 2}\n"),
   );
   const result = lintRepo(root, { writeLock: true });
   assert.ok(result.errors.some((e) => e.startsWith(".github/workflows/probe.yml: YAML parse error")), result.errors.join("\n"));
@@ -499,6 +501,8 @@ test("a file that doesn't parse turns off lock pruning (.github#407)", () => {
     parseLock(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8")).dependencies,
     parseLock(locked).dependencies,
   );
+  // It has no generated block, so there is none to report as not checked.
+  assert.ok(!result.errors.some((e) => e.includes("generated-nested-pins")), result.errors.join("\n"));
 });
 
 test("self-test caller check reads job uses:, not text in a run: script (.github#407)", () => {
@@ -1139,6 +1143,217 @@ jobs:
   );
   const repaired = lintRepo(root, { writeLock: true }).errors;
   assert.deepEqual(repaired, [".github/workflows/self-ci.yml: concurrency groups must not use github.workflow"]);
+});
+
+// A composite with one real nested pin, called from a workflow with a
+// generated block (.github#409).
+function nestedPinTree(root, compositeSteps) {
+  passingTree(root);
+  write(
+    root,
+    "actions/sample/action.yml",
+    `name: Sample\ndescription: Composite fixture\nruns:\n  using: composite\n  steps:\n    - uses: ${AZURE_LINE}\n${compositeSteps}    - name: Write job summary\n      shell: bash\n      env:\n        WORKFLOW_REF: \${{ github.workflow_ref }}\n        HEAD_SHA: \${{ github.sha }}\n      run: echo "\$WORKFLOW_REF \$HEAD_SHA" >> "\$GITHUB_STEP_SUMMARY"\n`,
+  );
+  write(
+    root,
+    ".github/workflows/self-ci.yml",
+    `name: self-ci\non:\n  pull_request:\npermissions: {}\njobs:\n  self-ci:\n    name: self-ci\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - uses: ${PIN_LINE}\n      - run: |\n          uses: ./actions/other\n      - uses: ./actions/sample\n      # BEGIN generated-nested-pins\n      # END generated-nested-pins\n`,
+  );
+  write(root, "actions/other/action.yml", `name: Other\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: other/x@${PROBE_SHA} # v1.0.0\n    - shell: bash\n      run: echo "\${{ github.workflow_ref }} \${{ github.sha }}" >> "\$GITHUB_STEP_SUMMARY"\n`);
+}
+
+test("uses: text in a run: script makes no nested pin (.github#409)", () => {
+  const root = tempRoot();
+  nestedPinTree(root, `    - shell: bash\n      run: |\n        uses: evil/x@${PROBE_SHA} # v1.0.0\n`);
+  const written = lintRepo(root, { writeLock: true });
+  assert.ok(!written.errors.some((e) => e.includes("self-ci.yml")), written.errors.join("\n"));
+  const raw = readFileSync(join(root, ".github/workflows/self-ci.yml"), "utf8");
+  assert.match(raw, /uses: azure\/login@/);
+  // Neither the composite's run: line nor the workflow's run: line naming
+  // ./actions/other is read as a step.
+  assert.doesNotMatch(raw, /evil\/x|other\/x/);
+  assert.doesNotMatch(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8"), /evil\/x/);
+});
+
+test("a composite whose uses: can't all be read leaves the generated block alone (.github#409)", () => {
+  const breaks = {
+    "parse error": (text) => `${text}  broken: [\n`,
+    // A valid mapping of steps, so the file parses.
+    "steps mapping": (text) => text.replace(/ {2}steps:\n[\s\S]*$/, `  steps:\n    login:\n      uses: ${AZURE_LINE}\n`),
+    "uses : line": (text) => text.replace(`    - uses: ${AZURE_LINE}`, `    - uses : ${AZURE_LINE}`),
+    // The whole action as a list item: no runs: at the top.
+    "document list": (text) => `- ${text.replace(/\n(?=.)/g, "\n  ")}`,
+  };
+  for (const [name, edit] of Object.entries(breaks)) {
+    const root = tempRoot();
+    nestedPinTree(root, "");
+    assert.equal(lintRepo(root, { writeLock: true }).errors.join("\n"), "", name);
+    const path = join(root, ".github/workflows/self-ci.yml");
+    const before = readFileSync(path, "utf8");
+    assert.match(before, /uses: azure\/login@/, name);
+    const action = join(root, "actions/sample/action.yml");
+    const edited = edit(readFileSync(action, "utf8"));
+    assert.notEqual(edited, readFileSync(action, "utf8"), name);
+    writeFileSync(action, edited);
+    const errors = lintRepo(root, { writeLock: true }).errors;
+    assert.ok(
+      errors.includes(".github/workflows/self-ci.yml: generated-nested-pins block not checked: actions/sample/action.yml can't be read (see its own errors)"),
+      `${name}: ${errors.join("\n")}`,
+    );
+    assert.equal(readFileSync(path, "utf8"), before, name);
+  }
+});
+
+test("an azure/login line in a run: script doesn't satisfy the nested login pin (.github#409)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  writePagesBuildAppConfigTree(root);
+  const oidcSha = "0e40c2d9fb4139c8715aeae28de50a417e7b72df";
+  write(
+    root,
+    ".github/workflows/pages-build-app-config.yml",
+    appConfigWorkflow().replace(
+      `        uses: ${PIN_LINE}\n`,
+      `        uses: ${PIN_LINE}\n      - uses: ./actions/app-config-read\n      - uses: singleton-sd/.github/actions/azure-oidc-login@${oidcSha} # v1.0.6\n      - run: |\n          uses: ${AZURE_LINE}\n`,
+    ),
+  );
+  lintRepo(root, { writeLock: true });
+  const errors = lintRepo(root).errors;
+  assert.ok(errors.some((e) => e.includes("pages-build-app-config.yml") && e.includes("must SHA-pin nested azure/login")), errors.join("\n"));
+});
+
+test("YAML 1.1 booleans and = are strings, as GitHub reads them (.github#411)", () => {
+  // ON/YES were one True to PyYAML: a repeated key, or, compared as
+  // written, a job silently dropped. GitHub (YAML 1.2) reads two strings.
+  assert.deepEqual(loadYaml("jobs:\n  on: {a: 1}\n  yes: {b: 2}\n  ON: {c: 3}\n"), { jobs: { on: { a: 1 }, yes: { b: 2 }, ON: { c: 3 } } });
+  assert.deepEqual(loadYaml("a: yes\nb: true\nc: False\n"), { a: "yes", b: true, c: false });
+  const root = tempRoot();
+  passingTree(root);
+  write(root, ".github/workflows/probe.yml", probeWorkflow(`      - uses: ${PIN_LINE}\n        env:\n          ON: a\n          YES: b\n          OFF: c\n          NO: d\n`));
+  assert.deepEqual(lintRepo(root).errors, []);
+  // A bare = key is a string, not a parse error.
+  assert.deepEqual(loadYaml("x: {=: 1}\n"), { x: { "=": 1 } });
+  // Keys the data would fold into one are still refused, in any spelling.
+  assert.throws(() => loadYaml('x: {a: 1, "a": 2}\n'), /found duplicate key 'a'/);
+  assert.throws(() => loadYaml("x: {true: 1, True: 2}\n"), /found duplicate key/);
+  // ...including keys that only fold once passed on as JSON.
+  assert.throws(() => loadYaml('jobs:\n  1: {permissions: write-all}\n  "1": {permissions: {}}\n'), /found duplicate key '1'/);
+  assert.throws(() => loadYaml('x: {null: 1, "null": 2}\n'), /found duplicate key 'null'/);
+  // ...and keys Python folds into one: 1 == 1.0 == true.
+  assert.throws(() => loadYaml("a:\n  1: x\n  1.0: y\n"), /found duplicate key 1\.0/);
+  assert.throws(() => loadYaml("a:\n  true: x\n  1: y\n"), /found duplicate key 1/);
+  // A date is a string, as GitHub reads it, not a value JSON can't hold.
+  assert.deepEqual(loadYaml("env: {SINCE: 2024-01-01}\n"), { env: { SINCE: "2024-01-01" } });
+});
+
+test("generated-block markers count only as comment lines of their own (.github#409)", () => {
+  const root = tempRoot();
+  nestedPinTree(root, "");
+  const path = join(root, ".github/workflows/self-ci.yml");
+  writeFileSync(path, readFileSync(path, "utf8").replace("      - uses: ./actions/sample\n", '      - run: grep "# BEGIN generated-nested-pins" self-ci.yml || true\n      - uses: ./actions/sample\n'));
+  assert.equal(lintRepo(root, { writeLock: true }).errors.join("\n"), "");
+  assert.match(readFileSync(path, "utf8"), /run: grep[^\n]*\n {6}- uses: \.\/actions\/sample\n {6}# BEGIN generated-nested-pins\n[\s\S]*uses: azure\/login@/);
+});
+
+test("generated-block markers inside a run: | script don't count (.github#409)", () => {
+  const decoy = "      - name: Decoy\n        run: |\n          # BEGIN generated-nested-pins\n          echo keep-me\n          # END generated-nested-pins\n";
+  // A decoy before the real block: the real block is the one written.
+  const root = tempRoot();
+  nestedPinTree(root, "");
+  const path = join(root, ".github/workflows/self-ci.yml");
+  writeFileSync(path, readFileSync(path, "utf8").replace("      - uses: ./actions/sample\n", `${decoy}      - uses: ./actions/sample\n`));
+  assert.equal(lintRepo(root, { writeLock: true }).errors.join("\n"), "");
+  const written = readFileSync(path, "utf8");
+  assert.ok(written.includes(decoy), written);
+  assert.match(written, /- uses: \.\/actions\/sample\n {6}# BEGIN generated-nested-pins\n[^\n]*\n[\s\S]*uses: azure\/login@/);
+  // A decoy and no real block: the block is missing, and the script is
+  // left as it is.
+  const only = tempRoot();
+  nestedPinTree(only, "");
+  const onlyPath = join(only, ".github/workflows/self-ci.yml");
+  const noBlock = readFileSync(onlyPath, "utf8")
+    .replace("      # BEGIN generated-nested-pins\n      # END generated-nested-pins\n", "")
+    .replace("      - uses: ./actions/sample\n", `${decoy}      - uses: ./actions/sample\n`);
+  writeFileSync(onlyPath, noBlock);
+  const errors = lintRepo(only, { writeLock: true }).errors;
+  assert.ok(errors.some((e) => e.startsWith(".github/workflows/self-ci.yml: missing # BEGIN generated-nested-pins block")), errors.join("\n"));
+  assert.equal(readFileSync(onlyPath, "utf8"), noBlock);
+  // A file that doesn't parse is read by text: two markers are malformed,
+  // not a guess.
+  const broken = tempRoot();
+  nestedPinTree(broken, "");
+  const brokenPath = join(broken, ".github/workflows/self-ci.yml");
+  const twice = `${readFileSync(brokenPath, "utf8").replace("      - uses: ./actions/sample\n", `${decoy}      - uses: ./actions/sample\n`)}  broken: [\n`;
+  writeFileSync(brokenPath, twice);
+  const brokenErrors = lintRepo(broken, { writeLock: true }).errors;
+  assert.ok(brokenErrors.includes(".github/workflows/self-ci.yml: malformed generated-nested-pins block"), brokenErrors.join("\n"));
+  assert.equal(readFileSync(brokenPath, "utf8"), twice);
+});
+
+test("two merge keys in one mapping are a repeated key (.github#411)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  const pinned = `actions/checkout@${"a".repeat(40)}`;
+  write(
+    root,
+    ".github/workflows/probe.yml",
+    `x: &a {uses: evil/x@main}\ny: &b {uses: ${pinned}}\n` + probeWorkflow(`      - <<: *a\n        <<: *b\n        name: two merges\n`),
+  );
+  const errors = lintRepo(root).errors;
+  assert.ok(errors.some((e) => e.startsWith(".github/workflows/probe.yml: YAML parse error: ") && e.includes("found duplicate key '<<'")), errors.join("\n"));
+});
+
+test("jobs, a job, runs or steps of the wrong kind is an error and stops pruning (.github#411)", () => {
+  const only = `only/pin@${PROBE_SHA}`;
+  const cases = {
+    "jobs list": [`name: probe\non: push\npermissions: {}\njobs:\n  - steps:\n      - uses: ${only} # v1.0.0\n`, "jobs at line 5 must be a mapping"],
+    "job list": [`name: probe\non: push\npermissions: {}\njobs:\n  probe:\n    - uses: ${only} # v1.0.0\n`, "jobs.probe at line 6 must be a mapping"],
+    "steps mapping": [`name: probe\non: push\npermissions: {}\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    steps:\n      a:\n        uses: ${only} # v1.0.0\n`, "jobs.probe.steps at line 8 must be a list"],
+  };
+  for (const [name, [text, message]] of Object.entries(cases)) {
+    const root = tempRoot();
+    passingTree(root);
+    write(root, ".github/workflows/probe.yml", probeWorkflow(`      - uses: ${only} # v1.0.0\n`));
+    assert.deepEqual(lintRepo(root, { writeLock: true }).errors, [], name);
+    write(root, ".github/workflows/probe.yml", text);
+    const result = lintRepo(root, { writeLock: true });
+    assert.ok(result.errors.includes(`.github/workflows/probe.yml: ${message}; uses: under it is not read (.github#411)`), `${name}: ${result.errors.join("\n")}`);
+    assert.match(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8"), /only\/pin/, name);
+  }
+  // runs.steps in an action, and runs itself.
+  for (const [body, message] of [
+    ["runs:\n  using: composite\n  steps:\n    a: {uses: x/y@main}\n", "runs.steps at line 6 must be a list"],
+    ["runs:\n  - uses: x/y@main\n", "runs at line 4 must be a mapping"],
+  ]) {
+    const root = tempRoot();
+    passingTree(root);
+    write(root, "actions/probe/action.yml", `name: probe\ndescription: x\n${body}`);
+    const errors = lintRepo(root).errors;
+    assert.ok(errors.includes(`actions/probe/action.yml: ${message}; uses: under it is not read (.github#411)`), errors.join("\n"));
+  }
+  // An empty steps: or jobs: is not a wrong kind.
+  assert.deepEqual(JSON.parse(spawnSync("python3", ["-I", "-c", USES_NODES_PY], { input: "jobs:\n  a:\n    steps:\n", encoding: "utf8" }).stdout).shape, []);
+});
+
+test("the YAML helpers read stdin as UTF-8 under any locale (.github#411)", () => {
+  // LC_ALL=C with UTF-8 mode off: stdin would decode as ASCII.
+  const env = { ...process.env, LC_ALL: "C" };
+  const text = "# caf\u00e9 \u2028\njobs:\n  a:\n    uses: o/r/.github/workflows/x.yml@main\n";
+  const load = spawnSync("python3", ["-I", "-X", "utf8=0", "-c", LOAD_YAML_PY], { input: text, encoding: "utf8", env });
+  assert.equal(load.status, 0, load.stderr);
+  assert.deepEqual(JSON.parse(load.stdout).jobs.a, { uses: "o/r/.github/workflows/x.yml@main" });
+  const nodes = spawnSync("python3", ["-I", "-X", "utf8=0", "-c", USES_NODES_PY], { input: text, encoding: "utf8", env });
+  assert.equal(nodes.status, 0, nodes.stderr);
+  // U+2028 is a YAML line break, so the uses: is on line 5 (index 4).
+  assert.deepEqual(JSON.parse(nodes.stdout).uses, [{ line: 4, value: "o/r/.github/workflows/x.yml@main" }]);
+});
+
+test("using: composite is matched in any case (.github#411)", () => {
+  const root = tempRoot();
+  passingTree(root);
+  write(root, "actions/probe/action.yml", "name: probe\ndescription: x\ninputs:\n  a:\n    required: true\nruns:\n  using: Composite\n  steps: []\n");
+  const errors = lintRepo(root).errors;
+  assert.ok(errors.includes("actions/probe/action.yml: input 'a' must have a description"), errors.join("\n"));
 });
 
 test("a self-test.yml that doesn't parse skips the caller check (.github#407)", () => {
