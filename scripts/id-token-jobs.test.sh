@@ -1889,4 +1889,48 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+# .github#418 round 2 pre-push review: modules reached through other modules, rebinding, str.format,
+# a python #! run, shopt -o, and loader names set by ${NAME=} or arithmetic
+printf 'import glob\nm = glob.os\nprint(m.getpid())\n' >"$T/r14/g1.py"
+printf 'import glob\nglob.os.system("npx evil")\n' >"$T/r14/g2.py"
+printf 'import sys\ndef g(sys):\n    return sys\nprint(sys.flags)\n' >"$T/r14/g3.py"
+printf 'import sys\nm = sys.modules["posix"]\n' >"$T/r14/g4.py"
+printf 'import operator\n' >"$T/r14/g5.py"
+printf 'x = "{0.__class__}".format(1)\n' >"$T/r14/g6.py"
+printf 'from glob import os\nos.system("npx evil")\n' >"$T/r14/g7.py"
+printf 'import pathlib\npathlib.Path("/tmp/x").replace("r12/ok.sh")\n' >"$T/r14/g8.py"
+printf 'import typing\ntyping.get_type_hints(1)\n' >"$T/r14/g9.py"
+printf 'import io\nio.FileIO("r12/ok.sh", "w")\n' >"$T/r14/g10.py"
+printf '#!/usr/bin/env python3\nprint(1)\n' >"$T/r14/she.py"
+chmod +x "$T/r14/she.py"
+for steps in \
+  $'      - run: python3 -I r14/g1.py' \
+  $'      - run: python3 -I r14/g2.py' \
+  $'      - run: python3 -I r14/g3.py' \
+  $'      - run: python3 -I r14/g4.py' \
+  $'      - run: python3 -I r14/g5.py' \
+  $'      - run: python3 -I r14/g6.py' \
+  $'      - run: python3 -I r14/g7.py' \
+  $'      - run: python3 -I r14/g8.py && ./r12/ok.sh' \
+  $'      - run: python3 -I r14/g9.py' \
+  $'      - run: python3 -I r14/g10.py' \
+  $'      - run: ./r14/she.py' \
+  $'      - run: shopt -so posix' \
+  $'      - run: shopt -so keyword' \
+  $'      - run: shopt -s extdebug' \
+  $'      - run: |\n          X="origin0--upload-pack=touch PWNED;"\n          ((IFS=0))\n          git fetch $X' \
+  $'      - run: |\n          unset IFS\n          : "${IFS=/}"' \
+  $'      - run: |\n          set -a\n          : "${BASH_ENV=r12/ok.sh}"'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: shopt -s nullglob globstar' \
+  $'      - run: |\n          n=0\n          (( n += 1 ))'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"

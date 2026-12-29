@@ -86,6 +86,7 @@ import os
 import re
 import shlex
 import sys
+import types
 
 import yaml
 
@@ -133,6 +134,10 @@ def env_of(owner, where, findings):
 # NAME=value word into the command's environment, so it is not here
 SAFE_SHOPT = {"pipefail", "errexit", "nounset", "xtrace", "verbose", "noglob", "noclobber", "errtrace", "functrace",
               "allexport", "noexec"}  # not posix: it keeps an assignment before a special builtin (IFS=/ :)
+SAFE_SHOPT_S = {"nullglob", "failglob", "globstar", "dotglob", "extglob", "nocaseglob", "nocasematch",
+                "inherit_errexit", "globasciiranges", "lastpipe"}
+
+
 def set_opts_problem(words):
     """set/bash options: only literal flags without k, and -o/+o NAME from SAFE_SHOPT, before -- or a name."""
     k = 0
@@ -196,14 +201,15 @@ PY_FUNCS = r"(?:system|popen|getoutput|getstatusoutput|run|call|check_call|check
 # Only these modules may be imported; for the ones that can start processes or change the interpreter, only the
 # listed attributes. No name starting with _ (dunders reach __dict__, __class__, __builtins__), only the listed
 # builtins, and a module that has restricted attributes may only be used as module.attribute.
+# not operator or string (attrgetter and Formatter read attributes named by a string), nor tarfile, zipfile or
+# argparse (they write files the check does not place)
 PY_MODULES = {
-    "json", "sys", "os", "os.path", "re", "pathlib", "secrets", "hashlib", "hmac", "base64", "binascii", "datetime",
-    "time", "typing", "collections", "textwrap", "string", "itertools", "functools", "math", "urllib", "urllib.parse",
-    "urllib.request", "urllib.error", "argparse", "csv", "dataclasses", "enum", "fnmatch", "glob", "io", "shlex",
-    "uuid", "unicodedata", "html", "difflib", "stat", "errno", "copy", "operator", "heapq", "bisect", "traceback",
-    "warnings", "decimal", "fractions", "random", "struct", "zlib", "gzip", "tarfile", "zipfile", "tempfile",
-    "ipaddress", "email.utils", "http", "http.client", "calendar", "pprint", "statistics", "contextlib", "abc",
-    "types", "codecs", "locale", "platform", "posixpath", "shutil",
+    "json", "sys", "os", "os.path", "posixpath", "re", "pathlib", "secrets", "hashlib", "hmac", "base64", "binascii",
+    "datetime", "time", "typing", "collections", "textwrap", "itertools", "functools", "math", "urllib",
+    "urllib.parse", "urllib.request", "urllib.error", "csv", "dataclasses", "enum", "fnmatch", "glob", "io", "shlex",
+    "uuid", "unicodedata", "html", "difflib", "stat", "errno", "copy", "heapq", "bisect", "decimal", "fractions",
+    "random", "struct", "zlib", "tempfile", "ipaddress", "email.utils", "http", "http.client", "calendar", "pprint",
+    "statistics", "contextlib", "abc", "types", "codecs", "platform", "shutil",
 }
 PY_RESTRICTED = {
     "os": {"path", "environ", "getenv", "sep", "linesep", "pathsep", "listdir", "walk", "scandir", "stat", "lstat",
@@ -219,18 +225,36 @@ PY_RESTRICTED = {
     "tempfile": {"mkdtemp", "mkstemp", "TemporaryDirectory", "NamedTemporaryFile", "gettempdir", "TemporaryFile"},
     "codecs": {"open", "decode", "encode", "BOM_UTF8"},
     "http": {"HTTPStatus", "client"},
+    # io.FileIO writes without open(); uuid.getnode can start ip/ifconfig
+    "io": {"StringIO", "BytesIO", "TextIOWrapper", "open", "SEEK_SET", "SEEK_CUR", "SEEK_END",
+           "UnsupportedOperation", "IOBase", "TextIOBase", "DEFAULT_BUFFER_SIZE"},
+    "uuid": {"uuid4", "uuid5", "uuid3", "UUID", "NAMESPACE_DNS", "NAMESPACE_URL", "NAMESPACE_OID", "NAMESPACE_X500"},
+    # get_type_hints evaluates string annotations
+    "typing": {"Any", "Optional", "List", "Dict", "Tuple", "Set", "FrozenSet", "Iterable", "Iterator", "Callable",
+               "Union", "Sequence", "Mapping", "MutableMapping", "NamedTuple", "TypedDict", "cast", "Literal",
+               "Generator", "IO", "TextIO", "BinaryIO", "TYPE_CHECKING", "Type", "TypeVar", "Final", "ClassVar"},
 }
 PY_ENV_WRITE = {"update", "setdefault", "pop", "popitem", "clear"}
 PY_BUILTINS = {
     "print", "len", "str", "int", "float", "bool", "bytes", "bytearray", "list", "dict", "set", "frozenset", "tuple",
     "range", "enumerate", "zip", "map", "filter", "sorted", "reversed", "min", "max", "sum", "any", "all", "abs",
     "round", "isinstance", "repr", "hash", "chr", "ord", "hex", "oct", "bin", "divmod", "pow", "iter", "next", "open",
-    "format", "slice", "ascii", "callable", "id", "memoryview", "complex", "object", "property", "staticmethod",
+    "slice", "ascii", "callable", "id", "memoryview", "complex", "object", "property", "staticmethod",
     "classmethod", "super", "issubclass", "input", "True", "False", "None", "NotImplemented", "Ellipsis",
     "SystemExit", "KeyboardInterrupt", "StopIteration", "GeneratorExit",
 }
 PY_FRAME_ATTRS = {"gi_frame", "gi_code", "f_globals", "f_builtins", "f_locals", "f_back", "f_code", "tb_frame",
                   "tb_next", "co_code", "cr_frame", "ag_frame", "func_globals", "mro"}
+
+
+def py_module_attr(module, attr):
+    """The real stdlib module (attr None) or its attribute, imported in the checker; None if absent."""
+    import importlib
+    try:
+        mod = importlib.import_module(module)
+    except Exception:
+        return None
+    return mod if attr is None else getattr(mod, attr, None)
 
 
 def py_ast_problems(code):
@@ -240,14 +264,15 @@ def py_ast_problems(code):
         tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError) as e:
         return [f"python code the check cannot parse ({type(e).__name__})"]
-    out, aliases, bound = [], {}, set()
+    out, aliases, bound, imported = [], {}, set(), set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 if a.name not in PY_MODULES:
                     out.append(f"python code imports {a.name}, which is not on the id-token allowlist")
                 if a.asname:
-                    aliases[a.asname] = a.name
+                    mod = py_module_attr(a.name, None)
+                    aliases[a.asname] = mod.__name__ if isinstance(mod, types.ModuleType) else a.name
                 else:
                     aliases[a.name.split(".")[0]] = a.name.split(".")[0]
         elif isinstance(node, ast.ImportFrom):
@@ -255,13 +280,15 @@ def py_ast_problems(code):
                 out.append(f"python code imports from {'.' * node.level}{node.module or ''}, which is not on the id-token allowlist")
                 continue
             for a in node.names:
-                full = f"{node.module}.{a.name}"
+                obj = py_module_attr(node.module, a.name) if a.name != "*" else None
                 if a.name == "*" or a.name.startswith("_") or (node.module in PY_RESTRICTED and a.name not in PY_RESTRICTED[node.module]):
                     out.append(f"python code imports {a.name} from {node.module}, which is not on the id-token allowlist")
-                elif full in PY_MODULES or (node.module == "os" and a.name == "path"):
-                    aliases[a.asname or a.name] = full if full in PY_MODULES else "os.path"
+                elif isinstance(obj, types.ModuleType):
+                    if obj.__name__ not in PY_MODULES:
+                        out.append(f"python code imports the module {obj.__name__} through {node.module}")
+                    aliases[a.asname or a.name] = obj.__name__
                 else:
-                    bound.add(a.asname or a.name)
+                    imported.add(a.asname or a.name)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             bound.add(node.name)
         elif isinstance(node, ast.arg):
@@ -275,22 +302,41 @@ def py_ast_problems(code):
         elif isinstance(node, ast.MatchAs) if hasattr(ast, "MatchAs") else False:
             if node.name:
                 bound.add(node.name)
-    restricted_alias = {k: v for k, v in aliases.items() if v in PY_RESTRICTED}
     parents = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
             parents[child] = node
+
+    def mod_of(node):
+        """The module a Name or Attribute chain evaluates to (resolved against the real module, so glob.os is
+        os and os.path is posixpath), or None."""
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            return aliases.get(node.id)
+        if isinstance(node, ast.Attribute):
+            base = mod_of(node.value)
+            if base is None:
+                return None
+            obj = py_module_attr(base, node.attr)
+            return obj.__name__ if isinstance(obj, types.ModuleType) else None
+        return None
+    for name in aliases:
+        if name in bound:
+            out.append(f"python code binds {name}, the name of a module it imports, to something else")
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
             if node.attr.startswith("_") or node.attr in PY_FRAME_ATTRS:
                 out.append(f"python code reads the attribute {node.attr}")
-            base = node.value
-            if isinstance(base, ast.Name) and base.id in restricted_alias and base.id not in bound:
-                mod = restricted_alias[base.id]
-                if node.attr not in PY_RESTRICTED[mod]:
-                    out.append(f"python code uses {mod}.{node.attr}, which is not on the id-token allowlist")
+            if node.attr in ("format", "format_map"):
+                out.append("python code uses str.format, which reads attributes named in the string; use an f-string")
+            base = mod_of(node.value)
+            if base is not None:
+                if base in PY_RESTRICTED and node.attr not in PY_RESTRICTED[base]:
+                    out.append(f"python code uses {base}.{node.attr}, which is not on the id-token allowlist")
+                sub = mod_of(node)
+                if sub is not None and sub not in PY_MODULES:
+                    out.append(f"python code reaches the module {sub} through {base}.{node.attr}")
             # os.environ changed: os.environ[...] = …, os.environ.update(…), del os.environ[...]
-            if isinstance(base, ast.Attribute) and base.attr == "environ" and node.attr in PY_ENV_WRITE:
+            if isinstance(node.value, ast.Attribute) and node.value.attr == "environ" and node.attr in PY_ENV_WRITE:
                 out.append("python code changes os.environ, which later processes inherit")
         elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)) and \
                 isinstance(node.value, ast.Attribute) and node.value.attr == "environ":
@@ -298,12 +344,15 @@ def py_ast_problems(code):
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             if node.id.startswith("_"):
                 out.append(f"python code reads the name {node.id}")
-            elif node.id in restricted_alias and node.id not in bound:
-                if not (isinstance(parents.get(node), ast.Attribute) and parents[node].value is node):
-                    out.append(f"python code uses the module {restricted_alias[node.id]} as a value, not as module.attribute")
-            elif node.id not in bound and node.id not in aliases and node.id not in PY_BUILTINS and \
+            elif node.id not in bound and node.id not in aliases and node.id not in imported and node.id not in PY_BUILTINS and \
                     not re.fullmatch(r"\w*(?:Error|Exception|Warning)", node.id):
                 out.append(f"python code uses {node.id}, which is not a builtin on the id-token allowlist")
+        # a module used as a value (m = glob.os; f(os)): only module.attribute is read
+        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(getattr(node, "ctx", None), ast.Load):
+            m = mod_of(node)
+            parent = parents.get(node)
+            if m is not None and not (isinstance(parent, ast.Attribute) and parent.value is node):
+                out.append(f"python code uses the module {m} as a value, not as module.attribute")
     return sorted(set(out))
 
 def code_problems(lang, code, github_script=False, reviewed_exec=False):
@@ -518,6 +567,9 @@ CODE_WRITE = re.compile(
     # os.symlink / Path.symlink_to (also after os.remove), urlretrieve, open() with a mode that is not a
     # literal, open bound to another name, and fs reached by a computed name (fs['write' + 'FileSync'])
     r"|\bos\.symlink\b|\.symlink_to\b|\.hardlink_to\b|\burlretrieve\b"
+    # pathlib writes (Path.replace moves a file over another; str.replace is caught only with pathlib in the code)
+    r"|\.(?:write_text|write_bytes|touch|rename|mkdir|unlink|rmdir|chmod|lchmod)\s*\("
+    r"|(?s:\bpathlib\b.*\.replace\s*\(|\.replace\s*\(.*\bpathlib\b)"
     r"|\bopen\s*\([^,()]*,\s*(?!(?:encoding|errors|newline|buffering|closefd|opener)\s*=)[A-Za-z_][\w.]*\s*[,)]"
     r"|\bmode\s*=\s*[A-Za-z_]|=\s*open\b(?!\s*\()|\b(?:fs|fsp|promises|fsPromises)\s*\[")
 # a write to the runner's step summary or output file, named straight from the environment: not a repo file
@@ -2039,6 +2091,19 @@ class State:
                 if re.match(r"""['"]?[A-Za-z_]\w*\[[^\]]*[$`]""", w.raw):
                     self.fail(f"passes {w.raw} to {head}: bash evaluates the subscript as arithmetic")
                     return
+        # a loader name (IFS, BASH_ENV, PATH, …) set by ${NAME=…}/${NAME:=…} or by arithmetic ((IFS=0)): the
+        # same change as NAME=… (.github#418 round 2 pre-push review)
+        for w in c.assigns + c.words + c.arrays + [r[2] for r in c.redirs]:
+            for m in re.finditer(r"\$\{([A-Za-z_]\w*):?=", w.raw):
+                if DANGER.match(m.group(1)):
+                    self.fail(f"sets {m.group(1)} with ${{{m.group(1)}=…}}, which changes what commands load or run")
+                    return
+        for text in self.arith_texts(c):
+            for m in re.finditer(r"(?<![\w$])([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)|(?:\+\+|--)\s*([A-Za-z_]\w*)", text):
+                name = m.group(1) or m.group(2)
+                if DANGER.match(name):
+                    self.fail(f"sets {name} in arithmetic, which changes what commands load or run")
+                    return
         if self.where in ARITH_REVIEWED:
             return
         for text in self.arith_texts(c):
@@ -2386,9 +2451,21 @@ class State:
             self.ctx.token.append(f"{self.where} (env prints the environment)")
 
     def cmd_shopt(self, c, words, cwd):
-        # expand_aliases makes an alias (any shell text, set with alias or BASH_ALIASES) run as a command
-        if any(w.lit is None or w.lit == "expand_aliases" for w in words[1:]):
-            self.fail("runs shopt expand_aliases (or a name the check cannot read), which turns aliases into commands")
+        # an allowlist (.github#418): expand_aliases turns aliases into commands, and shopt -o sets the set -o
+        # options (posix, keyword); only these glob and error options, and -o only with SAFE_SHOPT names
+        flags = "".join(w.lit[1:] for w in words[1:] if w.lit and w.lit.startswith("-"))
+        for w in words[1:]:
+            if w.lit is None:
+                self.fail(f"runs shopt {w.raw}, an option the check cannot read")
+                return
+            if w.lit.startswith("-"):
+                if set(w.lit[1:]) - set("supqo"):
+                    self.fail(f"runs shopt {w.lit}, which is not on the id-token allowlist")
+                    return
+                continue
+            if w.lit not in (SAFE_SHOPT if "o" in flags else SAFE_SHOPT_S):
+                self.fail(f"runs shopt {w.lit}, an option that is not on the id-token allowlist")
+                return
 
     def cmd_set(self, c, words, cwd):
         if len(words) == 1:
@@ -3193,7 +3270,9 @@ def scan_file(ctx, path, where, cwd, env, runner, parse_=None, unreadable_=None)
     elif interp == "node":
         lang = "node"
     elif re.fullmatch(r"python3?", interp):
-        lang = "python"
+        # run by its #! line python has no -I: it imports from the script's folder (.github#418)
+        ctx.fail(rel, f"is run by its #! line ({first!r}), so python runs without -I; run it as python3 -I {rel}")
+        return {}, False
     else:
         ctx.fail(rel, f"its #! line ({first!r}) names an interpreter the check does not allow")
         return {}, False
