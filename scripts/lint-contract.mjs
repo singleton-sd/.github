@@ -653,24 +653,32 @@ export function formatLock(pins, existingText = "", options = {}) {
 //   (nested actions of a third-party composite, which only gh actions-lock
 //   resolves);
 // - owner_id and repo_id carry over to a new SHA of the same repository;
-// - nestedUnknown: entries with no uses: whose repository has an older entry
-//   that listed some. This offline lint can't know the new nested actions, so
+// - nestedUnknown: entries with no uses: while an unpinned older version of
+//   the same action lists some. This offline lint can't know the new nested actions, so
 //   it keeps the old entry and its nested ones, and warns on every run until
 //   gh actions-lock refreshes them.
+// - nestedPartial: the same, but the version that lists uses: is still
+//   pinned elsewhere (a partial bump). The new version may truly have none,
+//   so the warning says it clears once one version is pinned everywhere.
 // prune: false keeps every existing entry (the pin list is incomplete when
 // collecting it reported errors, and pruning would lose entries).
 export function buildLock(pins, existingText = "", { prune = true } = {}) {
   let existingDeps = {};
+  let unreadable = false;
   if (existingText) {
     try {
       const loaded = loadYaml(existingText);
-      if (loaded && typeof loaded === "object") {
-        if (loaded.dependencies && typeof loaded.dependencies === "object") {
-          existingDeps = loaded.dependencies;
-        }
+      const deps = loaded && typeof loaded === "object" && !Array.isArray(loaded) ? loaded.dependencies : undefined;
+      if (deps && typeof deps === "object" && !Array.isArray(deps)) {
+        existingDeps = deps;
+      } else if (loaded != null && (deps != null || typeof loaded !== "object" || Array.isArray(loaded))) {
+        // An empty or comment-only lock loads as null: regenerate it.
+        // A lock of the wrong shape can't be read either (.github#400).
+        unreadable = true;
       }
     } catch {
       existingDeps = {};
+      unreadable = true;
     }
   }
   const dependencies = { ...existingDeps };
@@ -717,22 +725,31 @@ export function buildLock(pins, existingText = "", { prune = true } = {}) {
     }
   };
   reach(pinKeys);
+  // What pins reach, before !prune keeps everything: the partial-bump check
+  // must tell a pinned older version from a merely kept one.
+  const pinned = new Set(keep);
   if (!prune) {
     reach(Object.keys(dependencies));
   }
   const hasNested = (dep) => Array.isArray(dep && dep.uses) && dep.uses.length > 0;
   const nestedUnknown = [];
-  for (const key of [...keep].sort()) {
+  const nestedPartial = [];
+  for (const key of [...pinned].sort()) {
     if (hasNested(dependencies[key])) {
       continue;
     }
     const action = lockKeyAction(key);
+    // Any other version counts, also one still pinned elsewhere (a partial
+    // bump): its uses: say this action has nested ones.
     const olds = Object.keys(dependencies).filter(
-      (old) => !keep.has(old) && lockKeyAction(old) === action && hasNested(dependencies[old]),
+      (old) => old !== key && lockKeyAction(old) === action && hasNested(dependencies[old]),
     );
-    if (olds.length > 0) {
+    const unpinned = olds.filter((old) => !pinned.has(old));
+    if (unpinned.length > 0) {
       nestedUnknown.push(key);
-      reach(olds);
+      reach(unpinned);
+    } else if (olds.length > 0) {
+      nestedPartial.push(key);
     }
   }
   const dropped = Object.keys(dependencies).filter((key) => !keep.has(key)).sort();
@@ -790,7 +807,7 @@ export function buildLock(pins, existingText = "", { prune = true } = {}) {
       }
     }
   }
-  return { text: body, dropped, nestedUnknown };
+  return { text: body, dropped, nestedUnknown, nestedPartial, unreadable };
 }
 
 export function parseLock(text) {
@@ -1155,16 +1172,28 @@ export function lintRepo(root, options = {}) {
   const existingText = existsSync(lockPath) ? readFileSync(lockPath, "utf8") : "";
   const built = buildLock(collected.pins, existingText, { prune: collected.errors.length === 0 });
   const expectedLock = built.text;
-  const warnings = built.nestedUnknown.map(
-    (key) =>
-      `${LOCK_REL}: ${key} lists no nested actions (uses:), but an older entry of its repository did; this lint can't resolve them offline, so the older entry stays until gh actions-lock refreshes them`,
-  );
+  const warnings = [
+    ...built.nestedUnknown.map(
+      (key) =>
+        `${LOCK_REL}: ${key} lists no nested actions (uses:), but an older entry of its repository did; this lint can't resolve them offline, so the older entry stays until gh actions-lock refreshes them`,
+    ),
+    ...built.nestedPartial.map(
+      (key) =>
+        `${LOCK_REL}: ${key} lists no nested actions (uses:), but another version of it, still pinned elsewhere, does; refresh with gh actions-lock if it has some too. This warning clears once one version is pinned everywhere`,
+    ),
+  ];
   if (!options.writeLock) {
     for (const key of built.dropped) {
-      errors.push(`${LOCK_REL}: unused dependency ${key}; run node scripts/lint-contract.mjs --write-lock`);
+      errors.push(
+        `${LOCK_REL}: unused dependency ${key} (no uses: line this lint reads pins it); run node scripts/lint-contract.mjs --write-lock`,
+      );
     }
   }
-  if (options.writeLock) {
+  if (options.writeLock && built.unreadable) {
+    // Rewriting from nothing would drop every owner_id/repo_id and nested
+    // entry, as pruning on an incomplete pin list would.
+    errors.push(`${LOCK_REL}: not valid YAML; fix or remove it before node scripts/lint-contract.mjs --write-lock`);
+  } else if (options.writeLock) {
     mkdirSync(dirname(lockPath), { recursive: true });
     writeFileSync(lockPath, expectedLock);
   }

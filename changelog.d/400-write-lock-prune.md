@@ -6,4 +6,6 @@
   unused dependency entry. When a bumped composite's older entry listed
   nested actions, which only `gh actions-lock` can resolve online, the older
   entry stays and every run warns (even a failing one) until they are
-  refreshed.
+  refreshed; a partial bump, with the older version still pinned elsewhere,
+  warns too. `--write-lock` refuses to overwrite a lock that isn't valid
+  YAML.

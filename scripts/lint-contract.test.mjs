@@ -1025,7 +1025,7 @@ test("verify: an unused dependency entry fails", () => {
   );
   const result = lintRepo(root);
   assert.ok(
-    result.errors.some((error) => error === `.github/workflows/actions.lock: unused dependency ${OLD_LOGIN}; run node scripts/lint-contract.mjs --write-lock`),
+    result.errors.some((error) => error === `.github/workflows/actions.lock: unused dependency ${OLD_LOGIN} (no uses: line this lint reads pins it); run node scripts/lint-contract.mjs --write-lock`),
     result.errors.join("\n"),
   );
   assert.deepEqual(lintRepo(root, { writeLock: true }).errors, []);
@@ -1074,4 +1074,72 @@ test("write-lock: an empty entry in the old lock doesn't crash", () => {
   const built = buildLock([{ uses: NEW_LOGIN, version: "v3.1.1", from: WF }], existing);
   assert.deepEqual(built.dropped, [OLD_LOGIN]);
   assert.equal(parseLock(built.text).dependencies[NEW_LOGIN].owner_id, undefined);
+});
+
+test("write-lock: a partial bump of a composite with nested uses: warns too", () => {
+  const existing = lockText(
+    lockEntry(CODEQL, "v4.31.9", ids(5, 6)),
+    lockEntry(ZIZMOR, "v0.9.2", `${ids(7, 8)}        uses:\n            - '${CODEQL}'\n`),
+  );
+  const bumped = "zizmorcore/zizmor-action@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const built = buildLock(
+    [
+      { uses: bumped, version: "v0.9.3", from: WF },
+      { uses: ZIZMOR, version: "v0.9.2", from: ".github/workflows/other.yml" },
+    ],
+    existing,
+  );
+  assert.deepEqual(built.nestedUnknown, []);
+  assert.deepEqual(built.nestedPartial, [bumped]);
+  assert.deepEqual(built.dropped, []);
+  // Two new versions of an unpinned older one are both ordinary bumps.
+  const two = buildLock(
+    [
+      { uses: bumped, version: "v0.9.3", from: WF },
+      { uses: "zizmorcore/zizmor-action@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", version: "v0.9.4", from: ".github/workflows/other.yml" },
+    ],
+    existing,
+  );
+  assert.equal(two.nestedUnknown.length, 2);
+  assert.deepEqual(two.nestedPartial, []);
+  // Not pruning (a collect error) doesn't make the old version pinned.
+  const noPrune = buildLock([{ uses: bumped, version: "v0.9.3", from: WF }], existing, { prune: false });
+  assert.deepEqual(noPrune.nestedUnknown, [bumped]);
+  assert.deepEqual(noPrune.nestedPartial, []);
+  // Once only one version is pinned, it's an ordinary bump.
+  assert.deepEqual(buildLock([{ uses: bumped, version: "v0.9.3", from: WF }], built.text).nestedUnknown, [bumped]);
+});
+
+test("write-lock: IDs prefer the entry being replaced over a kept one", () => {
+  const kept = "actions/checkout@1111111111111111111111111111111111111111";
+  const gone = "actions/checkout@2222222222222222222222222222222222222222";
+  const added = "actions/checkout@3333333333333333333333333333333333333333";
+  const existing = lockText(lockEntry(kept, "v6.0.0", ids(1, 2)), lockEntry(gone, "v6.1.0", ids(3, 4)));
+  const built = buildLock(
+    [
+      { uses: kept, version: "v6.0.0", from: WF },
+      { uses: added, version: "v7.0.0", from: ".github/workflows/other.yml" },
+    ],
+    existing,
+  );
+  assert.deepEqual(built.dropped, [gone]);
+  assert.equal(parseLock(built.text).dependencies[added].owner_id, 3);
+});
+
+test("write-lock: a lock that isn't valid YAML is not overwritten", () => {
+  const root = tempRoot();
+  const generated = passingTree(root);
+  const broken = `${generated.lock}garbage: [unclosed\n`;
+  write(root, ".github/workflows/actions.lock", broken);
+  const result = lintRepo(root, { writeLock: true });
+  assert.ok(result.errors.some((error) => error.includes("not valid YAML")), result.errors.join("\n"));
+  assert.equal(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8"), broken);
+  // A lock that parses but has the wrong shape can't be read either.
+  const listed = `${LOCK_HEADER}\nversion: 'v0.0.3'\nworkflows: {}\ndependencies:\n    - '${OLD_LOGIN}'\n`;
+  assert.equal(buildLock([], listed).unreadable, true);
+  assert.equal(buildLock([], "- a\n").unreadable, true);
+  assert.equal(buildLock([], generated.lock).unreadable, false);
+  // Empty or comment-only is a lock to regenerate, not an unreadable one.
+  assert.equal(buildLock([], "\n").unreadable, false);
+  assert.equal(buildLock([], `${LOCK_HEADER}\n`).unreadable, false);
 });
