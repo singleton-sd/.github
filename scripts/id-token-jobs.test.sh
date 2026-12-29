@@ -1646,6 +1646,9 @@ for steps in \
   $'      - run: az bicep install' \
   $'      - run: az deployment group create -g x --template-file main.bicep' \
   $'      - run: az aks install-cli' \
+  $'      - run: |\n          IFS=/\n          git log $X' \
+  $'      - run: export IFS=/' \
+  $'      - run: f() { local IFS=/; ls; }' \
   $'      - run: |\n          printf \'git=/tmp/x\\n\' > r12/.npmrc\n          npm ci --ignore-scripts --prefix r12' \
   $'      - run: |\n          cp /tmp/lock.json r12/package-lock.json\n          npm ci --ignore-scripts --prefix r12' \
   $'      - run: wget --use-askpass=/tmp/x -O "$RUNNER_TEMP/x" https://x' \
@@ -1733,6 +1736,8 @@ for steps in \
   $'      - run: git log -1 --format=%s -- "$X"' \
   $'      - run: AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no az appconfig kv list --endpoint x' \
   $'      - run: shopt -s nullglob' \
+  $'      - run: IFS=, read -r a b <<< "$X"' \
+  $'      - run: unset IFS' \
   $'      - run: node r12/summary.mjs && ./r12/ok.sh' \
   $'      - run: ./r12/posix.sh && sh r12/posix.sh' \
   $'      - shell: sh\n        run: echo "$((1 + 2))"' \

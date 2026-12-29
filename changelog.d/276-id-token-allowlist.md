@@ -46,7 +46,7 @@
   long options are refused by any prefix (`--temp`, `--conf`,
   `--upload-pa`). `set -k`, `-o keyword` (also in `shell:` and `#!`),
   `unset PATH`/`HOME`, `export -n`/`declare +x`/`local` of them, and
-  bash-only syntax in text that `sh` (dash) runs fail. So do `BASH_CMDS`,
+  bash-only syntax in text that `sh` (dash) runs fail. So do a bare `IFS=` assignment (not `IFS=… read`), `BASH_CMDS`,
   `BASH_ALIASES` and `shopt -s expand_aliases`, `az bicep`, Bicep template
   deploys and `az aks install-cli`, and a write to the `.npmrc`, package or
   lock file `npm ci --prefix` reads. A step's `env: GITHUB_ENV` no longer

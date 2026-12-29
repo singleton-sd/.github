@@ -1672,7 +1672,7 @@ class State:
         for sub in self.subs_of(c):
             check_text(self.ctx, sub, self.where, cwd, self.script_dir, self.env, self)
         for w in c.assigns:
-            self.check_assign(w)
+            self.check_assign(w, prefix=bool(c.words))
         self.check_arith(c)
         if c.words and c.words[0].lit in ("read", "mapfile", "readarray", "getopts", "printf"):
             for w in c.words[1:]:
@@ -1874,7 +1874,7 @@ class State:
                 yield st.text
             st = getattr(st, "outer", None)
 
-    def check_assign(self, w):
+    def check_assign(self, w, prefix=False):
         text = w.lit if w.lit is not None else w.raw
         m = re.match(r"^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=", text)
         if not m:
@@ -1887,6 +1887,11 @@ class State:
                 return
         name = m.group(1)
         value = w.lit.split("=", 1)[1] if w.lit is not None else None
+        if name == "IFS" and not prefix:
+            # the check splits unquoted expansions on the default IFS: X=a/-c is one word to it, but two
+            # (a and -c, an option) after IFS=/. As a prefix (IFS=, read …) it does not change the command's own words
+            self.fail(f"sets {w.raw} for the rest of the text, which changes how expansions split into words")
+            return
         if name in ("HOME", "XDG_CONFIG_HOME") and self.fresh_home(w):
             return
         if name in ("GITHUB_WORKSPACE", "RUNNER_TEMP") and \
