@@ -228,7 +228,7 @@ test('npm never moves latest back to an older version (#188)', () => {
   // Nothing may follow tag_args: the continuation line is only the failure.
   assert.match(
     wf,
-    /commands-stopped\.mjs" \\\n\s+npm publish "\$\{TARBALL\}" --provenance --access public --ignore-scripts "\$\{tag_args\[@\]\}" \\\n\s+\|\| fail "npm publish failed for /,
+    /commands-stopped\.mjs" \\\n\s+npm publish "\$\{TARBALL\}" --provenance --access public --ignore-scripts "\$\{tag_args\[@\]\}" \\\n\s+\|\| fail_out "npm publish failed for /,
   );
 });
 

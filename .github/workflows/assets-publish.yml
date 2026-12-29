@@ -360,11 +360,15 @@ jobs:
           # `##[` (.github#395).
           ran="${RUNNER_TEMP}/assets-publish-npm-ran"
           rm -f "${ran}"
+          # On stdout, after the wrapper's resume line on the same stream: on
+          # stderr the runner could read the error before the resume, while
+          # commands are still stopped, and drop the annotation.
+          fail_out() { local m="$*"; m="${m//'%'/%25}"; m="${m//$'\r'/%0D}"; m="${m//$'\n'/%0A}"; echo "::error::${m}"; exit 1; }
           COMMANDS_STOPPED_RAN="${ran}" node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/commands-stopped.mjs" \
             npm publish "${TARBALL}" --provenance --access public --ignore-scripts "${tag_args[@]}" \
-            || fail "npm publish failed for ${NAME}@${VERSION}; its output above is shown without workflow commands."
+            || fail_out "npm publish failed for ${NAME}@${VERSION}; its output above is shown without workflow commands."
           # Exit 0 with no marker: the wrapper didn't run npm (.github#334).
-          [ -f "${ran}" ] || fail "npm publish did not run for ${NAME}@${VERSION}; refusing to report it published."
+          [ -f "${ran}" ] || fail_out "npm publish did not run for ${NAME}@${VERSION}; refusing to report it published."
           echo "published=true" >> "${GITHUB_OUTPUT}"
 
   pages:

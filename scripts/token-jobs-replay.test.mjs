@@ -844,8 +844,11 @@ test("assets-publish npm: npm publish output runs no workflow command", () => {
 test("assets-publish npm: a failed npm publish resumes commands, then errors", () => {
   const r = trustedPublishStep('echo "##[error]fake"; exit 2');
   assert.equal(r.status, 1);
-  assert.deepEqual(runnerCommands(r.stdout), [...NPM_MATCHERS, "stop-commands", "resume"], r.stdout);
-  assert.match(r.stderr, /^::error::npm publish failed for @singleton-sd\/a@1\.0\.0/m);
+  // The error follows the resume on the same stream, so the runner reads
+  // it with commands live.
+  assert.deepEqual(runnerCommands(r.stdout), [...NPM_MATCHERS, "stop-commands", "resume", "error"], r.stdout);
+  assert.match(r.stdout, /^::error::npm publish failed for @singleton-sd\/a@1\.0\.0/m);
+  assert.deepEqual(runnerCommands(r.stderr), [], r.stderr);
   assert.doesNotMatch(r.published, /published=true/);
 });
 
@@ -855,6 +858,7 @@ test("assets-publish npm: a wrapper that exits 0 without running npm fails the s
     writeFileSync(join(src, "commands-stopped.mjs"), "// does nothing\n");
   });
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stderr, /::error::npm publish did not run for @singleton-sd\/a@1\.0\.0/);
+  assert.match(r.stdout, /^::error::npm publish did not run for @singleton-sd\/a@1\.0\.0/m);
+  assert.deepEqual(runnerCommands(r.stderr), [], r.stderr);
   assert.doesNotMatch(r.published, /published=true/);
 });

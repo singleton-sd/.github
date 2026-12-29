@@ -36,6 +36,13 @@ fail() {
   echo "::error::$(encode "$*")" >&2
   exit 1
 }
+# After npm publish: on stdout, the stream that carries the wrapper's resume
+# line, so the runner reads the error after it. On stderr it could be read
+# while commands are still stopped, and lose its annotation (.github#395).
+fail_out() {
+  echo "::error::$(encode "$*")"
+  exit 1
+}
 
 : "${NAME:?}" "${VERSION:?}" "${ARTIFACT_DIR:?}" "${GITHUB_OUTPUT:?}"
 NPM_PUBLISH="${NPM_PUBLISH:-true}"
@@ -138,7 +145,7 @@ echo "::remove-matcher owner=eslint-stylish::"
 echo "::remove-matcher owner=eslint-compact::"
 COMMANDS_STOPPED_RAN="${ran}" node "${here}/commands-stopped.mjs" \
   npm publish "${tarball}" --ignore-scripts --registry "${GH_REGISTRY}" "--${scope}:registry=${GH_REGISTRY}" "${tag_args[@]}" \
-  || fail "npm publish failed for ${spec}; its output above is shown without workflow commands."
+  || fail_out "npm publish failed for ${spec}; its output above is shown without workflow commands."
 # Exit 0 with no marker: the wrapper didn't run npm (.github#334).
-[ -f "${ran}" ] || fail "npm publish did not run for ${spec}; refusing to report it published."
+[ -f "${ran}" ] || fail_out "npm publish did not run for ${spec}; refusing to report it published."
 echo "published=true" >> "${GITHUB_OUTPUT}"
