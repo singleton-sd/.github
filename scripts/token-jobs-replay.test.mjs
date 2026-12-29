@@ -637,3 +637,136 @@ test("lib-publish publish: a registry integrity that isn't one is not echoed", (
   const plain = publishStep('case "$1" in view) echo "sha512-BBBB==";; *) exit 9;; esac');
   assert.match(plain.stdout, /other contents \(sha512-BBBB==, this run packed/);
 });
+
+// self-test token-write-probe (.github#279): a Dependabot PR's token takes
+// the job's contents: write, so it must expect 422; only a fork PR expects
+// 403. Runs the step with a stub probe script that prints what it was asked.
+function probeExpect(env) {
+  const job = loadJob("self-test.yml", "token-write-probe");
+  const step = job.steps.find((s) => s.run && s.run.includes("token-write-probe.sh"));
+  const { dir } = workspace();
+  mkdirSync(join(dir, "scripts"));
+  writeFileSync(join(dir, "scripts", "token-write-probe.sh"), 'echo "expect=$1"\n');
+  const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+    cwd: dir,
+    env: { PATH: process.env.PATH, GITHUB_REPOSITORY: "singleton-sd/.github", ...env },
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim();
+}
+
+test("self-test token-write-probe: Dependabot expects a write token, a fork PR a read one", () => {
+  const pr = { GITHUB_EVENT_NAME: "pull_request", HEAD_REPO: "singleton-sd/.github" };
+  assert.equal(probeExpect({ ...pr, GITHUB_ACTOR: "dependabot[bot]" }), "expect=422");
+  assert.equal(probeExpect({ ...pr, GITHUB_ACTOR: "someone" }), "expect=422");
+  assert.equal(probeExpect({ ...pr, GITHUB_ACTOR: "someone", HEAD_REPO: "fork/.github" }), "expect=403");
+  assert.equal(probeExpect({ GITHUB_EVENT_NAME: "push", GITHUB_ACTOR: "dependabot[bot]" }), "expect=422");
+  // A deleted head repository leaves HEAD_REPO empty: fail closed (403).
+  assert.equal(probeExpect({ GITHUB_EVENT_NAME: "pull_request", HEAD_REPO: "", GITHUB_ACTOR: "someone" }), "expect=403");
+});
+
+// self-test release-oidc-subject (.github#401): a Dependabot run with an OIDC
+// token and the release variables is probed like any other; only Dependabot
+// may skip without them. Runs the step with a stub probe that prints what it
+// was asked, or with the real probe (real: true) to see it refuse.
+function oidcSubject(env, { real = false } = {}) {
+  const job = loadJob("self-test.yml", "release-oidc-subject");
+  const step = job.steps.find((s) => s.run && s.run.includes("release-oidc-probe.sh"));
+  const { dir } = workspace();
+  mkdirSync(join(dir, "scripts"));
+  if (real) {
+    symlinkSync(join(ROOT, "scripts", "release-oidc-probe.sh"), join(dir, "scripts", "release-oidc-probe.sh"));
+  } else {
+    writeFileSync(join(dir, "scripts", "release-oidc-probe.sh"), 'echo "probe=$1"\n');
+  }
+  return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+    cwd: dir,
+    env: {
+      PATH: process.env.PATH,
+      GITHUB_REPOSITORY: "singleton-sd/.github",
+      AZURE_RELEASE_CLIENT_ID: "",
+      AZURE_TENANT_ID: "",
+      ...env,
+    },
+    encoding: "utf8",
+  });
+}
+
+test("self-test release-oidc-subject: Dependabot runs are probed; only Dependabot may skip", () => {
+  const ready = {
+    ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.invalid/?x=1",
+    AZURE_RELEASE_CLIENT_ID: "00000000-0000-0000-0000-000000000001",
+    AZURE_TENANT_ID: "00000000-0000-0000-0000-000000000002",
+  };
+  const pr = { GITHUB_EVENT_NAME: "pull_request", HEAD_REPO: "singleton-sd/.github", GITHUB_REF: "refs/pull/1/merge" };
+  const main = { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
+  const out = (env) => {
+    const r = oidcSubject(env);
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  assert.equal(out({ ...pr, ...ready, GITHUB_ACTOR: "dependabot[bot]" }), "probe=reject");
+  assert.equal(out({ ...pr, ...ready, GITHUB_ACTOR: "someone" }), "probe=reject");
+  assert.equal(out({ ...main, ...ready, GITHUB_ACTOR: "dependabot[bot]" }), "probe=accept");
+  const skipped = (names) =>
+    `::warning::This Dependabot run is missing: ${names}; the OIDC subject was not checked (.github#401).`;
+  const named = { ACTIONS_ID_TOKEN_REQUEST_URL: "OIDC-token", AZURE_RELEASE_CLIENT_ID: "AZURE_RELEASE_CLIENT_ID", AZURE_TENANT_ID: "AZURE_TENANT_ID" };
+  for (const [drop, name] of Object.entries(named)) {
+    assert.equal(out({ ...pr, ...ready, [drop]: "", GITHUB_ACTOR: "dependabot[bot]" }), skipped(name), drop);
+  }
+  assert.equal(
+    out({ ...main, GITHUB_ACTOR: "dependabot[bot]" }),
+    skipped("OIDC-token AZURE_RELEASE_CLIENT_ID AZURE_TENANT_ID"),
+  );
+  assert.equal(out({ ...pr, ...ready, HEAD_REPO: "fork/.github" }), "Fork PR: no OIDC token; skipping.");
+  assert.equal(out({ ...pr, HEAD_REPO: "" }), "Fork PR: no OIDC token; skipping.");
+});
+
+test("self-test release-oidc-subject: anyone else without a token fails in the real probe", () => {
+  const vars = {
+    AZURE_RELEASE_CLIENT_ID: "00000000-0000-0000-0000-000000000001",
+    AZURE_TENANT_ID: "00000000-0000-0000-0000-000000000002",
+  };
+  for (const env of [
+    { GITHUB_EVENT_NAME: "pull_request", HEAD_REPO: "singleton-sd/.github", GITHUB_ACTOR: "someone", ...vars },
+    { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_ACTOR: "someone", ...vars },
+  ]) {
+    const r = oidcSubject(env, { real: true });
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /::error::ACTIONS_ID_TOKEN_REQUEST_URL is empty/);
+  }
+  const noVars = oidcSubject(
+    { GITHUB_EVENT_NAME: "pull_request", HEAD_REPO: "singleton-sd/.github", GITHUB_ACTOR: "someone", ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.invalid/?x=1" },
+    { real: true },
+  );
+  assert.equal(noVars.status, 1);
+  assert.match(noVars.stderr, /::error::AZURE_RELEASE_CLIENT_ID must be a GUID/);
+});
+
+// self-test pages-deploy-app-live (.github#404): every push to main runs the
+// live deploy, whoever the actor, and the check refuses a dry run there.
+test("self-test pages live deploy: no push to main may run dry, Dependabot's included", () => {
+  const site = loadJob("self-test.yml", "pages-deploy-app-live-site");
+  const mode = site.steps.find((s) => s.id === "mode");
+  assert.equal(mode.env.DRY_RUN, "${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}");
+  assert.doesNotMatch(JSON.stringify(site), /dependabot/i);
+  const check = loadJob("self-test.yml", "pages-deploy-app-live-check");
+  const step = check.steps.find((s) => s.run && s.run.includes("smoke-live.mjs"));
+  const { dir } = workspace();
+  const run = (env) =>
+    spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+      cwd: dir,
+      env: { PATH: process.env.PATH, GITHUB_STEP_SUMMARY: join(dir, "summary.md"), GITHUB_SHA: "abc", ...env },
+      encoding: "utf8",
+    });
+  const main = { DRY_RUN: "true", GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
+  for (const actor of ["dependabot[bot]", "someone"]) {
+    const r = run({ ...main, GITHUB_ACTOR: actor });
+    assert.equal(r.status, 1, actor);
+    assert.match(r.stdout, /::error::A push to main ran the live deploy dry/);
+  }
+  const pr = run({ DRY_RUN: "true", GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge", GITHUB_ACTOR: "dependabot[bot]" });
+  assert.equal(pr.status, 0, pr.stderr);
+  assert.match(pr.stdout, /^OK pull_request on refs\/pull\/1\/merge: dry run/);
+});
