@@ -1450,6 +1450,8 @@ for steps in \
   $'      - run: git config -f /tmp/c core.hooksPath /tmp/h' \
   $'      - run: git config set core.hooksPath /tmp/h' \
   $'      - run: git -C /tmp/r status' \
+  $'      - run: git -C ../x status' \
+  $'      - run: GITHUB_WORKSPACE="$(cd -P /tmp && pwd)"' \
   $'      - run: export HOME=/tmp/h' \
   $'      - run: XDG_CONFIG_HOME=/tmp/x git status' \
   $'      - run: export GH_CONFIG_DIR=/tmp/g' \
@@ -1525,6 +1527,8 @@ for steps in \
   $'      - run: gh release view --json assets -- "$TAG" && ./r12/ok.sh' \
   $'      - run: gh release download -O "$RUNNER_TEMP/a" -- "$TAG" && ./r12/ok.sh' \
   $'      - run: node r13/ok.mjs > "$RUNNER_TEMP/o"' \
+  $'      - run: git -C caller config --local --unset-all http.https://github.com/.extraheader' \
+  $'      - run: |\n          GITHUB_WORKSPACE="$(cd -P "${GITHUB_WORKSPACE}" && pwd)"\n          ./r12/ok.sh' \
   $'      - run: |\n          python3 - "$RUNNER_TEMP/v" <<\'PY\'\n          import sys\n          open(sys.argv[1], "w").write("x")\n          PY\n          ./r12/ok.sh'; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"

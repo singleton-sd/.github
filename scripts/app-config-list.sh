@@ -149,7 +149,7 @@ if [ "${#files[@]}" -eq 0 ]; then
   fail "APP_CONFIG_KEY_PREFIXES is empty."
 fi
 
-python3 - "${files[@]}" <<'PY'
+python3 -I - "${files[@]}" <<'PY'
 import json
 import sys
 

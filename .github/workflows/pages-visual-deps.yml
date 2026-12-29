@@ -1,0 +1,336 @@
+# Reusable dependency fetch for pages-visual.yml (.github#277), for app
+# frontends that install private @singleton-sd packages from GitHub
+# Packages. Callers pin @v1, never @main. No secrets: it uses the run's own
+# GITHUB_TOKEN, so the calling job must grant packages: read.
+#
+# It runs no pull request code. It reads only the pull request's (and the
+# base's) package.json, for the pnpm version, and pnpm-lock.yaml. It runs
+# `pnpm fetch` on a copy of each lockfile in an empty folder, with an .npmrc
+# written here, so the token goes only to npm.pkg.github.com. No project
+# .npmrc, .pnpmfile.cjs or lifecycle script is involved. The filled pnpm store is
+# uploaded as an artifact, and pages-visual.yml (dependency_store) installs
+# from it offline. The job that builds and runs pull request code then
+# holds no token.
+#
+# Works on Dependabot pull requests: their GITHUB_TOKEN is read-only, and
+# packages: read is read access. Skipped on a fork's pull request: its
+# lockfile could list any private package, and the store artifact is
+# readable by the fork's author (#61). In a public repository it refuses a
+# lockfile with @singleton-sd packages, because anyone can download the
+# artifact. The store goes through the artifact as a tar, so executable bits
+# survive.
+# Naming: ADR-011 (Singleton SD reusable workflow naming).
+name: Pages visual dependencies
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: >-
+          JSON list of runner labels, for example '["ubuntu-latest"]'. Empty
+          (the default) picks the singleton-home-1 amd64 runners
+          ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
+          repo is private, and ubuntu-latest otherwise (.github#70).
+        type: string
+        default: ""
+      node_version:
+        description: Node.js version for setup-node
+        type: string
+        default: "24"
+      working_directory:
+        description: >-
+          Site package directory relative to the repository root. Use the
+          same value as pages-visual.yml.
+        type: string
+        default: "."
+      base_sha:
+        description: >-
+          Base commit to fetch for. Use the same value as pages-visual.yml.
+          Empty: the pull request merge commit's first parent, as
+          pages-visual.yml resolves it.
+        type: string
+        default: ""
+      report_name:
+        description: >-
+          The pages-visual.yml report_name, to keep the artifact name unique
+          when a repository runs more than one visual review.
+        type: string
+        default: visual
+    outputs:
+      artifact_name:
+        description: Name of the pnpm store artifact; pass it to pages-visual.yml as dependency_store
+        value: ${{ jobs.fetch.outputs.artifact_name }}
+
+permissions: {}
+
+jobs:
+  fetch:
+    # Never for a fork's pull request, whatever the event (#61).
+    if: >-
+      (github.event_name != 'pull_request' ||
+      contains(fromJSON('["opened","reopened","synchronize"]'), github.event.action)) &&
+      (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      artifact_name: ${{ steps.names.outputs.artifact_name }}
+    steps:
+      # BEGIN pages-visual-deps-inputs
+      - name: Validate inputs
+        id: names
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          REPORT_NAME: ${{ inputs.report_name }}
+          BASE_INPUT: ${{ inputs.base_sha }}
+        run: |
+          set -euo pipefail
+          # "." or plain segments (apps/web): the sparse checkout patterns
+          # below are built from it.
+          seg='[A-Za-z0-9_-][A-Za-z0-9._-]*'
+          if [ "${WORKING_DIRECTORY}" != . ] && { [[ ! "${WORKING_DIRECTORY}" =~ ^${seg}(/${seg})*$ ]] || [[ "/${WORKING_DIRECTORY}/" == */../* ]]; }; then
+            echo "::error::working_directory must be '.' or a relative path like apps/web: segments of letters, digits, '.', '_' and '-', no leading './', no trailing '/', no '..'."
+            exit 1
+          fi
+          if [[ ! "${REPORT_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$ ]]; then
+            echo "::error::report_name may only contain letters, digits, '.', '_' and '-' (at most 61), starting with a letter or digit."
+            exit 1
+          fi
+          if [ -n "${BASE_INPUT}" ] && [[ ! "${BASE_INPUT}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::base_sha must be a full 40-character commit SHA."
+            exit 1
+          fi
+          echo "artifact_name=${REPORT_NAME}-deps-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      # END pages-visual-deps-inputs
+
+      # Only the files the fetch and the pnpm check read; no other pull
+      # request file reaches the runner. Non-cone patterns also match a
+      # folder of that name, with its contents. The !name/ lines leave out
+      # such a folder's other files; a pnpm-lock.yaml or pnpm-workspace.yaml
+      # inside it still matches an include line, like any other
+      # (.github#332, .github#343).
+      - name: Check out the pull request lockfile
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout-cone-mode: false
+          # The working directory's package.json, and every pnpm-lock.yaml
+          # (a workspace keeps it at the root).
+          sparse-checkout: |
+            /${{ inputs.working_directory != '.' && format('{0}/', inputs.working_directory) || '' }}package.json
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+            !package.json/
+            !pnpm-lock.yaml/
+            !pnpm-workspace.yaml/
+
+      # As pages-visual.yml's "Resolve the base": the merge commit's first
+      # parent on a pull request.
+      - name: Resolve the base
+        id: resolve
+        env:
+          BASE_INPUT: ${{ inputs.base_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base="${BASE_INPUT}"
+          if [ -z "${base}" ] && [ "${EVENT_NAME}" = pull_request ]; then
+            base="$(git rev-parse --verify 'HEAD^1')"
+          fi
+          base="${base:-${EVENT_BASE_SHA}}"
+          if [ -n "${base}" ] && [[ ! "${base}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The base must be a full 40-character commit SHA."
+            exit 1
+          fi
+          echo "base_sha=${base}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the base lockfile
+        if: ${{ steps.resolve.outputs.base_sha != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.resolve.outputs.base_sha }}
+          persist-credentials: false
+          path: .visual-deps-base
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+            !pnpm-lock.yaml/
+            !pnpm-workspace.yaml/
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      # The pull request names the pnpm that later runs with the token, so
+      # only a plain release version is accepted (no URL, tarball or git
+      # spec). JSON.parse reads it as pnpm/action-setup will. The checked
+      # version goes to pnpm/action-setup as `version:`: without it, the
+      # action prefers devEngines.packageManager.version, which this check
+      # would not have seen (.github#332).
+      - name: Check the pnpm version
+        id: pnpm
+        env:
+          PACKAGE_JSON: ${{ inputs.working_directory }}/package.json
+        run: |
+          set -euo pipefail
+          # The JavaScript is single-quoted on purpose (no shell expansion).
+          # shellcheck disable=SC2016
+          node -e '
+            // A symlink would read a file outside the checkout (.github#332).
+            if (require("fs").lstatSync(process.env.PACKAGE_JSON).isSymbolicLink()) {
+              console.error("::error::package.json is a symlink. Commit it as a regular file.");
+              process.exit(1);
+            }
+            const manifest = JSON.parse(require("fs").readFileSync(process.env.PACKAGE_JSON, "utf8"));
+            const pm = manifest.packageManager;
+            if (typeof pm !== "string" || !/^pnpm@[0-9]+\.[0-9]+\.[0-9]+(\+sha(256|512)\.[0-9a-f]+)?$/.test(pm)) {
+              console.error("::error::package.json packageManager must be pnpm@X.Y.Z. A +sha256.<hex> or +sha512.<hex> suffix is accepted, but pnpm/action-setup does not check it.");
+              process.exit(1);
+            }
+            const version = pm.slice(5).split("+")[0];
+            // The PR picks the pnpm that runs with the token. The fetch flags
+            // (--ignore-scripts, --ignore-pnpmfile) are tested on pnpm 10.
+            if (Number(version.split(".")[0]) < 10) {
+              console.error("::error::package.json packageManager must be pnpm 10.0.0 or later for the token fetch.");
+              process.exit(1);
+            }
+            // pnpm/action-setup ignores devEngines once version: is set;
+            // refuse a different one anyway, so the two never disagree.
+            const dev = manifest.devEngines;
+            if (dev !== undefined && dev !== null && Object.prototype.hasOwnProperty.call(dev, "packageManager")) {
+              const d = dev.packageManager;
+              if (!d || Array.isArray(d) || d.name !== "pnpm" || d.version !== version) {
+                console.error(`::error::package.json devEngines.packageManager must be {"name": "pnpm", "version": "${version}"}, matching packageManager, or be left out.`);
+                process.exit(1);
+              }
+            }
+            console.log(`pnpm: ${pm}`);
+            require("fs").appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
+          '
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          # The checked version (.github#332). The action fails if
+          # packageManager differs, and ignores devEngines.
+          version: ${{ steps.pnpm.outputs.version }}
+          package_json_file: ${{ inputs.working_directory }}/package.json
+          run_install: false
+
+      # Each lockfile alone in an empty folder with this .npmrc: the token
+      # goes to npm.pkg.github.com only, and nothing from the project runs.
+      # A base that cannot be fetched only means pages-visual.yml cannot
+      # build the base (every page counts as new), as before.
+      - name: Fetch the dependencies
+        env:
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token || '' }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          store="${RUNNER_TEMP}/visual-deps-store"
+          rm -rf "${store}"
+          mkdir -p "${store}"
+          # The lockfile an install would use: beside the nearest
+          # pnpm-workspace.yaml (the workspace root), else the nearest
+          # pnpm-lock.yaml in the working directory or a parent.
+          find_lock() {
+            local root="$1" d="${WORKING_DIRECTORY}" nearest=""
+            while :; do
+              if [ -f "${root}/${d}/pnpm-workspace.yaml" ]; then
+                if [ -f "${root}/${d}/pnpm-lock.yaml" ]; then echo "${root}/${d}/pnpm-lock.yaml"; return 0; fi
+                break
+              fi
+              if [ -z "${nearest}" ] && [ -f "${root}/${d}/pnpm-lock.yaml" ]; then nearest="${root}/${d}/pnpm-lock.yaml"; fi
+              [ "${d}" = . ] && break
+              case "${d}" in */*) d="${d%/*}" ;; *) d=. ;; esac
+            done
+            [ -n "${nearest}" ] && echo "${nearest}"
+          }
+          fetch() {
+            local lockfile="$1" dir="$2"
+            # A symlink would copy a file from outside the checkout (.github#332).
+            if [ -L "${lockfile}" ]; then
+              echo "::error::${lockfile#./} is a symlink. Commit it as a regular file."
+              return 2
+            fi
+            # Anyone can download a public repository's artifacts.
+            if [ "${REPO_PRIVATE}" != true ] && grep -q '@singleton-sd/' "${lockfile}"; then
+              echo "::error::This repository is public, so the store artifact would publish its private @singleton-sd packages. Use pages-visual-deps.yml only in a private repository."
+              return 2
+            fi
+            rm -rf "${dir}"
+            mkdir -p "${dir}"
+            cp "${lockfile}" "${dir}/pnpm-lock.yaml"
+            # This folder is the project and workspace root (.github#343): an
+            # empty package.json here, and NPM_CONFIG_WORKSPACE_DIR below.
+            # Otherwise pnpm searches upward, so a package.json or
+            # pnpm-workspace.yaml left above RUNNER_TEMP on a reused runner
+            # would pick the pnpm version (managePackageManagerVersions), and
+            # a parent package.json's folder .npmrc would be read instead of
+            # this one, and with it the registry.
+            echo '{}' > "${dir}/package.json"
+            if [ "${REPO_PRIVATE}" = true ]; then
+              # Literal ${NODE_AUTH_TOKEN}: pnpm reads it from the environment.
+              # shellcheck disable=SC2016
+              printf '%s\n' '@singleton-sd:registry=https://npm.pkg.github.com/' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' > "${dir}/.npmrc"
+            else
+              # A public repository never sends the token anywhere.
+              : > "${dir}/.npmrc"
+            fi
+            (cd "${dir}" && NPM_CONFIG_WORKSPACE_DIR="${dir}" pnpm fetch --store-dir "${store}" --ignore-scripts --ignore-pnpmfile)
+          }
+          if ! pr_lock="$(find_lock .)"; then
+            echo "::error::No pnpm-lock.yaml in ${WORKING_DIRECTORY} or a parent folder."
+            exit 1
+          fi
+          # One retry for a passing registry or network failure (not for a
+          # refusal).
+          rc=0
+          fetch "${pr_lock}" "${RUNNER_TEMP}/visual-deps-pr" || rc=$?
+          if [ "${rc}" = 1 ]; then sleep 15; fetch "${pr_lock}" "${RUNNER_TEMP}/visual-deps-pr"; elif [ "${rc}" != 0 ]; then exit "${rc}"; fi
+          if [ -n "${BASE_SHA}" ] && base_lock="$(find_lock .visual-deps-base)"; then
+            if ! fetch "${base_lock}" "${RUNNER_TEMP}/visual-deps-base"; then
+              echo "::warning::The base dependencies could not be fetched; pages-visual.yml will not build the base."
+            fi
+          fi
+          # A tar keeps the executable bits an artifact would drop.
+          tar -cf "${RUNNER_TEMP}/visual-deps-store.tar" -C "${store}" .
+          echo "DEPS_TAR=${RUNNER_TEMP}/visual-deps-store.tar" >> "$GITHUB_ENV"
+
+      - name: Upload the store
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.names.outputs.artifact_name }}
+          path: ${{ env.DEPS_TAR }}
+          if-no-files-found: error
+          # Re-running a failed visual job reuses this artifact, so keep it
+          # as long as a re-run is realistic.
+          retention-days: 7
+
+      - name: Write job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
+          ARTIFACT: ${{ steps.names.outputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Pages visual dependencies"
+            echo "- workflow_ref: \`${WORKFLOW_REF}\`"
+            echo "- sha: \`${HEAD_SHA}\`"
+            echo "- workflow_sha: \`${WORKFLOW_SHA}\`"
+            echo "- base_sha: \`${BASE_SHA:-none}\`"
+            echo "- artifact: \`${ARTIFACT:-none}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

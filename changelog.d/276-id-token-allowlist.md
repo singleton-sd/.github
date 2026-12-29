@@ -1,0 +1,49 @@
+- **id-token-jobs: an allowlist, read by a strict shell parser** (.github#276).
+  `scripts/id-token-jobs.py` no longer models bash with regular expressions.
+  In a job that holds `id-token: write` it reads every `run:`, called
+  script, sourced file, here-doc, `$( )` and local composite with a strict
+  parser, and fails what it cannot read exactly (backticks,
+  `time`/`coproc`/`select`, unclosed quotes). Every command must then be on
+  the allowlist: a builtin or data tool, a function the same text defines, or
+  a literal repo path. Each data tool takes only the options listed for it,
+  and a non-literal word passed to a tool with dangerous options must follow
+  `--`. A variable, `$( )`, glob or `${{ }}` in command position fails, and
+  `${{ }}` anywhere in `run:` fails except `github.workspace` and
+  `runner.temp`. Also failing: as do `eval`, `exec CMD`, `xargs`, `sudo`, `su`, `chroot`,
+  `flock`, `dash`/`zsh`/`ksh`, and any interpreter but `bash`/`sh` (a repo
+  file, a quoted here-doc or `-c` with literal code), `node` and `python3`
+  (a repo file, a quoted here-doc or literal `-e`/`-c` code). Writes are
+  compared job-wide with no ordering: a repo file the job runs fails when
+  any step may write it, its folder or the workspace. Download-artifact,
+  cache and a checkout of another ref count as writes, and so does node or
+  python code that writes files (unless reviewed; a here-doc that writes
+  only to its own arguments is placed by those words). Paths are compared after
+  symlinks are resolved, and node code also reads `node_modules` and
+  `package.json` above it. A write the check cannot place, and writes to PATH folders, shell rc files or other absolute
+  paths, fail. `$GITHUB_ENV` is read only as `echo "NAME=value" >>
+  "$GITHUB_ENV"` with a value that does not expand; `printf`, `tee`, a variable holding the path, and
+  `$GITHUB_PATH` fail. Loader names now include `HOME`, `XDG_*`, `TMPDIR`,
+  `GH_CONFIG_DIR`, `OPENSSL_*`, `CURL_HOME` and most `npm_config_*`, and an
+  `env:` key must be a plain name. Arithmetic (`(( ))`, `$(( ))`,
+  `[[ -eq ]]`, `${a[i]}`) may only read names that hold numbers; `let` and
+  `declare -i` fail. A job that mounts `$RUNNER_TEMP` into a container may
+  not read the OIDC request token or dump the environment. A reusable
+  workflow called with job-level `uses:` must be local or SHA-pinned. Now
+  refused: `sed` scripts other than stream edits
+  (`e`, `w`, `r` and non-literal scripts), `awk -f` and `@load`, `git`
+  settings outside a list of safe keys, `--upload-pack`/`--receive-pack`/
+  `--template`, `git config -f`, `git -C` outside the workspace, `git
+  worktree`/`submodule`, `curl -K` and `-w %output{}`, docker global options, `az config set` other than turning
+  dynamic install off, unpinned remote actions (40-hex SHA only), node/python
+  code that builds code (`eval`, `Function`, `vm`, `exec`, `compile`), runs a
+  string through a shell (`execSync`, `os.system`, `getoutput`), loads a
+  module named at run time or edits `sys.path`, starts a process with a
+  non-literal command (`scripts/lib-release.mjs` is
+  reviewed), or reads an env name built at run time. This repo's
+  `pages-deploy-app.yml` now runs wrangler by its literal path, `scripts/azure-kv-read.sh` refuses loader names, and
+  `scripts/app-config-list.sh` sets `extension.use_dynamic_install=no`.
+  Callers put `--` before non-literal `git`, `gh`, `cp` and `grep`
+  arguments, `openssl dgst` reads the tarball on stdin, and the self-test
+  npm fixture steps write through shell redirects instead of python file
+  writes. Tests in `scripts/id-token-jobs.test.sh`: one per hole listed on
+  #276 and #262, and one per hole the first review reproduced.

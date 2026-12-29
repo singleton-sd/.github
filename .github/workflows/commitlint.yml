@@ -7,7 +7,9 @@
 # (pull_request, pull_request_target), the PR title is linted too, with
 # release/commitlint/commitlint.title.config.mjs (.github#192): a squash
 # merge lands a multi-commit PR on main under its title, and
-# release-version.yml reads that line. Other events (push, merge_group,
+# release-version.yml reads that line. A one-commit PR lands under its
+# commit's header plus " (#N)", which must fit the 100-character limit
+# (.github#257). Other events (push, merge_group,
 # workflow_dispatch) have no title and skip that step. The caller's own
 # commitlint config is never used, so a
 # local edit cannot loosen CI. Callers also add the husky commit-msg hook
@@ -43,6 +45,20 @@ on:
         description: Last commit (inclusive). Empty (the default) uses the pull request head, or the pushed head.
         type: string
         default: ""
+      squash_merge:
+        description: >-
+          Whether PRs may land with a squash merge (the default). A squash
+          adds " (#N)" to the header that lands, so the one-commit header and
+          a multi-commit PR's title must leave room for it. Set false only if
+          the repo lands every PR with a merge commit or a rebase: the
+          one-commit squash-header check is skipped and the title gets the
+          full 100 characters (.github#315). With true, a one-commit PR in
+          git's revert form or a typed revert, and a multi-commit PR with a
+          revert title, fail, since a squash would make them cancel nothing
+          (.github#314, .github#351). The repo's own merge settings are not
+          readable with the job's token, so this input is the only signal.
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -79,6 +95,17 @@ jobs:
         working-directory: .github-workflows-src/release/commitlint
         run: bash ../../scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund
 
+      # .github#308: setup-node registers the tsc and eslint problem
+      # matchers, and ::stop-commands:: does not turn matchers off, so a
+      # commit body line such as "src/a.ts(1,1): error TS1: x", echoed by
+      # commitlint --verbose, would still make an annotation. Nothing after
+      # this step needs them.
+      - name: Remove setup-node problem matchers
+        run: |
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
+
       - name: Lint commits
         working-directory: ${{ inputs.working_directory }}
         env:
@@ -102,13 +129,171 @@ jobs:
             echo "No base commit (new branch or manual run without from:); linting ${TO} only."
             FROM="$(git rev-parse "${TO}^" 2>/dev/null || true)"
           fi
-          if [ -n "${FROM}" ]; then
-            node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" \
-              --from "${FROM}" --to "${TO}" --verbose
-          else
-            git log -1 --format=%B "${TO}" |
-              node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" --verbose
+          lint() {
+            if [ -n "${FROM}" ]; then
+              node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" \
+                --from "${FROM}" --to "${TO}" --verbose
+            else
+              git log -1 --format=%B "${TO}" |
+                node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.config.mjs" --verbose
+            fi
+          }
+          # --verbose echoes every commit message, body included, and the
+          # runner also ends a line at a lone CR. Workflow commands stay off
+          # while it prints, so a body line such as "::stop-commands::x" or
+          # "::add-mask::x" is text (.github#256, #261). The token is random
+          # per run, so a commit cannot hold the line that turns them back on.
+          token="$(node -e 'process.stdout.write(require("crypto").randomBytes(16).toString("hex"))')"
+          echo "::stop-commands::${token}"
+          set +e
+          lint 2>&1
+          code=$?
+          set -e
+          # On its own line even when the output ends without a LF
+          # (.github#308): "partial::<token>::" would not resume commands.
+          printf '\n::%s::\n' "${token}"
+          if [ "${code}" -ne 0 ]; then
+            echo "::error::commitlint failed (exit ${code}; see the report above). If it lists problems, a commit message does not follow the shared commit types, which pick the release in release-version.yml: reword it as type(scope): summary, for example 'fix: update lockup' (docs/release.md#commit-types)."
           fi
+          exit "${code}"
+
+      # .github#257: a squash merge lands a one-commit PR under its commit's
+      # header plus " (#N)" (COMMIT_OR_PR_TITLE), and the push lint holds
+      # that to 100 characters. The commit lint allows 100 before the
+      # suffix, so a 96-100 character header passed here and failed on main.
+      # Multi-commit PRs land under the title, which the title step checks.
+      # A message the shared config ignores as it lands (fixup!, Merge ...)
+      # is not linted on main either, so it is not checked here. Git's revert
+      # forms (REVERT, MERGE_REVERT in the shared config) are not
+      # length-checked. Squashed, they fail on main whatever their length, so
+      # with squash_merge true they fail here (.github#259, #314); with false
+      # the step exits above.
+      - name: Check one-commit squash header
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event.pull_request.commits == 1 }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+          SQUASH_MERGE: ${{ inputs.squash_merge }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          tool="${GITHUB_WORKSPACE}/.github-workflows-src/release/commitlint"
+          if [ -z "${PR_NUMBER:-}" ] || [ "${PR_COMMITS:-0}" != "1" ]; then
+            echo "Not a one-commit pull request; the title step covers the squash header."
+            exit 0
+          fi
+          if [ "${SQUASH_MERGE:-true}" = "false" ]; then
+            echo "squash_merge is false: PRs land with a merge commit or a rebase, so the header lands unchanged; squash header not checked."
+            exit 0
+          fi
+          if [[ ! "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Pull request head is not a commit SHA."
+            exit 1
+          fi
+          message="$(git log -1 --format=%B "${HEAD_SHA}")"
+          suffix=" (#${PR_NUMBER})"
+          max=$((100 - ${#suffix}))
+          # Prints "ignored" when the shared config's ignores skip the message
+          # as it lands on main (header plus suffix, then the rest), else the
+          # header length in UTF-16 units, as commitlint counts (an emoji is
+          # 2). A semver header such as "chore: 1.2.3" is ignored here but
+          # not with " (#N)" after it, so the landed form is what counts.
+          # Prints "revert" for git's revert forms as committed (REVERT,
+          # MERGE_REVERT), and "typed-revert" for a typed "revert: ..." with
+          # git's SHA line (TYPED_REVERT, .github#351).
+          # The message goes on stdin, and node takes the header from it: a
+          # long body or header could pass the argv limit.
+          # shellcheck disable=SC2016 # JavaScript template literals, not shell
+          length="$(cd "${tool}" && printf '%s' "${message}" | node --input-type=module -e '
+            const { default: load } = await import("@commitlint/load");
+            const { default: isIgnored } = await import("@commitlint/is-ignored");
+            const [file, suffix] = process.argv.slice(1);
+            const chunks = [];
+            for await (const chunk of process.stdin) chunks.push(chunk);
+            const message = Buffer.concat(chunks).toString("utf8");
+            const config = await load({}, { file });
+            const { REVERT, MERGE_REVERT, TYPED_REVERT } = await import(file);
+            // .github#329: the header measured is the longer of two views
+            // (fail safe). The git subject, which a squash uses as the title,
+            // is the whole first paragraph after any blank lines, each line
+            // trimmed at the end and joined with one space, as
+            // `git log --format=%s` prints it. The first line as written
+            // (less a final CR) covers a title taken from that line alone,
+            // trailing spaces included. Blank and trim use the git notion of
+            // space (space, tab, CR), not every Unicode space. A raw first
+            // line would measure "\n\nfix: ..." as 0. commitlint drops
+            // "gpg:" lines but git does not, so such a title would land and
+            // then vanish.
+            const lines = message.split("\n");
+            const blank = (line) => /^[ \t\r]*$/.test(line);
+            let at = 0;
+            while (at < lines.length && blank(lines[at])) at += 1;
+            if (at === lines.length) {
+              process.stdout.write("empty");
+              process.exit(0);
+            }
+            let end = at;
+            while (end < lines.length && !blank(lines[end])) end += 1;
+            const firstLine = lines[at].replace(/\r$/, "");
+            if (/^\s*gpg:/.test(firstLine)) {
+              process.stdout.write("gpg");
+              process.exit(0);
+            }
+            // The revert forms are tested after any leading blank lines,
+            // which a squash drops, so "\n\nRevert ..." is caught too.
+            const fromHeader = lines.slice(at).join("\n");
+            if (REVERT.test(fromHeader) || MERGE_REVERT.test(fromHeader)) {
+              process.stdout.write("revert");
+              process.exit(0);
+            }
+            if (TYPED_REVERT.test(fromHeader)) {
+              process.stdout.write("typed-revert");
+              process.exit(0);
+            }
+            const subject = lines.slice(at, end).map((line) => line.replace(/[ \t\r]+$/, "")).join(" ");
+            const header = subject.length >= firstLine.length ? subject : firstLine;
+            const rest = end < lines.length ? "\n" + lines.slice(end).join("\n") : "";
+            const landed = subject + suffix + rest;
+            const ignored = isIgnored(landed, { defaults: config.defaultIgnores, ignores: config.ignores });
+            // The length, a tab, then the header (one line) for the error.
+            process.stdout.write(ignored ? "ignored" : `${header.length}\t${header}`);
+          ' -- "${tool}/commitlint.config.mjs" "${suffix}")"
+          if [ "${length}" = "revert" ]; then
+            # .github#314: squash_merge is true here (false exits above), so
+            # this PR may land with a squash, which adds " (#N)" to the
+            # revert header: the push lint on main then fails it, as it
+            # cancels nothing. Fail now, while it can still land otherwise.
+            echo "::error::This one-commit PR is git's revert form, and this repo may squash-merge it: a squash adds ' (#N)' to the header, so it cancels nothing and fails the push lint on main. This check reads only the squash_merge input, so it stays red whichever button is used: a repo that lands PRs with merge commits or rebases sets squash_merge: false (and turns squash merging off), then lands this with a merge commit or Rebase and merge. A repo that keeps squash merging has no green path that still cancels: an admin or anyone with bypass rights merges it past this check, with a merge commit or Rebase and merge where enabled, or else a squash merge after editing the commit back to this commit's own message, copied unchanged: no ' (#N)' in the title, and this commit's body as the whole body (docs/release.md#backing-out-a-breaking-change)."
+            exit 1
+          fi
+          if [ "${length}" = "typed-revert" ]; then
+            # .github#351: squashed, "revert: <header> (#N)" passes the push
+            # lint with a warning but cancels nothing, so the reverted commit
+            # still counts in the next release. Fail closed, as for git's form.
+            echo "::error::This one-commit PR is a typed 'revert:' commit with a 'This reverts commit' line, and this repo may squash-merge it: a squash adds ' (#N)' to the header, so release-version.yml cancels nothing and the reverted commit still counts in the next release. This check reads only the squash_merge input, so it stays red whichever button is used. A repo that lands PRs with merge commits or rebases sets squash_merge: false (and turns squash merging off). A repo that keeps squash merging has no green path that still cancels: an admin or anyone with bypass rights merges it past this check, with a merge commit or Rebase and merge where enabled, or else a squash merge after editing the commit back to this commit's own message, copied unchanged: no ' (#N)' in the title, and this commit's body as the whole body (docs/release.md#backing-out-a-breaking-change). To land a change that cancels nothing, drop the 'This reverts commit' line."
+            exit 1
+          fi
+          if [ "${length}" = "empty" ]; then
+            echo "::error::The commit message is empty or blank, so a squash merge would land it under a title nothing checked. Reword the commit (docs/release.md#commit-types)."
+            exit 1
+          fi
+          if [ "${length}" = "gpg" ]; then
+            echo "::error::The commit message starts with a 'gpg:' line. commitlint drops such lines, but a squash merge lands it as the title, so the push lint on main would read another line as the header. Reword the commit (docs/release.md#commit-types)."
+            exit 1
+          fi
+          if [ "${length}" = "ignored" ]; then
+            echo "The shared commitlint config ignores this commit message as it lands on main; header length not checked."
+            exit 0
+          fi
+          header="${length#*$'\t'}"; length="${length%%$'\t'*}"
+          if [ "${length}" -gt "${max}" ]; then
+            # Encode %, CR and LF for the workflow command (.github#197).
+            shown="${header//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
+            echo "::error::The commit header is ${length} characters; a squash merge lands this one-commit PR under it plus '${suffix}', and the push lint on main allows 100, so it must be at most ${max} (got '${shown}'). Shorten the header and force-push, or add a commit so the PR title lands instead (docs/release.md#commit-types)."
+            exit 1
+          fi
+          echo "One-commit squash header is ${length} characters; at most ${max} fits with '${suffix}'."
 
       # .github#192: runs even when the commit lint failed, so both results
       # show in one run. The title reaches the shell only through env: and
@@ -120,6 +305,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_COMMITS: ${{ github.event.pull_request.commits }}
+          SQUASH_MERGE: ${{ inputs.squash_merge }}
         run: |
           set -euo pipefail
           tool="${GITHUB_WORKSPACE}/.github-workflows-src/release/commitlint"
@@ -146,12 +332,28 @@ jobs:
           # PR lands under its commit's header, already checked above, so a
           # long Dependabot title is fine there.
           # Lengths count UTF-16 units, as commitlint does (an emoji is 2).
-          suffix=" (#${PR_NUMBER})"
-          max=$((100 - ${#suffix}))
+          # With squash_merge false nothing is added, so 100 is the limit.
           length="$(node -e 'process.stdout.write(String(process.argv[1].length))' -- "${title}")"
-          if [ "${PR_COMMITS:-0}" -gt 1 ] && [ "${length}" -gt "${max}" ]; then
-            echo "::error::Pull request title is ${length} characters; with '${suffix}' added by a squash merge it must be at most ${max} (got '${shown}'). ${rerun}"
-            exit 1
+          if [ "${SQUASH_MERGE:-true}" = "false" ]; then
+            if [ "${PR_COMMITS:-0}" -gt 1 ] && [ "${length}" -gt 100 ]; then
+              echo "::error::Pull request title is ${length} characters; it must be at most 100 (got '${shown}'). ${rerun}"
+              exit 1
+            fi
+          else
+            suffix=" (#${PR_NUMBER})"
+            max=$((100 - ${#suffix}))
+            if [ "${PR_COMMITS:-0}" -gt 1 ] && [ "${length}" -gt "${max}" ]; then
+              echo "::error::Pull request title is ${length} characters; with '${suffix}' added by a squash merge it must be at most ${max} (got '${shown}'). ${rerun}"
+              exit 1
+            fi
+            # .github#351: a squash lands a multi-commit PR as its title plus
+            # " (#N)" and a list of its commits, with no "This reverts commit"
+            # line first, so a revert title cancels nothing. Fail closed.
+            revert_title='^revert(\([^)]*\))?!?:'
+            if [ "${PR_COMMITS:-0}" -gt 1 ] && [[ "${title}" =~ ${revert_title} ]]; then
+              echo "::error::Pull request title '${shown}' is a revert, and this repo may squash-merge this multi-commit PR: the squash lands the title plus '${suffix}' without git's 'This reverts commit' line, so release-version.yml cancels nothing. Retitle it with the type of the change (for example 'chore: back out x'): the title then lints, and if its commits are git reverts, landing it with a merge commit or Rebase and merge keeps them unchanged, so they still cancel; a squash cancels nothing whatever the title (docs/release.md#backing-out-a-breaking-change). ${rerun}"
+              exit 1
+            fi
           fi
           # A one-commit PR lands under its commit's header, not its title
           # (COMMIT_OR_PR_TITLE). GitHub's Revert button titles such a PR
@@ -167,17 +369,27 @@ jobs:
             exit 0
           fi
           echo "Linting the title of pull request #${PR_NUMBER}."
+          # commitlint echoes the title, and the runner reads the legacy
+          # "##[cmd]" form anywhere in a line, so a prefix is not enough:
+          # workflow commands stay off while it prints, as in the commit
+          # step, under a random per-run token (.github#256).
+          token="$(node -e 'process.stdout.write(require("crypto").randomBytes(16).toString("hex"))')"
+          echo "::stop-commands::${token}"
           set +e
-          report="$(printf '%s\n' "${title}" |
-            node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.title.config.mjs" --verbose 2>&1)"
+          printf '%s\n' "${title}" |
+            node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.title.config.mjs" --verbose 2>&1
           code=$?
           set -e
-          # commitlint echoes the title on a line of its own; the "> "
-          # prefix keeps a title such as "::stop-commands::x" from being
-          # read as a workflow command.
-          printf '%s\n' "${report}" | sed 's/^/> /'
+          # On its own line even when the output ends without a LF
+          # (.github#308): "partial::<token>::" would not resume commands.
+          printf '\n::%s::\n' "${token}"
           if [ "${code}" -ne 0 ]; then
-            echo "::error::Pull request title '${shown}' does not follow the shared commit types. A squash merge uses it as the commit on main and release-version.yml picks the release from it: retitle it as type(scope): summary, for example 'fix: update lockup'. ${rerun}"
+            if [ "${SQUASH_MERGE:-true}" = "false" ]; then
+              why="The merge commit carries it and the shared rules hold every PR title to them"
+            else
+              why="A squash merge uses it as the commit on main and release-version.yml picks the release from it"
+            fi
+            echo "::error::Pull request title '${shown}' does not follow the shared commit types. ${why}: retitle it as type(scope): summary, for example 'fix: update lockup'. ${rerun}"
             exit 1
           fi
 

@@ -25,11 +25,11 @@
  * published, different fails. resume_tag republishes from a record.
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { runDirectly } from './run-directly.mjs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { errorText, escapeData, printable } from './workflow-command.mjs';
 
 export const DEFAULT_REGISTRY = 'https://npm.pkg.github.com';
@@ -416,8 +416,15 @@ export function parsePackageDirs(raw) {
 }
 
 export function readPackages(root, dirs) {
+  const base = realpathSync(root);
   const packages = dirs.map((dir) => {
     const file = path.join(root, dir, 'package.json');
+    // No symlink in a package path: one could lead tag's version write out
+    // of the working directory, and git won't stage a path through one, so
+    // a bump commit would fail or leave the version out (.github#368).
+    if (realpathSync(file) !== path.join(base, dir, 'package.json')) {
+      throw Object.assign(new Error(`${dir}/package.json goes through a symlink: list the real folder in packages.`), { symlinkDir: dir });
+    }
     const pkg = JSON.parse(readFileSync(file, 'utf8'));
     if (typeof pkg.name !== 'string' || !pkg.name.startsWith('@singleton-sd/')) {
       throw new Error(`${dir}/package.json: name must be an @singleton-sd/ package.`);
@@ -430,6 +437,17 @@ export function readPackages(root, dirs) {
     throw new Error('Two package folders have the same package name.');
   }
   return packages;
+}
+
+/** readPackages for a resume: the folders come from the release record. */
+export function readRecordPackages(root, record, tag) {
+  try {
+    return readPackages(root, record.packages.map((pkg) => pkg.dir));
+  } catch (error) {
+    // The packages input can't fix a recorded folder (.github#368).
+    if (error.symlinkDir === undefined) throw error;
+    throw new Error(`${tag}'s ${RECORD_ASSET} lists ${error.symlinkDir}, which goes through a symlink. Publish it by hand from the tag.`);
+  }
 }
 
 export function writeVersions(packages, version) {
@@ -572,7 +590,7 @@ function commandPlan(env) {
     const tagSha = tagCommitFor(runGit)(resumeTag);
     // Plan from the release commit: the record's folders, not today's list.
     runGit(['checkout', '--quiet', '--detach', record.releaseSha]);
-    const packages = readPackages(root, record.packages.map((pkg) => pkg.dir));
+    const packages = readRecordPackages(root, record, resumeTag);
     const plan = planResume({ record, packages, tagSha, registryIntegrity: lookupIntegrity });
     return writePlan(plan, packages, plan.set, dryRun);
   }
@@ -828,7 +846,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   throw new Error(`Unknown command '${command ?? ''}'. Use plan, apply, tag, check-packed or record.`);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (runDirectly(import.meta.url)) {
   try {
     main();
   } catch (error) {

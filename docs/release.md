@@ -15,7 +15,7 @@ AEDT). It runs semantic-release on every merge to the default branch.
 | `docs:`, `chore:`, `ci:`, `test:`, `refactor:`, `style:`, `build:` only | none |
 | `feat!:` or a `BREAKING CHANGE:` footer | **fails the run**, unless a milestone or `release_type: major` asks for the major |
 | Milestone `vX.Y.Z ...` closed | exactly `X.Y.Z`; it must be the next patch, minor or major after the latest tag, or the run fails. Re-closing a released milestone does nothing. |
-| Milestone closed whose title does not start with `v<digit>` (`Visual polish`) | nothing: a planning milestone, `released=false`. A `v…` title that is malformed (`v1.2`) or not the next version still fails. |
+| Milestone closed whose title does not start with `v<digit>` (`Visual polish`) | nothing: a planning milestone, `released=false`. A `v…` title that is malformed (`v1.2`) or not the next version still fails. Don't start a planning title with `V<digit>` or whitespace: the documented caller's group would queue it (or run a release outside the queue), and the run warns (.github#328, .github#307). |
 | `workflow_dispatch` with `release_type` | that type (`major` included) |
 
 A release is one commit `chore(release): vX.Y.Z [skip ci]` on the default
@@ -24,7 +24,9 @@ branch (the generated `CHANGELOG.md` section, and `package.json` /
 it, and a GitHub Release with the same notes. The singleton-release App
 pushes; it must be on the default branch ruleset bypass list. The first
 release of a repository with no `vX.Y.Z` tag is `0.0.1` or `0.1.0`, never
-`1.0.0`: name a milestone `v1.0.0 ...` for that. A repository that released
+`1.0.0`: name a milestone `v1.0.0 ...` for that. Its notes heading links to the
+commit list of the new tag (`commits/v0.1.0`), since there is no earlier tag
+to compare with (.github#268). A repository that released
 before with bare `X.Y.Z` tags (release-it) continues from the highest one
 on the branch instead ([assets.md](assets.md#moving-a-repo-that-released-with-bare-xyz-tags)).
 
@@ -35,6 +37,83 @@ caller's `dependabot.yml`.
 
 Agents create and close milestones; they cannot push tags or create Releases
 from cloud sessions, so the workflow does it.
+
+### Backing out a breaking change
+
+A merged breaking commit (`feat!:`, `<type>(<scope>)!:` or a
+`BREAKING CHANGE:` footer) makes every later run fail with
+`EMAJORNOTFORCED` until a major is asked for. To back it out instead, the
+default branch needs a revert commit that matches the breaking commit **on
+both** (.github#268):
+
+- header exactly `Revert "<the breaking commit's header>"`, and
+- body line `This reverts commit <its full 40-character SHA, as it is on the
+  default branch>.`
+
+The conventionalcommits parser reads the header and SHA from the revert
+(its pattern takes a SHA of any length), and `conventional-commits-filter`
+drops the reverted commit only when both equal that commit's exactly
+(`isMatch` trims, then compares). Either one off, a short SHA included, and nothing is dropped. It
+also reads a typed `revert: <the breaking commit's header>` with that body
+line, but lint only warns on that form (see [Commit types](#commit-types)),
+and a squash breaks it too (.github#351), so keep git's.
+
+```bash
+# On an up-to-date default branch, find the breaking commit (all three
+# forms) since the last release tag, or in all history before the first
+# release. Callers keep tag_prefix v; with another prefix, match that
+# instead of v:
+# --exclude skips a hand-pushed prerelease tag (v2.0.0-rc.1), which
+# semantic-release does not count as a release either.
+range="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' 2>/dev/null)..HEAD" || range=HEAD
+git log --format='%H %s' -E --grep='^[a-z]+(\(.*\))?!:' --grep='BREAKING[ -]CHANGE:' "${range}"
+git revert <sha>   # keep git's message: Revert "<header>" + This reverts commit <sha>.
+```
+
+Land it as a one-commit pull request with **Rebase and merge** or **Create
+a merge commit**, so the commit reaches the default branch unchanged. A
+**squash merge** appends ` (#N)` to the title, so the header no longer
+matches and the release stays blocked, unless the merger edits the squash
+commit back to git's message (below). commitlint fails such a PR at PR
+time while its caller keeps `squash_merge` true (the default), because it
+may be squashed, and the check stays red whichever button is used
+(.github#314). A repo that lands PRs with merge commits or rebases sets
+`squash_merge: false` and turns squash merging off; then the revert PR
+passes. A repo that keeps squash merging has no green path whose squash
+still cancels: a typed `revert:` commit with the SHA line and a `revert:`
+title on a multi-commit PR fail the same way. A revert commit plus an extra
+commit, in a PR titled for example `fix: undo x`, passes every check.
+Landed with a merge commit or **Rebase and merge** (where the repo allows
+them), the revert still cancels. Squashed, it lands in the body list
+(`* Revert "…"`), where it cancels nothing (.github#351). A repo admin, or
+anyone with bypass rights, merges past the red check: with a merge commit
+or **Rebase and merge** where enabled, or else a squash merge after editing
+the commit in the merge dialog back to the revert commit's own message,
+copied unchanged: delete ` (#N)` from the title, and replace the body with
+that commit's body (it starts `This reverts commit <full sha>`, with
+nothing above it). Do not retype
+the header or edit out the `This reverts commit` line.
+
+GitHub's **Revert** button writes the same git message, so its commit works
+when the breaking pull request was squash-merged (its squash commit is the
+breaking commit) and the revert pull request is landed as above. It does
+not work when the breaking pull request was merged with a merge commit: the
+button reverts the merge commit (`This reverts commit <merge sha>,
+reversing changes made to …`), which does not name the breaking commit.
+Then run `git revert <breaking sha>` yourself instead. When the breaking
+pull request was rebase-merged, its commits landed with new SHAs: check
+that the button's commit has the breaking commit's header and its SHA on
+the default branch, and if not, run `git revert <breaking sha>` yourself.
+
+Once the major is tagged, the breaking commit is behind the tag: a revert
+of it ships as a patch on that major (2.0.0, then 2.0.1); it does not take
+the major back.
+
+Tested in `release/semantic/test/release.test.mjs`: a kept git message
+releases, and so do a typed `revert: <header>` with the full SHA and a
+revert PR with an extra commit landed with a merge commit; a
+squash-titled revert, a retyped header, a 12-character SHA and a reverted
+merge commit still fail; a revert after the major is a patch.
 
 ### Caller
 
@@ -58,9 +137,25 @@ jobs:
     # Templates only: copies made from the template never release.
     if: github.repository == 'singleton-sd/react-app-template'
     # On the job, not the workflow: a run skipped by the `if` above then
-    # never holds or queues the group.
+    # never holds or queues the group. A closed planning milestone (title
+    # not v<digit>) gets a group of its own: GitHub keeps only the newest
+    # waiting run in a group, so its no-op run could otherwise replace a
+    # waiting push run (.github#303). The same group as assets.md's caller:
+    # see "One Release workflow per repository" below (.github#302). A
+    # title with a leading space stays in the queue (release-version trims
+    # it); other leading whitespace (a tab) can't be tested here, so start
+    # release titles with v<digit> (release-version warns, .github#307).
     concurrency:
-      group: release-version
+      group: >-
+        ${{ github.event_name == 'milestone'
+        && !(startsWith(github.event.milestone.title, ' ')
+        || startsWith(github.event.milestone.title, 'v0') || startsWith(github.event.milestone.title, 'v1')
+        || startsWith(github.event.milestone.title, 'v2') || startsWith(github.event.milestone.title, 'v3')
+        || startsWith(github.event.milestone.title, 'v4') || startsWith(github.event.milestone.title, 'v5')
+        || startsWith(github.event.milestone.title, 'v6') || startsWith(github.event.milestone.title, 'v7')
+        || startsWith(github.event.milestone.title, 'v8') || startsWith(github.event.milestone.title, 'v9'))
+        && format('release-noop-{0}', github.run_id)
+        || format('release-version-{0}', github.ref) }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -70,11 +165,40 @@ jobs:
       release_type: ${{ inputs.release_type || '' }}
 ```
 
+### One Release workflow per repository
+
+A repository releases from one Release workflow (.github#302). This
+covers release-version callers; a lib-publish repository releases all its
+packages in one lib-publish run, with its own group ([lib.md](lib.md)). Both
+documented callers, this one and [assets.md](assets.md#caller)'s, use the
+same group, `release-version-<ref>` (plus the planning-milestone rule), so
+a second Release workflow would at least queue rather than race to push
+`main`. It would still replace the other's waiting run: GitHub keeps only
+the newest waiting run in a group and cancels the older one. A cancelled
+push run's release waits for the next merge; a cancelled milestone or
+manual run is dropped and must be started again (re-close the milestone or
+start a new manual run).
+
+These callers release one package per repository. A second package isn't
+supported yet. With `source_sha` (assets.md), its release would see the
+first package's release commit as a moved tip (below, .github#217). Either
+way, each package's version would count every commit in the repository, a
+closed `vX.Y.Z` milestone would apply to both, and a job-level group would
+let the next run replace the second job while it waits. No caller
+repository has two packages today; see .github#372 before adding one.
+
+The group used to be a plain `release-version` here. A caller still using
+it doesn't share a queue with the new name, so change the group only while
+no Release run is queued or in progress, and change every copy in the
+repository at once.
+
 No repository variable is needed for releases: the repository needs only
 its `main`-only federated credential on the release app (below), and the App
-key comes from Key Vault. Keep `RELEASE_APP_ID` where `pages-deploy.yml`
-still mints (with the repository secret, in production and preview mode), and `AZURE_RELEASE_CLIENT_ID` and `AZURE_TENANT_ID`
-where `lib-publish.yml`'s `storybook-deploy` runs. `id-token: write` is
+key comes from Key Vault. Only a repository still calling the deprecated
+`pages-deploy.yml` (.github#360, removed in .github#283) needs
+`RELEASE_APP_ID` and the repository secret; none does (checked in
+.github#360).
+`lib-publish.yml`'s Storybook deploy reads no variable (.github#173). `id-token: write` is
 required even though only the push job uses it: GitHub checks a reusable
 workflow's job permissions against the caller's grant when the run starts,
 so a caller without it fails before any job runs. Outputs `released`,
@@ -85,7 +209,14 @@ To tag only a commit that builds, run the build first in a job that
 [assets.md](assets.md#caller), .github#196). Then move the `concurrency`
 group from the `release` job to the workflow, scoped to the ref
 (`release-version-${{ github.ref }}`), as that caller does: on the job, a
-build that finishes later can cancel the tip's waiting release. The run then releases only when
+build that finishes later can cancel the tip's waiting release. Delete the
+job's `concurrency` when you do: the same group on the workflow and on a
+job is a deadlock, and GitHub cancels every run. Copy that
+caller's group expression as is: it gives a closed planning milestone (title
+not `v<digit>`) a group of its own, so that no-op run can't cancel a
+waiting release run or be cancelled by one (.github#219). It reads
+`github.event.milestone.title`; a caller that passes its own
+`milestone_title` builds the group from that same value. The run then releases only when
 the default branch tip is still that commit, or that commit followed only by
 this package's own release commits: tagged `chore(release)` commits
 committed by the singleton-release App, with this run's `tag_prefix`, that
@@ -93,8 +224,8 @@ change only this `working_directory`'s `CHANGELOG.md` and version fields
 (.github#217). A release-looking commit from anyone else, or another
 package's release in the same repository (another `tag_prefix` or
 directory; in a workspace its version bump can change how this package's
-dependencies resolve), counts as a moved tip, so a multi-package repository
-waits for the next run. The committer check keeps out pull request merges
+dependencies resolve), counts as a moved tip: one reason a second package isn't
+supported yet (see "One Release workflow per repository" above, .github#372). The committer check keeps out pull request merges
 (GitHub commits those); it is not proof of origin against someone with push
 access who sets the committer by hand. Otherwise a push run releases
 nothing (`released=false`, with a warning) and the next run on the branch
@@ -191,9 +322,10 @@ job) mint with `actions/release-app-token` too, so their callers grant
 and no `private-key` (their `RELEASE_APP_PRIVATE_KEY` secret is accepted and
 ignored); the action's `private-key` input stays for direct callers until
 every releasing repository reads Key Vault.
-`pages-deploy.yml` keeps the repository secret for now: its previews run on
-pull requests, which a main-only credential never serves, and its marketing
-callers move with their preview issues. Production deploys use
+`pages-deploy.yml` keeps the repository secret on `@v1`: moving it to Key
+Vault would need `id-token: write` from every caller. It is deprecated
+(.github#360) with no caller, and goes in the next major
+(.github#283). Production deploys use
 [`pages-deploy-production.yml`](../.github/workflows/pages-deploy-production.yml)
 instead (.github#126): Key Vault only, no repository secret
 ([pages.md](pages.md#production-deploys-pages-deploy-productionyml)).
@@ -204,18 +336,10 @@ it `app-id`, `key-vault-name` or the retired `RELEASE_APP_ID`,
 `AZURE_RELEASE_*` and `AZURE_TENANT_ID` variables (.github#275), and in the
 release workflows only the token job holds `id-token: write`. The one other
 job allowed it is `lib-publish.yml`'s optional `storybook-deploy`
-(.github#125, [lib.md](lib.md#storybook-on-cloudflare-pages-github125)): it
-is written to read the Cloudflare Pages token from `ssd-global-kv-prod-ae`
-over a main-only identity, and refuses pull request events and refs other
-than the default branch. It stays off until #173 ships. The policy checks
-that it never mints the App token or checks out caller code, and that it
-uses only an exact allow-list of actions and `run:` steps (a reviewed step id, or exactly one
-`.github-workflows-src/scripts/` helper). The whole job is pinned by the
-sha256 of its canonical JSON (`DEPLOY_JOB_SHA256`), so any edit to it, a
-step's `with:`, `env:`, `shell` or `working-directory`, `container` or
-`defaults` included, fails `self-ci` until it is reviewed and the hash is
-updated (the error prints the new one). `lib-publish.yml` may not have a
-workflow-level `env:` or `defaults:`.
+(.github#125, .github#173, [lib.md](lib.md#storybook-on-cloudflare-pages-github125)):
+it must be exactly a call to `./.github/workflows/pages-deploy-app.yml`, the
+one job allowed to read the Cloudflare Pages token (`rules/ci.md`), with
+`contents: read` and `id-token: write`, no `secrets:` and no steps of its own.
 `self-test`'s `release-oidc-subject` job checks, on pushes to `main` and on
 same-repository pull requests, that `main` is accepted and a pull_request
 subject is refused (`AADSTS70021x`).
@@ -227,6 +351,46 @@ subject is refused (`AADSTS70021x`).
 `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`,
 `style`, `test`, an optional `(scope)` and `!` for breaking. Merge commits
 are ignored. CI always uses this copy, so a repository cannot loosen it.
+
+A `Revert …` commit passes only in git's own form: the header
+`Revert "<header>"` with nothing after the closing quote, and the line
+`This reverts commit <full 40-character sha>.` (.github#259).
+`release-version.yml`'s analyzer drops a reverted commit only when a revert
+names both its header and its full SHA exactly. Git's form passes lint. A
+typed `revert: <header>` with that line (quoted or not, the line in any
+case) also cancels, but lint only warns on it. The analyzer's pattern also
+reads `Revert <header>` without quotes and `Revert:`, which lint fails, and
+a short SHA, which never matches. So a revert of an unreleased commit releases nothing (both drop
+out), and a revert of a released commit releases a patch. A revert with a
+short SHA, with ` (#N)` after the quote (a squash merge adds it), with the
+line removed, or written by hand as `revert crash fix`, fails: it would
+cancel nothing. So does text between the header and that line, and
+`revert(scope):` or `revert!:` with that line. To back out a commit that is
+already on the default branch, keep git's message and land the revert with
+a merge commit or **Rebase and merge**, not a squash. If the reverted commit
+is in the same pull request, use a merge commit: a rebase rewrites its SHA,
+and the revert would name the old one. See
+[Backing out a breaking change](#backing-out-a-breaking-change) (.github#268).
+
+Two forms pass with a warning:
+
+- a revert of a merge commit (`This reverts commit <sha>, reversing
+  changes made to <sha>.`, what GitHub's Revert button writes for a PR
+  landed with a merge commit). It cancels none of the commits the merge
+  brought in, so they still count for the next release; `git revert` each
+  of them to back them out (Pato, 27 Dec 2026, on .github#259).
+- a typed `revert: …` commit with a `This reverts commit` line. It cancels
+  the reverted commit only if the header after `revert: ` is that commit's
+  header exactly, which lint cannot check. While `squash_merge` is true, a
+  one-commit PR with such a commit fails at PR time, as does a multi-commit
+  PR titled `revert…:`: a squash adds ` (#N)` and the revert cancels
+  nothing (.github#351). A `revert: …` commit without that line passes and
+  releases nothing.
+
+Lint checks the revert's form, not that it names the right commit. git
+builds `Revert "<…>"` from the reverted commit's whole first paragraph, so
+a commit with no blank line after its header (a `body-leading-blank`
+warning) gets a revert that passes lint but cancels nothing.
 
 On `pull_request` and `pull_request_target` events it also lints the pull
 request title (.github#192). A squash merge (with
@@ -246,16 +410,38 @@ with two differences:
 - commitlint's default ignores are off, so `Merge branch …`,
   `Merge pull request …`, `Reapply "…"` and `fixup! …` titles fail. A
   one-commit PR titled `Revert "…"` (GitHub's Revert button) is not linted:
-  a one-commit PR lands under its commit, not its title, and
-  `release-version.yml` releases a commit that says
-  `This reverts commit <sha>.` as a patch (with the default
-  `squash_merge_commit_message: COMMIT_MESSAGES`, which keeps that line). With more than one commit the
-  title lands without that line, so it must have a type: use
-  `fix: revert …` (`revert: …` releases nothing).
+  a one-commit PR lands under its commit, not its title, and the commit
+  lint checks that commit. Land it with a merge commit or **Rebase and
+  merge**: a squash adds ` (#N)` to its header, which then cancels nothing
+  unless the merger edits it back (see
+  [Backing out a breaking change](#backing-out-a-breaking-change)). So with `squash_merge` true (the default) such a PR fails at PR time
+  (.github#314); with `false` it passes. With more than one commit the
+  title lands instead, without git's revert line, so it must have a type;
+  to cancel a commit, revert it in a one-commit PR as above.
 - The 100-character header limit (in UTF-16 units, as commitlint counts)
   applies only to a PR with more than one commit, less the ` (#N)` a squash
   merge adds. A one-commit PR lands under its commit header, and Dependabot
-  shortens that header but not its PR title.
+  shortens that header but not its PR title. For a one-commit PR the check
+  holds the commit header to 100 less ` (#N)` instead (.github#257), so a
+  96–100 character header fails on the PR, not in the push lint on main.
+  Both checks assume squash merges with `COMMIT_OR_PR_TITLE`, since
+  nothing at PR time says which merge button will be used. Git's revert
+  forms are the exception: a one-commit revert PR fails when `squash_merge`
+  is true and passes when it is false; land it as
+  [Backing out a breaking change](#backing-out-a-breaking-change) says
+  (.github#314).
+  A PR landed with a merge commit or a rebase keeps its header as written,
+  so for it they are stricter than needed. A caller whose repo lands every
+  PR that way sets `squash_merge: false` (.github#315): the one-commit
+  squash-header check is skipped, and a multi-commit PR's title gets the
+  full 100 characters. The default, `true`, keeps both allowances. The
+  repo's own `allow_squash_merge` setting can't stand in for the input: the
+  job's read-only token sees it neither in the event nor from the REST API
+  (checked on .github#339). Singleton SD repos land PRs with merge commits
+  only, so callers set `false`; this repo's self-test does. Setting it is
+  only safe once **Allow squash merging** is off in the repo's settings:
+  nothing checks that, and a squash merge of a 96–100 character header
+  then fails the push lint on main.
 
 The check reads the title from the event, so a re-run after a retitle still
 sees the old title (reading it live would need `pull-requests: read`, which
@@ -273,6 +459,10 @@ jobs:
     permissions:
       contents: read
     uses: singleton-sd/.github/.github/workflows/commitlint.yml@v1
+    with:
+      # Merge commits only (squash merging off in the repo settings);
+      # leave out if the repo squashes.
+      squash_merge: false
 ```
 
 For feedback before push, callers add the same rules locally:

@@ -32,8 +32,8 @@ and python files and local composite actions it runs) with a strict bash reader,
    a literal string, read as commands. sed scripts with e/w/r commands, awk programs with system(),
    getline or pipes, find -exec, git settings outside GIT_SAFE_KEY (by -c, GIT_CONFIG_KEY_n or git
    config), git --upload-pack/--receive-pack/--exec/--template/clone -u, git -C on a folder that is not
-   in the workspace or cloned by the same text, gh extension/alias, az extension add and az config set,
-   curl --config and -w %output{} fail. openssl runs only dgst and base64. npm runs only:
+   a plain relative path in the workspace or cloned by the same text, gh extension/alias, az extension
+   add and az config set, curl --config and -w %output{} fail. openssl runs only dgst and base64. npm runs only:
      npm ci --ignore-scripts [--no-audit] [--no-fund] [--prefix DIR]
      npm --version | npm config get KEY | npm view ARGS...
      npm pack|publish ARGS... with an exact --ignore-scripts token
@@ -1659,6 +1659,9 @@ class State:
         value = w.lit.split("=", 1)[1] if w.lit is not None else None
         if name in ("HOME", "XDG_CONFIG_HOME") and self.fresh_home(w):
             return
+        if name in ("GITHUB_WORKSPACE", "RUNNER_TEMP") and \
+                w.raw == f'{name}="$(cd -P "${{{name}}}" && pwd)"':
+            return  # the same folder with its symlinks resolved
         if DANGER.match(name) and (name, value) not in ENV_NEUTRAL:
             self.fail(f"sets {name}, which changes what commands load or run")
         if re.fullmatch(r"GIT_CONFIG_KEY_\d+", name):
@@ -2036,7 +2039,8 @@ class State:
             return
         sub = words[i].lit
         args = words[i + 1:]
-        if target is not None and self.dir_of(target, cwd) is None and target.raw not in self.clone_dests():
+        if target is not None and self.dir_of(target, cwd) is None and target.raw not in self.clone_dests() and \
+                not (target.lit and re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*", target.lit) and ".." not in target.lit.split("/")):
             self.fail(f"runs git -C {target.raw}, a repository whose config the check cannot read (only one this text clones)")
             return
         for k, w in enumerate(args):

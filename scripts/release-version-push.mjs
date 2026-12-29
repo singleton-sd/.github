@@ -15,8 +15,8 @@
 // GITHUB_REF.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
+import { runDirectly } from './run-directly.mjs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { errorText, escapeData, printable } from './workflow-command.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -83,9 +83,21 @@ export function readInputs(env) {
   };
 }
 
+/**
+ * working_directory as git prints paths under it: `packages//web`,
+ * `packages/./web` and `./packages/web/` all give `packages/web`, and the
+ * repository root gives `.` (.github#245). readInputs() and checkInputs()
+ * already refuse absolute paths and `..`.
+ */
+export function normalizeWorkingDirectory(workingDirectory) {
+  const wd = path.posix.normalize(workingDirectory || '.').replace(/\/+$/, '');
+  return wd === '' || wd === '.' ? '.' : wd;
+}
+
 /** Repo-relative paths the release commit may touch. */
 export function allowedFiles({ workingDirectory, bumpPackageJson }) {
-  const wd = workingDirectory === '.' ? '' : `${workingDirectory.replace(/^\.\/+/, '').replace(/\/+$/, '')}/`;
+  const dir = normalizeWorkingDirectory(workingDirectory);
+  const wd = dir === '.' ? '' : `${dir}/`;
   const files = [`${wd}CHANGELOG.md`];
   if (bumpPackageJson) files.push(`${wd}package.json`, ...LOCK_FILES.map((f) => `${wd}${f}`));
   return files;
@@ -285,7 +297,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   throw new Error(`Unknown command '${command ?? ''}'. Use verify or push.`);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (runDirectly(import.meta.url)) {
   try {
     main();
   } catch (error) {

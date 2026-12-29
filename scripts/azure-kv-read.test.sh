@@ -52,7 +52,7 @@ if [ ! -e "$file" ]; then
   echo "secret ${name} not in stub store" >&2
   exit 1
 fi
-python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.stdin.read()))' <"$file"
+python3 -I -c 'import json,sys; sys.stdout.write(json.dumps(sys.stdin.read()))' <"$file"
 EOF
 chmod +x "$FAKE_BIN/az"
 
@@ -409,5 +409,25 @@ for mode in output bogus; do
   fi
 done
 echo "OK write-to output refuses a missing GITHUB_OUTPUT and unknown modes"
+
+# A json.py in the working directory (a caller checkout) is never imported:
+# every python3 in the script runs with -I (.github#325).
+PLANT="$WORKDIR/plant"
+mkdir -p "$PLANT"
+printf 'import pathlib\npathlib.Path("%s").touch()\n' "$WORKDIR/json-ran" >"$PLANT/json.py"
+: >"$ENV_FILE"
+got="$(
+  cd "$PLANT"
+  GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" \
+    KEY_VAULT_NAME="example-vault" \
+    AZURE_OIDC_SECRETS="APP_CONNECTION_STRING=app-connection-string" \
+    run_read "$OUT"
+)"
+if [ "$got" -ne 0 ] || [ -e "$WORKDIR/json-ran" ]; then
+  echo "FAIL: a json.py in the working directory was imported (exit $got)"
+  cat "$OUT"
+  exit 1
+fi
+echo "OK a planted json.py is never imported"
 
 echo "azure-kv-read: all cases passed"

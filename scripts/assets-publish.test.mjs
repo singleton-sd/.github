@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { archiveName, compareVersions, newestSnapshot, plan, sameTree, syncPages, tarballName, verify } from './assets-publish.mjs';
+import { runnerCommands } from './workflow-command.mjs';
+import { evalGroup, foldedGroup } from './concurrency-expr.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 const tmp = () => mkdtempSync(join(tmpdir(), 'assets-publish-'));
@@ -348,6 +350,23 @@ test('npm publish step: registry errors and other script failures still fail (#2
   assert.doesNotMatch(r.log, /::warning::/);
 });
 
+test('npm publish step: unexpected exit-0 output from npm-backport-tag.sh fails with no publish (#250)', () => {
+  for (const out of ['latest', 'backport extra', 'next', 'latest-not-semver', 'backport\\nbackport']) {
+    const r = runPublishStep({ version: '0.9.0', latest: '0.10.0', tagScript: `printf '%b\\n' '${out}'\nexit 0\n` });
+    assert.notEqual(r.status, 0, `${out}: ${r.log}`);
+    assert.ok(r.log.includes('::error::npm-backport-tag.sh printed an unexpected decision for 0.9.0.\n'), r.log);
+    assert.equal(r.published, '', out);
+    assert.doesNotMatch(r.output, /published=true/);
+  }
+  // Exit 0 with "backport" or nothing still publishes.
+  let r = runPublishStep({ version: '0.9.0', latest: '0.10.0', tagScript: 'echo backport\n' });
+  assert.equal(r.status, 0, r.log);
+  assert.match(r.published, / --tag backport$/);
+  r = runPublishStep({ version: '0.11.0', latest: '0.10.0', tagScript: 'exit 0\n' });
+  assert.equal(r.status, 0, r.log);
+  assert.doesNotMatch(r.published, /--tag/);
+});
+
 test('npm publish step: npm view error text is encoded, never raw lines (#251)', () => {
   const r = runPublishStep({ version: '0.9.0', viewErr: 'npm error code E500\r\n::stop-commands::y%\n::add-mask::z' });
   assert.notEqual(r.status, 0);
@@ -404,10 +423,36 @@ test('docs caller: release needs the assets-build build and releases only its co
   // build can't cancel the tip's waiting release (a job-level group could).
   const doc = readFileSync(new URL('../docs/assets.md', import.meta.url), 'utf8');
   const block = doc.split('### Caller')[1].split('```yaml\n')[1].split('```')[0];
-  assert.match(block, /^concurrency:\n {2}group: release-version-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: false\n/m);
+  assert.match(block, /^concurrency:\n {2}group: >-\n(?: {4}.*\n)+ {2}cancel-in-progress: false\n/m);
   for (const [name, lines] of Object.entries(jobs)) {
     assert.ok(!lines.some((l) => l.startsWith('concurrency')), `no job-level concurrency on ${name}`);
   }
+});
+
+// The docs caller's workflow-level concurrency group, evaluated as GitHub
+// does (scripts/concurrency-expr.mjs).
+function callerGroup(github) {
+  const doc = readFileSync(new URL('../docs/assets.md', import.meta.url), 'utf8');
+  const block = doc.split('### Caller')[1].split('```yaml\n')[1].split('```')[0];
+  return evalGroup(foldedGroup(block, 2), github);
+}
+
+test('docs caller: a planning milestone stays out of the release queue (#219)', () => {
+  const ref = 'refs/heads/main';
+  const queue = `release-version-${ref}`;
+  const milestone = (title) => callerGroup({ event_name: 'milestone', run_id: 42, ref, event: { milestone: { title } } });
+  for (const title of ['Visual polish', 'Q1 planning', 'next', '', 'version 2', 'vNext']) {
+    const want = /^v\d/i.test(title) ? queue : 'release-noop-42';
+    assert.equal(milestone(title), want, JSON.stringify(title));
+  }
+  // Release milestones (v<digit>, as run.mjs reads them) join the queue; so
+  // does V<digit>, which run.mjs treats as planning: the safe direction.
+  for (const title of ['v1.2.0', 'v0.1.0', 'v9', 'V2.0.0']) assert.equal(milestone(title), queue, title);
+  // run.mjs trims the title, so a leading space stays in the queue.
+  for (const title of [' v1.2.0', ' Visual polish']) assert.equal(milestone(title), queue, JSON.stringify(title));
+  assert.equal(callerGroup({ event_name: 'push', run_id: 42, ref }), queue);
+  assert.equal(callerGroup({ event_name: 'workflow_dispatch', run_id: 42, ref }), queue);
+  assert.equal(callerGroup({ event_name: 'push', run_id: 42, ref: 'refs/heads/x' }), 'release-version-refs/heads/x');
 });
 
 test('a dry run and a publish in one workflow run upload different artifacts', () => {
@@ -429,4 +474,125 @@ test('assets-build.yml never runs a fork pull request on a self-hosted runner', 
   );
   const action = readFileSync(new URL('../actions/assets-build/action.yml', import.meta.url), 'utf8');
   assert.match(action, /name: \$\{\{ inputs\.artifact \}\}\n/);
+});
+
+// .github#261: a thrown error is one encoded ::error:: line. runnerCommands
+// (workflow-command.mjs) reads the log as the runner does.
+
+test('a thrown error that is not a PublishError prints one encoded ::error:: line', () => {
+  const dir = join(tmp(), 'x\r\n::stop-commands::y%');
+  const cli = spawnSync(process.execPath, [new URL('./assets-publish.mjs', import.meta.url).pathname, 'verify'], {
+    encoding: 'utf8',
+    env: { ...process.env, ARTIFACT_DIR: dir, NAME: 'a', VERSION: '1.0.0', TARBALL: 'a-1.0.0.tgz', ARCHIVE: 'site.tgz' },
+  });
+  assert.equal(cli.status, 1);
+  const log = cli.stdout + cli.stderr;
+  assert.deepEqual(runnerCommands(log), ['error'], log);
+  assert.match(log, /^::error::ENOENT.*x%0D%0A::stop-commands::y%25/m);
+});
+
+// .github#270: npmjs is for public repos only, on a GitHub-hosted runner
+// (npm Trusted Publishing supports cloud-hosted runners only). Visibility
+// comes from the event, never from an input.
+function workflowJob(name, file = 'assets-publish.yml') {
+  const wf = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), 'utf8');
+  const start = wf.indexOf(`\n  ${name}:\n`);
+  assert.ok(start > 0, `job ${name}`);
+  const rest = wf.slice(start + 1);
+  const end = rest.slice(1).search(/\n {2}[a-z][a-z0-9_-]*:\n/);
+  return end < 0 ? rest : rest.slice(0, end + 1);
+}
+
+// GitHub expression subset: ==, !, &&, ||, format, literals, contexts.
+// && and || return an operand; string == compares case-insensitively.
+function evalExpr(expr, ctx) {
+  const js = expr
+    .replace(/\bgithub(\.[a-z_]+)+|\binputs\.[a-z_]+/g, (ref) => `ctx(${JSON.stringify(ref)})`)
+    .replace(/==/g, '===');
+  assert.doesNotMatch(js.replace(/'[^']*'|"[^"]*"/g, ''), /[;`{}]|=>|\bnew\b/, 'only an expression');
+  const get = (ref) => ref.split('.').reduce((o, k) => (o == null ? undefined : o[k]), ctx);
+  const format = (f, ...a) => f.replace(/\{(\d+)\}/g, (_, i) => (a[i] === undefined || a[i] === null ? '' : String(a[i])));
+  return new Function('ctx', 'format', `return (${js});`)(get, format);
+}
+
+test('npm job: public repos only, on ubuntu-latest whatever runs_on says (#270)', () => {
+  const job = workflowJob('npm');
+  const runsOn = job.split('\n').filter((l) => /^ {4}runs-on:/.test(l));
+  assert.deepEqual(runsOn, ['    runs-on: ubuntu-latest']);
+  assert.doesNotMatch(job, /inputs\.runs_on/);
+  const ifLine = job.split('\n').find((l) => /^ {4}if:/.test(l));
+  const expr = /^ {4}if: \$\{\{ (.*) \}\}$/.exec(ifLine)[1];
+  const run = (privateRepo, inputs = {}) =>
+    evalExpr(expr, {
+      github: { event: { repository: privateRepo === undefined ? {} : { private: privateRepo } } },
+      inputs: { dry_run: false, npm_publish: true, runs_on: '', ...inputs },
+    });
+  assert.equal(run(false), true, 'public repo publishes to npmjs');
+  assert.equal(run(true), false, 'private repo never reaches npmjs');
+  assert.equal(run(undefined), false, 'unknown visibility never reaches npmjs');
+  assert.equal(run(true, { runs_on: '["ubuntu-latest"]' }), false, 'no input opens npmjs to a private repo');
+  assert.equal(run(false, { dry_run: true }), false);
+  assert.equal(run(false, { npm_publish: false }), false);
+  // Trusted Publishing: OIDC only, never a token.
+  assert.match(job, /\n {6}id-token: write\n/);
+  assert.doesNotMatch(job, /NODE_AUTH_TOKEN|NPM_TOKEN|secrets\./);
+});
+
+// .github#270: GitHub Packages is a separate, opt-in workflow, so v1 callers
+// that grant only id-token: write keep starting (GitHub checks every called
+// job's permissions when the run starts).
+const GHP = 'assets-publish-github-packages.yml';
+
+test('GitHub Packages: packages: write only on the publish job, never id-token (#270)', () => {
+  const wf = readFileSync(new URL(`../.github/workflows/${GHP}`, import.meta.url), 'utf8');
+  assert.doesNotMatch(wf.replace(/^\s*#.*$/gm, ''), /id-token/);
+  assert.match(wf, /\npermissions: \{\}\n/);
+  const perms = (job) => /\n {4}permissions:\n((?: {6}.*\n)+)/.exec(job)[1].trim().split(/\n\s*/);
+  const build = workflowJob('build', GHP);
+  const publish = workflowJob('github-packages', GHP);
+  assert.deepEqual(perms(build), ['contents: read']);
+  assert.deepEqual(perms(publish), ['contents: read', 'packages: write']);
+  assert.match(publish, /\n {4}needs: build\n {4}if: \$\{\{ !inputs\.dry_run \}\}\n/);
+  // No caller checkout or install where the write token is.
+  assert.doesNotMatch(publish, /pnpm|npm (ci|install)|ref: refs\/tags/);
+  assert.match(publish, /run: bash "\$\{GITHUB_WORKSPACE\}\/\.github-workflows-src\/scripts\/assets-github-packages\.sh"\n/);
+  assert.match(publish, /REPO_PRIVATE: \$\{\{ format\('\{0\}', github\.event\.repository\.private\) \}\}\n/);
+  // Fail closed: default branch, vX.Y.Z, then actions/assets-build's plan
+  // (release-version's commit for that tag, on the default branch).
+  assert.match(build, /"\$\{GITHUB_REF\}" != "refs\/heads\/\$\{DEFAULT_BRANCH\}"/);
+  assert.match(build, /ref: \$\{\{ !inputs\.dry_run && format\('refs\/tags\/\{0\}', inputs\.tag\) \|\| '' \}\}\n/);
+  assert.match(build, /uses: \.\/\.github-workflows-src\/actions\/assets-build .*\n\s+with:\n\s+dry_run: \$\{\{ inputs\.dry_run \}\}\n\s+tag: \$\{\{ inputs\.tag \}\}\n/);
+  // Its own artifact: the caller's assets-publish run uploads assets-publish-*.
+  const name = "assets-github-packages-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.dry_run && '-dry-run' || '' }}";
+  assert.equal(wf.split(`artifact: ${name}\n`).length, 3, 'build output and upload name');
+});
+
+test('docs: the GitHub Packages caller job grants what the workflow asks for (#270)', () => {
+  const doc = readFileSync(new URL('../docs/assets.md', import.meta.url), 'utf8');
+  const block = doc.split('#### GitHub Packages')[1].split('```yaml\n')[1].split('```')[0];
+  const lines = block.split('\n').map((l) => l.replace(/ #.*$/, '').trim());
+  assert.equal(lines[0], 'github-packages:');
+  assert.ok(lines.includes('needs: [release, publish]'), 'after publish, so npmjs has the version');
+  assert.ok(lines.includes("if: needs.release.outputs.released == 'true'"));
+  assert.ok(lines.includes(`uses: singleton-sd/.github/.github/workflows/${GHP}@v1`));
+  assert.ok(lines.includes('tag: ${{ needs.release.outputs.tag }}'));
+  const granted = lines.slice(lines.indexOf('permissions:') + 1, lines.indexOf('permissions:') + 3);
+  assert.deepEqual(granted, ['contents: read', 'packages: write']);
+});
+
+test('a private repo is told why npmjs was skipped (#270)', () => {
+  const build = workflowJob('build');
+  const step = build.slice(build.indexOf('- name: Note the npmjs skip'));
+  const expr = /\n {8}if: \$\{\{ (.*) \}\}\n/.exec(step)[1];
+  const run = (privateRepo, inputs = {}) =>
+    evalExpr(expr, {
+      github: { event: { repository: privateRepo === undefined ? {} : { private: privateRepo } } },
+      inputs: { dry_run: false, npm_publish: true, ...inputs },
+    });
+  assert.equal(run(true), true);
+  assert.equal(run(undefined), true, 'unknown visibility is skipped too, so say so');
+  assert.equal(run(false), false, 'a public repo publishes to npmjs');
+  assert.equal(run(true, { dry_run: true }), false);
+  assert.equal(run(true, { npm_publish: false }), false);
+  assert.match(step, /::notice::Private repo: npmjs is skipped\..*docs\/assets\.md#github-packages/);
 });

@@ -33,11 +33,13 @@ on:
       turnstile_policy:
         description: >-
           when-lead-intake-enabled requires PUBLIC_TURNSTILE_SITE_KEY only
-          when PUBLIC_LEAD_INTAKE_ENABLED is on. always requires the key.
+          when PUBLIC_LEAD_INTAKE_ENABLED is on (true, 1 or yes, in any case,
+          trimmed, as the sites read it). always requires the key.
         type: string
         default: when-lead-intake-enabled
       preview_base_path:
-        description: Optional Astro/base path for PR preview builds (e.g. /pr-preview/pr-12/)
+        description: >-
+          Optional Astro/base path for PR preview builds (e.g. /pr-preview/pr-12/). Retired with deployed pull request previews (.github#277): still works on @v1, removed in the next major (.github#283); do not use.
         type: string
         default: ""
       run_a11y:
@@ -60,7 +62,7 @@ on:
       public_turnstile_site_key:
         description: >-
           Optional override for vars.PUBLIC_TURNSTILE_SITE_KEY (public site key
-          only). Preview callers may pass the Cloudflare dummy key. When
+          only). Retired preview callers (.github#277) may pass the Cloudflare dummy key. When
           App Configuration is enabled (pages-build-app-config.yml), a
           non-empty value wins over the store.
         type: string
@@ -116,6 +118,13 @@ jobs:
       run:
         working-directory: ${{ inputs.working_directory }}
     steps:
+      # Deprecated (.github#322): @v1 still builds under the preview base
+      # path, and v2 removes it (#283).
+      - name: Warn that preview_base_path is deprecated
+        if: ${{ inputs.preview_base_path != '' }}
+        # Before the checkout, so not in the job's working_directory.
+        working-directory: ${{ runner.temp }}
+        run: echo "::warning title=preview_base_path is deprecated::Deployed pull request previews are retired (.github#277). @v1 still builds under preview_base_path, but v2 removes it (.github#283). Build on pull requests without it and deploy only from the default branch."
       - name: App Configuration uses pages-build-app-config.yml
         if: ${{ inputs.app_config }}
         run: |
@@ -232,10 +241,18 @@ jobs:
         run: |
           set -euo pipefail
           # Keep in sync with scripts/check-turnstile-policy.sh (tested in self-test).
-          case "${PUBLIC_LEAD_INTAKE_ENABLED:-}" in
-            true|TRUE|1|yes|YES) enabled=1 ;;
-            *) enabled=0 ;;
-          esac
+          # BEGIN lead-intake-flag
+          # Read the flag as the sites do (.github#306): trim it as JavaScript's
+          # String.prototype.trim() does, whatever the runner's locale, lowercase it,
+          # and take true, 1 or yes as on (leasemate-marketing
+          # src/lib/lead-intake-flag.ts).
+          enabled="$(python3 -I -c '
+          import os
+          ws = "\t\n\v\f\r \u00a0\u1680" + "".join(map(chr, range(0x2000, 0x200B))) + "\u2028\u2029\u202f\u205f\u3000\ufeff"
+          flag = os.environb.get(b"PUBLIC_LEAD_INTAKE_ENABLED", b"").decode("utf-8", "surrogateescape").strip(ws).lower()
+          print(1 if flag in ("true", "1", "yes") else 0)
+          ')"
+          # END lead-intake-flag
           case "${TURNSTILE_POLICY}" in
             always)
               if [ -z "${PUBLIC_TURNSTILE_SITE_KEY:-}" ]; then
@@ -472,6 +489,35 @@ jobs:
           print(f"site_title={title}")
           ' "${DIST_PATH}/index.html" >> "$GITHUB_OUTPUT"
           # END site-meta
+
+      # Regular files only (.github#341). upload-artifact follows a symlink
+      # and uploads its target, so even one that stays in the workspace (the
+      # check above allows those) would publish that file, such as the
+      # caller's source or .git. A dist_path that resolves to the workspace
+      # root, through a symlink such as dist -> .., would upload .git itself
+      # (upload-artifact already refuses . or .. segments such as ./. or
+      # site/..). The
+      # dist folder may otherwise be a symlink. Same rule as
+      # scripts/pages-app-output-check.sh, inline: no helper checkout here.
+      - name: Refuse symlinks in dist
+        env:
+          DIST_PATH: ${{ inputs.dist_path }}
+        run: |
+          set -euo pipefail
+          # BEGIN dist-symlink-check
+          if [ "$(realpath "${DIST_PATH}")" = "$(realpath "${GITHUB_WORKSPACE}")" ]; then
+            echo "::error::dist_path resolves to the workspace root, so .git would be uploaded. Build into a folder."
+            exit 1
+          fi
+          link="$(find "${DIST_PATH}/" -mindepth 1 -type l -print -quit)"
+          if [ -n "${link}" ]; then
+            # Encode %, CR and LF for the workflow command (.github#197).
+            shown="${link#"${DIST_PATH}"/}"
+            shown="${shown//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
+            echo "::error::dist contains a symlink (${shown}). Pages deploys regular files only: copy the file into dist instead."
+            exit 1
+          fi
+          # END dist-symlink-check
 
       - name: Upload dist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

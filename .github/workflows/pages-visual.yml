@@ -1,5 +1,8 @@
-# Reusable visual review for marketing sites (.github#127). Callers pin @v1,
-# never @main. No secrets.
+# Reusable visual review for marketing sites (.github#127) and React app
+# frontends (.github#277). Callers pin @v1, never @main. No secrets. An app
+# frontend with private @singleton-sd packages runs pages-visual-deps.yml
+# first and passes its artifact as dependency_store, so the job that builds
+# and runs pull request code holds no token.
 #
 # On opened, reopened and synchronize it builds the pull request (its merge
 # commit) and its base, runs the caller's screenshot script, uploads the report as an
@@ -35,6 +38,13 @@ on:
         description: Site package directory relative to the repository root
         type: string
         default: "."
+      build_script:
+        description: >-
+          package.json script that builds the site, run in the pull request
+          and in the base. App frontends pass the same build_script as
+          pages-build-app.yml. Letters, digits, ':', '.', '_' and '-'.
+        type: string
+        default: build
       visual_script:
         description: >-
           package.json script that captures the screenshots and writes the
@@ -74,14 +84,15 @@ on:
         type: boolean
         default: true
       preview_url:
-        description: Optional https URL of the hosted pull request preview, linked in the comment
+        description: >-
+          Deprecated: deployed pull request previews are retired
+          (.github#277). Optional https URL, linked in the comment when set.
         type: string
         default: ""
       report_url:
         description: >-
-          Optional https URL where the caller hosts the report (for example
-          the preview's /visual/ folder), linked in the comment. The report
-          is always an artifact too.
+          Optional https URL where the caller hosts the report, linked in the
+          comment. The report is always an artifact too.
         type: string
         default: ""
       report_wait_seconds:
@@ -93,6 +104,14 @@ on:
           runner.
         type: number
         default: 30
+      dependency_store:
+        description: >-
+          Name of the artifact pages-visual-deps.yml uploaded in this run (its
+          artifact_name output). Given, both builds install offline from that
+          pnpm store; nothing is fetched with a token here. Empty (the
+          default): install from the registry, as before.
+        type: string
+        default: ""
       dry_run:
         description: >-
           Capture and decide, but post no comment, change no label and do
@@ -128,7 +147,14 @@ jobs:
     env:
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       BASE_INPUT: ${{ inputs.base_sha }}
+      DEPENDENCY_STORE: ${{ inputs.dependency_store }}
     steps:
+      # Deprecated (.github#322): @v1 only checks preview_url and links it in
+      # the pull request comment (pages-visual always builds the pull request
+      # itself), and v2 removes it (#283).
+      - name: Warn that preview_url is deprecated
+        if: ${{ inputs.preview_url != '' }}
+        run: echo "::warning title=preview_url is deprecated::Deployed pull request previews are retired (.github#277). @v1 still links preview_url in the pull request comment, but v2 removes it (.github#283). Stop passing it; the run's report artifact is linked already."
       # The pull request's merge commit (github.sha), so only this pull
       # request's changes differ from the base; the report is still tied to
       # the head commit (VISUAL_HEAD_SHA).
@@ -173,6 +199,7 @@ jobs:
           REPORT_PATH: ${{ inputs.report_path }}
           DIST_PATH: ${{ inputs.dist_path }}
           VISUAL_SCRIPT: ${{ inputs.visual_script }}
+          BUILD_SCRIPT: ${{ inputs.build_script }}
           REPORT_NAME: ${{ inputs.report_name }}
           PREVIEW_URL: ${{ inputs.preview_url }}
           REPORT_URL: ${{ inputs.report_url }}
@@ -192,8 +219,16 @@ jobs:
             echo "::error::visual_script must be one package.json script name: letters, digits, ':', '.', '_' and '-', starting with a letter or digit."
             exit 1
           fi
+          if [[ ! "${BUILD_SCRIPT}" =~ ^[A-Za-z0-9][A-Za-z0-9:._-]*$ ]]; then
+            echo "::error::build_script must be one package.json script name: letters, digits, ':', '.', '_' and '-', starting with a letter or digit."
+            exit 1
+          fi
           if [[ ! "${REPORT_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$ ]]; then
             echo "::error::report_name may only contain letters, digits, '.', '_' and '-' (at most 61), starting with a letter or digit."
+            exit 1
+          fi
+          if [ -n "${DEPENDENCY_STORE}" ] && [[ ! "${DEPENDENCY_STORE}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$ ]]; then
+            echo "::error::dependency_store must be an artifact name: letters, digits, '.', '_' and '-', starting with a letter or digit."
             exit 1
           fi
           for url in "${PREVIEW_URL}" "${REPORT_URL}"; do
@@ -258,39 +293,70 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node_version }}
-          cache: pnpm
+          # With dependency_store the installs use that store, not pnpm's
+          # default one, so there is nothing to cache.
+          cache: ${{ inputs.dependency_store == '' && 'pnpm' || '' }}
           cache-dependency-path: ${{ inputs.working_directory }}/pnpm-lock.yaml
 
       # A base that no longer builds (main broken, or the pull request moves
       # Node or pnpm) must not block the fix: every page then counts as new,
       # so visual-accepted is still needed.
+      # The pnpm store pages-visual-deps.yml filled (no token in this job),
+      # as a tar so executable bits survive.
+      - name: Download the dependency store
+        if: ${{ inputs.dependency_store != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.dependency_store }}
+          path: ${{ runner.temp }}/visual-deps-download
+
+      - name: Unpack the dependency store
+        if: ${{ inputs.dependency_store != '' }}
+        run: |
+          set -euo pipefail
+          store="${RUNNER_TEMP}/visual-deps-store"
+          rm -rf "${store}"
+          mkdir -p "${store}"
+          tar -xf "${RUNNER_TEMP}/visual-deps-download/visual-deps-store.tar" -C "${store}" --no-same-owner
+          rm -rf "${RUNNER_TEMP}/visual-deps-download"
+
       - name: Build the base
         id: base_build
         if: ${{ steps.base.outputs.present == 'true' }}
         continue-on-error: true
         working-directory: ${{ steps.base.outputs.dir }}
         env:
+          BUILD_SCRIPT: ${{ inputs.build_script }}
           PUBLIC_LEAD_INTAKE_ENABLED: ${{ vars.PUBLIC_LEAD_INTAKE_ENABLED }}
           PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
           PUBLIC_LEADS_API_URL: ${{ vars.PUBLIC_LEADS_API_URL }}
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          # One retry for a passing registry or network failure.
-          pnpm install --frozen-lockfile || { sleep 15; pnpm install --frozen-lockfile; }
-          pnpm build
+          if [ -n "${DEPENDENCY_STORE}" ]; then
+            pnpm install --frozen-lockfile --offline --store-dir "${RUNNER_TEMP}/visual-deps-store"
+          else
+            # One retry for a passing registry or network failure.
+            pnpm install --frozen-lockfile || { sleep 15; pnpm install --frozen-lockfile; }
+          fi
+          pnpm run "${BUILD_SCRIPT}"
 
       - name: Build the pull request
         working-directory: ${{ inputs.working_directory }}
         env:
+          BUILD_SCRIPT: ${{ inputs.build_script }}
           PUBLIC_LEAD_INTAKE_ENABLED: ${{ vars.PUBLIC_LEAD_INTAKE_ENABLED }}
           PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
           PUBLIC_LEADS_API_URL: ${{ vars.PUBLIC_LEADS_API_URL }}
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          pnpm install --frozen-lockfile
-          pnpm build
+          if [ -n "${DEPENDENCY_STORE}" ]; then
+            pnpm install --frozen-lockfile --offline --store-dir "${RUNNER_TEMP}/visual-deps-store"
+          else
+            pnpm install --frozen-lockfile
+          fi
+          pnpm run "${BUILD_SCRIPT}"
 
       - name: Warn that the base did not build
         if: ${{ steps.base_build.outcome == 'failure' }}
@@ -452,6 +518,8 @@ jobs:
           VISUAL_DRY_RUN: ${{ inputs.dry_run }}
           VISUAL_EVENT_ACTION: ${{ github.event.action }}
           VISUAL_EVENT_LABEL: ${{ github.event.label.name }}
+          # A backup for when the pull request read fails (.github#190).
+          VISUAL_EVENT_MERGED: ${{ github.event.pull_request.merged }}
           VISUAL_REPORT_RUN_ID: ${{ steps.report.outputs.run_id }}
           VISUAL_KEEP_LAST: ${{ steps.report.outputs.keep_last }}
           VISUAL_JOB_ID: ${{ job.check_run_id }}

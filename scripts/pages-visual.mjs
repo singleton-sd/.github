@@ -2,7 +2,7 @@
 /**
  * Helpers for .github/workflows/pages-visual.yml (.github#127): find the
  * visual report for a pull request head, decide the visual-review gate, keep
- * the sticky preview comment and the pull request body block, and clean them
+ * the sticky visual review comment and the pull request body block, and clean them
  * up when the pull request closes.
  *
  * The gate never trusts a label on its own (#95). It passes only when the
@@ -141,7 +141,8 @@ export function removeBlock(body, m = DEFAULT) {
 
 export function linkLines({ previewUrl, reportUrl, runUrl }) {
   const lines = [];
-  if (previewUrl) lines.push(`🔗 **[Open live preview](${previewUrl})**`);
+  // preview_url is retired (.github#277); kept for @v1 callers that pass it.
+  if (previewUrl) lines.push(`🔗 **[Open the page](${previewUrl})**`);
   if (reportUrl) lines.push(`🖼️ **[Open visual report](${reportUrl})** (base vs pull request vs diff)`);
   lines.push(`📦 Report artifact: [workflow run](${runUrl})`);
   return lines;
@@ -149,7 +150,7 @@ export function linkLines({ previewUrl, reportUrl, runUrl }) {
 
 export function upsertBlock(body, links, m = DEFAULT) {
   const rest = removeBlock(body, m);
-  const block = [m.start, "## Preview", "", ...links.flatMap((l) => [l, ""]).slice(0, -1), m.end].join("\n");
+  const block = [m.start, "## Visual review", "", ...links.flatMap((l) => [l, ""]).slice(0, -1), m.end].join("\n");
   return rest ? `${block}\n\n${rest}` : block;
 }
 
@@ -166,7 +167,7 @@ export function commentBody({ summary, headSha, links, label, artifactName, base
   const list = (routes) => (routes.length ? routes.map((r) => `\`${r}\``).join(", ") : "none");
   return [
     m.comment,
-    "## Preview",
+    "## Visual review",
     "",
     ...(baseNote ? [baseNote, ""] : []),
     ...links.flatMap((l) => [l, ""]),
@@ -230,7 +231,7 @@ export function githubClient({
         if (res.ok) text = await res.text();
       } catch (cause) {
         if (idempotent && left) {
-          console.log(`${what}: network error; retrying.`);
+          console.log(printable(`${what}: network error; retrying.`));
           await sleep(backoff[attempt] ?? 3000);
           continue;
         }
@@ -269,7 +270,7 @@ export function githubClient({
         }
         rateWaited += ms;
       }
-      console.log(`${what} returned ${res.status}${limited ? " (rate limit)" : ""}; retrying in ${Math.ceil(ms / 1000)}s.`);
+      console.log(printable(`${what} returned ${res.status}${limited ? " (rate limit)" : ""}; retrying in ${Math.ceil(ms / 1000)}s.`));
       await sleep(ms);
     }
   }
@@ -293,6 +294,18 @@ function out(env, name, value) {
 function summaryLine(env, text) {
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${text}\n`);
 }
+/**
+ * Text for one markdown line of the job summary, shown as written: line
+ * breaks become spaces and every ASCII punctuation character is
+ * backslash-escaped (CommonMark allows that for all of them), so a head,
+ * label or base status cannot add a link, image, HTML, emphasis or a bare
+ * URL that GitHub links (.github#388). GitHub (cmark-gfm) still links an
+ * escaped e-mail address, so a word joiner (U+2060, invisible) follows @.
+ */
+export const summaryText = (text) =>
+  String(text)
+    .replace(/[\r\n\u0085\u2028\u2029]+/g, " ")
+    .replace(/[!-/:-@[-`{-~]/g, (ch) => (ch === "@" ? "\\@\u2060" : `\\${ch}`));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function need(env, name) {
@@ -399,7 +412,8 @@ export async function lastVerdict(env, api) {
   // report its visual-review passes and says why (.github#156): on its
   // closed event, or a later label event. Otherwise it turned red once the
   // report expired: GitHub empties pull_requests on its runs, so no earlier
-  // verdict matched. Read from the pull request itself, not the event. A
+  // verdict matched. Read from the pull request itself, unless the event
+  // already says merged (.github#190, below). A
   // closed, unmerged pull request, or an older head, goes through the lookup
   // below as before (and fails if it finds no verdict): a pass on such a
   // commit could stand in for a review that never happened. Not while
@@ -408,25 +422,46 @@ export async function lastVerdict(env, api) {
   // If these reads still hit a network error, a 5xx or a rate limit after
   // githubClient's retries, the lookup below decides, as before #156
   // (.github#185); any other error still fails the gate.
+  // An event that says the pull request is merged is trusted without the
+  // read (.github#190), so a failed or stale read cannot turn it red: GitHub
+  // writes the payload, a merge cannot be undone, the head of a merged pull
+  // request no longer moves, VISUAL_HEAD_SHA comes from the same payload,
+  // and a re-run replays it, so an event from before the merge says
+  // merged: false and is decided by the read as before. The same-head check
+  // still needs its own read.
   if (pr) {
-    try {
-      const { data: pull } = await api.request("GET", `/repos/${repo}/pulls/${pr}`);
-      // Only for the merged head: a re-run for an older commit keeps its verdict.
-      if (pull?.state === "closed" && pull?.merged === true && pull?.head?.sha === head) {
+    const describe = (err) => (err.network ? "a network error" : err.rateLimited ? "a rate limit" : `HTTP ${Number(err.status)}`);
+    let mergedHead = env.VISUAL_EVENT_MERGED === "true";
+    if (mergedHead) {
+      console.log(printable(`The event says pull request #${pr} is merged at ${head}.`));
+    } else {
+      try {
+        const { data: pull } = await api.request("GET", `/repos/${repo}/pulls/${pr}`);
+        // Only for the merged head: a re-run for an older commit keeps its verdict.
+        mergedHead = pull?.state === "closed" && pull?.merged === true && pull?.head?.sha === head;
+      } catch (err) {
+        if (!transient(err)) throw err;
+        console.log(
+          `Could not read whether pull request #${pr} is merged (${describe(err)}, after retries); the last-verdict lookup decides. ` +
+            "On a merged pull request it finds no earlier verdict (its runs list no pull request), so the gate fails: re-run this job.",
+        );
+      }
+    }
+    if (mergedHead) {
+      try {
         const open = await api.paginate(`/repos/${repo}/pulls?state=open&per_page=100`);
         const shared = open.find((p) => Number(p?.number) !== pr && p?.head?.sha === head);
         if (!shared) {
           return { pass: true, accepted: false, merged: true, reason: `${expired}; the pull request is merged, so this check blocks nothing.` };
         }
         console.log(`Open pull request #${Number(shared.number)} has the same head; keeping the last verdict.`);
+      } catch (err) {
+        if (!transient(err)) throw err;
+        console.log(
+          `Could not list open pull requests with the same head (${describe(err)}, after retries); the last-verdict lookup decides. ` +
+            "On a merged pull request it finds no earlier verdict (its runs list no pull request), so the gate fails: re-run this job.",
+        );
       }
-    } catch (err) {
-      if (!transient(err)) throw err;
-      const why = err.network ? "a network error" : err.rateLimited ? "a rate limit" : `HTTP ${Number(err.status)}`;
-      console.log(
-        `Could not read whether pull request #${pr} is merged (${why}, after retries); the last-verdict lookup decides. ` +
-          "On a merged pull request it finds no earlier verdict (its runs list no pull request), so the gate fails: re-run this job.",
-      );
     }
   }
   const job = await ownJob(env, api, repo, runId);
@@ -560,7 +595,7 @@ export async function gate(env, api, wait = sleep) {
   out(env, "accepted", verdict.accepted);
   out(env, "reason", verdict.reason);
   const from = env.VISUAL_REPORT_RUN_ID ? ` (report from run ${String(env.VISUAL_REPORT_RUN_ID).replace(/[^0-9]/g, "")})` : "";
-  summaryLine(env, `## visual-review\n\n${verdict.pass ? "✅" : "❌"} ${verdict.reason}${from}`);
+  summaryLine(env, `## visual-review\n\n${verdict.pass ? "✅" : "❌"} ${summaryText(verdict.reason)}${summaryText(from)}`);
   return verdict;
 }
 
@@ -574,7 +609,7 @@ export async function comment(env, api, wait = sleep) {
     return "closed";
   }
   if (pull.head?.sha !== head) {
-    console.log(`The pull request head moved to ${pull.head?.sha}; that run posts the comment.`);
+    console.log(printable(`The pull request head moved to ${pull.head?.sha}; that run posts the comment.`));
     return "moved";
   }
   const m = markers(env.VISUAL_REPORT_NAME || undefined);
@@ -623,7 +658,7 @@ export async function cleanup(env, api) {
         query: "mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }",
         variables: { id: c.node_id },
       }, { idempotent: true });
-      if (data?.errors?.length) throw new Error("could not hide the preview comment");
+      if (data?.errors?.length) throw new Error("could not hide the visual review comment");
     }
   }
   const body = removeBlock(pull.body, m);
@@ -656,7 +691,7 @@ export async function main(argv = process.argv.slice(2), env = process.env, api 
         out(env, "artifact_id", found.id);
         out(env, "run_id", found.workflow_run.id);
         out(env, "created_at", reportTime(found));
-        console.log(`Report artifact ${found.id} from run ${found.workflow_run.id}, finished ${reportTime(found)}.`);
+        console.log(printable(`Report artifact ${found.id} from run ${found.workflow_run.id}, finished ${reportTime(found)}.`));
         return 0;
       }
       case "gate": {

@@ -1,0 +1,61 @@
+# Org starter: Playwright visual review with desktop and mobile screenshots
+# on every pull request, for a marketing site or a React app frontend.
+# Deployed pull request previews are retired (.github#277): nothing here
+# deploys, logs in to a cloud or gets a deploy key.
+# Pin reusable workflows at @v1, never @main.
+# Secrets are not stored in singleton-sd/.github; pass them from the caller.
+#
+# Make "visual / visual-review" the required check. The site's
+# test:visual script writes the report (docs/pages.md in singleton-sd/.github).
+# App frontend: set build_script as in pages-build-app.yml. If it installs
+# private @singleton-sd packages from GitHub Packages, uncomment the deps job:
+# it fetches them with this run's GITHUB_TOKEN (packages: read) in a job that
+# runs no pull request code, and visual installs offline from its store. No
+# secret is needed, and Dependabot pull requests work too.
+name: Visual review
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, closed, labeled, unlabeled]
+
+# A new push cancels the older capture. Label runs each get their own group.
+concurrency:
+  group: ${{ contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && format('visual-label-{0}-{1}', github.event.number, github.run_id) || format('visual-{0}', github.event.number) }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # App frontend with private @singleton-sd packages:
+  # deps:
+  #   permissions:
+  #     contents: read
+  #     packages: read
+  #   uses: singleton-sd/.github/.github/workflows/pages-visual-deps.yml@v1
+  #   # Give deps the same runs_on (and working_directory) as visual: the
+  #   # store holds native packages for the runner it was fetched on.
+
+  visual:
+    # needs: deps
+    # Label and close events skip deps; visual must still run on them.
+    # if: ${{ !cancelled() && needs.deps.result != 'failure' }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    uses: singleton-sd/.github/.github/workflows/pages-visual.yml@v1
+    # App frontend:
+    # with:
+    #   build_script: build
+    #   dependency_store: ${{ needs.deps.outputs.artifact_name }}
+
+  screenshots:
+    needs: visual
+    # Also when the gate fails (it waits for visual-accepted) and on closed,
+    # which removes the images.
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: singleton-sd/.github/.github/workflows/pages-visual-images.yml@v1

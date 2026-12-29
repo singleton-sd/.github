@@ -14,8 +14,8 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   `gh actions-lock --verify-local`).
 - Reusable Pages workflows are `pages-build.yml`, `pages-build-app-config.yml`,
   `pages-deploy.yml`, `pages-deploy-production.yml`, `pages-smoke.yml`,
-  `pages-visual.yml` and `pages-visual-images.yml`. Org starters are
-  `pages-production.yml` and `pages-preview.yml`. Reusable security workflow
+  `pages-visual.yml`, `pages-visual-deps.yml` and `pages-visual-images.yml`. Org starters are
+  `pages-production.yml` and `pages-visual.yml`. Reusable security workflow
   is `security-scan.yml`. Reusable config workflow is `config-read.yml`;
   composite is `actions/app-config-read`. Reusable app workflow is
   `app-verify.yml`. This repo's required checks are `self-ci` and `self-test`.
@@ -27,6 +27,10 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
 - The singleton-release App ID and vault name are read from App Configuration
   (`platform:GHA_RELEASE_*` in the prod store) by `actions/release-app-token`
   (.github#275). Callers pass no release variable; the policy check refuses one.
+  The one exception is `pages-deploy.yml`, deprecated (.github#360): on `@v1`
+  it still mints from the caller's `vars.RELEASE_APP_ID` and
+  `RELEASE_APP_PRIVATE_KEY`, because moving it would need `id-token: write`
+  from every caller. Do not copy it; it goes in the next major (.github#283).
 - Do not add consumer-repo changes unless that is the PR's stated goal.
   App Configuration reads go through `actions/app-config-read`.
 - Any workflow or action that reads Key Vault uses `actions/azure-oidc-login`
@@ -46,5 +50,8 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   privileged QEMU container, which both hosts refuse. `db-migrate.yml` keeps
   its required `runs_on`. Public repos stay on `ubuntu-latest`. This repo is public: its own
   `self-ci`, `self-test` and `self-release` stay on GitHub-hosted runners.
+- Add a PR's CHANGELOG entry as `changelog.d/<issue>-<slug>.md`
+  ([`changelog.d/README.md`](changelog.d/README.md), .github#309), never in
+  `CHANGELOG.md`: self-ci fails that unless the PR is a fold.
 - Do not add community health files or `profile/` without the owner's
   approval; they become org-wide defaults.

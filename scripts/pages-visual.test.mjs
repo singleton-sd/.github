@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { runnerCommands } from "./workflow-command.mjs";
 
 import {
   BLOCK_END,
@@ -19,6 +20,7 @@ import {
   reportTime,
   pickArtifact,
   removeBlock,
+  summaryText,
   transient,
   safeRoute,
   upsertBlock,
@@ -708,6 +710,70 @@ test("#185: a network error, 5xx or rate limit left after retries on the pull re
   await assert.rejects(lastVerdict(env, routes(httpError(403))), /returned 403/);
 });
 
+test("#190: an event that says merged keeps the merged pull request green, even when the pull request read fails or is stale", async () => {
+  const down = () => {
+    const err = new Error("GET /repos/o/r/pulls/7 returned 502");
+    err.status = 502;
+    throw err;
+  };
+  const listError = () => {
+    throw Object.assign(new Error("GET /repos/o/r/pulls failed: network error (ECONNRESET) after 3 tries"), { network: true });
+  };
+  const routes = (extra = {}) =>
+    fakeApi(
+      // A merged pull request's runs list no pull request: no earlier verdict.
+      keepRoutes({ 90: [job(1, "visual / visual-review", "success", "2026-12-23T01:02:00Z")] }, {
+        ...expiredOnly,
+        "GET /repos/o/r/pulls/7": down,
+        "GET /repos/o/r/pulls": [{ number: 3, state: "open", head: { sha: "f".repeat(40) } }],
+        "GET /repos/o/r/actions/workflows/1/runs": { workflow_runs: [] },
+        ...extra,
+      }),
+    );
+  for (const action of ["closed", "labeled"]) {
+    const env = baseEnv({ VISUAL_EVENT_ACTION: action, VISUAL_EVENT_LABEL: action === "labeled" ? "docs" : "", VISUAL_JOB_ID: "555", VISUAL_EVENT_MERGED: "true" });
+    const lines = [];
+    const { log } = console;
+    console.log = (l) => lines.push(l);
+    let v;
+    try {
+      v = await lastVerdict(env, routes());
+    } finally {
+      console.log = log;
+    }
+    assert.equal(v.pass, true, action);
+    assert.equal(v.merged, true);
+    assert.match(v.reason, /the pull request is merged, so this check blocks nothing/);
+    assert.match(lines.join(" "), /The event says pull request #7 is merged/);
+  }
+  // A stale read (still open, not merged) does not override the event.
+  const staleEnv = baseEnv({ VISUAL_EVENT_ACTION: "closed", VISUAL_JOB_ID: "555", VISUAL_EVENT_MERGED: "true" });
+  const stale = await quiet(() => lastVerdict(staleEnv, routes({ "GET /repos/o/r/pulls/7": { number: 7, state: "open", merged: false, head: { sha: HEAD } } })));
+  assert.equal(stale.pass, true);
+  const env = baseEnv({ VISUAL_EVENT_ACTION: "closed", VISUAL_JOB_ID: "555", VISUAL_EVENT_MERGED: "true" });
+  // The same-head check still runs: another open pull request with this head keeps the lookup (no verdict: red).
+  const shared = await quiet(() => lastVerdict(env, routes({ "GET /repos/o/r/pulls": [{ number: 3, state: "open", head: { sha: HEAD } }] })));
+  assert.equal(shared.pass, false);
+  assert.doesNotMatch(shared.reason, /merged/);
+  // If the open-list read fails too, the lookup decides (no verdict: red).
+  const listDown = await quiet(() => lastVerdict(env, routes({ "GET /repos/o/r/pulls": listError })));
+  assert.equal(listDown.pass, false);
+  assert.doesNotMatch(listDown.reason, /merged/);
+  // An event from before the merge (or a closed, unmerged pull request) changes nothing.
+  for (const merged of ["false", ""]) {
+    const v = await quiet(() => lastVerdict(baseEnv({ VISUAL_EVENT_ACTION: "closed", VISUAL_JOB_ID: "555", VISUAL_EVENT_MERGED: merged }), routes()));
+    assert.equal(v.pass, false, `merged=${merged}`);
+    assert.doesNotMatch(v.reason, /merged/);
+  }
+  // A non-transient error on the open-list read still fails the gate.
+  const notFound = () => {
+    const err = new Error("GET /repos/o/r/pulls returned 404");
+    err.status = 404;
+    throw err;
+  };
+  await assert.rejects(lastVerdict(env, routes({ "GET /repos/o/r/pulls": notFound })), /returned 404/);
+});
+
 test("findReport refuses this run's artifact if it is for another commit", async () => {
   const api = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [{ ...art(5, REPORT_AT), workflow_run: { id: 90, head_sha: OLD } }] } });
   assert.equal((await quiet(() => findReport(baseEnv({ VISUAL_ARTIFACT_ID: "5" }), api, noWait))).found, null);
@@ -909,4 +975,65 @@ test("::error:: lines encode the artifact name, the label and API errors; plain 
   // The plain verdict line before the gate's ::error:: is printable.
   for (const line of logged) assert.doesNotMatch(line, /[\r\n]/);
   assert.ok(logged.some((l) => l.includes("x\\u000d\\u000a::stop-commands::y%")), logged.join("\n"));
+});
+
+// .github#311: env values and API text in plain lines are printable too.
+test("plain lines print the head, the moved head, the artifact and a request path printable", async (t) => {
+  const BAD = "x\r\n::stop-commands::y%";
+  const logged = [];
+  t.mock.method(console, "log", (line) => logged.push(String(line)));
+  t.mock.method(console, "error", () => {});
+  // find-report names the artifact and its run.
+  const found = fakeApi({ ...runs, "GET /repos/o/r/actions/artifacts": { artifacts: [art(BAD, REPORT_AT)] } });
+  assert.equal(await main(["find-report"], baseEnv({ VISUAL_WAIT_SECONDS: "0" }), found, noWait), 0);
+  // comment names the head the pull request moved to.
+  const moved = fakeApi({ "GET /repos/o/r/pulls/7": { state: "open", head: { sha: BAD } } });
+  assert.equal(await main(["comment"], baseEnv({}), moved, noWait), 0);
+  // The merged event names the head (the lookup after it is not set up here).
+  await lastVerdict(baseEnv({ VISUAL_HEAD_SHA: BAD, VISUAL_EVENT_MERGED: "true" }), fakeApi({})).catch(() => {});
+  // A retried request names its path.
+  const reset = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+  const c = clientWith([reset, reply(502), ok()]);
+  await c.client.request("GET", `/repos/o/r/${BAD}`);
+  for (const text of [
+    "Report artifact x\\u000d\\u000a::stop-commands::y% from run 90",
+    "The pull request head moved to x\\u000d\\u000a::stop-commands::y%;",
+    "The event says pull request #7 is merged at x\\u000d\\u000a::stop-commands::y%.",
+    "GET /repos/o/r/x\\u000d\\u000a::stop-commands::y%: network error; retrying.",
+    "GET /repos/o/r/x\\u000d\\u000a::stop-commands::y% returned 502; retrying",
+  ]) {
+    assert.ok(logged.some((l) => l.startsWith(text)), `${text} not in:\n${logged.join("\n")}`);
+  }
+  assert.deepEqual(runnerCommands(logged.join("\n")), []);
+});
+
+// .github#388: caller text in the job summary is shown as written.
+test("summaryText escapes every ASCII punctuation character, joins lines and breaks e-mail links", () => {
+  assert.equal(summaryText("[x](https://e.invalid) <b>\n# h\r\n`c` a@b.c"), "\\[x\\]\\(https\\:\\/\\/e\\.invalid\\) \\<b\\> \\# h \\`c\\` a\\@\u2060b\\.c");
+  assert.equal(summaryText("No changed or new pages against the base"), "No changed or new pages against the base");
+  // Every ASCII punctuation character is escaped; letters, digits, spaces and others are not.
+  for (let c = 0x21; c <= 0x7e; c += 1) {
+    const ch = String.fromCharCode(c);
+    const expected = /[A-Za-z0-9]/.test(ch) ? ch : ch === "@" ? "\\@\u2060" : `\\${ch}`;
+    assert.equal(summaryText(ch), expected, JSON.stringify(ch));
+  }
+  assert.equal(summaryText("a\u2028b\u0085c\u2029d"), "a b c d");
+});
+
+test("the gate's job summary shows a label as written, not as markdown", async () => {
+  const MD = "[x](https://e.invalid) <img src=x>\n# h www.e.invalid a@e.invalid";
+  const dir = mkdtempSync(join(tmpdir(), "pv-summary-"));
+  const summary = join(dir, "summary.md");
+  writeFileSync(summary, "");
+  const labels = fakeApi({ "GET /repos/o/r/issues/7/labels": [], "GET /repos/o/r/issues/7/events": [] });
+  const env = baseEnv({ VISUAL_MANIFEST: manifestFile(diffs()), VISUAL_ACCEPT_LABEL: MD, VISUAL_REPORT_RUN_ID: "42", GITHUB_STEP_SUMMARY: summary });
+  assert.equal(await quiet(() => main(["gate"], env, labels, noWait)), 1);
+  const text = readFileSync(summary, "utf8");
+  const [heading, blank, line, end] = text.split("\n");
+  assert.deepEqual([heading, blank, end], ["## visual-review", "", ""], text);
+  assert.ok(line.startsWith("❌ Changed or new pages need review\\. Open the report\\, then add "), text);
+  assert.ok(line.includes(summaryText(MD)), text);
+  assert.ok(line.endsWith(" \\(report from run 42\\)"), text);
+  // No markdown can start: with escape pairs removed, no ASCII punctuation is left.
+  assert.doesNotMatch(line.replace(/\\[!-/:-@[-`{-~]/g, ""), /[!-/:-@[-`{-~]/, line);
 });

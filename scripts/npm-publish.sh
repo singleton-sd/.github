@@ -152,7 +152,7 @@ pack_json="${tmp}/pack.json"
 
 filename=""
 set +e
-filename="$(python3 - "$pack_json" <<'PY'
+filename="$(python3 -I - "$pack_json" <<'PY'
 import json
 import sys
 from pathlib import Path

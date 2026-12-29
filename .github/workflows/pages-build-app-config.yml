@@ -34,11 +34,13 @@ on:
       turnstile_policy:
         description: >-
           when-lead-intake-enabled requires PUBLIC_TURNSTILE_SITE_KEY only
-          when PUBLIC_LEAD_INTAKE_ENABLED is on. always requires the key.
+          when PUBLIC_LEAD_INTAKE_ENABLED is on (true, 1 or yes, in any case,
+          trimmed, as the sites read it). always requires the key.
         type: string
         default: when-lead-intake-enabled
       preview_base_path:
-        description: Optional Astro/base path for PR preview builds (e.g. /pr-preview/pr-12/)
+        description: >-
+          Optional Astro/base path for PR preview builds (e.g. /pr-preview/pr-12/). Retired with deployed pull request previews (.github#277): still works on @v1, removed in the next major (.github#283); do not use.
         type: string
         default: ""
       run_a11y:
@@ -62,7 +64,7 @@ on:
         description: >-
           Optional override for App Configuration PUBLIC_TURNSTILE_SITE_KEY
           (public site key only). Non-empty values win over the store.
-          Preview callers may pass the Cloudflare dummy key.
+          Retired preview callers (.github#277) may pass the Cloudflare dummy key.
         type: string
         default: ""
       public_lead_intake_enabled:
@@ -176,7 +178,7 @@ jobs:
       # GitHub job-setup expansion. if: github.run_attempt == 0 never runs.
       - name: Lock nested pin azure/login
         if: ${{ github.run_attempt == 0 }}
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: 00000000-0000-0000-0000-000000000000
           tenant-id: 00000000-0000-0000-0000-000000000000
@@ -218,6 +220,13 @@ jobs:
       run:
         working-directory: ${{ inputs.working_directory }}
     steps:
+      # Deprecated (.github#322): @v1 still builds under the preview base
+      # path, and v2 removes it (#283).
+      - name: Warn that preview_base_path is deprecated
+        if: ${{ inputs.preview_base_path != '' }}
+        # Before the checkout, so not in the job's working_directory.
+        working-directory: ${{ runner.temp }}
+        run: echo "::warning title=preview_base_path is deprecated::Deployed pull request previews are retired (.github#277). @v1 still builds under preview_base_path, but v2 removes it (.github#283). Build on pull requests without it and deploy only from the default branch."
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -351,33 +360,165 @@ jobs:
       - name: Require Turnstile site key from App Configuration
         env:
           TURNSTILE_POLICY: ${{ inputs.turnstile_policy }}
+          TURNSTILE_KEY_WHERE: PUBLIC_TURNSTILE_SITE_KEY in Azure App Configuration
+          # As the build step has it, for $VAR in the .env files.
+          PREVIEW_BASE_PATH: ${{ inputs.preview_base_path }}
         run: |
           set -euo pipefail
-          # Keep in sync with scripts/check-turnstile-policy.sh (tested in self-test).
-          case "${PUBLIC_LEAD_INTAKE_ENABLED:-}" in
-            true|TRUE|1|yes|YES) enabled=1 ;;
-            *) enabled=0 ;;
-          esac
-          case "${TURNSTILE_POLICY}" in
-            always)
-              if [ -z "${PUBLIC_TURNSTILE_SITE_KEY:-}" ]; then
-                echo "::error::Set PUBLIC_TURNSTILE_SITE_KEY in Azure App Configuration (public site key only)."
-                exit 1
-              fi
-              ;;
-            when-lead-intake-enabled)
-              if [ "$enabled" = 1 ] && [ -z "${PUBLIC_TURNSTILE_SITE_KEY:-}" ]; then
-                echo "::error::Set PUBLIC_TURNSTILE_SITE_KEY in Azure App Configuration (public site key only) before enabling PUBLIC_LEAD_INTAKE_ENABLED."
-                exit 1
-              fi
-              ;;
-            *)
-              # Encode %, CR and LF for the workflow command (.github#197).
-              shown="${TURNSTILE_POLICY//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
-              echo "::error::Unknown turnstile_policy '${shown}' (expected always or when-lead-intake-enabled)."
-              exit 1
-              ;;
-          esac
+          # Set both keys, empty when App Configuration and the inputs have
+          # none (.github#306). The build reads .env, .env.local,
+          # .env.production and .env.production.local too, and a set
+          # variable wins over them, so a committed file cannot turn the
+          # form on behind this guard. Files that give one a non-empty
+          # value fail the build rather than losing it without notice.
+          files=()
+          for f in .env .env.local .env.production .env.production.local; do
+            if [ -f "${f}" ]; then files+=("${f}"); fi
+          done
+          unset_keys=()
+          for k in PUBLIC_LEAD_INTAKE_ENABLED PUBLIC_TURNSTILE_SITE_KEY; do
+            if [ -z "${!k+set}" ]; then
+              unset_keys+=("${k}")
+              printf '%s=\n' "${k}" >> "$GITHUB_ENV"
+            fi
+          done
+          ignored=0
+          if [ "${#files[@]}" -gt 0 ]; then
+            for k in "${unset_keys[@]}"; do
+              # As Vite 8's loadEnv reads them (.github#369): each file with
+              # node:util parseEnv, the later file winning for a key, then
+              # dotenv-expand's expand() (ported below) over the build's
+              # variables: this step's own left out, and the other unset key
+              # empty, as GITHUB_ENV sets it from the next step. The value
+              # counts when it is non-empty once trimmed, as the site reads
+              # it. Only the production files of the checkout root are read:
+              # a build with --mode or Vite's envDir reads others (no caller
+              # does). Variables only `pnpm build` sets (npm_*, INIT_CWD)
+              # expand empty here; NODE_ENV is production, as the build sets it. Output: line 1 is a warning when the files name the
+              # key but the build's Vite is older than 8 (it reads them with
+              # dotenv, which this does not model) or Node has no parseEnv;
+              # line 2 is the file whose value would be lost, with exit 3.
+              # Exit 0 means none; anything else fails.
+              rc=0
+              # shellcheck disable=SC2016
+              out="$(EMPTY_KEYS="${unset_keys[*]}" node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const { parseEnv } = require("node:util");
+          const key = process.argv[1];
+          const files = process.argv.slice(2);
+          // parseEnv drops every CR, even inside a key name.
+          if (!files.some((f) => fs.readFileSync(f, "utf-8").replace(/\r/g, "").includes(key))) process.exit(0);
+          // The Vite the build loads: the one astro resolves, else the
+          // project one. Only package.json files are read.
+          let vite = "";
+          const bases = [];
+          try {
+            bases.push(path.dirname(require.resolve("astro/package.json", { paths: [process.cwd()] })));
+          } catch {}
+          bases.push(process.cwd());
+          for (const base of bases) {
+            try {
+              const v = JSON.parse(fs.readFileSync(require.resolve("vite/package.json", { paths: [base] }), "utf8")).version;
+              if (typeof v === "string") {
+                vite = v;
+                break;
+              }
+            } catch {}
+          }
+          let warn = "";
+          // The version is caller data: shown only when it looks like one, so
+          // it cannot end the line or add a workflow command.
+          const shown = !vite ? "not installed" : /^[0-9A-Za-z.+-]{1,32}$/.test(vite) ? vite : "unknown";
+          if (!(Number(vite.split(".")[0]) >= 8)) warn = `vite ${shown}`;
+          if (typeof parseEnv !== "function") {
+            process.stdout.write(`node ${process.version}\n`);
+            process.exit(0);
+          }
+          const parsed = {};
+          const from = {};
+          for (const f of files) {
+            for (const [k, v] of Object.entries(parseEnv(fs.readFileSync(f, "utf-8")))) {
+              parsed[k] = v;
+              from[k] = f;
+            }
+          }
+          if (!Object.hasOwn(parsed, key)) {
+            process.stdout.write(`${warn}\n`);
+            process.exit(0);
+          }
+          const processEnv = { ...process.env };
+          for (const k of ["TURNSTILE_POLICY", "TURNSTILE_KEY_WHERE", "EMPTY_KEYS"]) delete processEnv[k];
+          // A Vite build (astro build too) sets NODE_ENV before loadEnv.
+          if (!processEnv.NODE_ENV) processEnv.NODE_ENV = "production";
+          // loadEnv copies these from the files into process.env first.
+          if (parsed.NODE_ENV && processEnv.VITE_USER_NODE_ENV === undefined) processEnv.VITE_USER_NODE_ENV = parsed.NODE_ENV;
+          if (parsed.BROWSER && processEnv.BROWSER === undefined) processEnv.BROWSER = parsed.BROWSER;
+          if (parsed.BROWSER_ARGS && processEnv.BROWSER_ARGS === undefined) processEnv.BROWSER_ARGS = parsed.BROWSER_ARGS;
+          for (const k of (process.env.EMPTY_KEYS || "").split(" ")) {
+            if (k && k !== key) processEnv[k] = "";
+          }
+          const expandValue = (value) => {
+            const env = { ...parsed, ...processEnv };
+            const regex = /(?<!\\)\${([^{}]+)}|(?<!\\)\$([A-Za-z_][A-Za-z0-9_]*)/g;
+            let result = value;
+            let match;
+            const seen = new Set();
+            while ((match = regex.exec(result)) !== null) {
+              seen.add(result);
+              const [template, braced, unbraced] = match;
+              const expression = braced || unbraced;
+              const op = expression.match(/(:\+|\+|:-|-)/);
+              const splitter = op ? op[0] : null;
+              const r = expression.split(splitter);
+              const name = r.shift();
+              let fallback;
+              let found;
+              if ([":+", "+"].includes(splitter)) {
+                fallback = env[name] ? r.join(splitter) : "";
+                found = null;
+              } else {
+                fallback = r.join(splitter);
+                found = env[name];
+              }
+              if (found) result = result.replace(template, seen.has(found) ? fallback : found);
+              else result = result.replace(template, fallback);
+              if (result === parsed[name]) break;
+              regex.lastIndex = 0;
+            }
+            return result;
+          };
+          for (const k in parsed) {
+            let v = parsed[k];
+            if (processEnv[k] && processEnv[k] !== v) v = processEnv[k];
+            else v = expandValue(v);
+            parsed[k] = v.replace(/\\\$/g, "$");
+          }
+          if (parsed[key].trim() === "") {
+            process.stdout.write(`${warn}\n`);
+            process.exit(0);
+          }
+          process.stdout.write(`${warn}\n${from[key]}`);
+          process.exit(3);
+          ' "${k}" "${files[@]}")" || rc=$?
+              warn="${out%%$'\n'*}"
+              case "${warn}" in
+                vite\ *) echo "::warning::${k} appears in ${files[*]}, which this workflow checks as Vite 8 reads them, but the build's Vite is ${warn#vite }. Lines only its dotenv reader takes are not checked." ;;
+                node\ *) echo "::warning::${k} appears in ${files[*]}, but this job's Node (${warn#node }) has no node:util parseEnv (Node 20.12 or later), so the files are not checked." ;;
+              esac
+              case "${rc}" in
+                0) ;;
+                3)
+                  from="${out#*$'\n'}"
+                  echo "::error::${from} sets ${k}, which this workflow does not read. Set ${k} in Azure App Configuration or the workflow input, and remove it from ${from}."
+                  ignored=1
+                  ;;
+                *) echo "::error::Could not read ${files[*]} (exit ${rc})."; exit 1 ;;
+              esac
+            done
+          fi
+          [ "${ignored}" = 0 ] || exit 1
+          bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/check-turnstile-policy.sh"
 
       - name: Build site with App Configuration
         env:
@@ -588,6 +729,35 @@ jobs:
           print(f"site_title={title}")
           ' "${DIST_PATH}/index.html" >> "$GITHUB_OUTPUT"
           # END site-meta
+
+      # Regular files only (.github#341). upload-artifact follows a symlink
+      # and uploads its target, so even one that stays in the workspace (the
+      # check above allows those) would publish that file, such as the
+      # caller's source or .git. A dist_path that resolves to the workspace
+      # root, through a symlink such as dist -> .., would upload .git itself
+      # (upload-artifact already refuses . or .. segments such as ./. or
+      # site/..). The
+      # dist folder may otherwise be a symlink. Same rule as
+      # scripts/pages-app-output-check.sh, inline: no helper checkout here.
+      - name: Refuse symlinks in dist
+        env:
+          DIST_PATH: ${{ inputs.dist_path }}
+        run: |
+          set -euo pipefail
+          # BEGIN dist-symlink-check
+          if [ "$(realpath "${DIST_PATH}")" = "$(realpath "${GITHUB_WORKSPACE}")" ]; then
+            echo "::error::dist_path resolves to the workspace root, so .git would be uploaded. Build into a folder."
+            exit 1
+          fi
+          link="$(find "${DIST_PATH}/" -mindepth 1 -type l -print -quit)"
+          if [ -n "${link}" ]; then
+            # Encode %, CR and LF for the workflow command (.github#197).
+            shown="${link#"${DIST_PATH}"/}"
+            shown="${shown//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
+            echo "::error::dist contains a symlink (${shown}). Pages deploys regular files only: copy the file into dist instead."
+            exit 1
+          fi
+          # END dist-symlink-check
 
       - name: Upload dist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

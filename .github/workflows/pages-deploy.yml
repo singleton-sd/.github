@@ -1,11 +1,19 @@
 # Reusable marketing Pages deploy. Callers pin @v1, never @main.
+# Deprecated (.github#360): production callers use pages-deploy-production.yml,
+# which reads the singleton-release App key from Key Vault over OIDC. This
+# file is the one shared workflow that still mints the token from the
+# caller's vars.RELEASE_APP_ID and secrets.RELEASE_APP_PRIVATE_KEY: moving it
+# would need id-token: write, which every @v1 caller would have to grant. It
+# goes in the next major (.github#283).
 # Secrets are never stored in singleton-sd/.github; pass RELEASE_APP_PRIVATE_KEY
-# via secrets:. App ID comes from the caller's vars.RELEASE_APP_ID.
+# via secrets:.
 # Naming: ADR-011 (Singleton SD reusable workflow naming).
-# Preview pages_base_url stays a caller input so existing @v1 callers keep the
-# contents:read + actions:read permission contract. Callers that want App
-# Configuration GHA_PAGES_BASE_URL should read it in their own job (with
-# id-token: write) and pass the value here — see leasemate-marketing preview.
+# mode: preview is retired with deployed pull request previews (.github#277):
+# it still works on @v1, but no repository calls it (leasemate-marketing's
+# preview.yml runs pr-preview-action itself, until .github#301), and it goes
+# in the next major (.github#283). Do not add a preview caller. pages_base_url stays a caller
+# input so existing @v1 callers keep the contents:read + actions:read
+# permission contract.
 name: Pages deploy
 
 on:
@@ -21,7 +29,8 @@ on:
         type: string
         default: ""
       mode:
-        description: production (gh-pages root) or preview (pr-preview umbrella)
+        description: >-
+          production (gh-pages root), or preview (pr-preview umbrella). Retired with deployed pull request previews (.github#277): still works on @v1, removed in the next major (.github#283); do not use.
         type: string
         required: true
       working_directory:
@@ -55,7 +64,9 @@ on:
         type: string
         default: pages-dist
       pages_base_url:
-        description: Public Pages origin for pr-preview-action (required in preview mode)
+        description: >-
+          Public Pages origin for pr-preview-action (required in the retired
+          preview mode, .github#277)
         type: string
         default: ""
       preview_action:
@@ -83,6 +94,10 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: Warn that pages-deploy.yml is deprecated
+        if: ${{ inputs.mode == 'production' }}
+        run: echo "::warning::pages-deploy.yml is deprecated (.github#360) and goes in the next major (.github#283). Use pages-deploy-production.yml, which reads the singleton-release App key from Key Vault over OIDC, with no RELEASE_APP_PRIVATE_KEY secret or RELEASE_APP_ID variable."
+
       - name: Validate mode
         id: inputs
         env:
@@ -143,6 +158,9 @@ jobs:
               ;;
           esac
           if [ "${MODE}" = preview ]; then
+            # Deprecated (.github#322): @v1 keeps deploying previews, and v2
+            # removes them (#283).
+            echo "::warning title=mode: preview is deprecated::Deployed pull request previews are retired (.github#277). @v1 still runs mode: preview (deploy or remove), but v2 removes it (.github#283). Build on pull requests and deploy only from the default branch."
             case "${PREVIEW_ACTION}" in
               deploy|remove) ;;
               *)
@@ -285,7 +303,7 @@ jobs:
       - name: Mint GitHub App token
         id: app-token
         if: ${{ !inputs.dry_run }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
