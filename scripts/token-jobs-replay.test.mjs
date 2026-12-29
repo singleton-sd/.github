@@ -29,6 +29,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadYaml } from "./lint-contract.mjs";
+import { runnerCommands } from "./workflow-command.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const GIT_ENV = {
@@ -557,6 +558,84 @@ test("plan's Validate inputs writes one line and refuses option-like or multi-li
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// lib-publish publish (.github#387): npm publish prints caller manifest
+// values (a warning quotes `bin`), so it runs with workflow commands stopped;
+// and the registry's integrity is echoed only if it is one. Runs the step as
+// written, with a stub verify and a stub npm.
+function publishStep(npmBody, tweak = () => {}) {
+  const job = loadJob("lib-publish.yml", "publish");
+  const step = job.steps.find((s) => s.name === "Publish to GitHub Packages");
+  const { dir, runnerTemp } = workspace();
+  const src = join(dir, ".github-workflows-src", "scripts");
+  mkdirSync(src, { recursive: true });
+  for (const name of ["commands-stopped.mjs", "workflow-command.mjs", "run-directly.mjs"]) {
+    symlinkSync(join(ROOT, "scripts", name), join(src, name));
+  }
+  writeFileSync(
+    join(src, "lib-publish-verify.mjs"),
+    "process.stdout.write('/t/a.tgz\\t@singleton-sd/a@1.0.0\\tsha512-AAAA\\n');\n",
+  );
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "npm"), `#!/bin/sh\n${npmBody}\n`);
+  chmodSync(join(bin, "npm"), 0o755);
+  tweak(src);
+  const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+    cwd: dir,
+    env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_WORKSPACE: dir, RUNNER_TEMP: runnerTemp, HOME: dir },
+    encoding: "utf8",
+  });
+  return { ...r, runnerTemp };
+}
+
+test("lib-publish publish: npm publish output runs no workflow command", () => {
+  const r = publishStep(
+    [
+      'case "$1" in view) exit 1;; esac',
+      'echo "npm warn package-json No bin file found at ##[warning]pwned" >&2',
+      'echo "::error::spoofed"',
+      'printf "x\\r::warning::cr\\n"',
+      // tsc problem-matcher shape: matchers read lines even while stopped.
+      'echo "npm warn package-json No bin file found at x(1,1): error TS1: forged"',
+    ].join("\n"),
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const MATCHERS = ["remove-matcher", "remove-matcher", "remove-matcher"];
+  assert.deepEqual(runnerCommands(r.stdout), [...MATCHERS, "stop-commands", "resume"], r.stdout);
+  for (const owner of ["tsc", "eslint-stylish", "eslint-compact"]) {
+    assert.ok(r.stdout.includes(`::remove-matcher owner=${owner}::\n`), owner);
+  }
+  assert.ok(r.stdout.indexOf("remove-matcher") < r.stdout.indexOf("forged"), "matchers removed before npm runs");
+  assert.deepEqual(runnerCommands(r.stderr), [], r.stderr);
+  assert.match(r.stdout, /pwned/, "npm's output is still shown");
+});
+
+test("lib-publish publish: a failed npm publish resumes commands, then errors", () => {
+  const r = publishStep('case "$1" in view) exit 1;; esac\necho "##[error]fake"\nexit 2');
+  assert.equal(r.status, 1);
+  assert.deepEqual(runnerCommands(r.stdout).slice(3), ["stop-commands", "resume", "error"], r.stdout);
+  assert.match(r.stdout, /::error::npm publish failed for @singleton-sd\/a@1\.0\.0/);
+});
+
+test("lib-publish publish: a wrapper that exits 0 without running npm fails the step", () => {
+  const r = publishStep('case "$1" in view) exit 1;; esac', (src) => {
+    rmSync(join(src, "commands-stopped.mjs"));
+    writeFileSync(join(src, "commands-stopped.mjs"), "// does nothing\n");
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /::error::npm publish did not run for @singleton-sd\/a@1\.0\.0/);
+  assert.doesNotMatch(readFileSync(join(r.runnerTemp, "published.md"), { encoding: "utf8", flag: "a+" }), /published/);
+});
+
+test("lib-publish publish: a registry integrity that isn't one is not echoed", () => {
+  const r = publishStep('case "$1" in view) printf "sha512-x\\n::warning::injected";; *) exit 9;; esac');
+  assert.equal(r.status, 1);
+  assert.deepEqual(runnerCommands(r.stdout + r.stderr).slice(3), ["error"], r.stdout);
+  assert.match(r.stdout, /other contents \(an unexpected value, this run packed sha512-AAAA\)/);
+  const plain = publishStep('case "$1" in view) echo "sha512-BBBB==";; *) exit 9;; esac');
+  assert.match(plain.stdout, /other contents \(sha512-BBBB==, this run packed/);
 });
 
 // self-test token-write-probe (.github#279): a Dependabot PR's token takes
