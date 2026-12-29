@@ -1,11 +1,12 @@
 import { strict as assert } from "node:assert";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkCount, checkPrefixes, envBlocks, parseApplied } from "./pages-env-apply.mjs";
+import { runnerCommands } from "./workflow-command.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./pages-env-apply.mjs", import.meta.url));
 const fixed = () => "DELIM";
@@ -136,4 +137,25 @@ test("CLI fails on a refused key and writes nothing", () => {
     }),
   );
   assert.equal(readFileSync(envFile, "utf8"), "");
+});
+
+// .github#311: a thrown error is one encoded ::error:: line, not Node's raw
+// report. An unwritable GITHUB_ENV path puts raw text in the message.
+test("CLI prints a thrown error as one encoded ::error:: line", () => {
+  const BAD = "x\r\n::stop-commands::y%";
+  const r = spawnSync(process.execPath, [SCRIPT], {
+    env: {
+      GITHUB_ENV: join(tmpdir(), `no-such-dir-${BAD}`, "env"),
+      APP_CONFIG_ENABLED: "true",
+      APP_CONFIG_COUNT: "1",
+      APP_CONFIG_APPLIED: '{"PUBLIC_OK":"1"}',
+      APP_CONFIG_KEY_PREFIXES: "PUBLIC_",
+    },
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 1);
+  const log = r.stdout + r.stderr;
+  assert.deepEqual(runnerCommands(log), ["error"], log);
+  assert.match(r.stderr, /^::error::pages-env-apply: ENOENT[^\r\n]*x%0D%0A::stop-commands::y%25/, log);
+  assert.doesNotMatch(log, /\n\s+at /, "no stack");
 });
