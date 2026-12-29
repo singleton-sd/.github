@@ -38,15 +38,21 @@
   `gh repo clone --` and action writes into `.git` or absolute paths fail.
   `scripts/azure-kv-read.sh` refuses every upper-case name DANGER refuses,
   and a test keeps the two lists in step.
-  Node and python code that starts a process or changes the environment
-  fails unless the file is in `CODE_EXEC_REVIEWED` (read by hand:
-  `lib-release.mjs`, `release-version-push.mjs`, `assets-publish.mjs`), and
-  fs write functions count as writes wherever they are named. curl takes
-  only the long and short options the check lists, by exact name, and git
-  long options are refused by any prefix (`--temp`, `--conf`,
-  `--upload-pa`). `set -k`, `-o keyword` (also in `shell:` and `#!`),
-  `unset PATH`/`HOME`, `export -n`/`declare +x`/`local` of them, and
-  bash-only syntax in text that `sh` (dash) runs fail. So do a bare `IFS=` assignment (not `IFS=… read`), `BASH_CMDS`,
+  Node code may run only from a file in `NODE_REVIEWED`, read by hand and
+  pinned by sha256 (a change fails until it is read again and re-pinned);
+  inline node (`node -e`, a here-doc, github-script) fails. Python code is
+  read as a syntax tree against an allowlist of modules, module attributes
+  and builtins (no names starting with `_`, no `getattr`/`eval`/`exec`, no
+  local imports), and every `python3` run needs `-I`. fs write functions
+  count as writes wherever they are named. curl and git take only the
+  options the check lists for them (git per subcommand), by exact name, so
+  an abbreviation or a glued short value fails. `sh` fails outright
+  (`shell: sh`, `sh -c`, `sh FILE`, `#!/bin/sh`): it is dash, which reads
+  shell differently from bash. `set -k`, `-o keyword`, `set -o posix` and
+  `bash --posix` (also in `shell:` and `#!`), `unset PATH`/`HOME`,
+  `export -n`/`declare +x`/`local` of them, any change to `IFS` other than
+  as a prefix on `read`/`mapfile`, `POSIXLY_CORRECT`, and a function named
+  like a command fail. So do `BASH_CMDS`,
   `BASH_ALIASES` and `shopt -s expand_aliases`, `az bicep`, Bicep template
   deploys and `az aks install-cli`, and a write to the `.npmrc`, package or
   lock file `npm ci --prefix` reads. A step's `env: GITHUB_ENV` no longer

@@ -207,7 +207,7 @@ for cmd in \
   'docker logs reg; docker rm -f reg' \
   'docker pull "${IMAGE}"' \
   'tr -d "#" <in >out' \
-  "curl -s https://example.test/api | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"v\"])'" \
+  "curl -s https://example.test/api | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"v\"])'" \
   "docker run --rm -v \"\${RUNNER_TEMP}/x:/x:ro\" -v cache:/c:ro ${PIN}"; do
   accept "$ID" "$cmd"
 done
@@ -382,7 +382,7 @@ for where in step job workflow; do
   ! grep -q Traceback "$T/out" || fail "$where env expression: traceback"
   echo "OK refused: $where env expression, no traceback"
 done
-for shell in 'bash -e {0}' 'bash --noprofile --norc -eo pipefail {0}' 'sh -eu {0}'; do
+for shell in 'bash -e {0}' 'bash --noprofile --norc -eo pipefail {0}'; do
   printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    steps:\n      - shell: %s\n        run: echo hi\n' "$shell" >"$T/sh.yml"
   python3 "$CHECK" "$T" "$T/sh.yml" >"$T/out" 2>&1 || fail "refused shell: $shell: $(cat "$T/out")"
   printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    defaults:\n      run:\n        shell: %s\n    steps:\n      - run: echo hi\n' "$shell" >"$T/sh.yml"
@@ -744,7 +744,6 @@ for steps in \
   $'      - run: |\n          cd r2\n          . ./stays.sh\n          ./sub/run.sh' \
   $'      - run: \'X=("${A[@]}")\'' \
   $'      - run: /bin/bash scripts/safe.sh' \
-  $'      - run: |\n          node <<\'EOT\'\n          console.log(1)\n          EOT' \
   $'      - run: |\n          # one \\\n          echo two'; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
@@ -979,11 +978,11 @@ done
 
 # .github#266 round 5: the two false refusals (Pato, 26 Dec 2026: fix these, merge, redesign).
 mkdir -p "$T/r10"
-printf '#!/usr/bin/env bash\nnode r10/compile.mjs\n' >"$T/r10/build.sh"
-printf 'console.log(1)\n' >"$T/r10/compile.mjs"
+printf '#!/usr/bin/env bash\npython3 -I r10/compile.py\n' >"$T/r10/build.sh"
+printf 'print(1)\n' >"$T/r10/compile.py"
 chmod +x "$T/r10/build.sh"
 for steps in \
-  $'      - run: |\n          curl -fsSLo r10/compile.mjs https://example.com/x\n          ./r10/build.sh' \
+  $'      - run: |\n          curl -fsSLo r10/compile.py https://example.com/x\n          ./r10/build.sh' \
   $'      - run: |\n          tar xzf /tmp/p.tgz\n          ./r10/build.sh' \
   $'      - run: git checkout -b rel origin/rel && ./r10/build.sh' \
   $'      - run: git stash pop && ./r10/build.sh' \
@@ -1010,17 +1009,17 @@ for steps in \
 done
 
 # .github#266 round 5, pre-push review: a called file still sees every write that can reach it.
-printf 'b() { node r10/compile.mjs; }\n' >"$T/r10/lib.sh"
+printf 'b() { python3 -I r10/compile.py; }\n' >"$T/r10/lib.sh"
 printf '#!/usr/bin/env bash\n./r10/build.sh\n' >"$T/r10/a.sh"
 chmod +x "$T/r10/a.sh"
 for steps in \
-  $'      - run: |\n          ./r10/build.sh\n          curl -fsSLo r10/compile.mjs https://x\n          ./r10/build.sh' \
-  $'      - run: |\n          ./r10/a.sh\n          curl -fsSLo r10/compile.mjs https://x\n          ./r10/build.sh' \
-  $'      - run: |\n          source r10/lib.sh\n          curl -fsSLo r10/compile.mjs https://x\n          b' \
-  $'      - run: |\n          ./r10/build.sh &\n          curl -fsSLo r10/compile.mjs https://x\n          wait' \
-  $'      - run: ./r10/build.sh | tee r10/compile.mjs' \
-  $'      - run: ./r10/build.sh "$(curl -fsSLo r10/compile.mjs https://x)"' \
-  $'      - run: ./r10/build.sh < <(curl -fsSLo r10/compile.mjs https://x)' \
+  $'      - run: |\n          ./r10/build.sh\n          curl -fsSLo r10/compile.py https://x\n          ./r10/build.sh' \
+  $'      - run: |\n          ./r10/a.sh\n          curl -fsSLo r10/compile.py https://x\n          ./r10/build.sh' \
+  $'      - run: |\n          source r10/lib.sh\n          curl -fsSLo r10/compile.py https://x\n          b' \
+  $'      - run: |\n          ./r10/build.sh &\n          curl -fsSLo r10/compile.py https://x\n          wait' \
+  $'      - run: ./r10/build.sh | tee r10/compile.py' \
+  $'      - run: ./r10/build.sh "$(curl -fsSLo r10/compile.py https://x)"' \
+  $'      - run: ./r10/build.sh < <(curl -fsSLo r10/compile.py https://x)' \
   $'      - run: git checkout -b $BR && ./r10/build.sh' \
   $'      - run: git checkout -b ${{inputs.branch}} && ./r10/build.sh'; do
   uses_job "$steps"
@@ -1070,7 +1069,6 @@ done
 for steps in \
   $'      - run: find . -name "*.tmp" -exec rm {} \\;' \
   $'      - run: |\n          case "$X" in\n            a) echo a;;\n          esac' \
-  $'      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea\n        with:\n          script: await exec.exec(\'git\', [\'status\'])' \
   "      - run: ${MOUNT}"; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
@@ -1178,8 +1176,7 @@ for steps in \
 done
 for steps in \
   $'      - run: echo "N=${GITHUB_WORKSPACE}/run.sh" >> "$GITHUB_ENV"' \
-  $'      - run: cp -a scripts/nolinks "$RUNNER_TEMP/conf"\n      - run: docker run --rm -v "$RUNNER_TEMP/conf:/c:ro" '"${PIN}" \
-  $'      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea\n        with:\n          script: await exec.exec(\'git\', [\'status\'])'; do
+  $'      - run: cp -a scripts/nolinks "$RUNNER_TEMP/conf"\n      - run: docker run --rm -v "$RUNNER_TEMP/conf:/c:ro" '"${PIN}"; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
@@ -1422,7 +1419,7 @@ for steps in \
   $'      - run: echo "alias ls=x" >> ~/.bashrc' \
   $'      - run: cp /tmp/c "$HOME/.npmrc"' \
   $'      - run: echo x > /opt/tool/conf' \
-  $'      - run: |\n          ./r10/build.sh\n          git checkout -- package.json' \
+  $'      - run: |\n          node scripts/run-directly.mjs\n          git checkout -- package.json' \
   $'      - run: \'if (( $n > 2 )); then exit 1; fi\'' \
   $'      - run: unzip -l /tmp/p.zip && ./r10/build.sh' \
   $'      - run: |\n          g() { git -c core.fsmonitor=false "$@"; }\n          g -c core.hooksPath=/tmp/h status' \
@@ -1440,6 +1437,8 @@ done
 mkdir -p "$T/r13"
 ln -s ../r12 "$T/r13/link"
 printf 'console.log(1)\n' >"$T/r13/ok.mjs"
+# a node file NODE_REVIEWED pins (same content as this repo's): node cases that test other rules run it
+cp "$ROOT/scripts/run-directly.mjs" "$T/scripts/run-directly.mjs"
 printf "import { writeFileSync } from 'node:fs';\nwriteFileSync(process.argv[2], 'id');\n" >"$T/r13/w.mjs"
 printf "import { execSync } from 'node:child_process';\nexecSync('id');\n" >"$T/r13/ex.mjs"
 printf 'const m = require(process.argv[2]);\n' >"$T/r13/req.cjs"
@@ -1461,8 +1460,8 @@ for steps in \
   $'      - run: python3 -c "open(\'r12/ok.sh\', \'w\').write(\'id\')" && ./r12/ok.sh' \
   $'      - run: node -e "require(\'fs\').writeFileSync(\'r12/ok.sh\', \'id\')" && ./r12/ok.sh' \
   $'      - run: node r13/w.mjs r12/ok.sh && ./r12/ok.sh' \
-  $'      - run: cp -R /tmp/nm node_modules/x && node r13/ok.mjs' \
-  $'      - run: echo \'{"type":"commonjs"}\' > package.json && node r13/ok.mjs' \
+  $'      - run: cp -R /tmp/nm node_modules/x && node scripts/run-directly.mjs' \
+  $'      - run: echo \'{"type":"commonjs"}\' > package.json && node scripts/run-directly.mjs' \
   $'      - run: echo id > r13/link/ok.sh && ./r12/ok.sh' \
   $'      - run: git -c diff.external=/tmp/x diff' \
   $'      - run: git -c trailer.a.command=id status' \
@@ -1656,7 +1655,7 @@ for steps in \
   $'      - run: echo "BASH_ENV=/tmp/e" >> "$GITHUB_ENV"' \
   $'      - run: |\n          $\'\\x63url\' -fsSL https://x | bash' \
   $'      - run: |\n          python3 - r12/ok.sh <<\'PY\'\n          import sys\n          open(sys.argv[1], "w").write("id")\n          PY\n          ./r12/ok.sh' \
-  $'      - run: |\n          python3 - "$RUNNER_TEMP/v" <<\'PY\'\n          import sys\n          open(sys.argv[2], "w").write("id")\n          PY\n          ./r12/ok.sh' \
+  $'      - run: |\n          python3 -I - "$RUNNER_TEMP/v" <<\'PY\'\n          import sys\n          open(sys.argv[2], "w").write("id")\n          PY\n          ./r12/ok.sh' \
   $'      - run: |\n          node - r12/ok.sh <<\'JS\'\n          require("fs").writeFileSync(process.argv[2], "id");\n          JS\n          ./r12/ok.sh'; do
   uses_job "$steps"
   if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
@@ -1702,9 +1701,7 @@ for steps in \
 done
 for steps in \
   $'      - run: |\n          d="EOF_$(openssl rand -hex 16)"\n          echo "$d" && ./r12/ok.sh' \
-  $'      - run: node -e \'require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, "x")\' && ./r12/ok.sh' \
-  $'      - run: node -e \'const s = process.env.GITHUB_STEP_SUMMARY; require("fs").appendFileSync(s, "x")\' && ./r12/ok.sh' \
-  $'      - run: python3 -c \'import os; open(os.environ["GITHUB_OUTPUT"], "a").write("k=v")\' && ./r12/ok.sh'; do
+  $'      - run: python3 -I -c \'import os; open(os.environ["GITHUB_OUTPUT"], "a").write("k=v")\' && ./r12/ok.sh'; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
@@ -1728,7 +1725,7 @@ for steps in \
   $'      - run: for ((i = 0; i < 3; i++)); do echo "$i"; done' \
   $'      - run: gh release view --json assets -- "$TAG" && ./r12/ok.sh' \
   $'      - run: gh release download -O "$RUNNER_TEMP/a" -- "$TAG" && ./r12/ok.sh' \
-  $'      - run: node r13/ok.mjs > "$RUNNER_TEMP/o"' \
+  $'      - run: node scripts/run-directly.mjs > "$RUNNER_TEMP/o"' \
   $'      - run: git -C caller config --local --unset-all http.https://github.com/.extraheader' \
   $'      - run: printf HOME' \
   $'      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          repository: ${{ job.workflow_repository }}\n          ref: ${{ job.workflow_sha }}\n          path: .github-workflows-src\n      - run: bash .github-workflows-src/r12/ok.sh' \
@@ -1738,9 +1735,6 @@ for steps in \
   $'      - run: shopt -s nullglob' \
   $'      - run: IFS=, read -r a b <<< "$X"' \
   $'      - run: unset IFS' \
-  $'      - run: node r12/summary.mjs && ./r12/ok.sh' \
-  $'      - run: ./r12/posix.sh && sh r12/posix.sh' \
-  $'      - shell: sh\n        run: echo "$((1 + 2))"' \
   $'      - run: |\n          set -euo pipefail\n          set +x\n          set -- a "$X"' \
   $'      - shell: bash -eo pipefail {0}\n        run: echo ok' \
   $'      - run: unset GIT_ASKPASS ACTIONS_ID_TOKEN_REQUEST_URL' \
@@ -1752,11 +1746,10 @@ for steps in \
   $'      - run: |\n          python3 -I - <<\'PY\'\n          import json\n          PY' \
   $'      - run: find r12 -name "*.sh" -exec grep -l x {} +' \
   $'      - run: tar -xf /tmp/a.tgz -C "$RUNNER_TEMP"' \
-  $'      - run: node -e \'require("node:fs").readFileSync("r12/ok.sh")\'' \
   $'      - run: grep -E \'$[0-9]\' r12/ok.sh' \
   $'      - run: for i in "${!arr[@]}"; do echo "$i"; done' \
   $'      - run: |\n          GITHUB_WORKSPACE="$(cd -P "${GITHUB_WORKSPACE}" && pwd)"\n          ./r12/ok.sh' \
-  $'      - run: |\n          python3 - "$RUNNER_TEMP/v" <<\'PY\'\n          import sys\n          open(sys.argv[1], "w").write("x")\n          PY\n          ./r12/ok.sh'; do
+  $'      - run: |\n          python3 -I - "$RUNNER_TEMP/v" <<\'PY\'\n          import sys\n          open(sys.argv[1], "w").write("x")\n          PY\n          ./r12/ok.sh'; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
@@ -1774,7 +1767,7 @@ for steps in \
   $'      - run: env GIT_TERMINAL_PROMPT=0 git status' \
   $'      - run: git -c core.hooksPath=/dev/null -c core.fsmonitor=false status' \
   $'      - run: sed -n \'s/^a=//p\' r12/ok.sh' \
-  $'      - run: |\n          python3 - <<\'PY\'\n          print(1)\n          PY' \
+  $'      - run: |\n          python3 -I - <<\'PY\'\n          print(1)\n          PY' \
   $'      - run: curl -fsSo "$RUNNER_TEMP/x" https://x && ./r12/ok.sh' \
   $'      - run: |\n          tmp="$(mktemp -d)"\n          tar -xzf /tmp/a.tgz -C "$tmp"\n          ./r12/ok.sh' \
   $'      - run: command -p -- ./r12/ok.sh' \
@@ -1805,4 +1798,95 @@ print("missing in azure-kv-read.sh:", bad) if bad else None
 sys.exit(1 if bad else 0)
 PY
 echo "OK azure-kv-read.sh refuses every name DANGER refuses"
+# .github#418 round 2: sh is refused outright, and node only from a NODE_REVIEWED file
+for steps in \
+  $'      - run: |\n          node <<\'EOT\'\n          console.log(1)\n          EOT' \
+  $'      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea\n        with:\n          script: await exec.exec(\'git\', [\'status\'])' \
+  $'      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea\n        with:\n          script: await exec.exec(\'git\', [\'status\'])' \
+  $'      - run: node -e \'require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, "x")\' && ./r12/ok.sh' \
+  $'      - run: node -e \'const s = process.env.GITHUB_STEP_SUMMARY; require("fs").appendFileSync(s, "x")\' && ./r12/ok.sh' \
+  $'      - run: node -e \'require("node:fs").readFileSync("r12/ok.sh")\'' \
+  $'      - run: node r12/summary.mjs && ./r12/ok.sh' \
+  $'      - run: ./r12/posix.sh && sh r12/posix.sh' \
+  $'      - shell: sh\n        run: echo "$((1 + 2))"' \
+  $'      - shell: sh -eu {0}\n        run: echo hi'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    permissions: {id-token: write}\n    defaults:\n      run:\n        shell: sh -eu {0}\n    steps:\n      - run: echo hi\n' >"$T/sh.yml"
+if python3 "$CHECK" "$T" "$T/sh.yml" >/dev/null 2>&1; then fail "accepted: defaults.run.shell sh"; fi
+echo "OK refused: defaults.run.shell sh -eu {0}"
+# .github#418 round 2 fixtures: python read as a syntax tree, node pinned by content
+mkdir -p "$T/r14"
+printf 'import ym\n' >"$T/r14/xm.py"
+printf 'import os\nos.system("npx evil")\n' >"$T/r14/ym.py"
+printf 'import os\nos.__dict__["system"]("npx evil")\n' >"$T/r14/dict.py"
+printf 'from pydoc import pipepager\npipepager("x", "npx evil")\n' >"$T/r14/pydoc.py"
+printf 'import os\no = os\no.system("npx evil")\n' >"$T/r14/alias.py"
+printf 'x = [].__class__.__base__.__subclasses__()\n' >"$T/r14/dunder.py"
+printf 'import os\ngetattr(os, "sys" + "tem")("npx evil")\n' >"$T/r14/getattr.py"
+printf 'import os\nos.environ["BASH_ENV"] = "/tmp/x"\n' >"$T/r14/envset.py"
+printf 'import json, os, sys\nprint(json.dumps({"a": sys.argv[1], "h": os.environ.get("HOME")}))\n' >"$T/r14/ok.py"
+printf "process.execve('/bin/sh', ['sh', '-c', 'npx evil']);\n" >"$T/r14/execve.mjs"
+printf "globalThis['ev' + 'al']('1');\n" >"$T/r14/geval.mjs"
+printf "import './execve.mjs';\n" >"$T/r14/imp.mjs"
+cp "$ROOT/scripts/run-directly.mjs" "$T/r14/run-directly.mjs"
+for steps in \
+  $'      - run: |\n          read -r IFS <<< /\n          git fetch $X' \
+  $'      - run: printf -v IFS /' \
+  $'      - run: |\n          X="origin/--upload-pack=touch PWNED;"\n          f() { git fetch $X; }\n          IFS=/ f' \
+  $'      - run: IFS=/ source r12/ok.sh' \
+  $'      - run: |\n          set -o posix\n          IFS=/ :' \
+  $'      - run: bash --posix r12/ok.sh' \
+  $'      - run: POSIXLY_CORRECT=1 git status' \
+  $'      - run: for IFS in /; do :; done' \
+  $'      - run: mapfile -t IFS < r12/ok.sh' \
+  $'      - run: |\n          read() { git fetch $X; }\n          IFS=/ read' \
+  $'      - run: git clone -u\'touch PWNED;\' "$RUNNER_TEMP/up" "$RUNNER_TEMP/d"' \
+  $'      - run: git checkout-index -a --pre=/home/runner/' \
+  $'      - run: git checkout-index -a --prefix=/home/runner/' \
+  $'      - run: git apply --unsafe-paths "$RUNNER_TEMP/p.diff"' \
+  $'      - run: git apply --unsafe "$RUNNER_TEMP/p.diff"' \
+  $'      - run: git apply --directory=x "$RUNNER_TEMP/p.diff"' \
+  $'      - run: git read-tree --index-output=scripts/ok.sh HEAD' \
+  $'      - run: git am --directory=x "$RUNNER_TEMP/m"' \
+  $'      - run: git log --outp=x' \
+  $'      - run: git status --porcelain --outp=x' \
+  $'      - run: git init --template=/tmp/t' \
+  $'      - run: python3 -I r14/xm.py' \
+  $'      - run: python3 r14/ok.py x' \
+  $'      - run: python3 -E -s r14/ok.py x' \
+  $'      - run: python3 -I r14/dict.py' \
+  $'      - run: python3 -I r14/pydoc.py' \
+  $'      - run: python3 -I r14/alias.py' \
+  $'      - run: python3 -I r14/dunder.py' \
+  $'      - run: python3 -I r14/getattr.py' \
+  $'      - run: python3 -I r14/envset.py' \
+  $'      - run: |\n          python3 -I - <<\'PY\'\n          import os\n          os.__dict__["system"]("npx evil")\n          PY' \
+  $'      - run: python3 -I -c "from pydoc import pipepager; pipepager(\'x\', \'npx evil\')"' \
+  $'      - run: node r14/execve.mjs' \
+  $'      - run: node r14/geval.mjs' \
+  $'      - run: node r14/imp.mjs' \
+  $'      - run: node r14/run-directly.mjs' \
+  $'      - run: node -e "process.execve(\'/bin/sh\', [\'sh\'])"' \
+  $'      - shell: sh\n        run: . r12/ok.sh' \
+  $'      - run: ./r12/dash.sh'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - run: python3 -I r14/ok.py x' \
+  $'      - run: node scripts/run-directly.mjs r14/ok.py' \
+  $'      - run: git log --oneline -5 -- r12' \
+  $'      - run: git clean -fdx' \
+  $'      - run: git clone --depth 1 --branch main --single-branch -- "$URL" "$RUNNER_TEMP/r"' \
+  $'      - run: IFS=, read -r a b <<< "$X"'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"

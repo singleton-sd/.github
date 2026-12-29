@@ -952,7 +952,7 @@ jobs:
           # The userconfig goes to stdout, redirected to the file: the check follows a
           # shell redirect, not a write inside the code (.github#276).
           umask 077
-          python3 - >"$NPMRC" <<'PY'
+          python3 -I - >"$NPMRC" <<'PY'
           import json
           import secrets
           import sys

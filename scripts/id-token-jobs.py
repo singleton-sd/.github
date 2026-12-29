@@ -23,9 +23,11 @@ and python files and local composite actions it runs) with a strict bash reader,
    a[i]=… that the check cannot show hold a number fail (bash runs a[$(cmd)] in such a value;
    ARITH_REVIEWED lists files checked by hand); so does a name the check cannot read given to read,
    mapfile, getopts, printf -v, unset, test -v or [[ -v ]]. Rules for the rest: eval, exec CMD, command CMD (command -v passes), xargs, env CMD, sudo, timeout, nohup and
-   any interpreter but bash/sh, node and python3 fail. bash/sh run a repo file (or a quoted here-doc) with
-   only -e/-u/-x/-o options; node runs a .js/.mjs/.cjs file and python3 a .py file (or a quoted here-doc
-   on `-`) with a few plain options; their code may not start a package manager, shell or path, import a
+   any interpreter but bash, node and python3 fail (sh is dash, which reads shell differently: it fails).
+   bash runs a repo file (or a quoted here-doc) with only -e/-u/-x/-o options. node runs only a file in
+   NODE_REVIEWED, read by hand and pinned by sha256; python3 runs with -I a .py file (or a quoted here-doc
+   on `-`, or -c) whose syntax tree uses only the modules, attributes and builtins in PY_MODULES,
+   PY_RESTRICTED and PY_BUILTINS. Beyond that their code may not start a package manager, shell or path, import a
    local file that is not here, or name $GITHUB_ENV/$GITHUB_PATH (scripts/app-config-apply.mjs is
    reviewed); start no process and change no environment variable at all (child_process, subprocess,
    os.system/spawn/exec, process.env/os.environ writes) unless the file is in CODE_EXEC_REVIEWED, read by
@@ -72,13 +74,14 @@ and python files and local composite actions it runs) with a strict bash reader,
    commit SHA (a reusable workflow of singleton-sd/.github, or one of its actions in OWN_ACTIONS_AT_TAG,
    may use its major tag, @v1: this check runs on it there); a container action (docker://) or a
    local action that is not composite fails; a job container needs a digest; shell: and defaults.run.shell
-   must be plain bash or sh; github-script code follows rule 3 and may not load local code.
+   must be plain bash; github-script (inline node) fails.
 
 It guards against mistakes, not against someone who can edit this check. When it refuses something
 safe, move the logic into a repo script in an allowed shape, or extend the allowlist in review.
 
 Usage: id-token-jobs.py <repo root> <workflow file>...  Exit 1 on a finding.
 """
+import hashlib
 import os
 import re
 import shlex
@@ -129,18 +132,7 @@ def env_of(owner, where, findings):
 # shell options that change nothing the check reads (set -o NAME, bash -o NAME); keyword (-k) puts every
 # NAME=value word into the command's environment, so it is not here
 SAFE_SHOPT = {"pipefail", "errexit", "nounset", "xtrace", "verbose", "noglob", "noclobber", "errtrace", "functrace",
-              "allexport", "noexec", "posix"}
-# syntax dash (sh on ubuntu runners) reads differently from bash: $'…' and $"…" quoting, (( )) (two subshells
-# in dash), [[ ]], here-strings, process substitution, &> and |&, and the ;& / ;;& case terminators
-SH_BASHISM = re.compile(r"""\$'|\$"|(?<!\$)\(\(|\[\[|<<<|[<>]\(|&>|\|&|;;&|;&(?!&)""")
-
-
-def sh_problem(text):
-    m = SH_BASHISM.search(text)
-    return None if m is None else (f"is run by sh (dash) but uses bash-only syntax ({m.group(0)}), which dash "
-                                   "reads differently; use bash")
-
-
+              "allexport", "noexec"}  # not posix: it keeps an assignment before a special builtin (IFS=/ :)
 def set_opts_problem(words):
     """set/bash options: only literal flags without k, and -o/+o NAME from SAFE_SHOPT, before -- or a name."""
     k = 0
@@ -182,7 +174,7 @@ def plain_shell(shell):
                 i += 2
             else:
                 i += 1
-        elif w in ("--noprofile", "--norc", "--posix"):
+        elif w in ("--noprofile", "--norc"):
             i += 1
         else:
             return False  # --rcfile FILE and the like load code: read it as before
@@ -199,6 +191,120 @@ CODE_SPAWN_OK = {"git", "gh", "tar", "az"}
 CP_FUNCS = r"(?:execSync|execFileSync|execFile|spawnSync|spawn|fork|exec)"
 PY_FUNCS = r"(?:system|popen|getoutput|getstatusoutput|run|call|check_call|check_output|Popen|spawn\w*|exec[lv]\w*)"
 
+
+# .github#418 round 2: python code is read as a syntax tree against an allowlist, not searched for bad names.
+# Only these modules may be imported; for the ones that can start processes or change the interpreter, only the
+# listed attributes. No name starting with _ (dunders reach __dict__, __class__, __builtins__), only the listed
+# builtins, and a module that has restricted attributes may only be used as module.attribute.
+PY_MODULES = {
+    "json", "sys", "os", "os.path", "re", "pathlib", "secrets", "hashlib", "hmac", "base64", "binascii", "datetime",
+    "time", "typing", "collections", "textwrap", "string", "itertools", "functools", "math", "urllib", "urllib.parse",
+    "urllib.request", "urllib.error", "argparse", "csv", "dataclasses", "enum", "fnmatch", "glob", "io", "shlex",
+    "uuid", "unicodedata", "html", "difflib", "stat", "errno", "copy", "operator", "heapq", "bisect", "traceback",
+    "warnings", "decimal", "fractions", "random", "struct", "zlib", "gzip", "tarfile", "zipfile", "tempfile",
+    "ipaddress", "email.utils", "http", "http.client", "calendar", "pprint", "statistics", "contextlib", "abc",
+    "types", "codecs", "locale", "platform", "posixpath", "shutil",
+}
+PY_RESTRICTED = {
+    "os": {"path", "environ", "getenv", "sep", "linesep", "pathsep", "listdir", "walk", "scandir", "stat", "lstat",
+           "fspath", "getcwd", "makedirs", "mkdir", "remove", "unlink", "rename", "replace", "rmdir", "chmod",
+           "devnull", "name", "curdir", "pardir", "extsep", "readlink", "access", "R_OK", "W_OK", "X_OK", "F_OK",
+           "symlink", "link", "cpu_count", "fsencode", "fsdecode", "PathLike", "get_terminal_size", "getpid", "isatty"},
+    "sys": {"argv", "stdin", "stdout", "stderr", "exit", "version_info", "version", "platform", "maxsize", "byteorder",
+            "getdefaultencoding", "getfilesystemencoding", "executable", "exc_info", "float_info", "getsizeof"},
+    "shutil": {"copy", "copy2", "copyfile", "copytree", "move", "rmtree", "which", "disk_usage", "get_terminal_size",
+               "copymode", "copystat"},
+    "platform": {"system", "machine", "python_version", "release"},
+    "types": {"SimpleNamespace", "MappingProxyType"},
+    "tempfile": {"mkdtemp", "mkstemp", "TemporaryDirectory", "NamedTemporaryFile", "gettempdir", "TemporaryFile"},
+    "codecs": {"open", "decode", "encode", "BOM_UTF8"},
+    "http": {"HTTPStatus", "client"},
+}
+PY_ENV_WRITE = {"update", "setdefault", "pop", "popitem", "clear"}
+PY_BUILTINS = {
+    "print", "len", "str", "int", "float", "bool", "bytes", "bytearray", "list", "dict", "set", "frozenset", "tuple",
+    "range", "enumerate", "zip", "map", "filter", "sorted", "reversed", "min", "max", "sum", "any", "all", "abs",
+    "round", "isinstance", "repr", "hash", "chr", "ord", "hex", "oct", "bin", "divmod", "pow", "iter", "next", "open",
+    "format", "slice", "ascii", "callable", "id", "memoryview", "complex", "object", "property", "staticmethod",
+    "classmethod", "super", "issubclass", "input", "True", "False", "None", "NotImplemented", "Ellipsis",
+    "SystemExit", "KeyboardInterrupt", "StopIteration", "GeneratorExit",
+}
+PY_FRAME_ATTRS = {"gi_frame", "gi_code", "f_globals", "f_builtins", "f_locals", "f_back", "f_code", "tb_frame",
+                  "tb_next", "co_code", "cr_frame", "ag_frame", "func_globals", "mro"}
+
+
+def py_ast_problems(code):
+    """Why python code is outside the allowlist (empty if inside)."""
+    import ast
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError) as e:
+        return [f"python code the check cannot parse ({type(e).__name__})"]
+    out, aliases, bound = [], {}, set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name not in PY_MODULES:
+                    out.append(f"python code imports {a.name}, which is not on the id-token allowlist")
+                if a.asname:
+                    aliases[a.asname] = a.name
+                else:
+                    aliases[a.name.split(".")[0]] = a.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level or node.module not in PY_MODULES:
+                out.append(f"python code imports from {'.' * node.level}{node.module or ''}, which is not on the id-token allowlist")
+                continue
+            for a in node.names:
+                full = f"{node.module}.{a.name}"
+                if a.name == "*" or a.name.startswith("_") or (node.module in PY_RESTRICTED and a.name not in PY_RESTRICTED[node.module]):
+                    out.append(f"python code imports {a.name} from {node.module}, which is not on the id-token allowlist")
+                elif full in PY_MODULES or (node.module == "os" and a.name == "path"):
+                    aliases[a.asname or a.name] = full if full in PY_MODULES else "os.path"
+                else:
+                    bound.add(a.asname or a.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bound.add(node.id)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            out.append("python code uses global/nonlocal")
+        elif isinstance(node, ast.MatchAs) if hasattr(ast, "MatchAs") else False:
+            if node.name:
+                bound.add(node.name)
+    restricted_alias = {k: v for k, v in aliases.items() if v in PY_RESTRICTED}
+    parents = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            if node.attr.startswith("_") or node.attr in PY_FRAME_ATTRS:
+                out.append(f"python code reads the attribute {node.attr}")
+            base = node.value
+            if isinstance(base, ast.Name) and base.id in restricted_alias and base.id not in bound:
+                mod = restricted_alias[base.id]
+                if node.attr not in PY_RESTRICTED[mod]:
+                    out.append(f"python code uses {mod}.{node.attr}, which is not on the id-token allowlist")
+            # os.environ changed: os.environ[...] = …, os.environ.update(…), del os.environ[...]
+            if isinstance(base, ast.Attribute) and base.attr == "environ" and node.attr in PY_ENV_WRITE:
+                out.append("python code changes os.environ, which later processes inherit")
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)) and \
+                isinstance(node.value, ast.Attribute) and node.value.attr == "environ":
+            out.append("python code changes os.environ, which later processes inherit")
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if node.id.startswith("_"):
+                out.append(f"python code reads the name {node.id}")
+            elif node.id in restricted_alias and node.id not in bound:
+                if not (isinstance(parents.get(node), ast.Attribute) and parents[node].value is node):
+                    out.append(f"python code uses the module {restricted_alias[node.id]} as a value, not as module.attribute")
+            elif node.id not in bound and node.id not in aliases and node.id not in PY_BUILTINS and \
+                    not re.fullmatch(r"\w*(?:Error|Exception|Warning)", node.id):
+                out.append(f"python code uses {node.id}, which is not a builtin on the id-token allowlist")
+    return sorted(set(out))
 
 def code_problems(lang, code, github_script=False, reviewed_exec=False):
     """python3/node code: processes it starts, code it builds, modules it loads, names it reads."""
@@ -1145,7 +1251,9 @@ def _setter(name, func_stack, loop_stack, sub_depth):
 DANGER = re.compile(
     # the Azure CLI's config folder (extensions, config); the TLS trust and proxy names (a CA the job wrote
     # lets a proxy read the OIDC token)
-    r"^(?:AZURE_CONFIG_DIR|SSL_CERT_\w+|NODE_EXTRA_CA_CERTS|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|NODE_TLS_\w+"
+    # IFS changes how expansions split into words (only IFS=… read is allowed: check_assign); POSIXLY_CORRECT
+    # turns on posix mode
+    r"^(?:IFS|POSIXLY_CORRECT|AZURE_CONFIG_DIR|SSL_CERT_\w+|NODE_EXTRA_CA_CERTS|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|NODE_TLS_\w+"
     r"|(?:HTTPS?|ALL|NO)_PROXY|(?:https?|all|no)_proxy|"
     r"PATH|BASH_ENV|ENV|BASHOPTS|SHELLOPTS|PS4|PROMPT_COMMAND|CDPATH|GLOBIGNORE|LD_\w+|DYLD_\w+"
     r"|NODE_OPTIONS|NODE_PATH|PYTHON\w*|PERL5\w*|PERLLIB|RUBYOPT|RUBYLIB|GCONV_PATH"
@@ -1245,6 +1353,112 @@ GIT_VALUE_OPTS_BY_SUB = {
     "for-each-ref": {"--format"}, "branch": {"--format"},
 }
 GIT_VALUE_OPTS = set().union(*GIT_VALUE_OPTS_BY_SUB.values())
+# git options the check allows, per subcommand, by exact name (.github#418 round 2): git takes any unique
+# prefix of a long option and glued short values (-uCMD), and many options run a program or write outside the
+# tree (clone -u, checkout-index --prefix, apply --unsafe-paths, read-tree --index-output), so anything not
+# listed fails. (flags, value options): a flag ending in "=" takes its value glued on (--format=%s); a value
+# option takes the next word or "=value". A cluster of short flags (-fd) passes when each letter is a flag.
+_GLOG = ("--oneline --no-merges --merges --first-parent --reverse --name-only --name-status --stat --numstat "
+         "--shortstat --decorate --no-decorate --abbrev-commit --topo-order --date-order --ancestry-path -z "
+         "--no-walk --simplify-by-decoration --no-patch -s -p --patch --raw --no-color --exit-code --quiet "
+         "--no-ext-diff --no-textconv --format= --pretty= --date= --author= --grep= --since= --until= --after= "
+         "--before= --max-count= --skip= --abbrev= --diff-filter= --color= --unified= --follow --all --tags "
+         "--branches --remotes --not --boundary --left-right --cherry-pick --right-only --left-only --count "
+         "--parents --objects --full-history --no-renames -M -C -r --root --no-commit-id --cached --staged "
+         "--check --name-only")
+GIT_OPTS = {
+    "rev-parse": ("--verify --quiet -q --short --short= --abbrev-ref --abbrev-ref= --symbolic-full-name "
+                  "--show-toplevel --git-dir --is-inside-work-tree --is-shallow-repository --absolute-git-dir "
+                  "--git-common-dir --show-prefix --show-cdup --symbolic --sq-quote --default", "--default"),
+    "log": (_GLOG, "-n"), "show": (_GLOG, ""), "shortlog": ("-s -n -e --summary --numbered --email --format=", ""),
+    "diff": (_GLOG, ""), "diff-tree": (_GLOG, ""), "diff-index": (_GLOG, ""), "rev-list": (_GLOG, "-n"),
+    "cherry": ("-v", ""),
+    "status": ("--porcelain --porcelain= --short -s --branch -b -z --ignored --ignored= --untracked-files= "
+               "-u -uno -unormal -uall --no-renames", ""),
+    "ls-remote": ("--exit-code --heads --tags --refs -q --quiet --symref --sort= -h -t", ""),
+    "ls-files": ("--error-unmatch -z --others -o --cached -c --modified -m --deleted -d --exclude-standard "
+                 "--full-name -s --stage --directory --ignored -i --exclude= --unmerged --killed -k", ""),
+    "ls-tree": ("--name-only -r -d -t -z --full-tree --full-name --long -l --object-only --format=", ""),
+    "describe": ("--tags --abbrev= --always --exact-match --match= --exclude= --long --dirty --first-parent "
+                 "--candidates= --all", "--match --exclude"),
+    "cat-file": ("-t -s -e -p --batch --batch-check", ""),
+    "for-each-ref": ("--format= --sort= --count= --points-at= --merged= --contains= --no-merged=", "--format --sort --count --points-at --merged --contains --no-merged"),
+    "merge-base": ("--is-ancestor --all --octopus --fork-point --independent", ""),
+    "name-rev": ("--name-only --tags --refs= --no-undefined --always", ""),
+    "symbolic-ref": ("--short -q --quiet", ""),
+    "branch": ("--list -l --show-current -a -r -v -vv --format= --contains= --merged= --no-merged= --sort= "
+               "--points-at= -d -D -f -m -M --force --delete --all --remotes", "--format --contains --merged --points-at --sort"),
+    "tag": ("-a --annotate -l --list -d --delete -f --force --no-sign --message= --points-at= --sort= "
+            "--contains= --merged= --format= --file=", "-m -F --points-at --sort --contains --format"),
+    "remote": ("-v --verbose --push --add --delete", ""),
+    "fetch": ("--quiet -q --no-tags --tags --prune --prune-tags --force -f --unshallow --filter= "
+              "--no-recurse-submodules --recurse-submodules=no --atomic --porcelain --dry-run --update-shallow "
+              "--shallow-since= --deepen= --depth= --no-write-fetch-head --refetch --no-auto-gc", "--depth --filter"),
+    "push": ("--quiet -q --force -f --force-with-lease --force-with-lease= --atomic --tags --follow-tags --delete "
+             "-d --porcelain --no-verify --dry-run -n --set-upstream -u --no-recurse-submodules", ""),
+    "init": ("--quiet -q --initial-branch= --bare --template= --object-format=", "-b --initial-branch"),
+    "add": ("-A --all -f --force -u --update --intent-to-add -N --dry-run -n --chmod=+x --chmod=-x -v "
+            "--ignore-removal --sparse", ""),
+    "commit": ("-q --quiet --allow-empty --allow-empty-message --no-verify -n --amend --no-edit --author= --date= "
+               "--message= --file= --signoff --no-gpg-sign -a --all --only --cleanup= --trailer= --no-status",
+               "-m -F --author --date --cleanup --trailer"),
+    "notes": ("-f --force --ref= --message=", "-m --ref"),
+    "update-ref": ("-d --no-deref --stdin -z --create-reflog", "-m"),
+    "verify-tag": ("-v --raw", ""), "verify-commit": ("-v --raw", ""),
+    "show-ref": ("--verify --heads --tags -q --quiet --hash --exists -s -d --dereference --abbrev --hash= --abbrev=", ""),
+    "check-ignore": ("-q -v --no-index -z --stdin -n --quiet --verbose", ""),
+    "grep": ("-n -l -L -i -w -E -F -G -P -c -q -z -h -H -I --cached --line-number --files-with-matches "
+             "--files-without-match --count --fixed-strings --perl-regexp --extended-regexp --name-only --quiet "
+             "--untracked --no-index --ignore-case --word-regexp --max-depth=", "-e --max-depth"),
+    "version": ("--build-options", ""), "var": ("-l", ""), "count-objects": ("-v -H", ""),
+    "rm": ("--cached -r -f -q --quiet --ignore-unmatch --dry-run -n --sparse", ""),
+    "check-ref-format": ("--branch --normalize --allow-onelevel --no-allow-onelevel --refspec-pattern", ""),
+    "hash-object": ("-w --stdin --stdin-paths --path= --no-filters --literally", "-t"),
+    "write-tree": ("--missing-ok", ""), "commit-tree": ("", "-p -m -F"), "mktag": ("--strict --no-strict", ""),
+    "stash": ("-u --include-untracked -q --quiet --keep-index -k --index --message= --name-only --stat -p", "-m"),
+    "checkout": ("--quiet -q --force -f --detach --no-track --track", "-b -B --orphan"),
+    "switch": ("--detach -q --quiet --discard-changes -f --force --no-track", "-c -C --orphan"),
+    "reset": ("--hard --soft --mixed --keep --merge -q --quiet", ""),
+    "restore": ("--staged -S --worktree -W --source= --quiet -q", "-s --source"),
+    "pull": ("--ff-only --rebase --no-rebase --quiet -q --depth= --no-tags --ff --no-ff --no-edit --autostash", "--depth"),
+    "merge": ("--ff-only --no-ff --ff --no-edit --quiet -q --abort --squash --allow-unrelated-histories "
+              "--no-verify --message=", "-m"),
+    "rebase": ("--abort --continue --quiet -q --autostash --no-autosquash --root --committer-date-is-author-date", "--onto"),
+    "cherry-pick": ("-x --no-commit -n --abort --continue --allow-empty --ff --keep-redundant-commits --mainline=", "-m --mainline"),
+    "revert": ("--no-edit --no-commit -n --abort --continue --mainline=", "-m --mainline"),
+    "am": ("--3way -3 --abort --continue --skip --quiet -q --keep-cr --committer-date-is-author-date --signoff -s", ""),
+    "apply": ("--check --index --cached --3way -3 --reverse -R --whitespace= --stat --numstat --summary -v --verbose", ""),
+    "read-tree": ("-m -u --reset --empty", ""),
+    "checkout-index": ("-a --all -f --force -u -q --stdin -z", ""),
+    "sparse-checkout": ("--cone --no-cone --sparse-index --no-sparse-index --stdin", ""),
+    "mv": ("-f -k -n -v --dry-run --sparse", ""),
+    "clean": ("-f -d -x -X -n -q --dry-run --force --quiet --exclude=", "-e --exclude"),
+    "clone": ("--single-branch --no-single-branch --quiet -q --no-tags --filter= --bare --mirror --no-checkout -n "
+              "--shallow-since= --sparse --template= --depth= --branch= --origin= --config=",
+              "--depth --branch -b --filter --origin -o --jobs -j --config -c"),
+}
+GIT_OPTS = {k: (set(f.split()), set(v.split())) for k, (f, v) in GIT_OPTS.items()}
+
+
+def git_option_problem(sub, word):
+    """None if word (a literal starting with -) is an option GIT_OPTS allows for sub; else why not.
+    Returns "value" when the option takes the next word as its value."""
+    flags, values = GIT_OPTS.get(sub, (set(), set()))
+    if word in flags:
+        return None
+    if word in values:
+        return "value"
+    if word.startswith("--template=") and word != "--template=":
+        return f"git {sub} {word} (hooks from a template folder)"
+    if word.startswith("--") and "=" in word:
+        name = word.split("=", 1)[0]
+        if name + "=" in flags or name in values or word in flags:
+            return None
+    if sub in ("log", "rev-list", "shortlog", "show") and re.fullmatch(r"-\d+", word):
+        return None
+    if re.fullmatch(r"-[A-Za-z0-9]{2,}", word) and all("-" + ch in flags for ch in word[1:]):
+        return None  # a cluster of short flags (clean -fd, add -Af)
+    return f"git {sub} {word}"
 GIT_SAFE_KEY = re.compile(
     r"(?:user\.(?:name|email)|init\.defaultbranch|advice\.\w+|core\.(?:quotepath|autocrlf|safecrlf|filemode)"
     r"|merge\.directoryrenames|(?:commit|tag)\.gpgsign|color\.\w+|pull\.(?:rebase|ff)|push\.(?:default|autosetupremote)"
@@ -1288,6 +1502,28 @@ SHELL_ENV_REVIEWED = {"scripts/azure-kv-read.sh"}
 DYNAMIC_EXPORT_REVIEWED = {"scripts/git-auth-include.sh", "scripts/pages-publish-production.sh"}
 # node code that starts a process through a wrapper (run(file, args)), each call a literal command: reviewed.
 # files read by hand: every process they start, its arguments and what it writes
+# node files that may run in an id-token job, read by hand and pinned by sha256 (.github#418 round 2): a change
+# to one fails here until someone reads it again and updates its pin. What each starts and writes:
+NODE_REVIEWED = {
+    # GITHUB_ENV/OUTPUT/STEP_SUMMARY appends of PUBLIC_ settings; no process; imports workflow-command.mjs
+    "scripts/app-config-apply.mjs": "c29df2c598f810110b3f8e2837b88adc262616fb582e3bef6c0ee5c188ba388d",
+    # git reads and tar -xO (CODE_EXEC_REVIEWED)
+    "scripts/assets-publish.mjs": "996dd2cb34b642aadad773c0d6bb6e8ce5ece02994e885a49806c119de9e545e",
+    # GitHub API reads (fetch), a GITHUB_OUTPUT append; no process
+    "scripts/lib-publish-storybook-latest.mjs": "2ccd50a0c1cfd0dd15d970db7eec68542e6e88cb2e428b134462fa01df994552",
+    # git with hooks off, npm view (CODE_EXEC_REVIEWED)
+    "scripts/lib-release.mjs": "5d656ef1e4c8aff1c4e9d5d4427092395f85860443f896cfaf2d66dc8beb5452",
+    # reads package files; no process, no write
+    "scripts/npm-optional-missing.mjs": "4cfde9f440ae03fab812e36060744eb3a6e8aaca1ae4b408516c956b4c640a18",
+    # git reads, a fetch from a bundle, tag, push (CODE_EXEC_REVIEWED)
+    "scripts/release-version-push.mjs": "7bd0dc1ba3104de2d750f321d35067d4a0202d6c029915651e04d72364ad447b",
+    # realpath of argv[1]; no process, no write
+    "scripts/run-directly.mjs": "9b79a2efce5cab4086211aae9981f813e3677cd26d5c0b27101634ca835d9ceb",
+    # singleton-sd/db-template's: GitHub API reads (fetch), a GITHUB_STEP_SUMMARY append; no process
+    "scripts/audit-direct-pushes.mjs": "d4258b40400a29bd4d1a47f6a97b19e30df96862de992de86a03e51dbc5a81a1",
+    # string escaping for workflow commands; no process, no write
+    "scripts/workflow-command.mjs": "61608c0bf94fb7a8a29063a6c85b3251a9a69019bf71462e316ff616d75e4f65",
+}
 CODE_EXEC_REVIEWED = {
     "scripts/lib-release.mjs",  # git (reads, add/commit/tag/push of the release), npm view, gh api/release
     "scripts/release-version-push.mjs",  # git with hooks off: reads, fetch from a bundle into refs, tag, push
@@ -1328,6 +1564,10 @@ def check_text(ctx, text, where, cwd, script_dir, env, outer=None):
     # the token itself (its URL is not secret), a name read through another (${!name}), or /proc/*/environ
     if re.search(r"ACTIONS_ID_TOKEN_REQUEST_TOKEN|\$\{!|/environ\b", text):
         ctx.token.append(where)
+    for name in funcs:
+        if name in BUILTINS or name in TOOLS or name in ("read", "mapfile", "readarray", "command", "builtin", "exec"):
+            # a function named like a command hides it: IFS=/ read then runs the function with IFS set
+            ctx.fail(where, f"defines a function named {name}, which hides the command of that name")
     st = State(ctx, where, cwd, script_dir, env, cmds, funcs, parse, Unreadable)
     st.text = text
     # sourced files first: their functions are commands here
@@ -1672,7 +1912,7 @@ class State:
         for sub in self.subs_of(c):
             check_text(self.ctx, sub, self.where, cwd, self.script_dir, self.env, self)
         for w in c.assigns:
-            self.check_assign(w, prefix=bool(c.words))
+            self.check_assign(w, prefix=c.words[0].lit if c.words else None)
         self.check_arith(c)
         if c.words and c.words[0].lit in ("read", "mapfile", "readarray", "getopts", "printf"):
             for w in c.words[1:]:
@@ -1887,10 +2127,12 @@ class State:
                 return
         name = m.group(1)
         value = w.lit.split("=", 1)[1] if w.lit is not None else None
-        if name == "IFS" and not prefix:
+        if name == "IFS":
             # the check splits unquoted expansions on the default IFS: X=a/-c is one word to it, but two
-            # (a and -c, an option) after IFS=/. As a prefix (IFS=, read …) it does not change the command's own words
-            self.fail(f"sets {w.raw} for the rest of the text, which changes how expansions split into words")
+            # (a and -c, an option) after IFS=/. Only as a prefix on read/mapfile does it change nothing else: on
+            # a function, source or (in posix mode) a special builtin it stays set for the commands after it
+            if prefix not in ("read", "mapfile", "readarray"):
+                self.fail(f"sets {w.raw} other than as a prefix on read, which changes how expansions split into words")
             return
         if name in ("HOME", "XDG_CONFIG_HOME") and self.fresh_home(w):
             return
@@ -2169,6 +2411,9 @@ class State:
             self.ctx.token.append(f"{self.where} ({words[0].lit} prints the environment)")
 
     def cmd_bash(self, c, words, cwd):
+        if words[0].lit == "sh":
+            self.fail("runs sh, which runs dash on ubuntu runners: dash reads shell text differently from bash (the check reads bash), so use bash")
+            return
         i = 1
         while i < len(words) and (words[i].lit or "").startswith("-"):
             opt = words[i].lit
@@ -2179,25 +2424,19 @@ class State:
                 i += 2
                 continue
             if opt == "-c" and i + 1 < len(words):
-                if words[0].lit == "sh" and words[i + 1].lit is not None and sh_problem(words[i + 1].lit):
-                    self.fail(f"runs sh -c with code that {sh_problem(words[i + 1].lit)}")
-                    return
                 if words[i + 1].lit is None:
                     self.fail(f"runs {words[0].lit} -c with code the check cannot read ({words[i + 1].raw})")
                 else:
                     # the code runs with the words after it as $0, $1, …: "$@" in it fails as at the top level
                     check_text(self.ctx, words[i + 1].lit, f"{self.where} ({words[0].lit} -c)", cwd, None, self.env, self)
                 return
-            if not re.fullmatch(r"-[euxvo]+|--noprofile|--norc|--posix|-e?u?o", opt) or "c" in opt.lstrip("-") and not opt.startswith("--"):
+            if not re.fullmatch(r"-[euxvo]+|--noprofile|--norc|-e?u?o", opt) or "c" in opt.lstrip("-") and not opt.startswith("--"):
                 self.fail(f"runs {words[0].lit} {opt}, which is not on the id-token allowlist")
                 return
             i += 1
         if i >= len(words):
             body = next((r[3] for r in c.redirs if r[0] in ("<<", "<<-") and r[3] is not None), None)
             if body is not None and not body[1]:
-                if words[0].lit == "sh" and sh_problem(body[0]):
-                    self.fail(f"runs sh on a here-doc that {sh_problem(body[0])}")
-                    return
                 check_text(self.ctx, body[0], f"{self.where} (here-doc)", cwd, self.script_dir, self.env)
                 return
             self.fail(f"runs {words[0].lit} on its input, which the check cannot read")
@@ -2206,12 +2445,6 @@ class State:
         if path is None:
             self.fail(f"runs {words[0].lit} {words[i].raw}, which is not a file in this repository")
             return
-        if words[0].lit == "sh":
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                problem = sh_problem(handle.read())
-            if problem:
-                self.fail(f"runs sh {words[i].raw}, which {problem}")
-                return
         self.run_file(c, path, words[i + 1:], cwd, "bash")
 
     cmd_sh = cmd_bash
@@ -2227,6 +2460,16 @@ class State:
         self.ctx.runs.append((os.path.relpath(folder, os.path.realpath(self.ctx.root)) + "/*", self.where))
 
     def code(self, c, words, cwd, lang, opts_ok, exts, inline=()):
+        if lang == "python":
+            opts = []
+            for w in words[1:]:
+                if not (w.lit or "").startswith("-") or w.lit in ("-", "-c"):
+                    break
+                opts.append(w.lit)
+            if not any(re.fullmatch(r"-\w*I\w*", o) for o in opts):
+                # without -I python imports from the script's folder (or the current one) and reads PYTHON* names
+                self.fail(f"runs {words[0].lit} without -I, which loads modules from the script's or current folder")
+                return
         i = 1
         while i < len(words) and (words[i].lit or "").startswith("-") and words[i].lit != "-":
             if words[i].lit in inline and i + 1 < len(words):
@@ -2333,10 +2576,23 @@ class State:
         elif target is not None and target.lit and cwd is None:
             self.fail(f"runs git -C {target.raw} where the check does not know the folder")
             return
+        skip_value = False
         for k, w in enumerate(args):
             opt = (w.lit or "").split("=", 1)[0]
-            if k and args[k - 1].lit in GIT_VALUE_OPTS_BY_SUB.get(sub, ()) and w.lit != "--":
+            if skip_value and w.lit != "--":
+                skip_value = False
                 continue  # the value of --branch, -m, … : git reads it as that value
+            skip_value = False
+            if sub != "config" and w.lit is not None and w.lit.startswith("-") and w.lit != "--":
+                if sub == "clone" and re.fullmatch(r"-c[^=\s]+=.*", w.lit):
+                    pass  # -cKEY=VALUE: git_setting_ok reads it below
+                else:
+                    why = git_option_problem(sub, w.lit)
+                    if why == "value":
+                        skip_value = True
+                    elif why is not None:
+                        self.fail(f"runs {why}, an option that is not on the id-token allowlist for git {sub}")
+                        return
             if git_refused_long(w.lit) or \
                     (opt.startswith("--") and len(opt) > 2 and opt != "--config" and "--config".startswith(opt)) or \
                     (sub == "grep" and re.fullmatch(r"-\w*O.*", w.lit or "")) or \
@@ -2845,6 +3101,21 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
     """node or python code: no package manager, shell or path subprocess; no $GITHUB_ENV/$GITHUB_PATH write
     unless the file is reviewed; local imports are read too."""
     rel = os.path.relpath(path, os.path.realpath(ctx.root)) if path else None
+    if lang == "node":
+        # .github#418 round 2: node code is too dynamic to read for what it starts (process.execve,
+        # globalThis['ev' + 'al']); only files reviewed by hand, pinned by content, may run in an id-token job
+        if path is None:
+            ctx.fail(where, "runs node code inline (node -e, a here-doc or github-script); only a reviewed file in "
+                            "NODE_REVIEWED may run in an id-token job")
+        else:
+            with open(path, "rb") as handle:
+                digest = hashlib.sha256(handle.read()).hexdigest()
+            if NODE_REVIEWED.get(rel) != digest:
+                ctx.fail(where, f"runs {rel}, a node file not reviewed in NODE_REVIEWED at this content (sha256 {digest}); "
+                                "review every process it starts and file it writes, then pin it there")
+    elif lang.startswith("python"):
+        for problem in py_ast_problems(code):
+            ctx.fail(where, problem)
     for problem in code_problems(lang, code, github_script, rel in CODE_EXEC_REVIEWED):
         ctx.fail(where, problem)
     if SYMLINK_CODE.search(code):
@@ -2933,8 +3204,8 @@ def scan_file(ctx, path, where, cwd, env, runner, parse_=None, unreadable_=None)
         if lang == "shell" and args and not plain_shell(" ".join([interp] + args)):
             ctx.fail(rel, f"its #! line ({first!r}) passes shell options the check does not follow")
             return {}, False
-        if interp == "sh" and sh_problem(text):
-            ctx.fail(rel, sh_problem(text))
+        if interp == "sh":
+            ctx.fail(rel, f"its #! line ({first!r}) names sh, which runs dash on ubuntu runners: dash reads shell text differently from bash (the check reads bash), so use bash")
             return {}, False
     key = (path, lang, cwd if lang == "shell" else None, tuple(sorted((str(k), str(v)) for k, v in env.items())) if lang == "shell" else ())
     if key in ctx.seen:
@@ -3074,8 +3345,8 @@ def scan_steps(ctx, steps, env, where, cwd, depth=0, job_shell=""):
         elif step.get("shell") and not plain_shell(step["shell"]):
             ctx.fail(swhere, f"shell {step['shell']!r} passes options the check does not follow")
         step_shell = str(step.get("shell") or job_shell or "")
-        if step_shell.split()[:1] == ["sh"] and step.get("run") is not None and sh_problem(str(step["run"])):
-            ctx.fail(swhere, f"run: {sh_problem(str(step['run']))}")
+        if step_shell.split()[:1] == ["sh"] and step.get("run") is not None:
+            ctx.fail(swhere, "runs its run: with shell sh, which runs dash on ubuntu runners: dash reads shell text differently from bash (the check reads bash), so use bash")
         if step.get("run") is not None and not isinstance(step["run"], (str, int, float)):
             ctx.fail(swhere, f"run is a {type(step['run']).__name__}, not a string, so the check cannot read it")
         elif step.get("run") is not None:
