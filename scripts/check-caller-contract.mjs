@@ -19,6 +19,8 @@ const DEFAULT_BANNED = join(THIS_DIR, "banned-steps.json");
 const SHA_REF = /^[0-9a-fA-F]{40}$/;
 // v2 is the App Configuration major to come (.github#203); v1 stays valid.
 const MAJOR_REF = /^v[12](?:\.\d+\.\d+)?$/;
+// A docker:// step pinned to an image digest (.github#410, .github#412).
+const DOCKER_DIGEST_USES = /^docker:\/\/[^@\s]+@sha256:[0-9a-f]{64}$/;
 
 function isMain() {
   try {
@@ -118,8 +120,21 @@ export function classifyUses(uses) {
   if (typeof uses !== "string" || uses.trim() === "") {
     return { ok: false, reason: "empty uses" };
   }
-  if (uses.startsWith("./") || uses.startsWith("docker://")) {
+  if (uses.startsWith("./")) {
     return { ok: true, kind: "local" };
+  }
+  // A tag can be moved, so the image a job runs could change with no diff.
+  // A warning for one v1 release, then an error (.github#412, Pato's
+  // option A, 29 Dec 2026).
+  if (uses.startsWith("docker://")) {
+    if (DOCKER_DIGEST_USES.test(uses)) {
+      return { ok: true, kind: "docker" };
+    }
+    return {
+      ok: true,
+      kind: "docker",
+      warning: `docker:// image not pinned by digest: ${uses}; pin it as docker://<image>@sha256:<digest>. This becomes an error in the next v1 release (.github#412)`,
+    };
   }
   const repo = repoOfUses(uses);
   const ref = refOfUses(uses);
@@ -160,6 +175,11 @@ function collectFindings(rel, loaded, banned, enforceBannedSteps) {
       errors.push({
         rule: "unpinned-uses",
         message: `${rel}: ${classified.reason}`,
+      });
+    } else if (classified.warning) {
+      warnings.push({
+        rule: "docker-digest",
+        message: `${rel}: ${classified.warning}`,
       });
     }
     for (const entry of banned) {

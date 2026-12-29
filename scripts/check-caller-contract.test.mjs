@@ -49,6 +49,34 @@ test("local and docker uses are allowed", () => {
   assert.equal(classifyUses("docker://node:24").ok, true);
 });
 
+test("a docker:// step not pinned by digest is a warning, for one v1 release (.github#412)", () => {
+  const digest = `sha256:${"c".repeat(64)}`;
+  for (const uses of ["docker://node:24", "docker://node", "docker://ghcr.io/o/i:latest", "docker://node@sha256:abc", `docker://node@sha256:${"C".repeat(64)}`]) {
+    const got = classifyUses(uses);
+    assert.equal(got.ok, true, uses);
+    assert.match(got.warning, /not pinned by digest.*becomes an error in the next v1 release/, uses);
+  }
+  for (const uses of [`docker://node@${digest}`, `docker://node:24@${digest}`, `docker://ghcr.io/o/i@${digest}`]) {
+    assert.equal(classifyUses(uses).warning, undefined, uses);
+  }
+  // Reported as a warning, not an error, in a caller workflow and a starter.
+  const root = tempRoot();
+  const body = workflow(`  probe:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: docker://alpine:3.20
+      - uses: docker://alpine@${digest}
+`);
+  write(root, ".github/workflows/ci.yml", body);
+  write(root, "workflow-templates/starter.yml", body);
+  const result = checkCallerContract(root);
+  assert.deepEqual(result.errors, []);
+  const found = result.warnings.filter((item) => item.rule === "docker-digest").map((item) => item.message);
+  assert.deepEqual(found.map((m) => m.split(":")[0]).sort(), [".github/workflows/ci.yml", "workflow-templates/starter.yml"]);
+  assert.ok(found.every((m) => m.includes("docker://alpine:3.20")), found.join("\n"));
+});
+
 test("singleton-sd/.github @v1 and @v1.x.y are allowed", () => {
   assert.equal(
     classifyUses("singleton-sd/.github/.github/workflows/pages-build.yml@v1").ok,
