@@ -220,14 +220,15 @@ function setsUserConfig(step) {
 
 const hasToken = (env) => Boolean(env && 'NODE_AUTH_TOKEN' in env);
 // A token in the workflow or job env reaches every step of the job.
-const TOKEN_EXPR = /secrets\.node_auth_token|github\.token/;
+// Case-insensitive, like GitHub expressions (secrets.NODE_AUTH_TOKEN).
+const TOKEN_EXPR = /secrets\.node_auth_token|github\.token/i;
 const holdsToken = (step, job = {}, wf = {}) =>
   hasToken(step.env) ||
   hasToken(job.env) ||
   hasToken(wf.env) ||
   Object.values(step.with || {}).some((v) => TOKEN_EXPR.test(String(v))) ||
   // A token under another env name (github.token alone is GH_TOKEN's).
-  Object.values(step.env || {}).some((v) => /secrets\.node_auth_token/.test(String(v)));
+  Object.values(step.env || {}).some((v) => /secrets\.node_auth_token/i.test(String(v)));
 
 /** Steps that hold NODE_AUTH_TOKEN (any could reach the registry, e.g. lib-release's npm view): each must follow a user config. */
 function tokenStepsWithoutUserConfig(workflow) {
@@ -357,6 +358,12 @@ test('#318: the user-config check catches a token step before the config, and a 
   const split = { ...userConfig, run: userConfig.run.replace("printf '%s\\n' '@singleton-sd:registry=https://npm.pkg.github.com' \\\n  ", 'echo ') };
   assert.ok(!setsUserConfig(split));
   const action = { name: 'Install action', uses: './x', with: { token: '${{ secrets.node_auth_token || github.token }}' } };
+  const upper = { name: 'Upper', run: 'pnpm install', env: { PKG: '${{ secrets.NODE_AUTH_TOKEN }}' } };
+  const upperWith = { name: 'Upper with', uses: './x', with: { token: '${{ Secrets.Node_Auth_Token }}' } };
+  assert.deepEqual(tokenStepsWithoutUserConfig({ jobs: { j: { steps: [upper, upperWith, userConfig] } } }), [
+    'j: Upper',
+    'j: Upper with',
+  ]);
   assert.deepEqual(tokenStepsWithoutUserConfig({ jobs: { j: { steps: [action, userConfig] } } }), ['j: Install action']);
   const setupNode = workflow.jobs.publish.steps.find((s) => String(s.uses || '').startsWith('actions/setup-node@'));
   assert.ok(setsUserConfig(setupNode));

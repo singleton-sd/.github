@@ -314,7 +314,7 @@ jobs:
           node-version: "24"
       - name: Lock nested pin azure/login
         if: ${{ github.run_attempt == 0 }}
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: 00000000-0000-0000-0000-000000000000
           tenant-id: 00000000-0000-0000-0000-000000000000
@@ -2340,8 +2340,9 @@ jobs:
   # two throwaway projects (engineering#147). Live only on a push to main:
   # no pull request run gets the deploy token (Pato, engineering#147;
   # .github#136), so every pull request (Dependabot's too) runs dry, with no
-  # OIDC login. A push to main runs live (Dependabot pushes stay dry: no
-  # OIDC token or variables), and a failed live deploy or smoke there fails
+  # OIDC login. Every push to main runs live, whoever the actor (.github#404:
+  # the old Dependabot exception assumed no OIDC token or variables, which
+  # #401 showed is wrong), and a failed live deploy or smoke there fails
   # self-test, so self-release does not move the tag. The condition is
   # computed once (pages-deploy-app-live-site's dry_run output) and used by
   # both the deploy and the smoke, so the two cannot drift apart. The login uses the dedicated Entra
@@ -2358,7 +2359,7 @@ jobs:
       - name: Decide live or dry run
         id: mode
         env:
-          DRY_RUN: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || github.actor == 'dependabot[bot]' }}
+          DRY_RUN: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
         run: echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
       - name: Write one site per test project
         run: |
@@ -2419,13 +2420,10 @@ jobs:
           # The same value the deploy got as dry_run.
           if [ "${DRY_RUN}" = true ]; then
             if [ "${GITHUB_EVENT_NAME}" = push ] && [ "${GITHUB_REF}" = refs/heads/main ]; then
-              # Only a Dependabot push to main may run dry; anything else
-              # (a lost or renamed output) must not pass without live proof.
-              if [ "${GITHUB_ACTOR}" != "dependabot[bot]" ]; then
-                echo "::error::A push to main ran the live deploy dry; self-test needs the live proof (.github#136)."
-                exit 1
-              fi
-              echo "::warning::Dependabot push to main: the live deploy ran dry, so this run has no live proof (.github#136)."
+              # No push to main may run dry (a lost or renamed output, or any
+              # actor): it must not pass without live proof (.github#404).
+              echo "::error::A push to main ran the live deploy dry; self-test needs the live proof (.github#136)."
+              exit 1
             fi
             echo "OK ${GITHUB_EVENT_NAME} on ${GITHUB_REF}: dry run, nothing deployed, no OIDC login (.github#136)"
             echo "- dry run on ${GITHUB_EVENT_NAME}: nothing deployed (live only on main, .github#136)" >> "${GITHUB_STEP_SUMMARY}"
@@ -2547,6 +2545,8 @@ jobs:
   # The #56 probe tells the two tokens apart: autofix's fix job expects 403
   # (read-only); this job holds contents: write and must get 422. Nothing is
   # written (it deletes a branch that does not exist).
+  # A Dependabot PR's token takes the job's permissions too, so it gets 422;
+  # only a fork PR's token stays read-only (.github#279).
   token-write-probe:
     name: token-write-probe
     runs-on: ubuntu-latest
@@ -2566,10 +2566,10 @@ jobs:
         run: |
           set -euo pipefail
           expect=422
-          # Fork PRs and Dependabot PRs get a read-only token whatever the
-          # job requests.
+          # A fork PR gets a read-only token whatever the job requests.
+          # Dependabot PRs come from this repository, and the permissions
+          # key raises their token, so they answer 422 like any other.
           if [ "${GITHUB_EVENT_NAME}" = pull_request ] && [ "${HEAD_REPO}" != "${GITHUB_REPOSITORY}" ]; then expect=403; fi
-          if [ "${GITHUB_ACTOR}" = "dependabot[bot]" ]; then expect=403; fi
           bash scripts/token-write-probe.sh "$expect"
 
   autofix-check:
@@ -2927,7 +2927,11 @@ jobs:
   # push to main the token exchange must succeed; on a same-repo PR (subject
   # repo:singleton-sd@275041854/.github@1474951541:pull_request, the
   # immutable-ID format) it must fail with AADSTS70021x.
-  # Fork and Dependabot PRs get no OIDC token, so they skip. No secret is read.
+  # A fork PR gets no OIDC token and skips. A Dependabot run is checked like
+  # any other when it has the token and the variables (a same-repo Dependabot
+  # PR gets the variables, and very likely the token, .github#401); without
+  # them it skips with a warning that names what was missing. Anyone
+  # else must have them: the probe fails without. No secret is read.
   release-oidc-subject:
     name: release-oidc-subject
     runs-on: ubuntu-latest
@@ -2948,15 +2952,26 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
-          if [ "${GITHUB_ACTOR}" = "dependabot[bot]" ]; then
-            echo "Dependabot run: no OIDC token or variables; skipping."
+          if [ "${GITHUB_EVENT_NAME}" = pull_request ] && [ "${HEAD_REPO}" != "${GITHUB_REPOSITORY}" ]; then
+            echo "Fork PR: no OIDC token; skipping."
             exit 0
           fi
-          if [ "${GITHUB_EVENT_NAME}" = pull_request ]; then
-            if [ "${HEAD_REPO}" != "${GITHUB_REPOSITORY}" ]; then
-              echo "Fork PR: no OIDC token; skipping."
+          # Dependabot runs are probed too (.github#401). Only they may skip
+          # for a missing token or variable: for anyone else that is a
+          # regression, and the probe fails on it.
+          if [ "${GITHUB_ACTOR}" = "dependabot[bot]" ]; then
+            # Name what was missing: the first such run settles whether
+            # Dependabot gets the OIDC token (.github#404).
+            missing=""
+            [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || missing="${missing} OIDC-token"
+            [ -n "${AZURE_RELEASE_CLIENT_ID}" ] || missing="${missing} AZURE_RELEASE_CLIENT_ID"
+            [ -n "${AZURE_TENANT_ID}" ] || missing="${missing} AZURE_TENANT_ID"
+            if [ -n "${missing}" ]; then
+              echo "::warning::This Dependabot run is missing:${missing}; the OIDC subject was not checked (.github#401)."
               exit 0
             fi
+          fi
+          if [ "${GITHUB_EVENT_NAME}" = pull_request ]; then
             bash scripts/release-oidc-probe.sh reject
           elif [ "${GITHUB_EVENT_NAME}" = push ] && [ "${GITHUB_REF}" = refs/heads/main ]; then
             bash scripts/release-oidc-probe.sh accept

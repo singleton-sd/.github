@@ -303,13 +303,15 @@ test("the root-checkout check catches each form in a job (.github#345)", () => {
 const EXEMPT_SNAPSHOTS = new Map([
   [
     ".github/workflows/pages-deploy.yml:deploy",
-    // Re-checked for .github#360 (with its needs, .github#345): the added
-    // first step only echoes a warning.
-    "056355a7529952e4c809acdb49c5ad2de309022bc2ab0876e3c472640b36f24e",
+    // Re-checked for .github#279: only the create-github-app-token pin moved
+    // (v3.4.0 to v3.5.0); the action runs nothing from the workspace.
+    "4f60aef25779fb708b238f27983a2fda44dfca6d6113287c203266442859c78f",
   ],
   [
     ".github/workflows/db-template-sync.yml:sync",
-    "cd620caa28c35f18cd2fd33a36e54951604377c7cf858c480e2f1c682e5a4ac2",
+    // Re-checked for .github#279: only the two create-github-app-token pins
+    // moved (v3.4.0 to v3.5.0); the action runs nothing from the workspace.
+    "075bfe4c259a5d79c6c1a0b21e6d8bcffd0691b7fbe5aeb78b9b45c765875be7",
   ],
 ]);
 
