@@ -41,7 +41,8 @@ make_tarball() {
   rm -rf "${dir}" "${T}/pkg"; mkdir -p "${dir}/site" "${T}/pkg/package"
   printf '{"name":"%s","version":"%s"%s}\n' "${name}" "${version}" "${extra}" > "${T}/pkg/package/package.json"
   local file="${name#@}"; file="${file//\//-}-${version}.tgz"
-  tar -czf "${dir}/${file}" -C "${T}/pkg" package
+  # POSIX ustar, as npm pack writes (lib-publish-verify refuses GNU format).
+  tar --format=ustar -czf "${dir}/${file}" -C "${T}/pkg" package
   printf 'sha512-%s' "$(openssl dgst -sha512 -binary "${dir}/${file}" | base64 -w0)"
 }
 
