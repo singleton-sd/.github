@@ -10,4 +10,7 @@
   it is and reported as not checked, rather than rewritten from a short list.
   The same goes for a composite with a wrong-kind `steps:` or a `uses:` the
   lint can't read. The block markers count only as comment lines of their
-  own, so a `run:` script that greps for them no longer cuts out real steps.
+  own outside any `run: |` script or other multi-line value. So a script
+  that greps for them, or carries them as comments, no longer moves the
+  block. In a file that doesn't parse, more than one of a marker is
+  reported as malformed.

@@ -1255,6 +1255,41 @@ test("generated-block markers count only as comment lines of their own (.github#
   assert.match(readFileSync(path, "utf8"), /run: grep[^\n]*\n {6}- uses: \.\/actions\/sample\n {6}# BEGIN generated-nested-pins\n[\s\S]*uses: azure\/login@/);
 });
 
+test("generated-block markers inside a run: | script don't count (.github#409)", () => {
+  const decoy = "      - name: Decoy\n        run: |\n          # BEGIN generated-nested-pins\n          echo keep-me\n          # END generated-nested-pins\n";
+  // A decoy before the real block: the real block is the one written.
+  const root = tempRoot();
+  nestedPinTree(root, "");
+  const path = join(root, ".github/workflows/self-ci.yml");
+  writeFileSync(path, readFileSync(path, "utf8").replace("      - uses: ./actions/sample\n", `${decoy}      - uses: ./actions/sample\n`));
+  assert.equal(lintRepo(root, { writeLock: true }).errors.join("\n"), "");
+  const written = readFileSync(path, "utf8");
+  assert.ok(written.includes(decoy), written);
+  assert.match(written, /- uses: \.\/actions\/sample\n {6}# BEGIN generated-nested-pins\n[^\n]*\n[\s\S]*uses: azure\/login@/);
+  // A decoy and no real block: the block is missing, and the script is
+  // left as it is.
+  const only = tempRoot();
+  nestedPinTree(only, "");
+  const onlyPath = join(only, ".github/workflows/self-ci.yml");
+  const noBlock = readFileSync(onlyPath, "utf8")
+    .replace("      # BEGIN generated-nested-pins\n      # END generated-nested-pins\n", "")
+    .replace("      - uses: ./actions/sample\n", `${decoy}      - uses: ./actions/sample\n`);
+  writeFileSync(onlyPath, noBlock);
+  const errors = lintRepo(only, { writeLock: true }).errors;
+  assert.ok(errors.some((e) => e.startsWith(".github/workflows/self-ci.yml: missing # BEGIN generated-nested-pins block")), errors.join("\n"));
+  assert.equal(readFileSync(onlyPath, "utf8"), noBlock);
+  // A file that doesn't parse is read by text: two markers are malformed,
+  // not a guess.
+  const broken = tempRoot();
+  nestedPinTree(broken, "");
+  const brokenPath = join(broken, ".github/workflows/self-ci.yml");
+  const twice = `${readFileSync(brokenPath, "utf8").replace("      - uses: ./actions/sample\n", `${decoy}      - uses: ./actions/sample\n`)}  broken: [\n`;
+  writeFileSync(brokenPath, twice);
+  const brokenErrors = lintRepo(broken, { writeLock: true }).errors;
+  assert.ok(brokenErrors.includes(".github/workflows/self-ci.yml: malformed generated-nested-pins block"), brokenErrors.join("\n"));
+  assert.equal(readFileSync(brokenPath, "utf8"), twice);
+});
+
 test("two merge keys in one mapping are a repeated key (.github#411)", () => {
   const root = tempRoot();
   passingTree(root);

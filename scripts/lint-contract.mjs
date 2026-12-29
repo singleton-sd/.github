@@ -217,6 +217,24 @@ def items(n, seq):
         return n.value if isinstance(n, SequenceNode) else []
     return [v for _, v in n.value] if isinstance(n, MappingNode) else []
 found, seen, shape = [], set(), []
+# Lines a multi-line scalar's text covers (after its first line, which
+# holds its key or indicator), for the generated-block markers.
+scalar_lines, visited = set(), set()
+def scalars(n):
+    if n is None or id(n) in visited:
+        return
+    visited.add(id(n))
+    if isinstance(n, ScalarNode):
+        last = n.end_mark.line if n.end_mark.column > 0 else n.end_mark.line - 1
+        scalar_lines.update(range(n.start_mark.line + 1, last + 1))
+    elif isinstance(n, SequenceNode):
+        for v in n.value:
+            scalars(v)
+    elif isinstance(n, MappingNode):
+        for k, v in n.value:
+            scalars(k)
+            scalars(v)
+scalars(node)
 def kind(n, want, where):
     # Absent or null is no jobs/steps; any other wrong kind is reported.
     if n is None or (isinstance(n, ScalarNode) and n.tag == "tag:yaml.org,2002:null"):
@@ -242,7 +260,7 @@ for job_key, job in (jobs.value if jobs is not None else []):
     steps(get(job, "steps"), where + ".steps")
 runs = kind(get(root, "runs"), MappingNode, "runs")
 steps(get(runs, "steps"), "runs.steps")
-json.dump({"data": data, "uses": found, "shape": shape}, sys.stdout)
+json.dump({"data": data, "uses": found, "shape": shape, "scalarLines": sorted(scalar_lines)}, sys.stdout)
 `;
 
 // loadYaml plus where each uses: value sits (.github#407).
@@ -466,19 +484,50 @@ export function parseUsesLines(raw) {
   return pins;
 }
 
-// A marker counts only as a comment line of its own, so the same text in a
-// run: script (grep "# BEGIN ...") doesn't cut real steps out (.github#409).
-function markerLineIndex(raw, marker) {
-  const match = new RegExp(`^[ \\t]*${marker}[ \\t]*\\r?$`, "m").exec(raw);
-  return match ? match.index : -1;
+// Lines inside a multi-line scalar (a run: | script) of a file that
+// parses, or null when it doesn't. Memoized by content.
+const scalarLinesCache = new Map();
+function scalarLinesOf(raw) {
+  if (!scalarLinesCache.has(raw)) {
+    let lines = null;
+    try {
+      lines = new Set(loadYamlWithUses(raw).scalarLines);
+    } catch {
+      // lines stays null.
+    }
+    scalarLinesCache.set(raw, lines);
+  }
+  return scalarLinesCache.get(raw);
+}
+
+// A marker counts only as a comment line of its own, outside any scalar, so
+// the same text in a run: script (grep "# BEGIN ...", or a whole comment
+// line in a run: | block) doesn't move the block (.github#409). A file
+// that doesn't parse (a broken block --write-lock is repairing) is read
+// by text alone; there, and always, more than one of a marker is
+// malformed rather than a guess.
+function markerLineIndexes(raw, marker) {
+  const inScalar = scalarLinesOf(raw);
+  const found = [];
+  const pattern = new RegExp(`^[ \\t]*${marker}[ \\t]*\\r?$`, "gm");
+  for (const match of raw.matchAll(pattern)) {
+    // Line numbers as YAML counts them (see pinsFromUsesNodes).
+    const line = raw.slice(0, match.index).split(/\r\n|[\r\n\x85\u2028\u2029]/).length - 1;
+    if (!inScalar || !inScalar.has(line)) {
+      found.push(match.index);
+    }
+  }
+  return found;
 }
 
 export function generatedNestedPinBlockBounds(raw) {
-  const beginIdx = markerLineIndex(raw, GENERATED_NESTED_PIN_BEGIN);
-  const endIdx = markerLineIndex(raw, GENERATED_NESTED_PIN_END);
-  if (beginIdx === -1 && endIdx === -1) {
+  const begins = markerLineIndexes(raw, GENERATED_NESTED_PIN_BEGIN);
+  const ends = markerLineIndexes(raw, GENERATED_NESTED_PIN_END);
+  if (begins.length === 0 && ends.length === 0) {
     return { present: false, malformed: false, from: -1, to: -1 };
   }
+  const beginIdx = begins.length === 1 ? begins[0] : -1;
+  const endIdx = ends.length === 1 ? ends[0] : -1;
   if (beginIdx === -1 || endIdx === -1 || endIdx < beginIdx) {
     return { present: true, malformed: true, from: -1, to: -1 };
   }
@@ -694,6 +743,10 @@ export function lintGeneratedNestedPins(root, options = {}) {
     const rel = relative(root, file).replace(/\\/g, "/");
     let raw = readFileSync(file, "utf8");
     const bounds = generatedNestedPinBlockBounds(raw);
+    if (bounds.malformed) {
+      errors.push(`${rel}: malformed generated-nested-pins block`);
+      continue;
+    }
     let pins;
     try {
       pins = nestedPinsForWorkflow(root, raw);
@@ -714,10 +767,6 @@ export function lintGeneratedNestedPins(root, options = {}) {
       errors.push(
         `${rel}: missing ${GENERATED_NESTED_PIN_BEGIN} block; add the markers and run node scripts/lint-contract.mjs --write-lock`,
       );
-      continue;
-    }
-    if (bounds.malformed) {
-      errors.push(`${rel}: malformed generated-nested-pins block`);
       continue;
     }
     if (!bounds.present) {
