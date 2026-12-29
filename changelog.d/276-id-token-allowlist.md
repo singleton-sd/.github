@@ -28,7 +28,16 @@
   `[[ -eq ]]`, `${a[i]}`, `${s:i}`, `a[i]=`) may only read names that hold
   numbers; `let`, `declare -i`, `$[ ]`, `${x@P}` and `${!x}` fail. Node and
   python code may start only `az`, `gh`, `git` or `tar`, never under a
-  renamed binding, and `GIT_*` names other than a short safe list fail. A job that mounts `$RUNNER_TEMP` into a container may
+  renamed binding (no `ctypes`, `posix_spawn`, workers, native addons or
+  absolute or inline relative module paths); python's script or current
+  folder counts as code it runs unless `-I`. `GIT_*` names other than a short
+  safe list fail, and so do `AZURE_CONFIG_DIR` (except a literal folder in
+  the runner's temp dir), the TLS trust names and the proxy names. A write
+  through `..` from a temp path, a relative write after `cd` to a folder the
+  check does not know, `find -exec … {}`, `tar` with several `-C`,
+  `gh repo clone --` and action writes into `.git` or absolute paths fail.
+  `scripts/azure-kv-read.sh` refuses every upper-case name DANGER refuses,
+  and a test keeps the two lists in step. A job that mounts `$RUNNER_TEMP` into a container may
   not read the OIDC request token or dump the environment. A reusable
   workflow called with job-level `uses:` must be local, SHA-pinned, or one of
   this repo's at `@vN`; this repo's actions at `@vN` are allowed only for

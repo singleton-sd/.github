@@ -1311,6 +1311,7 @@ done
 # .github#276: one refuse case per open hole listed on the issue (numbers as there), and the new rules.
 mkdir -p "$T/r12/sub" "$T/r12/web"
 printf '#!/usr/bin/env bash\necho fine\n' >"$T/r12/ok.sh"
+printf 'print(1)\n' >"$T/r12/fetch.py"
 printf '#!/usr/bin/env bash\necho fine\n' >"$T/r12/sub/ok.sh"
 printf "process.env['GITHUB_'+'ENV'];\n" >"$T/r12/name.js"
 printf "eval('1');\n" >"$T/r12/evil.js"
@@ -1520,6 +1521,41 @@ for steps in \
   $'      - run: GIT_ALLOW_PROTOCOL=ext git ls-remote x' \
   $'      - run: export GIT_TRACE=/tmp/t' \
   $'      - run: export GIT_SEQUENCE_EDITOR=/tmp/e' \
+  $'      - run: |\n          cd ~\n          echo x > .gitconfig' \
+  $'      - run: |\n          cd /usr/local/bin\n          echo x > git' \
+  $'      - run: (cd / && echo x > usr/local/bin/git)' \
+  $'      - run: |\n          echo "FOO=bar\n          BASH_ENV=/tmp/x" >> "$GITHUB_ENV"' \
+  $'      - run: find r12 -exec sed -i s/a/b/ {} + && ./r12/ok.sh' \
+  $'      - run: find . -exec cp "$RUNNER_TEMP/x" {} \\; && ./r12/ok.sh' \
+  $'      - run: |\n          curl -s -o json.py https://x\n          python3 - <<\'PY\'\n          import json\n          PY' \
+  $'      - run: curl -s -o r12/json.py https://x && python3 r12/fetch.py' \
+  $'      - run: node -e \'require("/home/runner/work/_temp/x.js")\'' \
+  $'      - run: node -e \'import("/tmp/x.mjs")\'' \
+  $'      - run: node -e \'require("./x.js")\'' \
+  $'      - run: node -e \'new (require("worker_threads").Worker)("/tmp/x")\'' \
+  $'      - run: node -e \'process.dlopen(module, "/tmp/x.node")\'' \
+  $'      - run: python3 -I -c \'import os; os.posix_spawnp("npx", ["npx"], {})\'' \
+  $'      - run: python3 -I -c \'import ctypes; ctypes.CDLL("/tmp/x.so")\'' \
+  $'      - run: python3 -I -c \'__import__("os").system("id")\'' \
+  $'      - run: AZURE_CONFIG_DIR="$HOME/az" az account show' \
+  $'      - run: AZURE_CONFIG_DIR="$RUNNER_TEMP/../az" az account show' \
+  $'      - run: export AZURE_CONFIG_DIR="$X"' \
+  $'      - run: echo "AZURE_CONFIG_DIR=/tmp/az" >> "$GITHUB_ENV"' \
+  $'      - env:\n          AZURE_CONFIG_DIR: /tmp/az\n        run: az account show' \
+  $'      - run: export NODE_EXTRA_CA_CERTS=/tmp/ca.pem' \
+  $'      - run: export HTTPS_PROXY=http://x:1' \
+  $'      - run: echo x > /tmp/../home/runner/.gitconfig' \
+  $'      - run: echo x > "$RUNNER_TEMP/../../.local/bin/git"' \
+  $'      - run: cp "$RUNNER_TEMP/x" "$RUNNER_TEMP/../p/p/r12/ok.sh" && ./r12/ok.sh' \
+  $'      - run: gh repo clone o/r x -- --upload-pack=id' \
+  $'      - run: gh repo fork o/r --clone -- --upload-pack=id' \
+  $'      - run: gh repo create o/r --clone' \
+  $'      - run: tar -xf /tmp/a.tgz -C "$RUNNER_TEMP" -C r12 && ./r12/ok.sh' \
+  $'      - run: tar -xf /tmp/a.tgz --directory=r12 && ./r12/ok.sh' \
+  $'      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16\n        with:\n          path: .git/hooks\n      - run: git commit -m x' \
+  $'      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16\n        with:\n          path: /home/runner/.local/bin' \
+  $'      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809\n        with:\n          path: ~/.gitconfig\n          key: k' \
+  $'      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16\n        with:\n          path: ${{ runner.temp }}/../work\n      - run: ./r12/ok.sh' \
   $'      - run: wget --use-askpass=/tmp/x -O "$RUNNER_TEMP/x" https://x' \
   $'      - run: gh api "$EP" && ./r12/ok.sh' \
   $'      - run: echo "BASH_ENV=/tmp/e" >> "$GITHUB_ENV"' \
@@ -1600,6 +1636,13 @@ for steps in \
   $'      - run: node r13/ok.mjs > "$RUNNER_TEMP/o"' \
   $'      - run: git -C caller config --local --unset-all http.https://github.com/.extraheader' \
   $'      - run: printf HOME' \
+  $'      - run: echo "AZURE_CONFIG_DIR=${RUNNER_TEMP}/azure" >> "$GITHUB_ENV"' \
+  $'      - run: export AZURE_CONFIG_DIR="${RUNNER_TEMP}/azure" && az account show' \
+  $'      - env:\n          AZURE_CONFIG_DIR: ${{ runner.temp }}/azure\n        run: az account show' \
+  $'      - run: |\n          python3 -I - <<\'PY\'\n          import json\n          PY' \
+  $'      - run: find r12 -name "*.sh" -exec grep -l x {} +' \
+  $'      - run: tar -xf /tmp/a.tgz -C "$RUNNER_TEMP"' \
+  $'      - run: node -e \'require("node:fs").readFileSync("r12/ok.sh")\'' \
   $'      - run: grep -E \'$[0-9]\' r12/ok.sh' \
   $'      - run: for i in "${!arr[@]}"; do echo "$i"; done' \
   $'      - run: |\n          GITHUB_WORKSPACE="$(cd -P "${GITHUB_WORKSPACE}" && pwd)"\n          ./r12/ok.sh' \
@@ -1636,4 +1679,20 @@ uses_job "      - run: echo ${deep}"
 if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted deep nesting"; fi
 grep -q "::error::" "$T/out" || fail "deep nesting crashed: $(tail -1 "$T/out")"
 echo "OK refused: 600 nested \$( )"
+# azure-kv-read.sh writes $GITHUB_ENV unread (SHELL_ENV_REVIEWED): it must refuse every upper-case name DANGER
+# refuses. Probe names: each DANGER alternative with its \w part filled in.
+python3 - "$CHECK" "$ROOT/scripts/azure-kv-read.sh" <<'PY' || fail "azure-kv-read.sh accepts a name DANGER refuses"
+import importlib.util, re, subprocess, sys
+spec = importlib.util.spec_from_file_location("c", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+bash_re = re.search(r'\[\[ "\$n" =~ (\^\(PATH\|.*?\)\$) \]\]', open(sys.argv[2]).read()).group(1)
+probes = set()
+for alt in re.findall(r"[A-Z_][A-Z0-9_]*(?:\\w[+*])?", m.DANGER.pattern):
+    probes.add(alt.replace("\\w+", "X").replace("\\w*", "X"))
+probes |= {"GIT_ALLOW_PROTOCOL", "GIT_TRACE", "HTTPS_PROXY", "HTTP_PROXY", "NPM_CONFIG_SCRIPT_SHELL", "GH_PAGER"}
+bad = [p for p in sorted(probes) if re.fullmatch(r"[A-Z][A-Z0-9_]*", p) and m.DANGER.match(p)
+       and subprocess.run(["bash", "-c", f'[[ "$1" =~ {bash_re} ]]', "_", p]).returncode != 0]
+print("missing in azure-kv-read.sh:", bad) if bad else None
+sys.exit(1 if bad else 0)
+PY
+echo "OK azure-kv-read.sh refuses every name DANGER refuses"
 echo "id-token-jobs: all cases passed"

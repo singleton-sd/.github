@@ -179,7 +179,8 @@ def code_problems(lang, code, github_script=False, reviewed_exec=False):
     if lang.startswith("python") and (
             re.search(r"^\s*import\s+(?:os|subprocess|pty|shutil|commands)\s+as\b|^\s*from\s+(?:os|subprocess|pty)\s+import\s+(?:\*|[^\n]*\bas\b)", code, re.M)
             or re.search(r"\bgetattr\s*\(\s*(?:os|subprocess|pty|builtins|__builtins__)\b|\b(?:globals|locals|vars)\s*\(\s*\)\s*\[|__builtins__", code)
-            or re.search(r"\b(?:os|subprocess)\." + PY_FUNCS + r"\b(?!\s*\()", code)):
+            or re.search(r"\b(?:os|subprocess)\." + PY_FUNCS + r"\b(?!\s*\()", code)
+            or re.search(r"\bposix_spawnp?\b|\bfork(?:pty)?\s*\(|\b(?:ctypes|cffi|_posixsubprocess|multiprocessing|importlib|runpy|imp)\b|__import__", code)):
         out.append(f"{lang} code refers to an os/subprocess function under another name or without calling it")
     if lang == "node" and re.search(r"\b(?:fork|execaNode)\s*\(|(?:^|[\s=(,;])\$\s*(?:\([^)]*\))?\s*`|\bexeca\s*\([^)]*\)\s*`", code, re.M):
         out.append(f"{lang} code runs a script or command through fork, execaNode or an execa template; review and allowlist")
@@ -1065,7 +1066,11 @@ def _setter(name, func_stack, loop_stack, sub_depth):
 # names that change what later commands load or run: never set in an id-token job (env:, $GITHUB_ENV,
 # export, NAME=value)
 DANGER = re.compile(
-    r"^(?:PATH|BASH_ENV|ENV|BASHOPTS|SHELLOPTS|PS4|PROMPT_COMMAND|CDPATH|GLOBIGNORE|LD_\w+|DYLD_\w+"
+    # the Azure CLI's config folder (extensions, config); the TLS trust and proxy names (a CA the job wrote
+    # lets a proxy read the OIDC token)
+    r"^(?:AZURE_CONFIG_DIR|SSL_CERT_\w+|NODE_EXTRA_CA_CERTS|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|NODE_TLS_\w+"
+    r"|(?:HTTPS?|ALL|NO)_PROXY|(?:https?|all|no)_proxy|"
+    r"PATH|BASH_ENV|ENV|BASHOPTS|SHELLOPTS|PS4|PROMPT_COMMAND|CDPATH|GLOBIGNORE|LD_\w+|DYLD_\w+"
     r"|NODE_OPTIONS|NODE_PATH|PYTHON\w*|PERL5\w*|PERLLIB|RUBYOPT|RUBYLIB|GCONV_PATH"
     # git reads many GIT_* names (GIT_ALLOW_PROTOCOL, GIT_TRACE=FILE, GIT_SEQUENCE_EDITOR, …): only these pass
     r"|GIT_(?!CONFIG_COUNT$|CONFIG_KEY_\d+$|CONFIG_VALUE_\d+$|TERMINAL_PROMPT$|CEILING_DIRECTORIES$|AUTH_TOKEN$"
@@ -1131,6 +1136,10 @@ GIT_CONFIG_BAD = re.compile(
 GIT_NEUTRAL = {("core.hookspath", "/dev/null"), ("core.fsmonitor", "false"), ("core.excludesfile", "/dev/null"),
                ("core.attributesfile", "/dev/null"), ("credential.helper", ""), ("core.askpass", ""),
                ("core.pager", "cat"), ("protocol.file.allow", "never"), ("protocol.ext.allow", "never")}
+# AZURE_CONFIG_DIR may name the job's own folder in the runner's temp dir (app-config-read keeps its session
+# there): ${{ runner.temp }}/NAME, or that path only when the action logs in itself
+AZ_DIR = re.compile(r"\$\{\{\s*runner\.temp\s*\}\}/[\w.-]+|\$\{?RUNNER_TEMP\}?/[\w.-]+|\"\$\{?RUNNER_TEMP\}?/[\w.-]+\""
+                    r"|\$\{\{ inputs\.login == 'true' && format\('\{0\}/[\w.-]+', runner\.temp\) \|\| '' \}\}")
 ENV_NEUTRAL = {("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_SYSTEM", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1"),
                ("GIT_CONFIG_NOSYSTEM", "true"), ("GIT_TEMPLATE_DIR", ""), ("GIT_PAGER", "cat"), ("PAGER", "cat")}
 
@@ -1501,6 +1510,8 @@ class State:
             return "null"
         if re.match(r"/dev/(?:fd|stdin)\b|/proc/", raw or ""):
             return ("any", None)  # reopens whatever file a redirect bound to that descriptor
+        if re.match(r"""["']?[/$~]""", raw or "") and ".." in re.split(r"""[/"']""", raw or ""):
+            return "unplaced"  # $RUNNER_TEMP/../.. or /tmp/../home climbs out of the folder it names
         if word.lit is not None and re.match(r"^/(?:tmp|dev)/", word.lit):
             return "outside"
         if PATH_DIRS.match(raw) or HOME_LOADS.match(raw):
@@ -1516,6 +1527,8 @@ class State:
             return ("repo", rel)
         if word.subs or "${{" in word.raw or "$" in word.raw.split("/", 1)[0]:
             return "unplaced"  # its value names the file: it could be $GITHUB_ENV, $GITHUB_PATH or a PATH dir
+        if cwd is None:
+            return "unplaced"  # a relative path after cd to a folder the check does not know (~, /usr/local/bin)
         return ("any", None)
 
     def record_write(self, word, cwd, what, kind="write"):
@@ -1761,6 +1774,11 @@ class State:
         if name in ("GITHUB_WORKSPACE", "RUNNER_TEMP") and \
                 w.raw == f'{name}="$(cd -P "${{{name}}}" && pwd)"':
             return  # the same folder with its symlinks resolved
+        if name == "AZURE_CONFIG_DIR" and AZ_DIR.fullmatch(w.raw.split("=", 1)[1]):
+            return
+        ref = re.fullmatch(r'AZURE_CONFIG_DIR="\$\{?(\w+)\}?"', w.raw)
+        if ref and ref.group(1) not in self.assigned and AZ_DIR.fullmatch(str(self.env.get(ref.group(1), ""))):
+            return  # the job's own Azure CLI folder in the runner's temp dir (env: set it from runner.temp)
         if DANGER.match(name) and (name, value) not in ENV_NEUTRAL:
             self.fail(f"sets {name}, which changes what commands load or run")
         if re.fullmatch(r"GIT_CONFIG_KEY_\d+", name):
@@ -1796,13 +1814,13 @@ class State:
             return False
         if c.after_close or len(c.words) != 2 or c.words[0].lit != "echo":
             return False
-        m = re.fullmatch(r'"([A-Za-z_]\w*)=([^"\\`]*)"', c.words[1].raw)
+        m = re.fullmatch(r'"([A-Za-z_]\w*)=([^"\\`\n\r]*)"', c.words[1].raw)
         if not m:
             return False
         if re.sub(r"\$\{?(?:GITHUB_WORKSPACE|RUNNER_TEMP)\}?", "", m.group(2)).count("$"):
             self.fail(f"writes $GITHUB_ENV with a value that expands ({c.words[1].raw}); a value can hold a newline and add names")
             return True
-        if DANGER.match(m.group(1)):
+        if DANGER.match(m.group(1)) and not (m.group(1) == "AZURE_CONFIG_DIR" and AZ_DIR.fullmatch(m.group(2))):
             self.fail(f"sets {m.group(1)} for later steps, which changes what they load or run")
         return True
 
@@ -2051,10 +2069,21 @@ class State:
 
     cmd_sh = cmd_bash
 
+    def module_dir(self, lang, words, folder):
+        """python puts the script's folder (the current folder for -c and stdin) first on sys.path, unless
+        -I or -P: every file under it is code the job may import."""
+        if not lang.startswith("python") or any(re.fullmatch(r"-\w*[IP]\w*", w.lit or "") for w in words[1:3]):
+            return
+        if folder is None:
+            self.fail(f"runs {words[0].lit} in a folder the check does not know; add -I")
+            return
+        self.ctx.runs.append((os.path.relpath(folder, os.path.realpath(self.ctx.root)) + "/*", self.where))
+
     def code(self, c, words, cwd, lang, opts_ok, exts, inline=()):
         i = 1
         while i < len(words) and (words[i].lit or "").startswith("-") and words[i].lit != "-":
             if words[i].lit in inline and i + 1 < len(words):
+                self.module_dir(lang, words, cwd)
                 if words[i + 1].lit is None:
                     self.fail(f"runs {words[0].lit} {words[i].lit} with code the check cannot read ({words[i + 1].raw})")
                 else:
@@ -2077,6 +2106,7 @@ class State:
                     self.record_write(args[k - first], cwd, f"{words[0].lit} code writes it")
                     return True
                 scan_code(self.ctx, lang, body[0], f"{self.where} (here-doc)", argv_write=argv_write)
+                self.module_dir(lang, words, cwd)
                 return
             self.fail(f"runs {words[0].lit} on its input, which the check cannot read")
             return
@@ -2084,6 +2114,7 @@ class State:
         if path is None or not path.endswith(exts):
             self.fail(f"runs {words[0].lit} {words[i].raw}, which is not a {'/'.join(exts)} file in this repository")
             return
+        self.module_dir(lang, words, os.path.dirname(path))
         self.run_file(c, path, words[i + 1:], cwd, lang)
 
     def cmd_node(self, c, words, cwd):
@@ -2272,6 +2303,11 @@ class State:
             return
         if args[0] in ("extension", "ext", "alias", "codespace", "cs") or args[:2] == ["config", "set"]:
             self.fail(f"runs gh {args[0]}, which is not on the id-token allowlist")
+            return
+        if args[:2] in (["repo", "clone"], ["gist", "clone"], ["repo", "fork"], ["repo", "create"]) and (
+                "--" in args or any((a or "").startswith("--clone") for a in args[2:])):
+            # gh passes the words after -- to git clone, and fork/create --clone clone with git's defaults
+            self.fail(f"runs gh {args[0]} {args[1]} with -- or --clone, which passes options to git clone unread")
             return
         if args[:2] in (["pr", "checkout"], ["pr", "co"], ["repo", "sync"]):
             self.ctx.writes.append((None, f"{self.where} (gh {args[0]} {args[1]})", "write"))
@@ -2475,7 +2511,9 @@ class State:
                 if end is None or end == k + 1:
                     self.fail(f"runs find {w.lit} in a form the check cannot read")
                     return
-                self.command(c, words[k + 1:end], None if w.lit in ("-execdir", "-okdir") else cwd)
+                # {} is each file found: a write to it can land on any file under the start folders
+                inner = [Word(x.raw, None, x.subs, True, x.quoted) if "{}" in x.raw else x for x in words[k + 1:end]]
+                self.command(c, inner, None if w.lit in ("-execdir", "-okdir") else cwd)
                 k = end + 1
                 continue
             if w.lit in ("-fprint", "-fprint0", "-fprintf", "-fls"):
@@ -2528,6 +2566,12 @@ class State:
                 return
             fval = next((args[k + 1] for k, a in enumerate(lits) if a and a.lstrip("-").endswith("f") and k + 1 < len(args) and (a.startswith("-") or k == 0)), None)
             cval = next((args[k + 1] for k, a in enumerate(lits) if a == "-C" and k + 1 < len(args)), None)
+            if sum(1 for a in lits if a and (a == "-C" or a.startswith("--directory"))) + ("C" in (first or "") and not (first or "").startswith("-")) > 1:
+                self.fail("runs tar with more than one -C; each one moves where later files land")
+                return
+            if any(a and a.startswith("--directory") for a in lits):
+                self.fail("runs tar --directory; use -C DIR")
+                return
             if "x" in letters:
                 self.ctx.symlink = True
                 if "O" in letters:
@@ -2647,6 +2691,13 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
         ctx.writes.append((None, f"{where} ({lang} code that writes files)", "write"))
     if CODE_ENV.search(code) and rel not in CODE_ENV_REVIEWED:
         ctx.fail(where, "code writes or names $GITHUB_ENV/$GITHUB_PATH (or exportVariable/addPath), which the check does not read")
+    if lang == "node":
+        if re.search(r"""(?:\bfrom\s*|\bimport\s*\(\s*|\brequire(?:\.resolve)?\s*\(\s*|^\s*import\s+)["'`](?:/|file:|~)""", code, re.M):
+            ctx.fail(where, "node code loads a module by an absolute path, which the check does not read")
+        if re.search(r"""\bnew\s+Worker\s*\(|\bworker_threads\b|\bprocess\.dlopen\b|\b_load\s*\(|\bnode:module\b|require\s*\(\s*['"`]module['"`]""", code):
+            ctx.fail(where, "node code starts a worker, loads a native addon or calls the module loader, which the check does not follow")
+        if not path and LOCAL_IMPORT.search(code):
+            ctx.fail(where, "inline node code loads a relative path, which the check does not read")
     if lang == "node" and path:
         # node loads packages from node_modules and reads package.json ("type", "imports") in every folder
         # above the file: a write to one of them changes what this code runs
@@ -2748,6 +2799,8 @@ def env_checks(ctx, env, where):
             continue
         if str(k) == "GITHUB_ENV" and env_in_temp({k: v}):
             continue
+        if str(k) == "AZURE_CONFIG_DIR" and AZ_DIR.fullmatch(str(v)):
+            continue
         if DANGER.match(str(k)) and (str(k), "" if v is None else str(v)) not in ENV_NEUTRAL:
             ctx.fail(where, f"env sets {k}, which changes what commands load or run")
         if re.fullmatch(r"GIT_CONFIG_KEY_\d+", str(k)):
@@ -2763,12 +2816,22 @@ def action_writes(ctx, uses, given, where):
 
     def mark(value, what):
         value = str(value).strip()
+        if ".." in re.split(r"[/\\]", value) and not re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*", value):
+            ctx.fail(where, f"{what} writes {value}, a path with .. the check does not place")
+            return
         if re.match(r"^\$\{\{\s*runner\.temp\s*\}\}(?:/|$)", value) or re.match(r"^/tmp(?:/|$)", value):
             return
-        if not value or value in (".", "./") or "${{" in value or "$" in value or value.startswith(("/", "~")):
+        if value.startswith(("/", "~")):
+            ctx.fail(where, f"{what} writes {value}, outside the workspace and the runner's temp dir")
+            return
+        if not value or value in (".", "./") or "${{" in value or "$" in value:
             ctx.writes.append((None if value not in ("", ".", "./") else ".", f"{where} ({what})", "write"))
             return
-        ctx.writes.append((os.path.normpath(value), f"{where} ({what})", "write"))
+        norm = os.path.normpath(value)
+        if norm == ".git" or norm.startswith((".git/", "../")) or norm == "..":
+            ctx.fail(where, f"{what} writes {value}, into .git or above the workspace")
+            return
+        ctx.writes.append((norm, f"{where} ({what})", "write"))
 
     if name in ("actions/download-artifact",):
         mark(given.get("path", "."), "download-artifact")
@@ -2852,6 +2915,9 @@ def scan_steps(ctx, steps, env, where, cwd, depth=0):
 def conflicts(mark, run):
     if mark is None or mark == ".":
         return True
+    if run.endswith("/*"):  # every file under a folder (python's module folder)
+        base = run[:-2]
+        return base == "." or mark == base or mark.startswith(base + "/") or base.startswith(mark + "/")
     if mark.startswith(run + "/"):  # a write inside a folder that is read (node_modules)
         return True
     return run == mark or run.startswith(mark + "/") or mark.startswith(os.path.dirname(run) + "/") if os.path.dirname(run) else run == mark or run.startswith(mark + "/")
