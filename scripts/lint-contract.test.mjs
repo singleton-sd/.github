@@ -1176,7 +1176,7 @@ test("write-lock: a lock that isn't valid YAML is not overwritten", () => {
   const broken = `${generated.lock}garbage: [unclosed\n`;
   write(root, ".github/workflows/actions.lock", broken);
   const result = lintRepo(root, { writeLock: true });
-  assert.ok(result.errors.some((error) => error.includes("not valid YAML")), result.errors.join("\n"));
+  assert.ok(result.errors.some((error) => error.includes("not a readable lock")), result.errors.join("\n"));
   assert.equal(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8"), broken);
   // A lock that parses but has the wrong shape can't be read either.
   const listed = `${LOCK_HEADER}\nversion: 'v0.0.3'\nworkflows: {}\ndependencies:\n    - '${OLD_LOGIN}'\n`;
@@ -1186,4 +1186,18 @@ test("write-lock: a lock that isn't valid YAML is not overwritten", () => {
   // Empty or comment-only is a lock to regenerate, not an unreadable one.
   assert.equal(buildLock([], "\n").unreadable, false);
   assert.equal(buildLock([], `${LOCK_HEADER}\n`).unreadable, false);
+  // .github#405: dependencies null or missing next to stray top-level keys
+  // (dedented entries, a misspelled key) can't be read either; the lock
+  // this lint writes for no pins (dependencies: null) can.
+  const head = `${LOCK_HEADER}\nversion: 'v0.0.3'\nworkflows:\n`;
+  const dedented = generated.lock.replace(/^ {4}(?=\S)/gm, "");
+  assert.notEqual(dedented, generated.lock);
+  assert.equal(buildLock([], dedented).unreadable, true);
+  assert.equal(buildLock([], generated.lock.replace("dependencies:", "dependecies:")).unreadable, true);
+  assert.equal(buildLock([], head).unreadable, true);
+  assert.equal(buildLock([], `${head}dependencies:\n`).unreadable, false);
+  assert.equal(buildLock([], buildLock([], "").text).unreadable, false);
+  write(root, ".github/workflows/actions.lock", dedented);
+  assert.ok(lintRepo(root, { writeLock: true }).errors.some((error) => error.includes("not a readable lock")));
+  assert.equal(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8"), dedented);
 });

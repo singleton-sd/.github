@@ -28,6 +28,8 @@ const SHA_USES = /^(.+)@([0-9a-fA-F]{40})$/;
 // Flow mappings ({ uses: x }) are not read.
 const USES_LINE =
   /^[ \t]*(?:-[ \t]+)?(?:uses|"uses"|'uses'):[ \t]*(?:"([^"\s]+)"|'([^'\s]+)'|([^\s"'#]\S*))(?:[ \t]+#[ \t]*(\S+).*?)?[ \t]*$/;
+// Top-level keys of actions.lock schema v0.0.3.
+const LOCK_TOP_KEYS = new Set(["version", "workflows", "dependencies"]);
 const FORBIDDEN_PERM_STRINGS = new Set(["read-all", "write-all"]);
 const INTERPOLATED_INPUT = /\$\{\{\s*(inputs|secrets)\./;
 
@@ -671,13 +673,21 @@ export function buildLock(pins, existingText = "", { prune = true } = {}) {
   if (existingText) {
     try {
       const loaded = loadYaml(existingText);
-      const deps = loaded && typeof loaded === "object" && !Array.isArray(loaded) ? loaded.dependencies : undefined;
-      if (deps && typeof deps === "object" && !Array.isArray(deps)) {
-        existingDeps = deps;
-      } else if (loaded != null && (deps != null || typeof loaded !== "object" || Array.isArray(loaded))) {
-        // An empty or comment-only lock loads as null: regenerate it.
-        // A lock of the wrong shape can't be read either (.github#400).
+      const isMap = (value) => value != null && typeof value === "object" && !Array.isArray(value);
+      if (loaded == null) {
+        // An empty or comment-only lock: regenerate it.
+      } else if (
+        !isMap(loaded) ||
+        // Dedented entries or a misspelled key show up as other top-level
+        // keys, and dependencies as null or missing (.github#405).
+        Object.keys(loaded).some((key) => !LOCK_TOP_KEYS.has(key)) ||
+        !Object.hasOwn(loaded, "dependencies") ||
+        (loaded.dependencies != null && !isMap(loaded.dependencies))
+      ) {
+        // A lock of the wrong shape can't be read (.github#400).
         unreadable = true;
+      } else if (loaded.dependencies != null) {
+        existingDeps = loaded.dependencies;
       }
     } catch {
       existingDeps = {};
@@ -1196,7 +1206,7 @@ export function lintRepo(root, options = {}) {
   if (options.writeLock && built.unreadable) {
     // Rewriting from nothing would drop every owner_id/repo_id and nested
     // entry, as pruning on an incomplete pin list would.
-    errors.push(`${LOCK_REL}: not valid YAML; fix or remove it before node scripts/lint-contract.mjs --write-lock`);
+    errors.push(`${LOCK_REL}: not a readable lock (invalid YAML, or not the schema v0.0.3 shape); fix or remove it before node scripts/lint-contract.mjs --write-lock`);
   } else if (options.writeLock) {
     mkdirSync(dirname(lockPath), { recursive: true });
     writeFileSync(lockPath, expectedLock);
