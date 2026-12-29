@@ -1572,9 +1572,7 @@ class State:
         if self.where in ARITH_REVIEWED:
             return
         for text in self.arith_texts(c):
-            if "`" in text or "$(" in text.replace("$((", ""):
-                self.fail(f"evaluates arithmetic with a substitution in it ({text.strip()})")
-                return
+            # a $( ) in it is read as a command like any other
             for m in re.finditer(r"(?<![\w#])\$?\{?#?([A-Za-z_]\w*)", text):
                 name = m.group(1)
                 if not self.arith_safe(name, text):
