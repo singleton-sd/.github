@@ -212,10 +212,11 @@ function profilePax(data) {
     const key = eq < 0 ? body : body.slice(0, eq);
     if (eq < 0 || !PROFILE_PAX_KEYS.has(key) || key in keys) throw new Error(`pax header key ${JSON.stringify(key)} is not allowed.`);
     keys[key] = body.slice(eq + 1);
-    // GNU tar refuses a malformed or out-of-range time (40 nines: exit 2);
-    // pack writes seconds, maybe fractional (.github#393).
+    // Deliberately tighter than GNU tar, which refuses a malformed or
+    // out-of-range number (2^63 and up: exit 2): pack writes seconds, maybe
+    // fractional, well inside 12.9 digits (.github#393).
     if (key !== 'path' && !/^[0-9]{1,12}(\.[0-9]{1,9})?$/.test(keys[key])) {
-      throw new Error(`pax ${key} ${JSON.stringify(keys[key])} is not a number GNU tar reads.`);
+      throw new Error(`pax ${key} ${JSON.stringify(keys[key])} is not a plain number of at most 12.9 digits.`);
     }
     at += length;
   }

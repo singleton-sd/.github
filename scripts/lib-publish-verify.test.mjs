@@ -198,7 +198,7 @@ test("archives are read as npm's tar reads them", () => {
     unknownType: [{ entries: [manifest, { name: 'package/package.json', type: 'Z', body: '{"name":"@evil/x","version":"9.9.9"}' }] }, /tar type npm's tar skips/],
     // pnpm stops at a header with an empty name; npm reads on.
     emptyName: [{ entries: [manifest, { name: '', pax: { path: `package/${'e'.repeat(120)}.js` } }] }, /empty name/],
-    badMtime: [{ entries: [manifest, { name: 'package/t.js', pax: { mtime: 'abc' } }] }, /pax mtime "abc" is not a number/],
+    badMtime: [{ entries: [manifest, { name: 'package/t.js', pax: { mtime: 'abc' } }] }, /pax mtime "abc" is not a plain number/],
     // GNU long names: npm's tar reads them, but pack never writes them.
     gnuLongName: [{ format: 'GNU_FORMAT', entries: [manifest, { name: `package/${'l'.repeat(120)}` }] }, /not shaped like pnpm or npm pack output/],
     // A broken header: npm's tar warns, and strict mode makes that a refusal.
@@ -349,6 +349,7 @@ function header(name, size, type, fields = {}) {
   put(0, 100, fields.name ?? name);
   put(100, 8, fields.mode ?? '000644 \0');
   if (fields.uid !== undefined) put(108, 8, fields.uid); // npm leaves uid/gid NUL
+  if (fields.gid !== undefined) put(116, 8, fields.gid);
   put(124, 12, fields.size ?? octal(size, 12));
   put(136, 12, fields.mtime ?? octal(499162500, 12));
   h[156] = type.charCodeAt(0);
@@ -396,6 +397,7 @@ test('pack profile: each rule refuses its own archive (.github#393)', () => {
     'size with junk': [archive(entry('package/a.js', 'a', '0', { size: '0000000001x\0' })), /size field is not octal/],
     'mode not octal': [archive(entry('package/a.js', 'a', '0', { mode: '00064x \0' })), /mode field is not octal/],
     'uid not octal': [archive(entry('package/a.js', 'a', '0', { uid: 'abc\0' })), /uid field is not octal/],
+    'gid not octal': [archive(entry('package/a.js', 'a', '0', { gid: 'abc\0' })), /gid field is not octal/],
     'mtime not octal': [archive(entry('package/a.js', 'a', '0', { mtime: '9\0' })), /mtime field is not octal/],
     checksum: [archive(entry('package/a.js', 'a', '0', { checksum: false })), /checksum is wrong/],
     'bytes after a name NUL': [archive(entry('package/a.js', 'a', '0', { name: 'package/a.js\0x' })), /name field has bytes after its end/],
@@ -407,10 +409,17 @@ test('pack profile: each rule refuses its own archive (.github#393)', () => {
     'pax key not allowed': [archive(pax([['SCHILY.xattr.user.x', 'y']]), entry('package/a.js', 'a')), /pax header key "SCHILY\.xattr\.user\.x" is not allowed/],
     'pax key twice': [archive(pax([['path', 'package/a.js'], ['path', 'package/b.js']]), entry('x', 'a')), /pax header key "path" is not allowed/],
     'pax record without =': [archive(entry('PaxHeader', '8 mtime\n', 'x'), entry('package/a.js', 'a')), /pax header key "mtime" is not allowed/],
+    'pax record length not a number': [archive(entry('PaxHeader', 'x mtime=1\n', 'x'), entry('package/a.js', 'a')), /pax header record is malformed/],
+    // Number() reads both as 12, the record's real length: only the digit
+    // format refuses them.
+    'pax record length with a leading 0': [archive(entry('PaxHeader', '012 mtime=1\n', 'x'), entry('package/a.js', 'a')), /pax header record is malformed/],
+    'pax record length in hex': [archive(entry('PaxHeader', '0xc mtime=1\n', 'x'), entry('package/a.js', 'a')), /pax header record is malformed/],
     'pax record length': [archive(entry('PaxHeader', '99 mtime=1\n', 'x'), entry('package/a.js', 'a')), /pax header record is malformed/],
     'pax over 64 KiB': [archive(pax([['path', `package/${'a'.repeat(66000)}`]]), entry('x', 'a')), /pax header is larger than 64 KiB/],
-    'pax time not a number': [archive(pax([['mtime', 'abc']]), entry('package/a.js', 'a')), /pax mtime "abc" is not a number/],
-    'pax time GNU tar refuses': [archive(pax([['mtime', nines]]), entry('package/a.js', 'a')), new RegExp(`pax mtime "${nines}" is not a number GNU tar reads`)],
+    'pax time not a number': [archive(pax([['mtime', 'abc']]), entry('package/a.js', 'a')), /pax mtime "abc" is not a plain number/],
+    'pax time GNU tar refuses': [archive(pax([['mtime', nines]]), entry('package/a.js', 'a')), new RegExp(`pax mtime "${nines}" is not a plain number of at most 12\\.9 digits`)],
+    'pax time 13 digits': [archive(pax([['mtime', '1'.repeat(13)]]), entry('package/a.js', 'a')), /pax mtime "1{13}" is not a plain number/],
+    'pax time 10 fraction digits': [archive(pax([['mtime', '1.1234567890']]), entry('package/a.js', 'a')), /pax mtime "1\.1234567890" is not a plain number/],
     'pax size differs': [archive(pax([['size', '5']]), entry('package/a.js', 'abc')), /pax size differs from its header/],
     'pax not UTF-8': [archive(entry('PaxHeader', Buffer.concat([Buffer.from('15 path=pa'), Buffer.from([0xff]), Buffer.from('ck/\n')]), 'x'), entry('package/a.js', 'a')), /not valid/],
     'two pax headers': [archive(pax([['mtime', '1']]), pax([['mtime', '2']]), entry('package/a.js', 'a')), /tar entry type "x"/],
@@ -449,4 +458,16 @@ test('cross-reader check: names, order and manifest bytes must agree (.github#39
     assert.throws(() => checkReadersAgree('a.tgz', profile, entries), message, label);
   }
   assert.throws(() => checkReadersAgree('a.tgz', { names, manifest: null }, npm(names)), /read different package\/package\.json bytes/);
+  // No package/package.json at all: refused, not a TypeError.
+  assert.throws(() => checkReadersAgree('a.tgz', { names: ['package/a.js'], manifest: MANIFEST }, npm(['package/a.js'])), /a\.tgz: package\/package\.json is not a file/);
+  // No archive makes the two readers differ, so no CLI test reaches this
+  // call: pin that readManifest still makes it and parses what it returns.
+  const source = readFileSync(SCRIPT, 'utf8');
+  const start = source.indexOf('\nfunction readManifest(');
+  const end = source.indexOf('\n}\n', start);
+  assert.ok(start >= 0 && end > start, 'readManifest not found');
+  const body = source.slice(start, end);
+  assert.match(body, /^ {2}const manifest = checkReadersAgree\(name, profile, entries\);$/m);
+  assert.match(body, /^ {4}return JSON\.parse\(manifest\.data\.toString\('utf8'\)\);$/m);
+  assert.equal(body.match(/JSON\.parse\(/g).length, 1);
 });
