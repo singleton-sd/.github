@@ -770,3 +770,95 @@ test("self-test pages live deploy: no push to main may run dry, Dependabot's inc
   assert.equal(pr.status, 0, pr.stderr);
   assert.match(pr.stdout, /^OK pull_request on refs\/pull\/1\/merge: dry run/);
 });
+
+// assets-publish npm (.github#395): npm publish prints the caller's manifest
+// values and file names, so it runs with workflow commands stopped and
+// setup-node's matchers removed. Runs the step as written with a stub npm
+// that passes the Trusted Publishing preflight.
+function trustedPublishStep(publishBody, tweak = () => {}) {
+  const job = loadJob("assets-publish.yml", "npm");
+  const step = job.steps.find((s) => s.name === "Publish with Trusted Publishing");
+  const { dir, runnerTemp } = workspace();
+  const src = join(dir, ".github-workflows-src", "scripts");
+  mkdirSync(src, { recursive: true });
+  for (const name of ["commands-stopped.mjs", "workflow-command.mjs", "run-directly.mjs", "npm-backport-tag.sh"]) {
+    symlinkSync(join(ROOT, "scripts", name), join(src, name));
+  }
+  const tarball = join(runnerTemp, "a.tgz");
+  writeFileSync(tarball, "x");
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "npm"),
+    [
+      "#!/bin/sh",
+      'case "$1" in',
+      "  --version) echo 11.6.0;;",
+      '  config) case "$3" in registry) echo https://registry.npmjs.org/;; *) echo /nonexistent/npmrc;; esac;;',
+      '  view) [ "$3" = dist-tags.latest ] && echo "npm error code E404" >&2; exit 1;;',
+      `  publish) ${publishBody};;`,
+      "  *) exit 9;;",
+      "esac",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(join(bin, "npm"), 0o755);
+  tweak(src);
+  const output = join(dir, "output");
+  const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+    cwd: runnerTemp,
+    env: {
+      PATH: `${bin}:${process.env.PATH}`,
+      GITHUB_WORKSPACE: dir,
+      RUNNER_TEMP: runnerTemp,
+      HOME: dir,
+      GITHUB_OUTPUT: output,
+      NAME: "@singleton-sd/a",
+      VERSION: "1.0.0",
+      TARBALL: tarball,
+    },
+    encoding: "utf8",
+  });
+  return { ...r, published: readFileSync(output, { encoding: "utf8", flag: "a+" }) };
+}
+
+const NPM_MATCHERS = ["remove-matcher", "remove-matcher", "remove-matcher"];
+
+test("assets-publish npm: npm publish output runs no workflow command", () => {
+  const r = trustedPublishStep(
+    [
+      'echo "npm warn package-json No bin file found at ##[warning]pwned" >&2',
+      'echo "::error::spoofed"',
+      'printf "x\\r::warning::cr\\n"',
+      'echo "npm notice x(1,1): error TS1: forged"',
+    ].join("; "),
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(runnerCommands(r.stdout), [...NPM_MATCHERS, "stop-commands", "resume"], r.stdout);
+  assert.ok(r.stdout.indexOf("remove-matcher") < r.stdout.indexOf("forged"), "matchers removed before npm runs");
+  assert.deepEqual(runnerCommands(r.stderr), [], r.stderr);
+  assert.match(r.stdout, /pwned/, "npm's output is still shown");
+  assert.match(r.published, /^published=true$/m);
+});
+
+test("assets-publish npm: a failed npm publish resumes commands, then errors", () => {
+  const r = trustedPublishStep('echo "##[error]fake"; exit 2');
+  assert.equal(r.status, 1);
+  // The error follows the resume on the same stream, so the runner reads
+  // it with commands live.
+  assert.deepEqual(runnerCommands(r.stdout), [...NPM_MATCHERS, "stop-commands", "resume", "error"], r.stdout);
+  assert.match(r.stdout, /^::error::npm publish failed for @singleton-sd\/a@1\.0\.0/m);
+  assert.deepEqual(runnerCommands(r.stderr), [], r.stderr);
+  assert.doesNotMatch(r.published, /published=true/);
+});
+
+test("assets-publish npm: a wrapper that exits 0 without running npm fails the step", () => {
+  const r = trustedPublishStep("exit 0", (src) => {
+    rmSync(join(src, "commands-stopped.mjs"));
+    writeFileSync(join(src, "commands-stopped.mjs"), "// does nothing\n");
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^::error::npm publish did not run for @singleton-sd\/a@1\.0\.0/m);
+  assert.deepEqual(runnerCommands(r.stderr), [], r.stderr);
+  assert.doesNotMatch(r.published, /published=true/);
+});
