@@ -1,0 +1,2 @@
+- **release tooling without a bundled npm** (.github#472): `release/semantic` replaces `@semantic-release/npm` with a small local plugin, which removes npm and its bundled `tar`, `glob`, `minimatch`, `promzard` and `postcss-selector-parser` from the lockfile (174 packages). Releases write the version with the runner's `npm version`, as before, and no longer look for an `npm` in the caller's `node_modules/.bin`.
+- **pages-deploy-app, pages-build-app**: the pinned wrangler uses `ws` 8.23.2 (.github#472).

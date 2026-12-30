@@ -772,7 +772,9 @@ Two jobs, neither runs caller code:
 
 Pinned wrangler running with the token is the one stated exception in
 `rules/ci.md` (Pato, 18 Dec 2026). Dependabot opens security updates for
-`tools/wrangler`; a version bump regenerates the lockfile in a reviewed PR.
+`tools/wrangler`; a version bump regenerates the lockfile in a reviewed PR and
+removes the `ws` entry from `overrides` once wrangler itself asks for 8.23.2 or
+later (#472).
 
 | Input | Default | Notes |
 | --- | --- | --- |
