@@ -291,33 +291,38 @@ inputs differ from a marketing site:
   --ignore-pnpmfile` there as the project and workspace root (.github#343),
   with empty user and global npm config and an empty `XDG_CONFIG_HOME`
   (.github#312). `Set up pnpm`, whose `pnpm self-update` picks the pnpm
-  binary, runs with the same empty config. Both also run with an empty
-  `XDG_CACHE_HOME`, because pnpm trusts cached package metadata, which an
-  earlier job could have changed (.github#445). The whole job runs with
-  `NODE_DISABLE_COMPILE_CACHE=1`, because npm and pnpm load compiled code
-  from `/tmp/node-compile-cache` (.github#446). pnpm is set up
-  in a folder in `RUNNER_TEMP`, and the job fails if any parent folder holds
-  a `package.json` or `pnpm-workspace.yaml`: npm would install from a parent
-  that lists the folder as a workspace (.github#446). So npm and pnpm config,
-  metadata, compiled code and workspace files an earlier job left on a reused runner are not
-  read. **Not covered:** the runner's tool cache. `Set up Node.js` reuses a
-  Node (with its npm) it finds there, and an earlier job that can write to
-  that folder can replace it. Only an ephemeral runner, or one that resets its
-  tool cache between jobs, stops that. The fetch
-  drops every `npm_config_*` and
-  `pnpm_config_*` variable except proxy and CA settings, and the job fails
-  before `Set up pnpm` if the runner sets any other one. The exception is
-  `npm_config_store_dir`, spelled in lowercase, the pnpm store folder:
-  `Set up pnpm` points it at an empty folder, and the fetch drops it and
-  passes `--store-dir`. A self-hosted runner therefore sets any proxy or CA in its environment (`HTTPS_PROXY`,
-  `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, or `npm_config_https_proxy` and the
-  like), not in the runner user's `~/.npmrc`. Then it uploads the filled pnpm store as an artifact
-  for seven days (a re-run of a failed visual job reuses it), as a tar so
-  executable bits survive. `pages-visual.yml`
+  binary, runs with the same empty config. The fetch drops every
+  `npm_config_*` and `pnpm_config_*` variable except proxy and CA settings,
+  and the job fails before `Set up pnpm` if the runner sets any other one.
+  The exception is `npm_config_store_dir`, spelled in lowercase, the pnpm
+  store folder: `Set up pnpm` points it at an empty folder, and the fetch
+  drops it and passes `--store-dir`. A self-hosted runner therefore sets any
+  proxy or CA in its environment (`HTTPS_PROXY`, `NO_PROXY`,
+  `NODE_EXTRA_CA_CERTS`, or `npm_config_https_proxy` and the like), not in
+  the runner user's `~/.npmrc`. Then it uploads the filled pnpm store as an
+  artifact for seven days (a re-run of a failed visual job reuses it), as a
+  tar so executable bits survive. `pages-visual.yml`
   downloads and unpacks it, and both builds run
   `pnpm install --frozen-lockfile --offline` from it. So the `capture` job,
   which runs the pull request's install scripts, build and `visual_script`,
   holds no token at all.
+  - What an earlier job left on a reused runner (.github#445, .github#446):
+    - `Set up pnpm` and the fetch run with an empty `XDG_CACHE_HOME`, because
+      pnpm reads cached package metadata there. An older pnpm (11.5.0)
+      followed a changed tarball address; the one the action ships only
+      failed.
+    - Both run with an empty `TMPDIR`. `pnpm self-update` tries the new pnpm
+      in a folder there, and in `/tmp` a leftover `pnpm-workspace.yaml` and
+      `.pnpmfile.cjs` would run code.
+    - The whole job runs with `NODE_DISABLE_COMPILE_CACHE=1`, because npm and
+      pnpm load compiled code from `/tmp/node-compile-cache`.
+    - pnpm is set up in `RUNNER_TEMP`, and the job fails if any parent folder
+      holds a `package.json` or `pnpm-workspace.yaml`. npm would install from
+      a parent that lists the folder as a workspace.
+    - **Not covered:** the runner's tool cache. `Set up Node.js` reuses a
+      Node (with its npm) it finds there, and an earlier job that can write
+      to that folder can replace it. Only an ephemeral runner, or one that
+      resets its tool cache between jobs, stops that.
   - Only `@singleton-sd` from GitHub Packages and public packages from the
     default registry are fetched. Another private scope or registry needs a
     change here.
