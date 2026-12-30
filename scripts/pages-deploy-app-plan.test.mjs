@@ -103,6 +103,14 @@ test('only a listed project of the same repository deploys, on a push or dispatc
   }
 });
 
+test('a passed runs_on only gets a notice (.github#463)', () => {
+  const plan = (env) => spawnSync(process.execPath, [fileURLToPath(new URL('pages-deploy-app-plan.mjs', import.meta.url))], { encoding: 'utf8', env: { ...base, DRY_RUN: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main', ...env } });
+  const passed = plan({ RUNS_ON: '["other"]' });
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /^::notice::.*runs_on input has no effect/m);
+  assert.doesNotMatch(plan({ RUNS_ON: '' }).stdout, /::notice::/);
+});
+
 test('the workflow chooses the runner, and checks the project before anything logs in (.github#463)', () => {
   const app = read('../.github/workflows/pages-deploy-app.yml');
   const runners = app.match(/^ {4}runs-on: .*$/gm);
@@ -112,6 +120,8 @@ test('the workflow chooses the runner, and checks the project before anything lo
   const deploy = app.slice(app.indexOf('\n  deploy:\n'));
   const check = deploy.indexOf("        if: ${{ !inputs.dry_run }}\n        env:\n          PROJECT: ${{ matrix.project }}\n        run: bash .github-workflows-src/scripts/pages-deploy-app-check-project.sh\n");
   assert.ok(check > 0 && check < deploy.indexOf('actions/azure-oidc-login'));
+  assert.doesNotMatch(app, /^ *continue-on-error:/m);
+  assert.match(deploy, /\{\{ needs\.plan\.outputs\.mode != 'skip' &&\n/);
   assert.match(deploy, /\(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch' \|\|\n {6}\(github\.event_name == 'pull_request' && inputs\.dry_run\)\) \}\}\n/);
   assert.doesNotMatch(read('../.github/workflows/lib-publish.yml').split('uses: ./.github/workflows/pages-deploy-app.yml')[1], /runs_on:/);
 });

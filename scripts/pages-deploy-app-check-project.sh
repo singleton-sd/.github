@@ -7,7 +7,11 @@
 set -euo pipefail
 
 fail() {
-  echo "::error::$1"
+  # Encode %, CR and LF for the workflow command (.github#197).
+  local msg="${1//'%'/%25}"
+  msg="${msg//$'\r'/%0D}"
+  msg="${msg//$'\n'/%0A}"
+  echo "::error::${msg}"
   exit 1
 }
 

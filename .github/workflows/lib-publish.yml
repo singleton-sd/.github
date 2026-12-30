@@ -53,6 +53,7 @@ on:
           the event says the repo is private, and ubuntu-latest otherwise
           (public repos, and schedule runs, whose event has no repository)
           (.github#70, .github#120). Jobs that need Docker follow docker_runs_on.
+          The Storybook deploy chooses its own runner (.github#463).
         type: string
         default: ""
       working_directory:
