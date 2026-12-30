@@ -29,8 +29,13 @@ export const MERGE_REVERT =
 // commit only if the header after "revert: " is the original header, which
 // lint cannot check, so it warns. Its pattern takes only a bare "revert:":
 // "revert(scope): ..." or "revert!: ..." with a SHA line is never read as a
-// revert, so revert-released fails it.
-const TYPED_REVERT = /^revert: [\s\S]*\nThis reverts commit /;
+// revert, so revert-released fails it. That pattern ignores case and allows
+// any space before the SHA line, so this does too: a lowercase or indented
+// "this reverts commit" still cancels. Squashed, its header gains " (#N)"
+// and cancels nothing, so commitlint.yml fails it at PR time while
+// squash_merge is true (.github#351). With /i, "Revert:" or "REVERT:" also
+// match, but the type rules fail those anyway.
+export const TYPED_REVERT = /^revert: [\s\S]*\n\s*this reverts commit /i;
 const SCOPED_REVERT = /^revert(\([^)]*\)!?|!): [\s\S]*\nThis reverts commit /;
 const BACKOUT = 'docs/release.md#backing-out-a-breaking-change';
 
@@ -97,11 +102,12 @@ export default {
           subject || MERGE_REVERT.test(raw) ? [true] : [false, 'subject may not be empty'],
         // header-max-length, except for a merge revert: git writes its
         // header from the merge commit's, which a long branch name can push
-        // past 100.
-        'header-length': ({ header = '', raw = '' }) =>
-          header.length <= 100 || MERGE_REVERT.test(raw)
+        // past 100. The parser gives a null header when it drops the first
+        // line (a gpg: line, .github#348).
+        'header-length': ({ header, raw = '' }) =>
+          (header ?? '').length <= 100 || MERGE_REVERT.test(raw)
             ? [true]
-            : [false, `header must not be longer than 100 characters, current length is ${header.length}`],
+            : [false, `header must not be longer than 100 characters, current length is ${(header ?? '').length}`],
       },
     },
   ],

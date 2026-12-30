@@ -348,12 +348,12 @@ jobs:
       # GitHub job-setup expansion. if: github.run_attempt == 0 never runs.
       - name: Lock nested pin actions/create-github-app-token
         if: ${{ github.run_attempt == 0 }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           permission-contents: write
       - name: Lock nested pin azure/login
         if: ${{ github.run_attempt == 0 }}
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: 00000000-0000-0000-0000-000000000000
           tenant-id: 00000000-0000-0000-0000-000000000000
@@ -400,11 +400,11 @@ jobs:
           NOTES: ${{ runner.temp }}/release-version-plan/notes.md
         run: |
           set -euo pipefail
-          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+          if gh release view --repo "${GITHUB_REPOSITORY}" -- "${TAG}" >/dev/null 2>&1; then
             echo "GitHub Release ${TAG} already exists."
             exit 0
           fi
-          gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --verify-tag --title "${TAG}" --notes-file "${NOTES}"
+          gh release create --repo "${GITHUB_REPOSITORY}" --verify-tag --title "${TAG}" --notes-file "${NOTES}" -- "${TAG}"
 
       - name: Job summary
         if: ${{ always() }}

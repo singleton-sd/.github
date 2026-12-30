@@ -237,7 +237,6 @@ jobs:
         run: |
           set -euo pipefail
           bash .github-workflows-src/scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund --prefix .github-workflows-src/tools/wrangler
-          echo "WRANGLER=${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" >> "${GITHUB_ENV}"
           "${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" --version
 
       - name: Download the build output
@@ -268,7 +267,7 @@ jobs:
       # GitHub job-setup expansion. if: github.run_attempt == 0 never runs.
       - name: Lock nested pin azure/login
         if: ${{ github.run_attempt == 0 }}
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: 00000000-0000-0000-0000-000000000000
           tenant-id: 00000000-0000-0000-0000-000000000000
@@ -343,7 +342,7 @@ jobs:
             exit 1
           fi
           log="${RUNNER_TEMP}/wrangler-${PROJECT}.log"
-          "${WRANGLER}" "${args[@]}" 2>&1 | tee "${log}"
+          "${GITHUB_WORKSPACE}/.github-workflows-src/tools/wrangler/node_modules/.bin/wrangler" "${args[@]}" 2>&1 | tee "${log}"
           url="$(grep -oE 'https://[a-z0-9.-]+\.pages\.dev' "${log}" | tail -n 1 || true)"
           if [ -z "${url}" ]; then
             echo "::error::wrangler finished but printed no *.pages.dev deployment URL."

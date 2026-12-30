@@ -14,6 +14,7 @@ import {
   checkInputs,
   hardenGitEnv,
   isReleaseMilestone,
+  milestoneQueueWarning,
   normalizeReleaseType,
   onlyReleaseCommitsSince,
   refuseCallerConfig,
@@ -83,7 +84,8 @@ async function runChild(args) {
   const line = res.stdout.split('\n').find((l) => l.startsWith('RESULT ') || l.startsWith('ERROR '));
   if (!line) throw new Error(`no result from child: ${res.stderr}`);
   if (line.startsWith('ERROR ')) throw new Error(JSON.parse(line.slice(6)).join(' | '));
-  return JSON.parse(line.slice(7));
+  // The child writes run()'s stdout to stderr (run-child.mjs).
+  return { ...JSON.parse(line.slice(7)), log: res.stderr };
 }
 
 const release = (f, extra = {}) =>
@@ -434,7 +436,7 @@ test('a squash-merged revert (title + " (#N)") still fails: the header no longer
   const breaking = git(f.work, 'rev-parse', 'HEAD');
   commit(f.work, `Revert "feat!: drop the old API (#12)" (#13)\n\nThis reverts commit ${breaking}.`);
   commit(f.work, 'fix: a bug');
-  await assert.rejects(release(f), /breaking change/);
+  await assert.rejects(release(f), /needs a major release/);
 });
 
 test('a revert with a retyped header still fails, even when it names the SHA', async () => {
@@ -443,7 +445,47 @@ test('a revert with a retyped header still fails, even when it names the SHA', a
   const breaking = git(f.work, 'rev-parse', 'HEAD');
   commit(f.work, `revert: drop the old API\n\nThis reverts commit ${breaking}.`);
   commit(f.work, 'fix: a bug');
-  await assert.rejects(release(f), /breaking change/);
+  await assert.rejects(release(f), /needs a major release/);
+});
+
+test('a revert with a 12-character SHA still fails: the hash must match in full', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: drop the old API');
+  const breaking = git(f.work, 'rev-parse', 'HEAD');
+  commit(f.work, `Revert "feat!: drop the old API"\n\nThis reverts commit ${breaking.slice(0, 12)}.`);
+  commit(f.work, 'fix: a bug');
+  await assert.rejects(release(f), /needs a major release/);
+});
+
+test('a revert PR with an extra commit, landed with a merge commit, still cancels', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: drop the old API');
+  const breaking = git(f.work, 'rev-parse', 'HEAD');
+  // Later than the feat!, as on GitHub: the reverted-commits filter reads
+  // newest first and drops only a commit listed after its revert, and every
+  // fixture commit otherwise shares one second.
+  const later = (n) => {
+    const at = `${Math.floor(Date.now() / 1000) + 60 * n} +0000`;
+    return { ...FIXTURE, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at };
+  };
+  git(f.work, 'checkout', '--quiet', '-b', 'undo');
+  gitAs(later(1), f.work, 'revert', '--no-edit', breaking);
+  writeFileSync(join(f.work, 'extra.txt'), 'x\n');
+  git(f.work, 'add', '-A');
+  gitAs(later(2), f.work, 'commit', '--quiet', '-m', 'fix: undo x');
+  git(f.work, 'checkout', '--quiet', 'main');
+  gitAs(later(3), f.work, 'merge', '--quiet', '--no-ff', '-m', 'Merge pull request #13 from singleton-sd/undo', 'undo');
+  git(f.work, 'push', '--quiet', 'origin', 'HEAD:main');
+  assert.equal((await release(f)).version, '1.0.1');
+});
+
+test('a typed revert: <header> with the full SHA unblocks the release', async () => {
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: drop the old API');
+  const breaking = git(f.work, 'rev-parse', 'HEAD');
+  commit(f.work, `revert: feat!: drop the old API\n\nThis reverts commit ${breaking}.`);
+  commit(f.work, 'fix: a bug');
+  assert.equal((await release(f)).version, '1.0.1');
 });
 
 test('reverting the merge commit of a merge-committed feat! PR still fails: the feat! commit is not named', async () => {
@@ -459,7 +501,22 @@ test('reverting the merge commit of a merge-committed feat! PR still fails: the 
   git(f.work, 'push', '--quiet', 'origin', 'HEAD:main');
   assert.match(git(f.work, 'log', '-1', '--format=%B'), new RegExp(`This reverts commit ${merge}, reversing`));
   commit(f.work, 'fix: a bug');
-  await assert.rejects(release(f), /breaking change/);
+  await assert.rejects(release(f), /needs a major release/);
+});
+
+// The doc's own "find the breaking commit" lines, run in a fixture.
+test("docs/release.md's breaking-commit search starts at the last release tag, not a prerelease tag", () => {
+  const doc = readFileSync(new URL('../../../docs/release.md', import.meta.url), 'utf8');
+  const block = doc.split('### Backing out a breaking change')[1].split('```bash\n')[1].split('```')[0];
+  const lines = block.split('\n').filter((l) => /^(range=|git log )/.test(l));
+  assert.equal(lines.length, 2, block);
+  const f = fixture({ tags: ['v1.0.0'] });
+  commit(f.work, 'feat!: drop the old API');
+  const breaking = git(f.work, 'rev-parse', 'HEAD');
+  git(f.work, 'tag', 'v2.0.0-rc.1');
+  commit(f.work, 'fix: a bug');
+  const out = execFileSync('bash', ['-euo', 'pipefail', '-c', lines.join('\n')], { cwd: f.work, encoding: 'utf8' });
+  assert.equal(out.trim(), `${breaking} feat!: drop the old API`);
 });
 
 test('once the major is tagged, a revert of its feat! ships as a patch on that major', async () => {
@@ -506,6 +563,39 @@ test('closing a milestone not named v<version> is a clean no-op', async () => {
   }
   assert.equal(git(f.origin, 'tag', '--list'), 'v0.4.2');
   assert.equal(git(f.origin, 'rev-parse', 'main'), head);
+});
+
+// .github#328, .github#307: the documented callers' group keeps "V2 ..." and
+// " Visual polish" in the release queue, and runs "\tv1.2.0" outside it.
+test('a milestone the caller group misfiles warns', async () => {
+  const f = fixture({ tags: ['v0.4.2'] });
+  commit(f.work, 'feat: would be a minor');
+  for (const title of ['V2 roadmap', 'V1.2.0', ' Visual polish']) {
+    const out = await release(f, { milestoneTitle: title, eventName: 'milestone' });
+    assert.equal(out.released, false, title);
+    assert.match(out.log, /::warning::Milestone ".*" joined the release queue but is not a release milestone/, title);
+  }
+  for (const title of ['Visual polish', 'vNext']) {
+    assert.doesNotMatch((await release(f, { milestoneTitle: title, eventName: 'milestone' })).log, /::warning::/, title);
+  }
+  // Push and dispatch runs are always in the queue, whatever milestone_title says.
+  for (const eventName of ['push', 'workflow_dispatch', '']) {
+    assert.doesNotMatch((await release(f, { milestoneTitle: 'V2 roadmap', eventName })).log, /::warning::/, eventName);
+  }
+  const out = await release(f, { milestoneTitle: '\tv0.5.0', eventName: 'milestone' });
+  assert.equal(out.version, '0.5.0');
+  assert.match(out.log, /::warning::Milestone "\\u0009v0\.5\.0" releases, but .* outside the release queue/);
+});
+
+test('milestoneQueueWarning matches the caller group', () => {
+  const queued = (t) => milestoneQueueWarning(t).includes('joined the release queue');
+  const outside = (t) => milestoneQueueWarning(t).includes('outside the release queue');
+  for (const t of ['', 'v1.2.0', ' v1.2.0', '  v1', 'Visual polish', 'vNext', 'version 2', '1.2.0']) assert.equal(milestoneQueueWarning(t), '', JSON.stringify(t));
+  for (const t of ['V1', 'V2 roadmap', ' Visual polish', ' V1']) assert.ok(queued(t), JSON.stringify(t));
+  for (const t of ['\tv1.2.0', '\u00a0v1.2.0', '\nv1']) assert.ok(outside(t), JSON.stringify(t));
+  assert.ok(!milestoneQueueWarning('V2\r\n::stop-commands::x').includes('\n::'), 'title is escaped');
+  // % is encoded, so the runner shows the title as typed.
+  assert.match(milestoneQueueWarning('V2 50%25 done'), /"V2 50%2525 done"/);
 });
 
 test('release_type auto lets commit types decide', async () => {

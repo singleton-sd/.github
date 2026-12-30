@@ -152,7 +152,7 @@ jobs:
       # GitHub job-setup expansion. if: github.run_attempt == 0 never runs.
       - name: Lock nested pin actions/create-github-app-token
         if: ${{ github.run_attempt == 0 }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           permission-contents: write
       - name: Lock nested pin actions/setup-node
@@ -165,7 +165,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       - name: Lock nested pin azure/login
         if: ${{ github.run_attempt == 0 }}
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: 00000000-0000-0000-0000-000000000000
           tenant-id: 00000000-0000-0000-0000-000000000000
@@ -294,19 +294,26 @@ jobs:
           set -euo pipefail
           # Encode %, CR and LF for the workflow command (.github#197).
           fail() { local m="$*"; m="${m//'%'/%25}"; m="${m//$'\r'/%0D}"; m="${m//$'\n'/%0A}"; echo "::error::${m}" >&2; exit 1; }
+          # setup-node's problem matchers read every line, even while commands
+          # are stopped: a tsc- or eslint-shaped npm warning quoting a caller's
+          # bin would still make an annotation. No TypeScript or ESLint runs
+          # here (.github#395).
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
           # Trusted Publishing needs npm 11.5.1 or later.
           npm_version="$(npm --version)"
           if [ "$(printf '%s\n%s\n' 11.5.1 "${npm_version}" | sort -V | head -n1)" != 11.5.1 ]; then
             fail "npm ${npm_version} is older than 11.5.1, which Trusted Publishing needs."
           fi
           for npmrc in "$(npm config get userconfig)" "$(npm config get globalconfig)"; do
-            if [ -f "${npmrc}" ] && grep -qE 'always-auth|_authToken' "${npmrc}"; then
+            if [ -f "${npmrc}" ] && grep -qE -- 'always-auth|_authToken' "${npmrc}"; then
               fail "Refusing to publish with an auth .npmrc (${npmrc}); Trusted Publishing uses OIDC only."
             fi
           done
           [ "$(npm config get registry)" = "https://registry.npmjs.org/" ] || fail "registry is not registry.npmjs.org."
           # The tarball's sha512 integrity, as npm reports it.
-          local_integrity="sha512-$(openssl dgst -sha512 -binary "${TARBALL}" | base64 -w0)"
+          local_integrity="sha512-$(openssl dgst -sha512 -binary < "${TARBALL}" | base64 -w0)"
           existing="$(npm view "${NAME}@${VERSION}" dist.integrity 2>/dev/null || true)"
           if [ -n "${existing}" ]; then
             [ "${existing}" = "${local_integrity}" ] \
@@ -348,7 +355,20 @@ jobs:
             echo "::notice::npm latest is ${latest}; publishing ${VERSION} under the backport dist-tag."
             tag_args=(--tag backport)
           fi
-          npm publish "${TARBALL}" --provenance --access public --ignore-scripts "${tag_args[@]}"
+          # Workflow commands are stopped while npm runs: its warnings and file
+          # list quote the caller's manifest and file names, which may hold
+          # `##[` (.github#395).
+          ran="${RUNNER_TEMP}/assets-publish-npm-ran"
+          rm -f "${ran}"
+          # On stdout, after the wrapper's resume line on the same stream: on
+          # stderr the runner could read the error before the resume, while
+          # commands are still stopped, and drop the annotation.
+          fail_out() { local m="$*"; m="${m//'%'/%25}"; m="${m//$'\r'/%0D}"; m="${m//$'\n'/%0A}"; echo "::error::${m}"; exit 1; }
+          COMMANDS_STOPPED_RAN="${ran}" node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/commands-stopped.mjs" \
+            npm publish "${TARBALL}" --provenance --access public --ignore-scripts "${tag_args[@]}" \
+            || fail_out "npm publish failed for ${NAME}@${VERSION}; its output above is shown without workflow commands."
+          # Exit 0 with no marker: the wrapper didn't run npm (.github#334).
+          [ -f "${ran}" ] || fail_out "npm publish did not run for ${NAME}@${VERSION}; refusing to report it published."
           echo "published=true" >> "${GITHUB_OUTPUT}"
 
   pages:
@@ -451,12 +471,12 @@ jobs:
           set -euo pipefail
           # Encode %, CR and LF for the workflow command (.github#197).
           fail() { local m="$*"; m="${m//'%'/%25}"; m="${m//$'\r'/%0D}"; m="${m//$'\n'/%0A}"; echo "::error::${m}" >&2; exit 1; }
-          existing="$(gh release view "${TAG}" --json assets --jq '.assets[].name')"
+          existing="$(gh release view --json assets --jq '.assets[].name' -- "${TAG}")"
           upload=()
           for name in "${ARCHIVE}" "${ARCHIVE}.sha256"; do
             if grep -Fxq -- "${name}" <<< "${existing}"; then
               tmp="$(mktemp)"
-              gh release download "${TAG}" -p "${name}" -O "${tmp}" --clobber
+              gh release download -p "${name}" -O "${tmp}" --clobber -- "${TAG}"
               cmp -s "${tmp}" "${FILES}/${name}" || fail "Release asset ${name} differs from this build."
               echo "${name} already attached."
             else
@@ -464,5 +484,5 @@ jobs:
             fi
           done
           if [ "${#upload[@]}" -gt 0 ]; then
-            gh release upload "${TAG}" "${upload[@]}"
+            gh release upload -- "${TAG}" "${upload[@]}"
           fi

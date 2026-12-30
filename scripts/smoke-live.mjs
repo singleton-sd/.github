@@ -18,6 +18,7 @@
  */
 
 import { setTimeout as delay } from "node:timers/promises";
+import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const CSS_TYPES = ["text/css"];
 const JS_TYPES = [
@@ -177,8 +178,12 @@ async function runOnce(args) {
   const index = await fetchBuffer(args.url, args.fetchTimeoutMs);
   const html = index.body.toString("utf8");
   const title = extractTitle(html);
+  // .github#365: the page, its asset URLs and headers come from the caller's
+  // site, so every plain line that shows them goes through printable().
   console.log(
-    `index ${index.status} ${mime(index.contentType) || "(no content-type)"} ${index.finalUrl} title=${JSON.stringify(title)} bytes=${index.body.length}`,
+    printable(
+      `index ${index.status} ${mime(index.contentType) || "(no content-type)"} ${index.finalUrl} title=${JSON.stringify(title)} bytes=${index.body.length}`,
+    ),
   );
 
   if (index.status !== 200) {
@@ -220,7 +225,9 @@ async function runOnce(args) {
     const okType = typeOk(asset.kind, res.contentType);
     const htmlBody = looksLikeHtml(res.contentType, peek);
     console.log(
-      `  ${asset.kind} ${res.status} ${mime(res.contentType) || "(no content-type)"} ${asset.url} bytes=${res.body.length}`,
+      printable(
+        `  ${asset.kind} ${res.status} ${mime(res.contentType) || "(no content-type)"} ${asset.url} bytes=${res.body.length}`,
+      ),
     );
     if (res.status !== 200) {
       failures.push(`${asset.kind} ${asset.url} returned HTTP ${res.status}, expected 200`);
@@ -238,7 +245,7 @@ async function main() {
   try {
     args = parseArgs(process.argv.slice(2));
   } catch (err) {
-    console.error(err.message);
+    console.error(`::error::${escapeData(errorText(err))}`);
     process.exit(2);
   }
   if (args.help) {
@@ -271,13 +278,13 @@ async function main() {
       lastFailures = await runOnce(args);
     } catch (err) {
       lastFailures = [`fetch error: ${err.name}: ${err.message}`];
-      console.error(lastFailures[0]);
+      console.error(printable(lastFailures[0]));
     }
     if (lastFailures.length === 0) {
       console.log("smoke-live: PASS");
       process.exit(0);
     }
-    for (const failure of lastFailures) console.error(`FAIL: ${failure}`);
+    for (const failure of lastFailures) console.error(printable(`FAIL: ${failure}`));
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
     const wait = Math.min(args.intervalMs, remaining);
@@ -288,4 +295,11 @@ async function main() {
   process.exit(1);
 }
 
-await main();
+// .github#311: anything main does not catch is one encoded ::error:: line,
+// not Node's raw report.
+try {
+  await main();
+} catch (err) {
+  console.error(`::error::${escapeData(`smoke-live: ${errorText(err)}`)}`);
+  process.exit(2);
+}

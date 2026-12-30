@@ -49,9 +49,18 @@ One workflow run per merge to `main`:
    cancels a milestone or manual run that was still waiting. A closed
    planning milestone (title not starting with `v<digit>`) runs in a group of
    its own and releases nothing, so it stays out of the queue (.github#219).
+   Name planning milestones so they start with neither `V<digit>` nor
+   whitespace: GitHub's `startsWith` ignores case and doesn't trim, so the
+   group queues `V2 roadmap` and ` Visual polish` (which release nothing)
+   and runs a tab before `v1.2.0` outside the queue. release-version warns
+   when a title lands on the wrong side (.github#328, .github#307).
    Re-running failed jobs still joins the queue: it can cancel a waiting push
    run, or be cancelled itself. Re-run only when no Release run is waiting,
    and check that the re-run attempt completed.
+   Keep one Release workflow, and one package, per repository: two workflows
+   in one group cancel each other's waiting run, and docs/release.md's caller
+   uses the same group ([one Release workflow per
+   repository](release.md#one-release-workflow-per-repository), .github#302).
 3. When it released, `assets-publish.yml` builds that tag once and publishes it:
    - **npm** (public repos only, on `ubuntu-latest`; .github#270): the
      tarball, with Trusted Publishing (`--provenance`, no token),

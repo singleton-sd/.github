@@ -6,6 +6,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { errorText, escapeData } from "./workflow-command.mjs";
 
 export const FINDINGS_EXIT_CODE = 2;
 
@@ -17,12 +18,19 @@ function isMain() {
   }
 }
 
+// A rule ID comes from the scanned repo's .gitleaks.toml. It is printed on
+// a plain line and written as one line of the results file, so anything but
+// a plain name character is shown as "?", and it is cut at 100 characters
+// (.github#365).
+const ruleName = (id) => id.slice(0, 100).replace(/[^A-Za-z0-9._-]/g, "?") || "unknown";
+
 function rulesOf(findings) {
   return [
     ...new Set(
       findings
         .filter((item) => item && typeof item === "object")
-        .map((item) => String(item.RuleID || item.Rule || "unknown")),
+        .map((item) => String(item.RuleID || item.Rule || "unknown"))
+        .map(ruleName),
     ),
   ].sort();
 }
@@ -87,11 +95,19 @@ export function writeGitleaksResult(dest, result) {
 }
 
 if (isMain()) {
-  const code = Number(process.argv[2]);
-  const reportPath = process.argv[3];
-  const dest = process.argv[4];
-  const result = summarizeGitleaks(code, reportPath);
-  writeGitleaksResult(dest, result);
+  // .github#311: a read or write failure is one encoded ::error:: line, not
+  // Node's raw report.
+  let result;
+  try {
+    const code = Number(process.argv[2]);
+    const reportPath = process.argv[3];
+    const dest = process.argv[4];
+    result = summarizeGitleaks(code, reportPath);
+    writeGitleaksResult(dest, result);
+  } catch (error) {
+    process.stdout.write(`::error::${escapeData(`summarize-gitleaks: ${errorText(error)}`)}\n`);
+    process.exit(1);
+  }
   for (const line of result.printed) {
     process.stdout.write(`${line}\n`);
   }

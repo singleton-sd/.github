@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { archiveName, compareVersions, newestSnapshot, plan, sameTree, syncPages, tarballName, verify } from './assets-publish.mjs';
 import { runnerCommands } from './workflow-command.mjs';
+import { evalGroup, foldedGroup } from './concurrency-expr.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 const tmp = () => mkdtempSync(join(tmpdir(), 'assets-publish-'));
@@ -223,7 +224,12 @@ test('npm never moves latest back to an older version (#188)', () => {
   assert.match(step, /tag="\$\(bash "\$\{GITHUB_WORKSPACE\}\/\.github-workflows-src\/scripts\/npm-backport-tag\.sh" "\$\{VERSION\}" "\$\{latest\}"\)" \|\| tag_rc=\$\?\n/);
   assert.doesNotMatch(step, /bash \.github-workflows-src\//, 'no relative tooling path in the RUNNER_TEMP step');
   assert.match(wf, /tag_args=\(--tag backport\)/);
-  assert.match(wf, /npm publish "\$\{TARBALL\}" --provenance --access public --ignore-scripts "\$\{tag_args\[@\]\}"\n/);
+  // Run through commands-stopped.mjs (.github#395).
+  // Nothing may follow tag_args: the continuation line is only the failure.
+  assert.match(
+    wf,
+    /commands-stopped\.mjs" \\\n\s+npm publish "\$\{TARBALL\}" --provenance --access public --ignore-scripts "\$\{tag_args\[@\]\}" \\\n\s+\|\| fail_out "npm publish failed for /,
+  );
 });
 
 // .github#230: run the publish step's script with a stub npm. `latest` is
@@ -240,8 +246,13 @@ function runPublishStep({ version = '0.9.0', latest = '', viewErr = '', tagScrip
   const ws = join(dir, 'ws');
   mkdirSync(join(ws, '.github-workflows-src'), { recursive: true });
   if (tagScript) {
-    mkdirSync(join(ws, '.github-workflows-src', 'scripts'));
-    writeFileSync(join(ws, '.github-workflows-src', 'scripts', 'npm-backport-tag.sh'), tagScript);
+    const scripts = join(ws, '.github-workflows-src', 'scripts');
+    mkdirSync(scripts);
+    writeFileSync(join(scripts, 'npm-backport-tag.sh'), tagScript);
+    // npm publish runs through commands-stopped.mjs (.github#395).
+    for (const name of ['commands-stopped.mjs', 'workflow-command.mjs', 'run-directly.mjs']) {
+      symlinkSync(new URL(name, import.meta.url).pathname, join(scripts, name));
+    }
   } else {
     symlinkSync(new URL('.', import.meta.url).pathname, join(ws, '.github-workflows-src', 'scripts'));
   }
@@ -324,7 +335,13 @@ test('npm publish step: a latest that is not X.Y.Z warns and publishes with no b
   const r = runPublishStep({ version: '0.9.0', latest: 'a%b\rc\n::stop-commands::x' });
   assert.equal(r.status, 0, r.log);
   assert.match(r.log, /::warning::npm latest is 'a%25b%0Dc%0A::stop-commands::x', not X\.Y\.Z;/);
-  assert.doesNotMatch(r.log, /^::stop-commands::/m, 'no raw line from the step or the script');
+  // The only stop-commands line is the publish wrapper's own (.github#395).
+  assert.doesNotMatch(r.log, /^::stop-commands::x$/m, 'no raw line from the step or the script');
+  assert.deepEqual(
+    runnerCommands(r.log).filter((name) => name !== 'remove-matcher'),
+    ['warning', 'stop-commands', 'resume'],
+    r.log,
+  );
 });
 
 test('npm publish step: registry errors and other script failures still fail (#230)', () => {
@@ -428,22 +445,12 @@ test('docs caller: release needs the assets-build build and releases only its co
   }
 });
 
-// Evaluates the docs caller's workflow-level concurrency group the way GitHub
-// does: && and || return an operand, startsWith ignores case.
+// The docs caller's workflow-level concurrency group, evaluated as GitHub
+// does (scripts/concurrency-expr.mjs).
 function callerGroup(github) {
   const doc = readFileSync(new URL('../docs/assets.md', import.meta.url), 'utf8');
   const block = doc.split('### Caller')[1].split('```yaml\n')[1].split('```')[0];
-  const folded = /^concurrency:\n {2}group: >-\n((?: {4}.*\n)+)/m.exec(block)[1];
-  const expr = folded.split('\n').map((l) => l.trim()).join(' ').trim();
-  assert.match(expr, /^\$\{\{ .* \}\}$/);
-  const js = expr
-    .slice(3, -2)
-    .replace(/\bgithub(\.[a-z_]+)+/g, (ref) => `ctx(${JSON.stringify(ref)})`);
-  assert.doesNotMatch(js.replace(/'[^']*'/g, ''), /[;`{}]|=>|\bnew\b/, 'only an expression');
-  const ctx = (ref) => ref.split('.').slice(1).reduce((o, k) => (o == null ? undefined : o[k]), github);
-  const startsWith = (a, b) => String(a ?? '').toLowerCase().startsWith(String(b).toLowerCase());
-  const format = (f, ...a) => f.replace(/\{(\d+)\}/g, (_, i) => String(a[i]));
-  return new Function('ctx', 'startsWith', 'format', `return (${js});`)(ctx, startsWith, format);
+  return evalGroup(foldedGroup(block, 2), github);
 }
 
 test('docs caller: a planning milestone stays out of the release queue (#219)', () => {

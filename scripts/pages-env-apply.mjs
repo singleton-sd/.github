@@ -21,6 +21,7 @@
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { githubEnvBlock, parsePrefixes } from "./app-config-apply.mjs";
+import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 export function parseApplied(raw) {
   const text = raw == null ? "" : String(raw).trim();
@@ -106,18 +107,25 @@ const isCli =
   Boolean(process.argv[1]) &&
   import.meta.url === pathToFileURL(process.argv[1]).href;
 
+// .github#311: a thrown error is one encoded ::error:: line, not Node's
+// raw report (message, cause and stack).
 if (isCli) {
-  const envPath = process.env.GITHUB_ENV;
-  if (!envPath) {
-    throw new Error("GITHUB_ENV is not set.");
+  try {
+    const envPath = process.env.GITHUB_ENV;
+    if (!envPath) {
+      throw new Error("GITHUB_ENV is not set.");
+    }
+    const applied = parseApplied(process.env.APP_CONFIG_APPLIED);
+    checkCount(process.env.APP_CONFIG_ENABLED, applied, process.env.APP_CONFIG_COUNT);
+    const publicOnly = process.env.APP_CONFIG_PUBLIC_ONLY !== "false";
+    const blocks = envBlocks(applied, process.env.APP_CONFIG_KEY_PREFIXES, undefined, { publicOnly });
+    if (blocks) {
+      appendFileSync(envPath, blocks);
+    }
+    const keys = Object.keys(applied);
+    console.log(printable(`pages-env-apply: ${keys.length} key(s)${keys.length ? `: ${keys.join(", ")}` : ""}`));
+  } catch (err) {
+    console.error(`::error::${escapeData(`pages-env-apply: ${errorText(err)}`)}`);
+    process.exit(1);
   }
-  const applied = parseApplied(process.env.APP_CONFIG_APPLIED);
-  checkCount(process.env.APP_CONFIG_ENABLED, applied, process.env.APP_CONFIG_COUNT);
-  const publicOnly = process.env.APP_CONFIG_PUBLIC_ONLY !== "false";
-  const blocks = envBlocks(applied, process.env.APP_CONFIG_KEY_PREFIXES, undefined, { publicOnly });
-  if (blocks) {
-    appendFileSync(envPath, blocks);
-  }
-  const keys = Object.keys(applied);
-  console.log(`pages-env-apply: ${keys.length} key(s)${keys.length ? `: ${keys.join(", ")}` : ""}`);
 }

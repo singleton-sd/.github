@@ -55,6 +55,19 @@ if inp.get("type") != "boolean" or inp.get("default") is not True:
     sys.exit(f"squash_merge must be a boolean input defaulting to true, got {inp!r}")
 if "${{" in step["run"]:
     sys.exit("the title step's run: must not use ${{ }} expressions")
+# .github#308: ::stop-commands:: leaves problem matchers on, so setup-node's
+# must be removed after it runs and before either lint step prints.
+names = [s.get("name") or s.get("uses", "") for s in doc["jobs"]["commitlint"]["steps"]]
+at = lambda pred: next((i for i, s in enumerate(doc["jobs"]["commitlint"]["steps"]) if pred(s)), None)
+setup = at(lambda s: str(s.get("uses", "")).startswith("actions/setup-node@"))
+remove = at(lambda s: s.get("name") == "Remove setup-node problem matchers")
+lints = [at(lambda s, n=n: s.get("name") == n) for n in ("Lint commits", "Lint pull request title")]
+if setup is None or remove is None or None in lints or not setup < remove < min(lints):
+    sys.exit(f"'Remove setup-node problem matchers' must run after setup-node and before both lint steps: {names!r}")
+removed = doc["jobs"]["commitlint"]["steps"][remove].get("run", "").split("\n")
+for owner in ("tsc", "eslint-stylish", "eslint-compact"):
+    if f'echo "::remove-matcher owner={owner}::"' not in removed:
+        sys.exit(f"the matcher step must remove owner={owner}")
 open(sys.argv[2], "w", encoding="utf-8").write("set -euo pipefail\n" + step["run"])
 PY
 
@@ -188,6 +201,18 @@ run "one-commit Revert PR passes" 0 "One-commit revert PR" \
   pull_request PR_NUMBER=5 PR_COMMITS=1 PR_TITLE='Revert "feat: add x"'
 run "two-commit Revert title fails" 1 "does not follow the shared commit types" \
   pull_request PR_NUMBER=5 PR_COMMITS=2 PR_TITLE='Revert "feat: add x"'
+# .github#351: a multi-commit revert title lands without git's SHA line,
+# so it cancels nothing; it fails while the repo may squash.
+run "two-commit revert: title fails while the repo may squash" 1 "is a revert, and this repo may squash-merge" \
+  pull_request PR_NUMBER=5 PR_COMMITS=2 PR_TITLE='revert: feat: add x'
+run "two-commit revert(scope)!: title fails while the repo may squash" 1 "is a revert, and this repo may squash-merge" \
+  pull_request PR_NUMBER=5 PR_COMMITS=2 PR_TITLE='revert(api)!: feat: add x'
+run "two-commit revert: title passes with squash_merge false" 0 "Linting the title" \
+  pull_request PR_NUMBER=5 PR_COMMITS=2 SQUASH_MERGE=false PR_TITLE='revert: feat: add x'
+run "one-commit revert: title is linted as usual" 0 "Linting the title" \
+  pull_request PR_NUMBER=5 PR_COMMITS=1 PR_TITLE='revert: feat: add x'
+run "two-commit reverts-named title is not a revert" 0 "Linting the title" \
+  pull_request PR_NUMBER=5 PR_COMMITS=2 PR_TITLE='fix: revert: handling'
 run "capitalised type fails" 1 "does not follow the shared commit types" \
   pull_request PR_NUMBER=5 PR_TITLE="Fix: update lockup"
 
@@ -395,6 +420,21 @@ run_squash "long GitHub Revert fails while the repo may squash" 1 "git's revert 
   "Revert \"fix: $(printf 'x%.0s' $(seq 88))\""$'\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567.'
 run_squash "long merge-revert fails while the repo may squash" 1 "git's revert form" \
   "Revert \"Merge pull request #12 from singleton-sd/fix/$(printf 'x%.0s' $(seq 60))\""$'\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567, reversing\nchanges made to 89abcdef0123456789abcdef0123456789abcdef.'
+# .github#351: a typed revert with git's SHA line cancels nothing once
+# squashed, so it fails too; without the SHA line it is an ordinary header.
+typed_revert_msg="revert: fix: x"$'\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567.'
+run_squash "typed revert fails while the repo may squash" 1 \
+  "::error::This one-commit PR is a typed 'revert:' commit" "$typed_revert_msg"
+# The analyzer's revertPattern ignores case and allows space before the SHA
+# line, so these still cancel unsquashed and must fail too.
+sha40=0123456789abcdef0123456789abcdef01234567
+for line in "this reverts commit $sha40." "THIS REVERTS COMMIT $sha40." "  This reverts commit $sha40."; do
+  run_squash "typed revert with '${line:0:22}' fails" 1 "a typed 'revert:' commit" "revert: fix: x"$'\n\n'"$line"
+done
+run_squash "typed revert after blank lines fails" 1 "a typed 'revert:' commit" $'\n\n'"$typed_revert_msg"
+run_squash "GitHub Revert after blank lines fails" 1 "git's revert form" $'\n\n'"$revert_msg"
+run_squash "typed revert passes with squash_merge false" 0 "squash_merge is false" "$typed_revert_msg" SQUASH_MERGE=false
+run_squash "typed revert without the SHA line is measured" 0 "One-commit squash header is 14 characters" "revert: fix: x"
 run_squash "long Revert header without 'This reverts commit' is checked" 1 "::error::The commit header is 102 characters" \
   "Revert \"fix: $(printf 'x%.0s' $(seq 88))\""
 run_squash "long fixup! header is ignored" 0 "ignores this commit message" "fixup! $h96"
@@ -409,6 +449,36 @@ run_squash "short header with a 200 KiB body passes" 0 "One-commit squash header
 run_squash "two commits: title step covers it" 0 "Not a one-commit pull request" "$h96" PR_COMMITS=2
 run_squash "no pull request: skipped" 0 "Not a one-commit pull request" "$h96" PR_NUMBER=
 run_squash "head that is not a SHA fails" 1 "::error::Pull request head is not a commit SHA." "$h95" HEAD_SHA=--output=x
+
+# .github#308: commitlint output that ends without a LF still resumes
+# commands, so the error annotation after it runs. A fake node stands in for
+# commitlint's CLI only; the token still comes from the real node.
+fakebin="$T/fakebin"
+mkdir -p "$fakebin"
+real_node="$(command -v node)"
+cat >"$fakebin/node" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+  */cli.js) printf 'partial'; exit 1 ;;
+esac
+exec "$real_node" "\$@"
+EOF
+chmod +x "$fakebin/node"
+WANT_CMDS="stop-commands resume error" run "title lint output with no final LF" 1 \
+  "does not follow the shared commit types" pull_request PR_NUMBER=5 PR_TITLE="fix: x" PATH="$fakebin:$PATH"
+git -C "$git_repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "fix: x"
+set +e
+(cd "$git_repo" && env LC_ALL=C.UTF-8 GITHUB_WORKSPACE="$T/work" FROM="$base" TO="$(git -C "$git_repo" rev-parse HEAD)" \
+  PATH="$fakebin:$PATH" bash "$T/commits.sh") >"$T/out" 2>&1
+code=$?
+set -e
+got="$(commands "$T/out" | paste -sd ' ' -)"
+if [ "$code" -ne 1 ] || [ "$got" != "stop-commands resume error" ]; then
+  bad "commit lint output with no final LF: exited ${code}, the runner would run '${got}', want 1 and 'stop-commands resume error': $(cat -A "$T/out")"
+else
+  echo "OK commit lint output with no final LF"
+fi
+git -C "$git_repo" reset -q --hard "$base"
 
 if [ "$failures" -ne 0 ]; then
   echo "${failures} check(s) failed" >&2

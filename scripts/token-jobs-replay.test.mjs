@@ -18,6 +18,8 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -27,6 +29,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadYaml } from "./lint-contract.mjs";
+import { runnerCommands } from "./workflow-command.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const GIT_ENV = {
@@ -57,7 +60,7 @@ function loadJob(file, name) {
 
 // A caller repository on a bare origin. Its commit carries the files a
 // hostile commit on main could plant for tools that start in the workspace.
-function callerOrigin(dir) {
+function callerOrigin(dir, extra = (seed) => {}) {
   const origin = join(dir, "origin.git");
   const seed = join(dir, "seed");
   git(dir, "init", "--quiet", "--bare", "--initial-branch=main", origin);
@@ -70,6 +73,7 @@ function callerOrigin(dir) {
     join(seed, "json.py"),
     "raise SystemExit('planted json.py ran')\n",
   );
+  extra(seed);
   git(seed, "add", "-A");
   git(seed, "commit", "--quiet", "-m", "fix: thing");
   git(seed, "push", "--quiet", "origin", "main");
@@ -232,19 +236,39 @@ function workspace() {
   return { dir, ws, runnerTemp };
 }
 
+// plan's working_directory output for an input, computed on plan's runner
+// the way plan's Validate inputs step does (.github#345).
+function planWorkingDirectory(ws, input) {
+  const r = spawnSync(
+    "bash",
+    [
+      "-c",
+      'source "$1" && check_workspace_path working_directory "$2" "$3" && workspace_relative_path "$2" "$3"',
+      "_",
+      join(ROOT, "scripts/workspace-path.sh"),
+      input,
+      ws,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim();
+}
+
 // working_directory: relative, the workspace's absolute path, and that path
-// spelled through a symlink (plan's check resolves both with realpath).
+// spelled through a symlink. Plan turns each into a relative path, so tag
+// on another runner (its own workspace) joins it to caller/ (.github#345).
 for (const form of ["relative", "absolute", "symlink"])
   test(`lib-publish tag: bump commit and tag reach origin from caller/ (${form} working_directory)`, () => {
     const { dir, ws, runnerTemp } = workspace();
     const { origin, sourceSha } = callerOrigin(dir);
     const link = join(dir, "ws-link");
     symlinkSync(ws, link);
-    const workingDirectory = {
-      relative: ".",
-      absolute: ws,
-      symlink: `${link}/`,
-    }[form];
+    const workingDirectory = planWorkingDirectory(
+      ws,
+      { relative: ".", absolute: ws, symlink: `${link}/` }[form],
+    );
+    assert.equal(workingDirectory, ".");
     const { outputs, log, hookRan } = replay({
       job: loadJob("lib-publish.yml", "tag"),
       ws,
@@ -255,8 +279,7 @@ for (const form of ["relative", "absolute", "symlink"])
         "needs.plan.outputs.version": "0.2.0",
         "needs.plan.outputs.tag": "v0.2.0",
         "needs.plan.outputs.needs_bump_commit": "true",
-        // plan accepts an absolute path inside the workspace (workspace-path.sh).
-        "inputs.working_directory": workingDirectory,
+        "needs.plan.outputs.working_directory": workingDirectory,
         "inputs.packages": ".",
         "inputs.tag_prefix": "v",
         "job.workflow_repository": "singleton-sd/.github",
@@ -296,6 +319,87 @@ for (const form of ["relative", "absolute", "symlink"])
       "no auth header left in caller/.git/config",
     );
   });
+
+// tag checks plan's path against caller/ itself: a symlink in the caller's
+// commit can't lead out of it, and an absolute path (another runner's
+// workspace) is refused (.github#345). Nothing reaches origin.
+for (const workingDirectory of ["out", "out/x", "/etc", "..", ""])
+  test(`lib-publish tag: working_directory ${JSON.stringify(workingDirectory)} outside caller/ is refused`, () => {
+    const { dir, ws, runnerTemp } = workspace();
+    const { origin, sourceSha } = callerOrigin(dir, (seed) =>
+      symlinkSync("..", join(seed, "out")),
+    );
+    assert.throws(
+      () =>
+        replay({
+          job: loadJob("lib-publish.yml", "tag"),
+          ws,
+          runnerTemp,
+          origin,
+          exprs: {
+            "needs.plan.outputs.source_sha": sourceSha,
+            "needs.plan.outputs.version": "0.2.0",
+            "needs.plan.outputs.tag": "v0.2.0",
+            "needs.plan.outputs.needs_bump_commit": "true",
+            "needs.plan.outputs.working_directory": workingDirectory,
+            "inputs.packages": ".",
+            "inputs.tag_prefix": "v",
+            "job.workflow_repository": "singleton-sd/.github",
+            "job.workflow_sha": "0".repeat(40),
+            "github.workflow_ref":
+              "singleton-sd/fixture/.github/workflows/release.yml@refs/heads/main",
+          },
+        }),
+      /Commit, tag and push[\s\S]*working_directory is not inside the caller checkout/,
+    );
+    assert.equal(git(origin, "tag", "--list"), "");
+    assert.equal(git(origin, "rev-parse", "refs/heads/main"), sourceSha);
+  });
+
+test("plan's working_directory output is relative for every accepted form", () => {
+  const { dir, ws } = workspace();
+  mkdirSync(join(ws, "packages/a"), { recursive: true });
+  symlinkSync("packages/a", join(ws, "alias"));
+  const link = join(dir, "ws-link");
+  symlinkSync(ws, link);
+  for (const [input, want] of [
+    [".", "."],
+    ["packages/a/", "packages/a"],
+    ["./packages/../packages/a", "packages/a"],
+    [ws, "."],
+    [join(ws, "packages/a"), "packages/a"],
+    [join(link, "packages/a"), "packages/a"],
+    [realpathSync(ws), "."],
+    ["alias", "packages/a"],
+  ])
+    assert.equal(planWorkingDirectory(ws, input), want, input);
+  // A ".." over a symlink: plan's own (logical) cd decides the folder;
+  // one outside the workspace is refused.
+  assert.equal(planWorkingDirectory(ws, "alias/.."), ".");
+  // No logical alias/../x: bash's cd falls back to the physical path.
+  mkdirSync(join(ws, "packages/x"));
+  assert.equal(planWorkingDirectory(ws, "alias/../x"), "packages/x");
+  const cd = spawnSync(
+    "bash",
+    ["-c", 'cd "$1" && cd "$2" && pwd -P', "_", ws, "alias/../x"],
+    { encoding: "utf8" },
+  );
+  assert.equal(cd.stdout.trim(), join(realpathSync(ws), "packages/x"));
+  const r = spawnSync(
+    "bash",
+    [
+      "-c",
+      'source "$1" && workspace_relative_path "$2" "$3"',
+      "_",
+      join(ROOT, "scripts/workspace-path.sh"),
+      "alias/../..",
+      ws,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /not inside the workspace/);
+});
 
 // GITHUB_WORKSPACE reached through a symlink: the clearing step still empties it.
 test("release-version push: release commit and tag reach origin from caller/", () => {
@@ -356,6 +460,405 @@ test("release-version push: release commit and tag reach origin from caller/", (
   assert.equal(hookRan, false, "a hook in caller/.git/hooks ran");
   assert.match(
     readFileSync(join(runnerTemp, "gh.log"), "utf8"),
-    /^release create v0\.1\.1 /m,
+    /^release create .* -- v0\.1\.1$/m,
   );
+});
+
+// lib-publish publish: if lib-publish-verify prints nothing (it didn't run,
+// for example), the step fails instead of publishing nothing and passing
+// (.github#334). Runs the step as written with stub node and npm.
+test("lib-publish publish: no verified tarballs fails the step", () => {
+  const job = loadJob("lib-publish.yml", "publish");
+  const step = job.steps.find((s) => s.name === "Publish to GitHub Packages");
+  const { dir, runnerTemp } = workspace();
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  for (const [tool, body] of [
+    ["node", "exit 0"], // verify "ran" and printed nothing
+    ["npm", `echo "$@" >> "${join(dir, "npm.log")}"`],
+  ]) {
+    writeFileSync(join(bin, tool), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(bin, tool), 0o755);
+  }
+  const r = spawnSync(
+    "bash",
+    ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run],
+    {
+      cwd: dir,
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        GITHUB_WORKSPACE: dir,
+        RUNNER_TEMP: runnerTemp,
+        HOME: dir,
+      },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /printed no tarballs/);
+  assert.equal(existsSync(join(dir, "npm.log")), false, "npm ran");
+});
+
+// plan's real "Validate inputs" step (.github#368): one output line, and
+// no value plan's own cd would read as an option.
+function validateInputs(ws, input) {
+  const step = loadJob("lib-publish.yml", "plan").steps.find(
+    (s) => s.id === "inputs",
+  );
+  symlinkSync(ROOT, join(ws, ".github-workflows-src"));
+  const out = join(ws, "..", "output");
+  writeFileSync(out, "");
+  const r = spawnSync("bash", ["-c", step.run], {
+    cwd: ws,
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH,
+      GITHUB_WORKSPACE: ws,
+      GITHUB_OUTPUT: out,
+      WORKING_DIRECTORY: input,
+      BUILD_SCRIPT: "",
+      TEST_SCRIPT: "",
+    },
+  });
+  rmSync(join(ws, ".github-workflows-src"));
+  return {
+    status: r.status,
+    stderr: r.stderr,
+    output: readFileSync(out, "utf8"),
+  };
+}
+
+test("plan's Validate inputs writes one line and refuses option-like or multi-line folders", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lib-publish-inputs-"));
+  const ws = join(dir, "ws");
+  mkdirSync(join(ws, "packages/a"), { recursive: true });
+  try {
+    let r = validateInputs(ws, "packages/a");
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.output, "working_directory=packages/a\n");
+    for (const input of ["-P", "-", "-L"]) {
+      r = validateInputs(ws, input);
+      assert.notEqual(r.status, 0, input);
+      assert.match(r.stderr, /must not start with '-'/, input);
+    }
+    // A leading '-' with a newline: refused by the character check first,
+    // so the input is never quoted into a workflow command.
+    r = validateInputs(ws, "-x\n::warning title=injected::hello");
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /may only contain/);
+    assert.doesNotMatch(r.stderr, /injected/);
+    // A symlink whose target folder name holds a newline: the resolved path
+    // is checked too, so no second output line (.github#368).
+    mkdirSync(join(ws, "evil\nworking_directory=", "etc"), { recursive: true });
+    symlinkSync("evil\nworking_directory=", join(ws, "nl"));
+    r = validateInputs(ws, "nl");
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /may only contain/);
+    assert.equal(r.output, "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// lib-publish publish (.github#387): npm publish prints caller manifest
+// values (a warning quotes `bin`), so it runs with workflow commands stopped;
+// and the registry's integrity is echoed only if it is one. Runs the step as
+// written, with a stub verify and a stub npm.
+function publishStep(npmBody, tweak = () => {}) {
+  const job = loadJob("lib-publish.yml", "publish");
+  const step = job.steps.find((s) => s.name === "Publish to GitHub Packages");
+  const { dir, runnerTemp } = workspace();
+  const src = join(dir, ".github-workflows-src", "scripts");
+  mkdirSync(src, { recursive: true });
+  for (const name of ["commands-stopped.mjs", "workflow-command.mjs", "run-directly.mjs"]) {
+    symlinkSync(join(ROOT, "scripts", name), join(src, name));
+  }
+  writeFileSync(
+    join(src, "lib-publish-verify.mjs"),
+    "process.stdout.write('/t/a.tgz\\t@singleton-sd/a@1.0.0\\tsha512-AAAA\\n');\n",
+  );
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "npm"), `#!/bin/sh\n${npmBody}\n`);
+  chmodSync(join(bin, "npm"), 0o755);
+  tweak(src);
+  const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+    cwd: dir,
+    env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_WORKSPACE: dir, RUNNER_TEMP: runnerTemp, HOME: dir },
+    encoding: "utf8",
+  });
+  return { ...r, runnerTemp };
+}
+
+test("lib-publish publish: npm publish output runs no workflow command", () => {
+  const r = publishStep(
+    [
+      'case "$1" in view) exit 1;; esac',
+      'echo "npm warn package-json No bin file found at ##[warning]pwned" >&2',
+      'echo "::error::spoofed"',
+      'printf "x\\r::warning::cr\\n"',
+      // tsc problem-matcher shape: matchers read lines even while stopped.
+      'echo "npm warn package-json No bin file found at x(1,1): error TS1: forged"',
+    ].join("\n"),
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const MATCHERS = ["remove-matcher", "remove-matcher", "remove-matcher"];
+  assert.deepEqual(runnerCommands(r.stdout), [...MATCHERS, "stop-commands", "resume"], r.stdout);
+  for (const owner of ["tsc", "eslint-stylish", "eslint-compact"]) {
+    assert.ok(r.stdout.includes(`::remove-matcher owner=${owner}::\n`), owner);
+  }
+  assert.ok(r.stdout.indexOf("remove-matcher") < r.stdout.indexOf("forged"), "matchers removed before npm runs");
+  assert.deepEqual(runnerCommands(r.stderr), [], r.stderr);
+  assert.match(r.stdout, /pwned/, "npm's output is still shown");
+});
+
+test("lib-publish publish: a failed npm publish resumes commands, then errors", () => {
+  const r = publishStep('case "$1" in view) exit 1;; esac\necho "##[error]fake"\nexit 2');
+  assert.equal(r.status, 1);
+  assert.deepEqual(runnerCommands(r.stdout).slice(3), ["stop-commands", "resume", "error"], r.stdout);
+  assert.match(r.stdout, /::error::npm publish failed for @singleton-sd\/a@1\.0\.0/);
+});
+
+test("lib-publish publish: a wrapper that exits 0 without running npm fails the step", () => {
+  const r = publishStep('case "$1" in view) exit 1;; esac', (src) => {
+    rmSync(join(src, "commands-stopped.mjs"));
+    writeFileSync(join(src, "commands-stopped.mjs"), "// does nothing\n");
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /::error::npm publish did not run for @singleton-sd\/a@1\.0\.0/);
+  assert.doesNotMatch(readFileSync(join(r.runnerTemp, "published.md"), { encoding: "utf8", flag: "a+" }), /published/);
+});
+
+test("lib-publish publish: a registry integrity that isn't one is not echoed", () => {
+  const r = publishStep('case "$1" in view) printf "sha512-x\\n::warning::injected";; *) exit 9;; esac');
+  assert.equal(r.status, 1);
+  assert.deepEqual(runnerCommands(r.stdout + r.stderr).slice(3), ["error"], r.stdout);
+  assert.match(r.stdout, /other contents \(an unexpected value, this run packed sha512-AAAA\)/);
+  const plain = publishStep('case "$1" in view) echo "sha512-BBBB==";; *) exit 9;; esac');
+  assert.match(plain.stdout, /other contents \(sha512-BBBB==, this run packed/);
+});
+
+// self-test token-write-probe (.github#279): a Dependabot PR's token takes
+// the job's contents: write, so it must expect 422; only a fork PR expects
+// 403. Runs the step with a stub probe script that prints what it was asked.
+function probeExpect(env) {
+  const job = loadJob("self-test.yml", "token-write-probe");
+  const step = job.steps.find((s) => s.run && s.run.includes("token-write-probe.sh"));
+  const { dir } = workspace();
+  mkdirSync(join(dir, "scripts"));
+  writeFileSync(join(dir, "scripts", "token-write-probe.sh"), 'echo "expect=$1"\n');
+  const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+    cwd: dir,
+    env: { PATH: process.env.PATH, GITHUB_REPOSITORY: "singleton-sd/.github", ...env },
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim();
+}
+
+test("self-test token-write-probe: Dependabot expects a write token, a fork PR a read one", () => {
+  const pr = { GITHUB_EVENT_NAME: "pull_request", HEAD_REPO: "singleton-sd/.github" };
+  assert.equal(probeExpect({ ...pr, GITHUB_ACTOR: "dependabot[bot]" }), "expect=422");
+  assert.equal(probeExpect({ ...pr, GITHUB_ACTOR: "someone" }), "expect=422");
+  assert.equal(probeExpect({ ...pr, GITHUB_ACTOR: "someone", HEAD_REPO: "fork/.github" }), "expect=403");
+  assert.equal(probeExpect({ GITHUB_EVENT_NAME: "push", GITHUB_ACTOR: "dependabot[bot]" }), "expect=422");
+  // A deleted head repository leaves HEAD_REPO empty: fail closed (403).
+  assert.equal(probeExpect({ GITHUB_EVENT_NAME: "pull_request", HEAD_REPO: "", GITHUB_ACTOR: "someone" }), "expect=403");
+});
+
+// self-test release-oidc-subject (.github#401): a Dependabot run with an OIDC
+// token and the release variables is probed like any other; only Dependabot
+// may skip without them. Runs the step with a stub probe that prints what it
+// was asked, or with the real probe (real: true) to see it refuse.
+function oidcSubject(env, { real = false } = {}) {
+  const job = loadJob("self-test.yml", "release-oidc-subject");
+  const step = job.steps.find((s) => s.run && s.run.includes("release-oidc-probe.sh"));
+  const { dir } = workspace();
+  mkdirSync(join(dir, "scripts"));
+  if (real) {
+    symlinkSync(join(ROOT, "scripts", "release-oidc-probe.sh"), join(dir, "scripts", "release-oidc-probe.sh"));
+  } else {
+    writeFileSync(join(dir, "scripts", "release-oidc-probe.sh"), 'echo "probe=$1"\n');
+  }
+  return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+    cwd: dir,
+    env: {
+      PATH: process.env.PATH,
+      GITHUB_REPOSITORY: "singleton-sd/.github",
+      AZURE_RELEASE_CLIENT_ID: "",
+      AZURE_TENANT_ID: "",
+      ...env,
+    },
+    encoding: "utf8",
+  });
+}
+
+test("self-test release-oidc-subject: Dependabot runs are probed; only Dependabot may skip", () => {
+  const ready = {
+    ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.invalid/?x=1",
+    AZURE_RELEASE_CLIENT_ID: "00000000-0000-0000-0000-000000000001",
+    AZURE_TENANT_ID: "00000000-0000-0000-0000-000000000002",
+  };
+  const pr = { GITHUB_EVENT_NAME: "pull_request", HEAD_REPO: "singleton-sd/.github", GITHUB_REF: "refs/pull/1/merge" };
+  const main = { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
+  const out = (env) => {
+    const r = oidcSubject(env);
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  assert.equal(out({ ...pr, ...ready, GITHUB_ACTOR: "dependabot[bot]" }), "probe=reject");
+  assert.equal(out({ ...pr, ...ready, GITHUB_ACTOR: "someone" }), "probe=reject");
+  assert.equal(out({ ...main, ...ready, GITHUB_ACTOR: "dependabot[bot]" }), "probe=accept");
+  const skipped = (names) =>
+    `::warning::This Dependabot run is missing: ${names}; the OIDC subject was not checked (.github#401).`;
+  const named = { ACTIONS_ID_TOKEN_REQUEST_URL: "OIDC-token", AZURE_RELEASE_CLIENT_ID: "AZURE_RELEASE_CLIENT_ID", AZURE_TENANT_ID: "AZURE_TENANT_ID" };
+  for (const [drop, name] of Object.entries(named)) {
+    assert.equal(out({ ...pr, ...ready, [drop]: "", GITHUB_ACTOR: "dependabot[bot]" }), skipped(name), drop);
+  }
+  assert.equal(
+    out({ ...main, GITHUB_ACTOR: "dependabot[bot]" }),
+    skipped("OIDC-token AZURE_RELEASE_CLIENT_ID AZURE_TENANT_ID"),
+  );
+  assert.equal(out({ ...pr, ...ready, HEAD_REPO: "fork/.github" }), "Fork PR: no OIDC token; skipping.");
+  assert.equal(out({ ...pr, HEAD_REPO: "" }), "Fork PR: no OIDC token; skipping.");
+});
+
+test("self-test release-oidc-subject: anyone else without a token fails in the real probe", () => {
+  const vars = {
+    AZURE_RELEASE_CLIENT_ID: "00000000-0000-0000-0000-000000000001",
+    AZURE_TENANT_ID: "00000000-0000-0000-0000-000000000002",
+  };
+  for (const env of [
+    { GITHUB_EVENT_NAME: "pull_request", HEAD_REPO: "singleton-sd/.github", GITHUB_ACTOR: "someone", ...vars },
+    { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_ACTOR: "someone", ...vars },
+  ]) {
+    const r = oidcSubject(env, { real: true });
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /::error::ACTIONS_ID_TOKEN_REQUEST_URL is empty/);
+  }
+  const noVars = oidcSubject(
+    { GITHUB_EVENT_NAME: "pull_request", HEAD_REPO: "singleton-sd/.github", GITHUB_ACTOR: "someone", ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.invalid/?x=1" },
+    { real: true },
+  );
+  assert.equal(noVars.status, 1);
+  assert.match(noVars.stderr, /::error::AZURE_RELEASE_CLIENT_ID must be a GUID/);
+});
+
+// self-test pages-deploy-app-live (.github#404): every push to main runs the
+// live deploy, whoever the actor, and the check refuses a dry run there.
+test("self-test pages live deploy: no push to main may run dry, Dependabot's included", () => {
+  const site = loadJob("self-test.yml", "pages-deploy-app-live-site");
+  const mode = site.steps.find((s) => s.id === "mode");
+  assert.equal(mode.env.DRY_RUN, "${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}");
+  assert.doesNotMatch(JSON.stringify(site), /dependabot/i);
+  const check = loadJob("self-test.yml", "pages-deploy-app-live-check");
+  const step = check.steps.find((s) => s.run && s.run.includes("smoke-live.mjs"));
+  const { dir } = workspace();
+  const run = (env) =>
+    spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+      cwd: dir,
+      env: { PATH: process.env.PATH, GITHUB_STEP_SUMMARY: join(dir, "summary.md"), GITHUB_SHA: "abc", ...env },
+      encoding: "utf8",
+    });
+  const main = { DRY_RUN: "true", GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
+  for (const actor of ["dependabot[bot]", "someone"]) {
+    const r = run({ ...main, GITHUB_ACTOR: actor });
+    assert.equal(r.status, 1, actor);
+    assert.match(r.stdout, /::error::A push to main ran the live deploy dry/);
+  }
+  const pr = run({ DRY_RUN: "true", GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge", GITHUB_ACTOR: "dependabot[bot]" });
+  assert.equal(pr.status, 0, pr.stderr);
+  assert.match(pr.stdout, /^OK pull_request on refs\/pull\/1\/merge: dry run/);
+});
+
+// assets-publish npm (.github#395): npm publish prints the caller's manifest
+// values and file names, so it runs with workflow commands stopped and
+// setup-node's matchers removed. Runs the step as written with a stub npm
+// that passes the Trusted Publishing preflight.
+function trustedPublishStep(publishBody, tweak = () => {}) {
+  const job = loadJob("assets-publish.yml", "npm");
+  const step = job.steps.find((s) => s.name === "Publish with Trusted Publishing");
+  const { dir, runnerTemp } = workspace();
+  const src = join(dir, ".github-workflows-src", "scripts");
+  mkdirSync(src, { recursive: true });
+  for (const name of ["commands-stopped.mjs", "workflow-command.mjs", "run-directly.mjs", "npm-backport-tag.sh"]) {
+    symlinkSync(join(ROOT, "scripts", name), join(src, name));
+  }
+  const tarball = join(runnerTemp, "a.tgz");
+  writeFileSync(tarball, "x");
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "npm"),
+    [
+      "#!/bin/sh",
+      'case "$1" in',
+      "  --version) echo 11.6.0;;",
+      '  config) case "$3" in registry) echo https://registry.npmjs.org/;; *) echo /nonexistent/npmrc;; esac;;',
+      '  view) [ "$3" = dist-tags.latest ] && echo "npm error code E404" >&2; exit 1;;',
+      `  publish) ${publishBody};;`,
+      "  *) exit 9;;",
+      "esac",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(join(bin, "npm"), 0o755);
+  tweak(src);
+  const output = join(dir, "output");
+  const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+    cwd: runnerTemp,
+    env: {
+      PATH: `${bin}:${process.env.PATH}`,
+      GITHUB_WORKSPACE: dir,
+      RUNNER_TEMP: runnerTemp,
+      HOME: dir,
+      GITHUB_OUTPUT: output,
+      NAME: "@singleton-sd/a",
+      VERSION: "1.0.0",
+      TARBALL: tarball,
+    },
+    encoding: "utf8",
+  });
+  return { ...r, published: readFileSync(output, { encoding: "utf8", flag: "a+" }) };
+}
+
+const NPM_MATCHERS = ["remove-matcher", "remove-matcher", "remove-matcher"];
+
+test("assets-publish npm: npm publish output runs no workflow command", () => {
+  const r = trustedPublishStep(
+    [
+      'echo "npm warn package-json No bin file found at ##[warning]pwned" >&2',
+      'echo "::error::spoofed"',
+      'printf "x\\r::warning::cr\\n"',
+      'echo "npm notice x(1,1): error TS1: forged"',
+    ].join("; "),
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(runnerCommands(r.stdout), [...NPM_MATCHERS, "stop-commands", "resume"], r.stdout);
+  assert.ok(r.stdout.indexOf("remove-matcher") < r.stdout.indexOf("forged"), "matchers removed before npm runs");
+  assert.deepEqual(runnerCommands(r.stderr), [], r.stderr);
+  assert.match(r.stdout, /pwned/, "npm's output is still shown");
+  assert.match(r.published, /^published=true$/m);
+});
+
+test("assets-publish npm: a failed npm publish resumes commands, then errors", () => {
+  const r = trustedPublishStep('echo "##[error]fake"; exit 2');
+  assert.equal(r.status, 1);
+  // The error follows the resume on the same stream, so the runner reads
+  // it with commands live.
+  assert.deepEqual(runnerCommands(r.stdout), [...NPM_MATCHERS, "stop-commands", "resume", "error"], r.stdout);
+  assert.match(r.stdout, /^::error::npm publish failed for @singleton-sd\/a@1\.0\.0/m);
+  assert.deepEqual(runnerCommands(r.stderr), [], r.stderr);
+  assert.doesNotMatch(r.published, /published=true/);
+});
+
+test("assets-publish npm: a wrapper that exits 0 without running npm fails the step", () => {
+  const r = trustedPublishStep("exit 0", (src) => {
+    rmSync(join(src, "commands-stopped.mjs"));
+    writeFileSync(join(src, "commands-stopped.mjs"), "// does nothing\n");
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^::error::npm publish did not run for @singleton-sd\/a@1\.0\.0/m);
+  assert.deepEqual(runnerCommands(r.stderr), [], r.stderr);
+  assert.doesNotMatch(r.published, /published=true/);
 });

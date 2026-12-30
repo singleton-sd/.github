@@ -22,6 +22,10 @@ Follow [`docs/contract.md`](contract.md):
 - `permissions: {}` at the top; minimal permissions per job.
 - SHA-pin third-party actions with a `# vX.Y.Z` comment and refresh
   `.github/workflows/actions.lock` (`node scripts/lint-contract.mjs --write-lock`).
+  Pin a `docker://` step by image digest (`docker://image@sha256:<digest>`);
+  it is not a lock entry. Pin a job `container:` and each `services:` image
+  the same way (`redis@sha256:<digest> # redis:7.4-alpine`), as a literal
+  reference: any `${{ }}` expression is refused (.github#414).
 - Job summary with workflow ref and SHA.
 - A `self-test.yml` caller on the local `./` path; `dry_run` for deploy-type
   workflows.

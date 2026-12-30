@@ -2,6 +2,7 @@
 // .github#133: a step that runs Node before actions/setup-node in its job
 // fails on the singleton-home-1 runners (Node is in the tool cache only).
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,6 +23,7 @@ import {
   shellKind,
   stripComment,
 } from "./check-node-setup.mjs";
+import { runnerCommands } from "./workflow-command.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SETUP = "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce";
@@ -711,4 +713,47 @@ test("no shared workflow runs node before setup", () => {
     for (const v of nodeBeforeSetup(workflow, ROOT)) found.push(`${rel} ${v.job} ${v.step}`);
   }
   assert.deepEqual(found, []);
+});
+
+// .github#311: anything main does not catch is one encoded ::error:: line, not
+// Node's raw report. A missing --root puts raw text in readdirSync's message.
+test("the CLI prints an uncaught error as one encoded ::error:: line", () => {
+  const BAD = "x\r\n::stop-commands::y%";
+  const script = fileURLToPath(new URL("./check-node-setup.mjs", import.meta.url));
+  const r = spawnSync(process.execPath, [script, "--root", join(tmpdir(), `no-such-root-${BAD}`)], { encoding: "utf8" });
+  assert.equal(r.status, 2);
+  const log = r.stdout + r.stderr;
+  assert.deepEqual(runnerCommands(log), ["error"], log);
+  assert.match(r.stderr, /^::error::check-node-setup: ENOENT[^\r\n]*x%0D%0A::stop-commands::y%25/, log);
+  assert.doesNotMatch(log, /\n\s+at /, "no stack");
+  // An unknown option is printed printable.
+  const opt = spawnSync(process.execPath, [script, `-${BAD}`], { encoding: "utf8" });
+  assert.equal(opt.status, 2);
+  assert.deepEqual(runnerCommands(opt.stdout + opt.stderr), [], opt.stderr);
+});
+
+// .github#417: an error reading a followed file names that file.
+test("the CLI names a followed composite or script that cannot be read", () => {
+  const script = fileURLToPath(new URL("./check-node-setup.mjs", import.meta.url));
+  const cases = [
+    ["actions/x/action.yml", (root) => {
+      mkdirSync(join(root, "actions", "x"), { recursive: true });
+      writeFileSync(join(root, "actions", "x", "action.yml"), "runs: [unclosed\n");
+    }, "uses: ./actions/x"],
+    ["scripts/d.sh", (root) => mkdirSync(join(root, "scripts", "d.sh"), { recursive: true }), "run: bash \"${RUNNER_TEMP}/github-workflows-src/scripts/d.sh\""],
+  ];
+  for (const [rel, make, step] of cases) {
+    const root = mkdtempSync(join(tmpdir(), "node-setup-417-"));
+    mkdirSync(join(root, ".github", "workflows"), { recursive: true });
+    make(root);
+    writeFileSync(
+      join(root, ".github", "workflows", "w.yml"),
+      `on:\n  workflow_call: {}\njobs:\n  j:\n    runs-on: x\n    steps:\n      - ${step}\n`,
+    );
+    const r = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+    const log = r.stdout + r.stderr;
+    assert.equal(r.status, 2, log);
+    assert.deepEqual(runnerCommands(log), ["error"], log);
+    assert.ok(r.stderr.startsWith(`::error::check-node-setup: ${rel}: `), log);
+  }
 });

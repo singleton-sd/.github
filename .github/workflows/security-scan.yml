@@ -364,6 +364,7 @@ jobs:
           set +e
           node .github-workflows-src/scripts/check-caller-contract.mjs \
             --root "${SCAN_ROOT}" \
+            --repo-root "${GITHUB_WORKSPACE}" \
             --banned-steps .github-workflows-src/scripts/banned-steps.json \
             --enforce-banned-steps "${ENFORCE_BANNED_STEPS}" \
             --json-out "${json}"
@@ -469,7 +470,18 @@ jobs:
           set -euo pipefail
           python3 -I - <<'PY'
           import os
+          import re
           from pathlib import Path
+
+          # .github#365: result files can carry text from the scanned repo
+          # (rule IDs, file names). Read them by LF only (splitlines() also
+          # splits on U+2028 and others), and show only plain characters,
+          # since each field goes into markdown and HTML in the step summary
+          # and onto a log line.
+          # The header lines too: workflow_ref holds the caller's branch name.
+          UNSAFE = re.compile(r"[^A-Za-z0-9 ,.:;=/_+()@-]")
+          def clean(value):
+              return UNSAFE.sub("?", value)
 
           results_dir = Path(os.environ["RUNNER_TEMP"]) / "security-scan-results"
           names = [
@@ -483,9 +495,9 @@ jobs:
           lines = [
               "## Security scan",
               "",
-              f"- workflow_ref: `{os.environ.get('WORKFLOW_REF', '')}`",
-              f"- sha: `{os.environ.get('HEAD_SHA', '')}`",
-              f"- workflow_sha: `{os.environ.get('WORKFLOW_SHA', '')}`",
+              f"- workflow_ref: `{clean(os.environ.get('WORKFLOW_REF', ''))}`",
+              f"- sha: `{clean(os.environ.get('HEAD_SHA', ''))}`",
+              f"- workflow_sha: `{clean(os.environ.get('WORKFLOW_SHA', ''))}`",
               "",
           ]
           failed = []
@@ -493,13 +505,14 @@ jobs:
               path = results_dir / name
               status, count, rules, note = "missing", "0", "", "no result file"
               if path.is_file():
-                  parts = path.read_text(encoding="utf8").splitlines()
-                  status = parts[0] if parts else "missing"
+                  # read_text() would turn a lone CR into LF first.
+                  parts = path.read_bytes().decode("utf8").split("\n")
+                  status = parts[0] or "missing"
                   count = parts[1] if len(parts) > 1 else "0"
                   rules = parts[2] if len(parts) > 2 else ""
                   note = parts[3] if len(parts) > 3 else ""
               extra = note or (f"rules: {rules}" if rules else "rules: none")
-              lines.append(f"- **{name}**: {status} (count {count}; {extra})")
+              lines.append(f"- **{name}**: {clean(status)} (count {clean(count)}; {clean(extra)})")
               if status in ("fail", "missing"):
                   failed.append(name)
           lines.append("")

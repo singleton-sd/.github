@@ -53,8 +53,9 @@ on:
           the repo lands every PR with a merge commit or a rebase: the
           one-commit squash-header check is skipped and the title gets the
           full 100 characters (.github#315). With true, a one-commit PR in
-          git's revert form fails, since a squash would make it cancel
-          nothing (.github#314). The repo's own merge settings are not
+          git's revert form or a typed revert, and a multi-commit PR with a
+          revert title, fail, since a squash would make them cancel nothing
+          (.github#314, .github#351). The repo's own merge settings are not
           readable with the job's token, so this input is the only signal.
         type: boolean
         default: true
@@ -93,6 +94,17 @@ jobs:
         id: install
         working-directory: .github-workflows-src/release/commitlint
         run: bash ../../scripts/npm-network-retry.sh npm ci --ignore-scripts --no-audit --no-fund
+
+      # .github#308: setup-node registers the tsc and eslint problem
+      # matchers, and ::stop-commands:: does not turn matchers off, so a
+      # commit body line such as "src/a.ts(1,1): error TS1: x", echoed by
+      # commitlint --verbose, would still make an annotation. Nothing after
+      # this step needs them.
+      - name: Remove setup-node problem matchers
+        run: |
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
 
       - name: Lint commits
         working-directory: ${{ inputs.working_directory }}
@@ -137,7 +149,9 @@ jobs:
           lint 2>&1
           code=$?
           set -e
-          echo "::${token}::"
+          # On its own line even when the output ends without a LF
+          # (.github#308): "partial::<token>::" would not resume commands.
+          printf '\n::%s::\n' "${token}"
           if [ "${code}" -ne 0 ]; then
             echo "::error::commitlint failed (exit ${code}; see the report above). If it lists problems, a commit message does not follow the shared commit types, which pick the release in release-version.yml: reword it as type(scope): summary, for example 'fix: update lockup' (docs/release.md#commit-types)."
           fi
@@ -186,7 +200,8 @@ jobs:
           # 2). A semver header such as "chore: 1.2.3" is ignored here but
           # not with " (#N)" after it, so the landed form is what counts.
           # Prints "revert" for git's revert forms as committed (REVERT,
-          # MERGE_REVERT).
+          # MERGE_REVERT), and "typed-revert" for a typed "revert: ..." with
+          # git's SHA line (TYPED_REVERT, .github#351).
           # The message goes on stdin, and node takes the header from it: a
           # long body or header could pass the argv limit.
           # shellcheck disable=SC2016 # JavaScript template literals, not shell
@@ -198,11 +213,7 @@ jobs:
             for await (const chunk of process.stdin) chunks.push(chunk);
             const message = Buffer.concat(chunks).toString("utf8");
             const config = await load({}, { file });
-            const { REVERT, MERGE_REVERT } = await import(file);
-            if (REVERT.test(message) || MERGE_REVERT.test(message)) {
-              process.stdout.write("revert");
-              process.exit(0);
-            }
+            const { REVERT, MERGE_REVERT, TYPED_REVERT } = await import(file);
             // .github#329: the header measured is the longer of two views
             // (fail safe). The git subject, which a squash uses as the title,
             // is the whole first paragraph after any blank lines, each line
@@ -229,6 +240,17 @@ jobs:
               process.stdout.write("gpg");
               process.exit(0);
             }
+            // The revert forms are tested after any leading blank lines,
+            // which a squash drops, so "\n\nRevert ..." is caught too.
+            const fromHeader = lines.slice(at).join("\n");
+            if (REVERT.test(fromHeader) || MERGE_REVERT.test(fromHeader)) {
+              process.stdout.write("revert");
+              process.exit(0);
+            }
+            if (TYPED_REVERT.test(fromHeader)) {
+              process.stdout.write("typed-revert");
+              process.exit(0);
+            }
             const subject = lines.slice(at, end).map((line) => line.replace(/[ \t\r]+$/, "")).join(" ");
             const header = subject.length >= firstLine.length ? subject : firstLine;
             const rest = end < lines.length ? "\n" + lines.slice(end).join("\n") : "";
@@ -243,6 +265,13 @@ jobs:
             # revert header: the push lint on main then fails it, as it
             # cancels nothing. Fail now, while it can still land otherwise.
             echo "::error::This one-commit PR is git's revert form, and this repo may squash-merge it: a squash adds ' (#N)' to the header, so it cancels nothing and fails the push lint on main. This check reads only the squash_merge input, so it stays red whichever button is used: a repo that lands PRs with merge commits or rebases sets squash_merge: false (and turns squash merging off), then lands this with a merge commit or Rebase and merge. A repo that keeps squash merging has no green path that still cancels: an admin or anyone with bypass rights merges it past this check, with a merge commit or Rebase and merge where enabled, or else a squash merge after editing the commit back to this commit's own message, copied unchanged: no ' (#N)' in the title, and this commit's body as the whole body (docs/release.md#backing-out-a-breaking-change)."
+            exit 1
+          fi
+          if [ "${length}" = "typed-revert" ]; then
+            # .github#351: squashed, "revert: <header> (#N)" passes the push
+            # lint with a warning but cancels nothing, so the reverted commit
+            # still counts in the next release. Fail closed, as for git's form.
+            echo "::error::This one-commit PR is a typed 'revert:' commit with a 'This reverts commit' line, and this repo may squash-merge it: a squash adds ' (#N)' to the header, so release-version.yml cancels nothing and the reverted commit still counts in the next release. This check reads only the squash_merge input, so it stays red whichever button is used. A repo that lands PRs with merge commits or rebases sets squash_merge: false (and turns squash merging off). A repo that keeps squash merging has no green path that still cancels: an admin or anyone with bypass rights merges it past this check, with a merge commit or Rebase and merge where enabled, or else a squash merge after editing the commit back to this commit's own message, copied unchanged: no ' (#N)' in the title, and this commit's body as the whole body (docs/release.md#backing-out-a-breaking-change). To land a change that cancels nothing, drop the 'This reverts commit' line."
             exit 1
           fi
           if [ "${length}" = "empty" ]; then
@@ -317,6 +346,14 @@ jobs:
               echo "::error::Pull request title is ${length} characters; with '${suffix}' added by a squash merge it must be at most ${max} (got '${shown}'). ${rerun}"
               exit 1
             fi
+            # .github#351: a squash lands a multi-commit PR as its title plus
+            # " (#N)" and a list of its commits, with no "This reverts commit"
+            # line first, so a revert title cancels nothing. Fail closed.
+            revert_title='^revert(\([^)]*\))?!?:'
+            if [ "${PR_COMMITS:-0}" -gt 1 ] && [[ "${title}" =~ ${revert_title} ]]; then
+              echo "::error::Pull request title '${shown}' is a revert, and this repo may squash-merge this multi-commit PR: the squash lands the title plus '${suffix}' without git's 'This reverts commit' line, so release-version.yml cancels nothing. Retitle it with the type of the change (for example 'chore: back out x'): the title then lints, and if its commits are git reverts, landing it with a merge commit or Rebase and merge keeps them unchanged, so they still cancel; a squash cancels nothing whatever the title (docs/release.md#backing-out-a-breaking-change). ${rerun}"
+              exit 1
+            fi
           fi
           # A one-commit PR lands under its commit's header, not its title
           # (COMMIT_OR_PR_TITLE). GitHub's Revert button titles such a PR
@@ -343,7 +380,9 @@ jobs:
             node "${tool}/node_modules/@commitlint/cli/cli.js" --config "${tool}/commitlint.title.config.mjs" --verbose 2>&1
           code=$?
           set -e
-          echo "::${token}::"
+          # On its own line even when the output ends without a LF
+          # (.github#308): "partial::<token>::" would not resume commands.
+          printf '\n::%s::\n' "${token}"
           if [ "${code}" -ne 0 ]; then
             if [ "${SQUASH_MERGE:-true}" = "false" ]; then
               why="The merge commit carries it and the shared rules hold every PR title to them"

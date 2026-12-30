@@ -190,3 +190,182 @@ test('a dry run builds its own commit (resume_tag: the tag); a release the relea
 test('a release off the default branch fails storybook-build instead of skipping the deploy', () => {
   assert.match(all['storybook-build'], /"\$\{GITHUB_REF\}" != "refs\/heads\/\$\{DEFAULT_BRANCH\}"/);
 });
+
+// .github#318 (decision A): pnpm 10.34 and later ignore `${VAR}` auth lines
+// in a project .npmrc. Every lib-publish step that holds the registry token
+// and runs pnpm or npm reads it from a RUNNER_TEMP user config set earlier
+// in its job, and no step writes an auth line anywhere else.
+const { loadYaml } = await import('./lint-contract.mjs');
+
+// The one config step lib-publish uses, exactly as written (any change is
+// re-reviewed here), and setup-node's registry-url form for npm publish.
+const CONFIG_RUN = [
+  'set -euo pipefail',
+  'npmrc="${RUNNER_TEMP}/lib-publish-read.npmrc"',
+  'umask 077',
+  "printf '%s\\n' '@singleton-sd:registry=https://npm.pkg.github.com' \\",
+  '  "//npm.pkg.github.com/:_authToken=\\${NODE_AUTH_TOKEN}" > "${npmrc}"',
+  'echo "NPM_CONFIG_USERCONFIG=${npmrc}" >> "${GITHUB_ENV}"',
+].join('\n');
+
+/** Is this exactly a user-config step that always runs? */
+function setsUserConfig(step) {
+  if (step.if !== undefined) return false;
+  if (String(step.uses || '').startsWith('actions/setup-node@')) {
+    // setup-node writes registry-url's .npmrc under RUNNER_TEMP and exports it.
+    return step.with?.['registry-url'] === 'https://npm.pkg.github.com' && step.with?.scope === '@singleton-sd';
+  }
+  return String(step.run || '').trim() === CONFIG_RUN;
+}
+
+const hasToken = (env) => Boolean(env && 'NODE_AUTH_TOKEN' in env);
+// A token in the workflow or job env reaches every step of the job.
+// Case-insensitive, like GitHub expressions (secrets.NODE_AUTH_TOKEN).
+const TOKEN_EXPR = /secrets\.node_auth_token|github\.token/i;
+const holdsToken = (step, job = {}, wf = {}) =>
+  hasToken(step.env) ||
+  hasToken(job.env) ||
+  hasToken(wf.env) ||
+  Object.values(step.with || {}).some((v) => TOKEN_EXPR.test(String(v))) ||
+  // A token under another env name (github.token alone is GH_TOKEN's).
+  Object.values(step.env || {}).some((v) => /secrets\.node_auth_token/i.test(String(v)));
+
+/** Steps that hold NODE_AUTH_TOKEN (any could reach the registry, e.g. lib-release's npm view): each must follow a user config. */
+function tokenStepsWithoutUserConfig(workflow) {
+  const missing = [];
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    let configured = false;
+    for (const step of job.steps || []) {
+      if (setsUserConfig(step)) configured = true;
+      if (holdsToken(step, job, workflow) && !configured) missing.push(`${id}: ${step.name}`);
+    }
+  }
+  return missing;
+}
+
+const workflow = loadYaml(text);
+
+test('#318: every lib-publish token step reads its auth from a RUNNER_TEMP user config', () => {
+  for (const id of ['plan', 'storybook-build']) {
+    const step = workflow.jobs[id].steps.find((s) => s.name === 'Configure GitHub Packages read access');
+    assert.ok(step, `${id}: no "Configure GitHub Packages read access" step`);
+    assert.equal(
+      String(step.run).trim(),
+      CONFIG_RUN,
+      `${id}: the config step's text changed: re-review it and update CONFIG_RUN in this test`,
+    );
+    assert.equal(step.if, undefined, `${id}: the config step must always run (no if:)`);
+  }
+  assert.deepEqual(tokenStepsWithoutUserConfig(workflow), []);
+  // The check covers exactly these steps; a new token step must be added here.
+  const holders = Object.entries(workflow.jobs).flatMap(([id, job]) =>
+    (job.steps || []).filter((s) => holdsToken(s, job, workflow)).map((s) => `${id}: ${s.name}`),
+  );
+  assert.deepEqual(holders, [
+    'plan: Plan release',
+    'plan: Install dependencies',
+    'plan: Test',
+    'publish: Publish to GitHub Packages',
+    'storybook-build: Install dependencies',
+  ]);
+  // semantic-release's npm ci runs before the config, with no token.
+  const analyzer = workflow.jobs.plan.steps.find((s) => s.name === 'Install semantic-release analyzer (pinned, no scripts)');
+  assert.ok(analyzer, 'plan: the semantic-release analyzer step was renamed: update this test');
+  assert.ok(!holdsToken(analyzer, workflow.jobs.plan, workflow), 'plan: the analyzer must run without the token');
+});
+
+test('#318: no lib-publish step writes a registry auth line outside RUNNER_TEMP', () => {
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    for (const step of job.steps || []) {
+      const run = String(step.run || '');
+      // Case-sensitive, so NODE_AUTH_TOKEN alone doesn't match.
+      if (/_auth|\.npmrc/.test(run)) {
+        assert.ok(setsUserConfig(step), `${id}: ${step.name} touches an npmrc or auth setting outside the RUNNER_TEMP user config`);
+      }
+      for (const key of Object.keys(step.env || {})) {
+        assert.ok(!/^npm_config_.*_auth/i.test(key), `${id}: ${step.name}: env ${key} sets a registry auth setting`);
+      }
+    }
+  }
+});
+
+/** Other routes that would move the token or the user config: none is allowed outside a config step. */
+function otherRoutes(workflow) {
+  const found = [];
+  const userconfigKey = (env) => Object.keys(env || {}).some((k) => k.toLowerCase() === 'npm_config_userconfig');
+  if (userconfigKey(workflow.env)) found.push('workflow env: NPM_CONFIG_USERCONFIG');
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    if (userconfigKey(job.env)) found.push(`${id}: job env NPM_CONFIG_USERCONFIG`);
+    for (const step of job.steps || []) {
+      if (userconfigKey(step.env)) found.push(`${id}: ${step.name}: env NPM_CONFIG_USERCONFIG`);
+      const run = String(step.run || '');
+      const moves = /npm_config_userconfig\s*(?:=|<<)|--(?:config\.)?userconfig\b|(?:unset|-u)\s+npm_config_userconfig/i;
+      if (moves.test(run) && !setsUserConfig(step)) found.push(`${id}: ${step.name}: sets the user config`);
+      if (String(step.uses || '').startsWith('actions/setup-node@') && step.with?.['registry-url'] && !setsUserConfig(step)) {
+        found.push(`${id}: ${step.name}: setup-node registry-url replaces the user config`);
+      }
+      if (/NODE_AUTH_TOKEN\s*(?:=|<<)/.test(run) && /GITHUB_ENV/.test(run)) found.push(`${id}: ${step.name}: exports NODE_AUTH_TOKEN`);
+    }
+  }
+  return found;
+}
+
+test('#318: nothing else moves the user config or exports the token', () => {
+  assert.deepEqual(otherRoutes(workflow), []);
+  const install = { name: 'Install', env: { NODE_AUTH_TOKEN: 't', npm_config_userconfig: '.npmrc' }, run: 'pnpm install' };
+  const exporter = { name: 'Export', run: 'echo "NODE_AUTH_TOKEN=x" >> "${GITHUB_ENV}"' };
+  const heredoc = { name: 'Heredoc', run: `printf 'NODE_AUTH_TOKEN<<E\\n%s\\nE\\n' "$T" >> "$GITHUB_ENV"` };
+  assert.deepEqual(otherRoutes({ jobs: { j: { steps: [heredoc] } } }), ['j: Heredoc: exports NODE_AUTH_TOKEN']);
+  const later = { name: 'Later', run: 'echo "NPM_CONFIG_USERCONFIG=.npmrc" >> "${GITHUB_ENV}"' };
+  const flag = { name: 'Flag', run: 'pnpm install --userconfig .npmrc' };
+  const unset = { name: 'Unset', run: 'env -u NPM_CONFIG_USERCONFIG pnpm install' };
+  const npmjs = { name: 'Npmjs', uses: 'actions/setup-node@x', with: { 'registry-url': 'https://registry.npmjs.org' } };
+  assert.deepEqual(otherRoutes({ jobs: { j: { steps: [flag, unset, npmjs] } } }), [
+    'j: Flag: sets the user config',
+    'j: Unset: sets the user config',
+    'j: Npmjs: setup-node registry-url replaces the user config',
+  ]);
+  assert.deepEqual(otherRoutes({ env: { NPM_CONFIG_USERCONFIG: 'x' }, jobs: { j: { steps: [install, exporter, later] } } }), [
+    'workflow env: NPM_CONFIG_USERCONFIG',
+    'j: Install: env NPM_CONFIG_USERCONFIG',
+    'j: Export: exports NODE_AUTH_TOKEN',
+    'j: Later: sets the user config',
+  ]);
+});
+
+test('#318: the user-config check catches a token step before the config, and a project .npmrc', () => {
+  const userConfig = workflow.jobs.plan.steps.find(setsUserConfig);
+  const install = { name: 'Install', env: { NODE_AUTH_TOKEN: 't' }, run: 'pnpm install --frozen-lockfile' };
+  assert.deepEqual(tokenStepsWithoutUserConfig({ jobs: { j: { steps: [userConfig, install] } } }), []);
+  assert.deepEqual(tokenStepsWithoutUserConfig({ jobs: { j: { steps: [install, userConfig] } } }), ['j: Install']);
+  // A job- or workflow-level token covers the steps before the config too.
+  const bare = { name: 'Analyze', run: 'npm ci' };
+  assert.deepEqual(tokenStepsWithoutUserConfig({ jobs: { j: { env: { NODE_AUTH_TOKEN: 't' }, steps: [bare, userConfig] } } }), [
+    'j: Analyze',
+  ]);
+  assert.deepEqual(
+    tokenStepsWithoutUserConfig({ env: { NODE_AUTH_TOKEN: 't' }, jobs: { j: { steps: [bare, userConfig] } } }),
+    ['j: Analyze'],
+  );
+  const project = { ...userConfig, run: userConfig.run.replace('${RUNNER_TEMP}/', '') };
+  assert.ok(!setsUserConfig(project));
+  assert.deepEqual(tokenStepsWithoutUserConfig({ jobs: { j: { steps: [project, install] } } }), ['j: Install']);
+  const redirected = { ...userConfig, run: userConfig.run.replace('> "${npmrc}"', '> .npmrc') };
+  assert.ok(!setsUserConfig(redirected));
+  const extra = { ...userConfig, run: `${userConfig.run}\necho '//npm.pkg.github.com/:_authToken=x' >> .npmrc\n` };
+  assert.ok(!setsUserConfig(extra));
+  assert.ok(!setsUserConfig({ ...userConfig, if: "${{ inputs.x != '' }}" }));
+  const split = { ...userConfig, run: userConfig.run.replace("printf '%s\\n' '@singleton-sd:registry=https://npm.pkg.github.com' \\\n  ", 'echo ') };
+  assert.ok(!setsUserConfig(split));
+  const action = { name: 'Install action', uses: './x', with: { token: '${{ secrets.node_auth_token || github.token }}' } };
+  const upper = { name: 'Upper', run: 'pnpm install', env: { PKG: '${{ secrets.NODE_AUTH_TOKEN }}' } };
+  const upperWith = { name: 'Upper with', uses: './x', with: { token: '${{ Secrets.Node_Auth_Token }}' } };
+  assert.deepEqual(tokenStepsWithoutUserConfig({ jobs: { j: { steps: [upper, upperWith, userConfig] } } }), [
+    'j: Upper',
+    'j: Upper with',
+  ]);
+  assert.deepEqual(tokenStepsWithoutUserConfig({ jobs: { j: { steps: [action, userConfig] } } }), ['j: Install action']);
+  const setupNode = workflow.jobs.publish.steps.find((s) => String(s.uses || '').startsWith('actions/setup-node@'));
+  assert.ok(setsUserConfig(setupNode));
+  assert.ok(!setsUserConfig({ ...setupNode, with: { ...setupNode.with, 'registry-url': undefined } }));
+});
