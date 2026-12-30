@@ -62,6 +62,17 @@ test('prepare never runs an npm of the caller, and fails when npm does', async (
   await assert.rejects(prepare(config, context(dir, '1.2.4', { PATH: dir })), /ENOENT/);
 });
 
+test('npm reads no npmrc of the machine and does not look for a new npm', async (t) => {
+  const dir = folder(t, { 'package.json': '{"name":"x","version":"1.0.0"}', 'bin/npm': '#!/bin/sh\nprintf "%s\\n" "$@" > args\n' });
+  chmodSync(join(dir, 'bin/npm'), 0o755);
+  await prepare(config, context(dir, '1.2.3', { PATH: `${join(dir, 'bin')}:${process.env.PATH}` }));
+  const args = readFileSync(join(dir, 'args'), 'utf8').split('\n');
+  const file = args[args.indexOf('--userconfig') + 1];
+  assert.match(file, /npm-version-[^/]+\/\.npmrc$/);
+  assert.equal(existsSync(file), false);
+  assert.ok(args.includes('--no-update-notifier'));
+});
+
 test('a killed npm is reported with its signal', async (t) => {
   const dir = folder(t, { 'package.json': '{"name":"x","version":"1.0.0"}', 'bin/npm': '#!/bin/sh\nkill -9 $$\n' });
   chmodSync(join(dir, 'bin/npm'), 0o755);

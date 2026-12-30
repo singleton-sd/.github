@@ -35,7 +35,7 @@ export async function prepare(pluginConfig, context) {
   const dir = mkdtempSync(join(tmpdir(), 'npm-version-'));
   try {
     await new Promise((done, fail) => {
-      const args = ['version', nextRelease.version, '--userconfig', join(dir, '.npmrc'), '--no-git-tag-version', '--allow-same-version'];
+      const args = ['version', nextRelease.version, '--userconfig', join(dir, '.npmrc'), '--no-git-tag-version', '--allow-same-version', '--no-update-notifier'];
       const child = spawn('npm', args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
       child.stdout.pipe(stdout, { end: false });
       child.stderr.pipe(stderr, { end: false });
