@@ -121,13 +121,14 @@ for (const [label, make, pattern] of [
   ['.git with a trailing dot', (d) => writeFileSync(path.join(d, '.git.'), ''), /has a part git reads/],
   ['git~1', (d) => writeFileSync(path.join(d, 'git~1'), ''), /has a part git reads/],
   ['.git as a stream name', (d) => writeFileSync(path.join(d, '.git::$INDEX_ALLOCATION'), ''), /has a part git reads/],
-  ...['.git ::$INDEX_ALLOCATION', '.git.:x', '.git . ::$DATA', '.gitmodules ::$DATA', '.gitattributes.::$DATA', 'gitatt~1', 'gitmod~2', 'gi7eba~1', 'GI7D29~1', 'gi7eb~10', 'gi7d~100', 'g~100000'].map((name) => [name, (d) => writeFileSync(path.join(d, name), ''), /has a part git reads/]),
+  ...['.git ::$INDEX_ALLOCATION', '.git.:x', '.git . ::$DATA', '.gitmodules ::$DATA', '.gitattributes.::$DATA', 'gitatt~1', 'gitmod~2', 'gi7eba~1', 'GI7D29~1', 'gi7eb~10', 'gi7d2~10', 'gi7d~100', 'g~100000', '~1000000', 'gi7eba~12'].map((name) => [name, (d) => writeFileSync(path.join(d, name), ''), /has a part git reads/]),
   ['.gitattributes', (d) => writeFileSync(path.join(d, '.gitattributes'), ''), /has a part git reads/],
   ['.GitModules', (d) => writeFileSync(path.join(d, '.GitModules'), ''), /has a part git reads/],
   ['names that differ in case', (d) => writeFileSync(path.join(d, 'INDEX.html'), ''), /are one name on some file systems/],
   ['names that differ in Unicode form', (d) => { writeFileSync(path.join(d, '\u00e9'), ''); writeFileSync(path.join(d, 'e\u0301'), ''); }, /are one name/],
   ['names that differ in the order of combining marks', (d) => { writeFileSync(path.join(d, '\u03b1\u0345\u0301'), ''); writeFileSync(path.join(d, '\u03b1\u0301\u0345'), ''); }, /are one name/],
   ['names that are one in upper case', (d) => { writeFileSync(path.join(d, 'stra\u00dfe'), ''); writeFileSync(path.join(d, 'STRASSE'), ''); }, /are one name/],
+  ['capital sharp s beside sharp s', (d) => { writeFileSync(path.join(d, 'STRA\u1e9eE'), ''); writeFileSync(path.join(d, 'stra\u00dfe'), ''); }, /are one name/],
   ['a newline in a name', (d) => writeFileSync(path.join(d, 'x\n::set-output name=a::b'), ''), /control character/],
   ...['\u0001', '\t', '\r', '\u001f', '\u007f', '\u0085', '\u009f', '\u2028', '\u2029'].map((c) => [`U+${c.charCodeAt(0).toString(16)} in a name`, (d) => writeFileSync(path.join(d, `x${c}y`), ''), /control character/]),
   ['a backslash in a name', (d) => writeFileSync(path.join(d, '..\\x'), ''), /a backslash/],
@@ -232,6 +233,9 @@ for (const [label, tar, pattern] of [
   ['a pax header', tarOf(entry('x', { type: 'x', data: '12 path=/x\n' }), entry('a')), /--format=ustar/],
   ['a GNU long name', tarOf(entry('././@LongLink', { type: 'L', data: 'x' }), entry('a')), /--format=ustar/],
   ['the same file twice', tarOf(entry('a'), entry('a')), /more than once/],
+  ['./ twice', tarOf(entry('./', { type: '5' }), entry('./', { type: '5' }), entry('a')), /"\.\/" is in the archive more than once/],
+  ['a folder twice after a file in it', tarOf(entry('a/b'), entry('a/', { type: '5' }), entry('a/', { type: '5' })), /more than once/],
+  ['a last block that is not whole and not zero', Buffer.concat([tarOf(entry('a')), Buffer.from('\0\0x')]), /data after its end/],
   ['./a after a', tarOf(entry('a'), entry('./a')), /more than once/],
   ['the same folder twice', tarOf(entry('a/', { type: '5' }), entry('a', { type: '5' }), entry('a/b')), /more than once/],
   ['a file that is also a folder', tarOf(entry('a'), entry('a/b')), /more than once/],
@@ -278,6 +282,12 @@ test('an archive over 1 GiB is refused by its size, before it is read', () => {
   }
 });
 
+test('names that only look alike pass', () => {
+  const s = setup();
+  for (const name of ['s\u0131k.html', 'sik.html', '~1', 'g~1', '\u65e5\u672c.md']) writeFileSync(path.join(s.dir, name), '');
+  assert.equal(run(s).status, 0, run(s).err);
+});
+
 test('a byte order mark at the start of a name is kept', () => {
   const { r } = unpackCase(tarOf(entry(Buffer.from('\ufeffa').toString('latin1'))));
   assert.equal(r.status, 0, r.err);
@@ -288,8 +298,8 @@ test('a byte order mark at the start of a name is kept', () => {
 
 test('a refused name is shown with invisible and direction characters escaped', () => {
   const s = setup();
-  writeFileSync(path.join(s.dir, '.g\u202e\u009bit\\'), '');
-  refused(run(s), /"\.g\\u202e\\u009bit\\\\" has a control character/);
+  writeFileSync(path.join(s.dir, 'x\u200b\u200f\u202e\u2060\u206f\ufeff\u009b'), '');
+  refused(run(s), /"x\\u200b\\u200f\\u202e\\u2060\\u206f\\ufeff\\u009b" has a control character/);
 });
 
 test('data after the gzip end is refused, also behind zeros', () => {

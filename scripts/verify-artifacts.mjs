@@ -24,8 +24,8 @@
  * every tar reader reads the same way is accepted: ustar or GNU headers with
  * plain files and folders. Pax and GNU long-name entries are refused, since
  * they can rename the entry after them: pack with `tar --format=ustar`.
- * `npm pack` writes a pax entry for a file name over 100 characters, so such
- * a package is refused too.
+ * `npm pack` writes a pax entry for any name that is not ASCII, and for one
+ * too long for the ustar fields, so such a package is refused too.
  *
  * Node's standard library only, and it starts no process: it runs in jobs
  * with a write token.
@@ -37,7 +37,8 @@ import { runDirectly } from './run-directly.mjs';
 import { errorText, escapeData } from './workflow-command.mjs';
 
 const BLOCK = 512;
-/** Most bytes an archive may unpack to. */
+const ZEROS = Buffer.alloc(BLOCK);
+/** Most bytes an archive may unpack to. All of it is held in memory, and a .tgz needs about twice as much. */
 export const MAX_UNPACKED = 2 ** 30;
 /**
  * Most files and folders an archive may make, counting each folder that is
@@ -54,23 +55,25 @@ const quote = (text) =>
  * A name as macOS and Windows compare it: invisible code points dropped, one
  * case, one Unicode form (also before the case change: it depends on the order
  * of combining marks), no trailing dots or spaces (scripts/lib-publish-verify.mjs).
+ * Lower, upper, lower: capital sharp s only meets ss that way. Dotless i
+ * (U+0131) is a letter of its own, but its upper case is I, so it is left out.
  */
 const fold = (part) =>
   part
     .replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, '')
     .normalize('NFD')
-    .toUpperCase()
-    .toLowerCase()
+    .replace(/[^\u0131]+/g, (run) => run.toLowerCase().toUpperCase().toLowerCase())
     .normalize('NFC')
     .replace(/[. ]+$/, '');
 
 /**
  * `.git` and the files git reads its settings from, with their Windows short
  * names (git~1, and git's own list: gi7eba~1 for .gitmodules, gi7d29~1 for
- * .gitattributes, or less of either before the ~, as gi7eb~10). Windows ignores dots and spaces at the end of a name, and
- * `:` starts a stream name.
+ * .gitattributes, or less of either before the ~ in 8 characters, as
+ * gi7eb~10). Windows ignores dots and spaces at the end of a name, and `:`
+ * starts a stream name.
  */
-const GIT_PART = /^(\.git|\.gitattributes|\.gitmodules|(git|gitatt|gitmod|(g(i(7(e(ba?)?|d(29?)?)?)?)?)?)~[0-9]+)[. ]*(:|$)/;
+const GIT_PART = /^(\.git|\.gitattributes|\.gitmodules|(git|gitatt|gitmod|gi7eba|gi7d29)~[0-9]+|(?=.{8}[. ]*(:|$))(g(i(7(e(ba?)?|d(29?)?)?)?)?)?~[1-9][0-9]*)[. ]*(:|$)/;
 
 function decodeName(bytes, where) {
   try {
@@ -156,11 +159,12 @@ export function readTar(tar, maxEntries = MAX_ENTRIES) {
     if (kind === 'folder' && other.kind === 'parent') return seen.set(key, { rel, kind });
     throw new Error(`${quote(rel)} is in the archive more than once.`);
   };
+  let top = false;
   let at = 0;
   for (;;) {
     if (at + BLOCK > tar.length) throw new Error('the archive ends early: it has no end-of-archive block.');
     const header = tar.subarray(at, at + BLOCK);
-    if (header.every((byte) => byte === 0)) break;
+    if (header.equals(ZEROS)) break;
     let sum = 0;
     for (let i = 0; i < BLOCK; i += 1) sum += i >= 148 && i < 156 ? 32 : header[i];
     if (octal(header.subarray(148, 156), 'checksum') !== sum) throw new Error('a tar header has a wrong checksum.');
@@ -186,7 +190,11 @@ export function readTar(tar, maxEntries = MAX_ENTRIES) {
     at += BLOCK + Math.ceil(size / BLOCK) * BLOCK;
     checkMode(mode, shown);
     // `tar -C dir .` writes ./ first, and ./ before each name.
-    if (directory && (shown === './' || shown === '.')) continue;
+    if (directory && (shown === './' || shown === '.')) {
+      if (top) throw new Error(`${quote(shown)} is in the archive more than once.`);
+      top = true;
+      continue;
+    }
     const parts = (directory ? shown.replace(/\/$/, '') : shown).replace(/^\.\//, '').split('/');
     if (parts.length > MAX_DEPTH) throw new Error(`${quote(shown)} is more than ${MAX_DEPTH} folders deep.`);
     let key = '';
@@ -199,7 +207,10 @@ export function readTar(tar, maxEntries = MAX_ENTRIES) {
     }
     entries.push({ rel, directory, mode, data });
   }
-  if (tar.subarray(at).some((byte) => byte !== 0)) throw new Error('the archive has data after its end.');
+  for (; at < tar.length; at += BLOCK) {
+    const block = tar.subarray(at, at + BLOCK);
+    if (!block.equals(ZEROS.subarray(0, block.length))) throw new Error('the archive has data after its end.');
+  }
   return entries;
 }
 
