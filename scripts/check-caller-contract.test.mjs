@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -14,13 +14,18 @@ import {
   loadBannedSteps,
   main,
 } from "./check-caller-contract.mjs";
+import { cpuMs } from "./cpu-time.mjs";
 import { runnerCommands } from "./workflow-command.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "check-caller-contract.mjs");
 const PIN = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
 
+const roots = [];
+after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
+
 function tempRoot() {
-  return mkdtempSync(join(tmpdir(), "caller-contract-"));
+  roots.push(mkdtempSync(join(tmpdir(), "caller-contract-")));
+  return roots.at(-1);
 }
 
 function write(root, rel, contents) {
@@ -279,15 +284,14 @@ test("a long chain of directory links is walked in linear time (.github#427)", (
   write(root, `d/${n}/action.yml`, "runs:\n  using: composite\n  steps:\n    - uses: evil/end@main\n");
   mkdirSync(join(root, "actions"));
   symlinkSync("../d/0", join(root, "actions", "start"));
-  const started = process.hrtime.bigint();
   const result = checkCallerContract(root);
-  const ms = Number(process.hrtime.bigint() - started) / 1e6;
   assert.deepEqual(result.errors, []);
   // The action at the end of the chain is read, under its link path.
   assert.ok(result.warnings.some((w) => w.message.startsWith(`actions/start/${"n/".repeat(n)}action.yml: third-party action pinned by tag or branch: evil/end@main`)), JSON.stringify(result.warnings).slice(0, 500));
-  // About 0.1 s here; re-resolving the whole link path per entry took
-  // about 1.6 s, growing about 6.5 times per doubling.
-  assert.ok(ms < 600, `${ms} ms`);
+  // About 50 ms of CPU time here; re-resolving the whole link path per
+  // entry took about 2 s, growing about 5 times per doubling.
+  const ms = cpuMs(() => checkCallerContract(root), 500);
+  assert.ok(ms < 500, `took ${ms} ms of CPU time`);
 });
 
 test("the safety nets turn an unexpected exception into a warning (.github#427)", () => {
