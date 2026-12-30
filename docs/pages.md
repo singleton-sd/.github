@@ -311,25 +311,27 @@ inputs differ from a marketing site:
       pnpm reads cached package metadata there. An older pnpm (11.5.0)
       followed a changed tarball address; the one the action ships only
       failed.
-    - Both run with an empty `TMPDIR`. `pnpm self-update` tries the new pnpm
-      in a folder there, and in `/tmp` a leftover `pnpm-workspace.yaml` and
-      `.pnpmfile.cjs` would run code.
+    - Both run with a `TMPDIR` of their own. `pnpm self-update` tries the new
+      pnpm in a folder there, and pnpm searches upward for a project or
+      workspace and runs its `.pnpmfile.cjs`. An empty `package.json` and
+      `pnpm-workspace.yaml` in that folder stop the search.
     - Both run with an empty `HOME`. npm and pnpm try to load optional
       modules they do not ship, and Node looks for those in
       `~/.node_modules` and `~/.node_libraries` too.
     - The whole job runs with `NODE_DISABLE_COMPILE_CACHE=1`, because npm and
       pnpm load compiled code from `/tmp/node-compile-cache`.
     - pnpm is set up in `RUNNER_TEMP`, and the job fails if any parent folder
-      holds a `package.json`, `pnpm-workspace.yaml` or `node_modules`. npm
-      would install from a parent that lists the folder as a workspace, and
-      Node loads modules from every parent's `node_modules`.
+      holds a `package.json`, `package.json5`, `package.yaml`,
+      `pnpm-workspace.yaml` or `node_modules`. npm would install from a parent
+      that lists the folder as a workspace, pnpm would take the parent as its
+      project, and Node loads modules from every parent's `node_modules`.
     - **Not covered**, and the list may not be complete:
       - the runner's tool cache. `Set up Node.js` reuses a Node (with its
         npm) it finds there, and an earlier job that can write to that
         folder can replace it;
       - the runner user's `~/.gitconfig`, which `actions/checkout` copies: a
-        `core.hooksPath` left there runs a hook during checkout
-        (.github#312).
+        `core.hooksPath` left there runs a hook during checkout. So may hooks
+        in the `.git` of a reused workspace (.github#312).
 
       Only an ephemeral runner, or one that is reset between jobs, stops
       all of it.

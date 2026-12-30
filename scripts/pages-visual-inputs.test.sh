@@ -293,16 +293,18 @@ for bad in npm_config_userconfig=/x npm_config_globalconfig=/x PNPM_CONFIG_USERC
 done
 rm -rf "$T/visual-deps-config"
 
-# Set up pnpm starts with an empty cache folder, TMPDIR and HOME, and no folder of its own
+# Set up pnpm starts with an empty cache folder and HOME, a clean TMPDIR, and no folder of its own
 # (.github#445, .github#446).
 mkdir -p "$T/visual-deps-cache/pnpm" "$T/visual-deps-setup-pnpm/node_modules" "$T/visual-deps-tmp/left" "$T/visual-deps-home/.node_modules"
 prep_run XDG_CACHE_HOME=/x || fail "prepare with leftover folders should pass: $(cat "$T/out")"
 if [ ! -d "$T/visual-deps-cache" ] || [ -n "$(ls -A "$T/visual-deps-cache")" ]; then fail "prepare must leave an empty cache folder"; fi
-if [ ! -d "$T/visual-deps-tmp" ] || [ -n "$(ls -A "$T/visual-deps-tmp")" ]; then fail "prepare must leave an empty TMPDIR"; fi
+# TMPDIR holds only the two files that stop pnpm's search upward.
+[ "$(find "$T/visual-deps-tmp" -mindepth 1 -printf '%P\n' | sort | paste -sd' ')" = "package.json pnpm-workspace.yaml" ] || fail "prepare must leave only the two stop files in TMPDIR: $(ls -A "$T/visual-deps-tmp")"
+if [ "$(cat "$T/visual-deps-tmp/package.json")" != '{}' ] || [ "$(cat "$T/visual-deps-tmp/pnpm-workspace.yaml")" != 'packages: []' ]; then fail "the stop files in TMPDIR must be empty ones"; fi
 if [ ! -d "$T/visual-deps-home" ] || [ -n "$(ls -A "$T/visual-deps-home")" ]; then fail "prepare must leave an empty HOME"; fi
 if [ -e "$T/visual-deps-setup-pnpm" ]; then fail "prepare must remove a leftover setup folder"; fi
-# A package.json, pnpm-workspace.yaml or node_modules in any parent of that
-# folder is refused (.github#446): beside it, higher up, a link with no target, and a
+# A file pnpm or npm takes as a project or workspace, or a node_modules, in any
+# parent of that folder is refused (.github#446): beside it, higher up, a link with no target, and a
 # parent of RUNNER_TEMP's real path when RUNNER_TEMP is a link.
 P="$(cd "$T" && pwd -P)/par"
 mkdir -p "$P/home/work/_temp" "$P/other"
@@ -310,7 +312,7 @@ ln -s "$P/home/work/_temp" "$P/other/link"
 for rt in "$P/home/work/_temp" "$P/other/link"; do
   prep_run RUNNER_TEMP="$rt" || fail "prepare with clean parents should pass: $(cat "$T/out")"
   for at in home/work/_temp home/work home .; do
-    for f in package.json pnpm-workspace.yaml node_modules; do
+    for f in package.json package.json5 package.yaml pnpm-workspace.yaml node_modules; do
       for kind in file dir link; do
         planted="$(cd "$P/$at" && pwd -P)/$f"
         if [ "$kind" = file ]; then echo '{}' >"$planted"; elif [ "$kind" = dir ]; then mkdir "$planted"; else ln -s "$P/missing" "$planted"; fi

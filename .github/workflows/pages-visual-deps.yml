@@ -241,11 +241,13 @@ jobs:
       # And no package.json above the folder Set up pnpm installs in
       # (.github#446): npm searches upward, and a parent package.json that
       # lists the folder under "workspaces" makes `npm ci` use the parent's
-      # .npmrc and package-lock.json. pnpm searches upward for
-      # pnpm-workspace.yaml, so that is refused too. And an empty TMPDIR
-      # below the same parents: `pnpm self-update` tries the new pnpm in a
-      # folder there, and in /tmp it would take a leftover
-      # /tmp/pnpm-workspace.yaml as its workspace and run /tmp/.pnpmfile.cjs.
+      # .npmrc and package-lock.json. And a TMPDIR of its own below the same
+      # parents: `pnpm self-update` tries the new pnpm in a folder there, and
+      # pnpm searches upward for its project (package.json, package.json5,
+      # package.yaml or node_modules) and its workspace
+      # (pnpm-workspace.yaml), then runs the .pnpmfile.cjs it finds there.
+      # The empty package.json and pnpm-workspace.yaml in TMPDIR stop that
+      # search, and the same names are refused in every parent.
       # And no node_modules in those parents, and an empty HOME: npm and pnpm
       # try to load optional modules they do not ship, and Node then looks in
       # every parent's node_modules, ~/.node_modules and ~/.node_libraries.
@@ -257,6 +259,8 @@ jobs:
           mkdir -p "${config}/xdg" "${RUNNER_TEMP}/visual-deps-cache" "${RUNNER_TEMP}/visual-deps-tmp" "${RUNNER_TEMP}/visual-deps-home"
           : > "${config}/user.npmrc"
           : > "${config}/global.npmrc"
+          echo '{}' > "${RUNNER_TEMP}/visual-deps-tmp/package.json"
+          echo 'packages: []' > "${RUNNER_TEMP}/visual-deps-tmp/pnpm-workspace.yaml"
           stray=""
           # From env -0, not compgen -e: a name that is not a shell
           # identifier (npm_config_@scope:registry) is still passed on.
@@ -279,10 +283,10 @@ jobs:
           # The parents npm, pnpm and Node see: the real path, up to /.
           parent="$(cd "${RUNNER_TEMP}" && pwd -P)"
           while :; do
-            for f in package.json pnpm-workspace.yaml node_modules; do
+            for f in package.json package.json5 package.yaml pnpm-workspace.yaml node_modules; do
               # -L: also a link whose target is missing now.
               if [ -e "${parent%/}/${f}" ] || [ -L "${parent%/}/${f}" ]; then
-                echo "::error::The runner has ${parent%/}/${f}, above the folder pnpm is set up in, so npm or pnpm could install or load code from it (.github#446). Find out what left it there, then remove it from the runner."
+                echo "::error::The runner has ${parent%/}/${f}, above the folder pnpm is set up in, so npm or pnpm could use it or load code from it (.github#446). Find out what left it there, then remove it from the runner."
                 exit 1
               fi
             done
@@ -302,7 +306,8 @@ jobs:
           npm_config_store_dir: ${{ runner.temp }}/visual-deps-setup-store
           # Not the runner user's cached package metadata (.github#445).
           XDG_CACHE_HOME: ${{ runner.temp }}/visual-deps-cache
-          # Not /tmp, where pnpm would read a leftover workspace (.github#446).
+          # Not /tmp, where pnpm would read a leftover project or workspace
+          # (.github#446).
           TMPDIR: ${{ runner.temp }}/visual-deps-tmp
           # Not the runner user's, whose ~/.node_modules Node loads from.
           HOME: ${{ runner.temp }}/visual-deps-home
