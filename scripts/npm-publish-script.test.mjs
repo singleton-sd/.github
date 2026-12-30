@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { checkManifest } from './npm-publish.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'npm-publish.mjs');
 const TOKEN = 'id-token-request-secret';
@@ -74,8 +75,8 @@ function run(f, extra = {}, args = []) {
 
 function refused(r, message) {
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stderr, message);
-  assert.match(r.stderr, /^::error::[^\n]*\n$/, 'one error line');
+  assert.match(r.stdout, message);
+  assert.match(r.stdout, /^::error::[^\n]*\n$/, 'one error line');
   assert.equal(r.calls.length, 0, 'npm must not run');
 }
 
@@ -107,13 +108,25 @@ test('provenance, access and the tag follow the caller', () => {
 });
 
 test('npm gets only the variables it needs', () => {
+  const wanted = [
+    'PATH', 'CI', 'GITHUB_ACTIONS', 'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+    'GITHUB_EVENT_NAME', 'GITHUB_REF', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID', 'GITHUB_REPOSITORY_OWNER_ID', 'GITHUB_RUN_ATTEMPT',
+    'GITHUB_RUN_ID', 'GITHUB_SERVER_URL', 'GITHUB_SHA', 'GITHUB_WORKFLOW_REF', 'RUNNER_ENVIRONMENT',
+  ];
+  const refusedNames = [
+    'npm_config_registry', 'NPM_CONFIG_USERCONFIG', 'NODE_AUTH_TOKEN', 'NPM_TOKEN', 'NPM_ID_TOKEN', 'SIGSTORE_ID_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN',
+    'GITHUB_ENV', 'GITHUB_OUTPUT', 'GITHUB_PATH', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'NO_PROXY', 'NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'PREFIX', 'XDG_CONFIG_HOME', 'TMPDIR',
+  ];
   const r = run(setup(), {
-    npm_config_registry: 'https://planted.invalid/', NPM_CONFIG_USERCONFIG: '/planted', NODE_AUTH_TOKEN: 'x', NPM_TOKEN: 'x', GITHUB_TOKEN: 'x', GITHUB_ENV: '/planted', TMPDIR: '/planted',
+    ...Object.fromEntries([...wanted, ...refusedNames].filter((name) => name !== 'PATH').map((name) => [name, `value-of-${name}`])),
+    // One node accepts for itself, since this script runs with it too.
+    NODE_OPTIONS: '--no-warnings',
   });
   assert.equal(r.status, 0, r.stderr);
   const { env } = r.calls[0];
   const names = Object.keys(env).filter((name) => !['PWD', 'SHLVL', '_', 'OLDPWD', '__CF_USER_TEXT_ENCODING'].includes(name));
-  assert.deepEqual(names.sort(), ['ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL', 'GITHUB_ACTIONS', 'GITHUB_SHA', 'HOME', 'NODE_DISABLE_COMPILE_CACHE', 'PATH', 'TMPDIR']);
+  assert.deepEqual(names.sort(), [...wanted, 'HOME', 'NODE_DISABLE_COMPILE_CACHE', 'TMPDIR'].sort());
+  for (const name of wanted.slice(1)) assert.equal(env[name], `value-of-${name}`);
   assert.equal(env.TMPDIR, env.HOME);
 });
 
@@ -131,6 +144,15 @@ test('a publishConfig that differs from what the caller asks for stops the run b
     [null, /publishConfig must be an object/],
     ['x', /publishConfig must be an object/],
   ]) refused(run(setup({ publishConfig: config })), message);
+});
+
+test('a top-level tag or dist stops the run before npm, whatever it says', () => {
+  for (const tag of ['latest', 'backport', '', null]) refused(run(setup({ tag }), { DIST_TAG: 'backport' }), /has a top-level "tag"/);
+  refused(run(setup({ dist: { signatures: [] } })), /has a top-level "dist"/);
+});
+
+test('package.json must be an object', () => {
+  for (const manifest of [null, 1, 'x']) assert.throws(() => checkManifest(manifest, {}), /package\.json is not an object/);
 });
 
 test('a publishConfig with the same values, or with settings only pnpm reads, is accepted', () => {
@@ -160,7 +182,7 @@ test('every input is checked before npm runs', () => {
     RUNNER_TEMP: ['temp'],
     TARBALL: ['artifact/x.tgz', '--dry-run'],
     NAME: ['Thing', '@a/b/c', '--x y', 'a\nb', 'a'.repeat(215)],
-    VERSION: ['v1.2.3', '1.2', '01.2.3', '1.2.3+build', '1.2.3-01', '1.2.3\n'],
+    VERSION: ['v1.2.3', '1.2', '01.2.3', '1.2.3+build', '1.2.3-01', '1.2.3\n', `1.2.3-${'a'.repeat(251)}`],
     DIST_TAG: ['v1', 'x', 'x.1', 'vv1.2', '1.2.3', '--force', 'Latest', 'a b', 'latest\n'],
     ACCESS: ['private'],
     PROVENANCE: ['yes', 'TRUE'],
@@ -181,19 +203,21 @@ test('when npm fails the run fails, shows its output with commands stopped, and 
   assert.equal(r.calls.length, 1);
   assert.ok(!(r.stdout + r.stderr).includes(TOKEN));
   const [, token] = /^::stop-commands::([0-9a-f]{32})\n/.exec(r.stdout);
-  assert.equal(r.stdout, `::stop-commands::${token}\nout ##[error]x ***\n\n::error::err ***\n\n::${token}::\n`);
-  assert.match(r.stderr, /^::error::npm publish failed for @singleton-sd\/thing@1\.2\.3 \(exit 7\)/);
+  const shown = `::stop-commands::${token}\nout ##[error]x ***\n\n::error::err ***\n\n::${token}::\n`;
+  // The error comes after commands work again, on the same stream.
+  assert.ok(r.stdout.startsWith(`${shown}::error::npm publish failed for @singleton-sd/thing@1.2.3 (exit 7)`), r.stdout);
+  assert.equal(r.stderr, '');
   assert.deepEqual(readdirSync(f.temp).sort(), ['.npmrc', 'artifact', 'package.json'], 'its folder is removed');
 });
 
 test('npm killed by a signal, or missing, fails the run', () => {
   const killed = run(setup({}, `process.kill(process.pid, 'SIGKILL'); setTimeout(() => {}, 10000);`));
   assert.equal(killed.status, 1);
-  assert.match(killed.stderr, /SIGKILL/);
+  assert.match(killed.stdout, /\n::error::.*SIGKILL/);
   const f = setup();
   rmSync(path.join(f.bin, 'npm'));
   const missing = run(f, { PATH: f.bin });
   assert.equal(missing.status, 1);
-  assert.match(missing.stderr, /npm did not run to its end: .*ENOENT/);
+  assert.match(missing.stdout, /\n::error::npm did not run to its end: .*ENOENT/);
   assert.doesNotMatch(missing.stdout, /Published/);
 });

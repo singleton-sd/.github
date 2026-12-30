@@ -15,13 +15,16 @@
  *   PROVENANCE    true or false. With false no flag is passed, and npm may
  *                 still add provenance by itself for a public package.
  *
- * Exits 0 only when npm published. First the tarball is read, never unpacked
- * to disk, with the checks of lib-publish-verify.mjs, and its publishConfig
- * is refused when it sets anything but the values above: npm takes any of
- * its settings from there.
+ * Exits 0 only when npm published. First this reads the tarball, without
+ * unpacking it, with the checks of lib-publish-verify.mjs. It refuses a
+ * package.json that would change how npm publishes:
+ *   - a publishConfig that sets anything but the values above;
+ *   - a top-level "tag", which npm takes instead of --tag, while it still
+ *     prints the tag of --tag;
+ *   - a top-level "dist", which npm copies into what it sends.
  *
  * npm then runs once, with a fixed list of arguments and no shell, and reads
- * no .npmrc but the one in its own install:
+ * no config file but the npmrc in its own install:
  *   - it starts in a new empty folder, which is also its --prefix. Without
  *     that, npm looks through the parent folders for a package.json and
  *     reads the .npmrc beside it;
@@ -29,7 +32,9 @@
  *   - it gets only the environment variables in PASSED, so no npm_config_*,
  *     NODE_OPTIONS or npm token.
  * Its output is printed with workflow commands stopped, since it quotes the
- * tarball's names, and without the job's id-token request token.
+ * tarball's names, and without the job's id-token request token. Errors go
+ * to stdout too: on stderr the runner could read one while commands are still
+ * stopped, and drop it.
  */
 import { spawnSync } from 'node:child_process';
 import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeSync } from 'node:fs';
@@ -66,8 +71,9 @@ const FORMATS = {
   TARBALL: ['an absolute path', (v) => path.isAbsolute(v)],
   NAME: ['an npm package name', (v) => v.length <= 214 && /^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/.test(v)],
   VERSION: ['X.Y.Z or X.Y.Z-<prerelease>', (v) => v.length <= 256 && new RegExp(`^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(-${PART}(\\.${PART})*)?$`).test(v)],
-  // npm refuses a tag that is a version range, such as v1 or x.
-  DIST_TAG: ['a dist-tag: a lowercase letter, then lowercase letters, digits, ".", "_" and "-", and not a version range', (v) => /^[a-z][a-z0-9._-]{0,99}$/.test(v) && !/^v*([0-9]|x(\.|$))/.test(v)],
+  // npm refuses a tag that is a version range, such as v1 or x. This rule is
+  // simpler and refuses a little more, such as v1-lts.
+  DIST_TAG: ['a dist-tag: a lowercase letter, then lowercase letters, digits, ".", "_" and "-", and not like a version (v1, x.1)', (v) => /^[a-z][a-z0-9._-]{0,99}$/.test(v) && !/^v*([0-9]|x(\.|$))/.test(v)],
   ACCESS: ['public or restricted', (v) => v === 'public' || v === 'restricted'],
   PROVENANCE: ['true or false', (v) => v === 'true' || v === 'false'],
 };
@@ -85,6 +91,9 @@ export function checkManifest(manifest, { NAME, VERSION, DIST_TAG, ACCESS, PROVE
   if (!manifest || typeof manifest !== 'object') throw new Error('package.json is not an object.');
   if (manifest.name !== NAME || manifest.version !== VERSION) {
     throw new Error(`The tarball holds ${JSON.stringify(manifest.name)} ${JSON.stringify(manifest.version)}, not ${NAME} ${VERSION}.`);
+  }
+  for (const key of ['tag', 'dist']) {
+    if (Object.hasOwn(manifest, key)) throw new Error(`package.json has a top-level "${key}", which npm would use to publish: remove it.`);
   }
   const config = manifest.publishConfig;
   if (config === undefined) return;
@@ -132,7 +141,7 @@ export function main(env = process.env, { write = (text) => writeSync(1, text), 
     const clean = (text) => (token ? String(text ?? '').replaceAll(token, '***') : String(text ?? ''));
     withCommandsStopped(write, () => write(`${clean(result.stdout)}\n${clean(result.stderr)}\n`));
     if (result.error) throw new Error(`npm did not run to its end: ${clean(errorText(result.error))}`);
-    if (result.status !== 0) throw new Error(`npm publish failed for ${NAME}@${VERSION} (${result.signal ?? `exit ${result.status}`}). Its output is above.`);
+    if (result.status !== 0) throw new Error(`npm publish failed for ${NAME}@${VERSION} (${result.signal ?? `exit ${result.status}`}). Its output is above. If it says ENEEDAUTH, npmjs did not accept this run's OIDC token: check the package's Trusted Publisher.`);
   } finally {
     rmSync(own, { recursive: true, force: true });
   }
@@ -143,7 +152,7 @@ if (runDirectly(import.meta.url)) {
   try {
     main(process.env, { args: process.argv.slice(2) });
   } catch (error) {
-    console.error(`::error::${escapeData(errorText(error))}`);
+    writeSync(1, `::error::${escapeData(errorText(error))}\n`);
     process.exitCode = 1;
   }
 }
