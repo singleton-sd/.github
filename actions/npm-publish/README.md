@@ -23,7 +23,9 @@ The caller job needs `permissions: id-token: write`.
 optional `@scope/`, at most 214 characters) and a valid semver `version`
 (for example `1.2.3` or `1.2.3-rc.1`, no leading `v`, no spaces). The guard
 refuses anything else, and any control character in the name, version or
-package directory, before it writes a step output (.github#91).
+package directory, before it writes a step output (.github#91). It also
+refuses a top-level `tag`, `dist` or `deprecated`, which npm would use
+whatever its flags say (.github#464).
 
 ## Caller example
 

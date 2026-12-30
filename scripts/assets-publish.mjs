@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Helpers for assets-publish.yml (.github#112). Node standard library only, so
-// the jobs that hold id-token: write run no caller or npm code.
+// Helpers for assets-publish.yml (.github#112). The jobs that hold
+// id-token: write run no caller code: only Node's standard library, this
+// repository's scripts and the tar reader of the npm installed with Node.
 //
 //   plan            (build job) check the release tag against package.json and
 //                   the checked-out commit; print name, version, file names
 //   verify          (npm and pages jobs) check the downloaded artifact: exact
-//                   file list, tarball package.json, archive checksum
+//                   file list, tarball entries and package.json, checksum
 //   sync-pages SITE DIST VERSION
 //                   (pages job) make SITE (a gh-pages checkout) hold DIST at the
 //                   root and an immutable copy at releases/VERSION/; the root
@@ -14,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
+import { REGISTRY, checkPublishConfig, checkPublishFields, readManifest } from './lib-publish-verify.mjs';
 import { runDirectly } from './run-directly.mjs';
 import { errorText, escapeData } from './workflow-command.mjs';
 
@@ -70,8 +72,9 @@ const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest(
 
 /**
  * The artifact must hold exactly: the npm tarball, the catalog archive and its
- * .sha256, and site/ (the built catalog). The tarball's package.json must be
- * the planned name and version.
+ * .sha256, and site/ (the built catalog). The tarball must hold only plain
+ * package/ entries, and its package.json the planned name and version and
+ * nothing that changes where or how npm publishes.
  */
 export function verify({ dir, name, version, tarball, archive }) {
   if (!SEMVER.test(version || '')) fail(`Planned version '${version}' is not X.Y.Z.`);
@@ -84,8 +87,13 @@ export function verify({ dir, name, version, tarball, archive }) {
     if (!st.isFile()) fail(`${f} is not a regular file.`);
   }
   if (!lstatSync(join(dir, 'site')).isDirectory()) fail('site is not a directory.');
-  const pkg = JSON.parse(execFileSync('tar', ['-xOzf', join(dir, tarball), 'package/package.json'], { encoding: 'utf8' }));
+  // Every entry is checked too, as lib-publish does (.github#464).
+  const pkg = readManifest(join(dir, tarball));
   if (pkg.name !== name || pkg.version !== version) fail(`Tarball holds ${pkg.name}@${pkg.version}, not ${name}@${version}.`);
+  checkPublishFields(pkg);
+  // Both: assets-publish-github-packages.yml verifies with this too, and then
+  // allows GitHub Packages only.
+  checkPublishConfig(pkg.publishConfig, tarball, ['https://registry.npmjs.org', REGISTRY]);
   const line = readFileSync(join(dir, `${archive}.sha256`), 'utf8').trim();
   if (line !== `${sha256(join(dir, archive))}  ${archive}`) fail(`${archive}.sha256 does not match ${archive}.`);
   return true;

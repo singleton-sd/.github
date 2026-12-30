@@ -17,8 +17,8 @@
 #          singleton-release App key, .github#110) verifies the artifact,
 #          replaces the gh-pages latest catalog, adds the immutable
 #          releases/<version>/ snapshot and attaches the archive to the
-#          GitHub Release. Git, Node's standard library and this repository's
-#          scripts only.
+#          GitHub Release. Git, Node's standard library, the tar reader of
+#          the npm installed with Node and this repository's scripts only.
 name: Assets publish
 
 on:

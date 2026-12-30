@@ -1,0 +1,3 @@
+- **All publishers refuse a top-level `tag`, `dist` or `deprecated` in `package.json`** (.github#464).
+  - npm would use them whatever its flags say. This covers `assets-publish`, `assets-publish-github-packages`, `lib-publish` and `actions/npm-publish`.
+  - `assets-publish` checks every entry of the tarball and its `publishConfig`, as `lib-publish` does.

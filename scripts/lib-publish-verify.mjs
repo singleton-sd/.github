@@ -35,12 +35,30 @@ const ALLOWED_PUBLISH_CONFIG = new Set([
   'linkDirectory',
 ]);
 
+/**
+ * Refuse top-level fields that change what npm publishes, whatever its flags
+ * say (.github#464): it takes "tag" before --tag, and copies "dist" and
+ * "deprecated" into what it sends. npm-publish-guard.sh has the same list.
+ */
+export function checkPublishFields(manifest) {
+  for (const key of ['tag', 'dist', 'deprecated']) {
+    if (Object.hasOwn(manifest, key)) throw new Error(`package.json has a top-level "${key}", which npm would use to publish: remove it.`);
+  }
+}
+
 export function checkManifest(manifest, file) {
   if (!manifest || typeof manifest !== 'object') throw new Error(`${file}: package.json is not an object.`);
   const { name, version, publishConfig } = manifest;
   if (typeof name !== 'string' || !/^@singleton-sd\/[a-z0-9][a-z0-9._-]*$/.test(name)) {
     throw new Error(`${file}: name ${JSON.stringify(name)} is not an @singleton-sd/ package.`);
   }
+  checkPublishFields(manifest);
+  checkPublishConfig(publishConfig, file, [REGISTRY]);
+  return { name, version };
+}
+
+/** publishConfig may hold only known keys, and no registry but these. */
+export function checkPublishConfig(publishConfig, file, registries) {
   if (publishConfig !== undefined) {
     if (!publishConfig || typeof publishConfig !== 'object' || Array.isArray(publishConfig)) {
       throw new Error(`${file}: publishConfig must be an object.`);
@@ -49,8 +67,8 @@ export function checkManifest(manifest, file) {
       if (!ALLOWED_PUBLISH_CONFIG.has(key)) {
         throw new Error(`${file}: publishConfig.${key} is not allowed (only ${[...ALLOWED_PUBLISH_CONFIG].join(', ')}).`);
       }
-      if (key === 'registry' && String(value).replace(/\/+$/, '') !== REGISTRY) {
-        throw new Error(`${file}: publishConfig.registry must be ${REGISTRY}.`);
+      if (key === 'registry' && !registries.includes(String(value).replace(/\/+$/, ''))) {
+        throw new Error(`${file}: publishConfig.registry must be ${registries.join(' or ')}.`);
       }
       if (key === 'access' && value !== 'restricted' && value !== 'public') {
         throw new Error(`${file}: publishConfig.access must be restricted or public.`);
@@ -60,7 +78,6 @@ export function checkManifest(manifest, file) {
       }
     }
   }
-  return { name, version };
 }
 
 export function checkSet(entries, expectedNames, version) {

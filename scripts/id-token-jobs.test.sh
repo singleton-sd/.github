@@ -2030,6 +2030,20 @@ done
 uses_job $'      - run: COMMANDS_STOPPED_RAN="$RUNNER_TEMP/r" node scripts/commands-stopped.mjs git status'
 python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused commands-stopped git status: $(cat "$T/out")"
 echo "OK accepted: commands-stopped.mjs git status"
+
+# lib-publish-verify.mjs loads npm's tar through createRequire: only at the pinned content (.github#464)
+cp "$ROOT/scripts/lib-publish-verify.mjs" "$T/scripts/"
+cp "$ROOT/scripts/lib-publish-verify.mjs" "$T/scripts/verify-copy.mjs"
+uses_job $'      - run: node scripts/lib-publish-verify.mjs dist'
+python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused lib-publish-verify.mjs as pinned: $(cat "$T/out")"
+echo "OK accepted: lib-publish-verify.mjs as pinned"
+echo '// changed' >>"$T/scripts/lib-publish-verify.mjs"
+for file in lib-publish-verify verify-copy; do
+  uses_job "      - run: node scripts/$file.mjs dist"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted $file.mjs, which is not the pinned file"; fi
+  grep -q "loads a module named at run time" "$T/out" || fail "$file.mjs: $(cat "$T/out")"
+  echo "OK refused: $file.mjs, not the pinned file or content"
+done
 # .github#418 pre-push review of round 3: .git behind a variable, quotes or a backslash; python argument writes on a
 # second run; an embedded bare repository in a clone; python folder writes into a clone; and false refusals
 mkdir -p "$T/r16"

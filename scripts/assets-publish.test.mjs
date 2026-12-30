@@ -70,13 +70,17 @@ test('dry run skips the tag checks but still checks package.json', () => {
   assert.throws(() => plan({ cwd: repo(), packageDir: '/tmp', dryRun: true, repository: 'o/r' }), /inside the repository/);
 });
 
-function artifact({ name = '@singleton-sd/demo-assets', version = '0.3.0', extra = false, badSum = false } = {}) {
+function artifact({ name = '@singleton-sd/demo-assets', version = '0.3.0', extra = false, badSum = false, fields = {}, file = '' } = {}) {
   const dir = tmp();
   const pkgRoot = join(tmp(), 'package');
   mkdirSync(pkgRoot, { recursive: true });
-  writeFileSync(join(pkgRoot, 'package.json'), JSON.stringify({ name, version }));
+  writeFileSync(join(pkgRoot, 'package.json'), JSON.stringify({ name, version, ...fields }));
+  if (file) {
+    mkdirSync(join(pkgRoot, file, '..'), { recursive: true });
+    writeFileSync(join(pkgRoot, file), 'x');
+  }
   const tarball = tarballName('@singleton-sd/demo-assets', '0.3.0');
-  execFileSync('tar', ['-czf', join(dir, tarball), '-C', join(pkgRoot, '..'), 'package']);
+  execFileSync('tar', ['--format=ustar', '-czf', join(dir, tarball), '-C', join(pkgRoot, '..'), 'package']);
   mkdirSync(join(dir, 'site'));
   writeFileSync(join(dir, 'site', 'index.html'), 'hi');
   const archive = 'demo-assets-0.3.0.tar.gz';
@@ -96,6 +100,15 @@ test('verify refuses extra files, a wrong tarball and a bad checksum', () => {
   assert.throws(() => verify(artifact({ version: '0.2.9' })), /not @singleton-sd\/demo-assets@0\.3\.0/);
   assert.throws(() => verify(artifact({ name: '@evil/x' })), /not @singleton-sd/);
   assert.throws(() => verify(artifact({ badSum: true })), /sha256 does not match/);
+  assert.equal(verify(artifact({ file: 'assets/logo.svg' })), true);
+  // .github#464: the same checks as the other publishers.
+  for (const key of ['tag', 'dist', 'deprecated']) assert.throws(() => verify(artifact({ fields: { [key]: 'latest' } })), new RegExp(`top-level "${key}"`));
+  const config = (publishConfig) => verify(artifact({ fields: { publishConfig } }));
+  assert.equal(config({ access: 'public' }), true);
+  for (const registry of ['https://registry.npmjs.org/', 'https://npm.pkg.github.com']) assert.equal(config({ registry }), true);
+  assert.throws(() => config({ registry: 'https://example.test/' }), /publishConfig\.registry must be/);
+  assert.throws(() => config({ '@singleton-sd:registry': 'https://example.test/' }), /is not allowed/);
+  assert.throws(() => verify(artifact({ file: '.git/HEAD' })), /is in a \.git folder/);
   assert.throws(() => verify({ ...artifact(), tarball: 'other.tgz' }), /is not singleton-sd-demo-assets/);
 });
 
