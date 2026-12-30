@@ -134,13 +134,15 @@ if [ "$(grep -c -F "$SMOKE_DOCKER" .github/workflows/app-verify.yml)" -ne 4 ]; t
   bad=1
 fi
 if [ "$bad" -ne 0 ]; then exit 1; fi
-# The scan's actionlint accepts exactly the labels a caller may use.
+# The scan's actionlint accepts the org CI runner labels, not
+# singleton-release or a near miss.
 python3 -I - .github/workflows/security-scan.yml <<'PY'
 import re, sys
 text = open(sys.argv[1]).read()
+flags = len(re.findall(r"(?<!\S)-ignore\s", text))
 found = re.findall(r"-ignore '([^']+)'", text)
-if len(found) != 1 or text.count("-ignore") != 1:
-    sys.exit(f"FAIL security-scan: expected one actionlint -ignore, found {text.count('-ignore')}")
+if len(found) != 1 or flags != 1:
+    sys.exit(f"FAIL security-scan: expected one actionlint -ignore, found {flags}")
 accepts = lambda label: bool(re.search(found[0], f'label "{label}" is unknown. available labels are "x"'))
 bad = [l for l in ("singleton-ci", "singleton-ci-docker", "singleton-home-1", "singleton-token", "amd64") if not accepts(l)]
 bad += [l for l in ("singleton-release", "singleton-tokens", "my-singleton-token", "singleton") if accepts(l)]
