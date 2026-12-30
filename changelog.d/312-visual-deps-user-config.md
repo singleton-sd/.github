@@ -6,4 +6,4 @@
   The fetch drops every `npm_config_*` and `pnpm_config_*` variable, in any case, except proxy and CA settings.
   - Two of them beat `NPM_CONFIG_USERCONFIG` on pnpm 11: a lowercase `npm_config_userconfig`, and `pnpm_config_npmrc_auth_file`.
   - `pnpm_config__auth` carries credentials.
-  The job now fails before `Set up pnpm` when the runner sets any other such variable. A self-hosted runner that keeps a proxy or CA in `~/.npmrc` must move it to the environment (`HTTPS_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, or `npm_config_https_proxy` and the like).
+  The job now fails before `Set up pnpm` when the runner sets any other such variable, except a lowercase `npm_config_store_dir`, the pnpm store folder, which `singleton-ci-docker` sets: `Set up pnpm` points it at an empty folder in `RUNNER_TEMP`, and the fetch drops it and passes `--store-dir`. A self-hosted runner that keeps a proxy or CA in `~/.npmrc` must move it to the environment (`HTTPS_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, or `npm_config_https_proxy` and the like).

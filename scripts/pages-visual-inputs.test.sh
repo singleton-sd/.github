@@ -185,7 +185,7 @@ assert setup["with"].get("version") == "${{ steps.pnpm.outputs.version }}", setu
 prep = job["steps"][names.index("Set up pnpm") - 1]
 assert prep.get("name") == "Prepare empty npm config", prep.get("name")
 cfg = "${{ runner.temp }}/visual-deps-config"
-assert setup.get("env") == {"NPM_CONFIG_USERCONFIG": f"{cfg}/user.npmrc", "NPM_CONFIG_GLOBALCONFIG": f"{cfg}/global.npmrc", "XDG_CONFIG_HOME": f"{cfg}/xdg"}, setup.get("env")
+assert setup.get("env") == {"NPM_CONFIG_USERCONFIG": f"{cfg}/user.npmrc", "NPM_CONFIG_GLOBALCONFIG": f"{cfg}/global.npmrc", "XDG_CONFIG_HOME": f"{cfg}/xdg", "npm_config_store_dir": "${{ runner.temp }}/visual-deps-setup-store"}, setup.get("env")
 open(sys.argv[4], "w").write(prep["run"])
 # One allowlist in both places.
 def allow(text, where):
@@ -213,7 +213,7 @@ fetch_run() {
   # repo_private working_directory [base]
   rm -rf "$T/fe/ws" "$T/fe/tmp" "$T/fe/log" "$T/fe/env"; mkdir -p "$T/fe/ws" "$T/fe/tmp"
   # shellcheck disable=SC2016 # a literal ${NODE_AUTH_TOKEN} in the planted _auth
-  (cd "$T/fe/ws" && eval "$4" && env PATH="$T/bin:$PATH" PNPM_LOG="$T/fe/log" NODE_AUTH_TOKEN=tok npm_config_userconfig="$T/planted.npmrc" Npm_Config_GlobalConfig="$T/planted.npmrc" pnpm_config_userconfig="$T/planted.npmrc" PNPM_CONFIG_GLOBALCONFIG="$T/planted.npmrc" npm_config_workspace_dir="$T/planted" pnpm_config_npmrc_auth_file="$T/planted.npmrc" PNPM_CONFIG_NPMRC_AUTH_FILE="$T/planted.npmrc" pnpm_config__auth='{"x":"${NODE_AUTH_TOKEN}"}' npm_config_registry=https://planted.invalid/ xdg_config_home="$T/planted" npm_config_https_proxy=http://proxy.invalid:3128 'npm_config_@singleton-sd:registry=https://planted.invalid/' 'pnpm_config_npmrc-auth-file=/planted' npm_config_strict_ssl=false RUNNER_TEMP="$T/fe/tmp" GITHUB_ENV="$T/fe/env" \
+  (cd "$T/fe/ws" && eval "$4" && env PATH="$T/bin:$PATH" PNPM_LOG="$T/fe/log" NODE_AUTH_TOKEN=tok npm_config_userconfig="$T/planted.npmrc" Npm_Config_GlobalConfig="$T/planted.npmrc" pnpm_config_userconfig="$T/planted.npmrc" PNPM_CONFIG_GLOBALCONFIG="$T/planted.npmrc" npm_config_workspace_dir="$T/planted" pnpm_config_npmrc_auth_file="$T/planted.npmrc" PNPM_CONFIG_NPMRC_AUTH_FILE="$T/planted.npmrc" pnpm_config__auth='{"x":"${NODE_AUTH_TOKEN}"}' npm_config_registry=https://planted.invalid/ xdg_config_home="$T/planted" npm_config_https_proxy=http://proxy.invalid:3128 'npm_config_@singleton-sd:registry=https://planted.invalid/' 'pnpm_config_npmrc-auth-file=/planted' npm_config_strict_ssl=false NPM_CONFIG_STORE_DIR=/planted-store RUNNER_TEMP="$T/fe/tmp" GITHUB_ENV="$T/fe/env" \
     REPO_PRIVATE="$1" WORKING_DIRECTORY="$2" BASE_SHA="$3" bash "$T/fetch.sh") >"$T/out" 2>&1
 }
 lock_pub='lockfileVersion: 9.0'
@@ -261,6 +261,17 @@ for f in user.npmrc global.npmrc; do
   if [ ! -f "$T/visual-deps-config/$f" ] || [ -s "$T/visual-deps-config/$f" ]; then fail "prepare must make an empty $f"; fi
 done
 if [ ! -d "$T/visual-deps-config/xdg" ] || [ -n "$(ls -A "$T/visual-deps-config/xdg")" ]; then fail "prepare must leave an empty xdg folder"; fi
+# The pnpm store folder passes in the one spelling Set up pnpm's env:
+# replaces (.github#362): singleton-ci-docker sets it. Proxy and CA
+# settings still pass with it; other spellings and names still fail.
+mkdir -p "$T/visual-deps-setup-store/left"
+prep_run npm_config_store_dir=/s || fail "npm_config_store_dir should pass: $(cat "$T/out")"
+if [ -e "$T/visual-deps-setup-store" ]; then fail "prepare must remove a leftover setup store"; fi
+prep_run npm_config_store_dir=/s npm_config_https_proxy=http://p.invalid NPM_CONFIG_CAFILE=/x.pem || fail "store dir with proxy and CA should pass: $(cat "$T/out")"
+for bad in NPM_CONFIG_STORE_DIR=/s Npm_Config_Store_Dir=/s npm_config_store_dir_x=/s npm_config_store=/s pnpm_config_store_dir=/s npm_config_registry=https://x.invalid/ NPM_CONFIG_REGISTRY=https://x.invalid/ Npm_Config_Registry=https://x.invalid/ npm_config__authToken=t NPM_CONFIG__AUTHTOKEN=t npm_config__authtoken=t; do
+  if prep_run npm_config_store_dir=/s "$bad"; then fail "prepare must refuse ${bad%%=*} beside npm_config_store_dir"; fi
+  grep -q "^::error::The runner environment sets ${bad%%=*}\." "$T/out" || fail "no stray error naming ${bad%%=*}: $(cat "$T/out")"
+done
 for bad in npm_config_userconfig=/x npm_config_globalconfig=/x PNPM_CONFIG_USERCONFIG=/x pnpm_config_npmrc_auth_file=/x PNPM_CONFIG_NPMRC_AUTH_FILE=/x 'pnpm_config__auth={}' npm_config_registry=https://x.invalid/ Npm_Config_Workspace_Dir=/x 'npm_config_@singleton-sd:registry=https://x.invalid/' 'pnpm_config_npmrc-auth-file=/x' npm_config_strict_ssl=false; do
   if prep_run "$bad"; then fail "prepare must refuse ${bad%%=*}"; fi
   grep -q "^::error::The runner environment sets ${bad%%=*}\." "$T/out" || fail "no stray error naming ${bad%%=*}: $(cat "$T/out")"
