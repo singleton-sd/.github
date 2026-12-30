@@ -233,7 +233,10 @@ is singleton-sd/kit-ui#130.
 - **The deploy never undoes a release.** Both jobs run after `publish`. If
   either fails, the run fails with an error that says the packages are
   already published and are not affected; fix the cause and re-run the
-  failed jobs (the release jobs are not re-run). The built Storybook is kept
+  failed jobs (the release jobs are not re-run). One exception: when the
+  project is missing from `scripts/pages-deploy-app-projects.txt` (#463), a
+  re-run reads the old list, so once `v1` has the line, dispatch the caller
+  with `resume_tag: vX.Y.Z`. The built Storybook is kept
   for 7 days; after that, dispatch the caller with `resume_tag: vX.Y.Z`: with
   every package already on the registry, a dispatched run still builds the
   Storybook for that release commit. The `chore(release)` push the `tag` job
@@ -251,7 +254,10 @@ is singleton-sd/kit-ui#130.
   branch, and the project must exist (`--force`: a missing project fails,
   it is never created as a Workers deploy).
 
-The caller sets two inputs (kit-ui: singleton-sd/kit-ui#130):
+First add the repository and its project to
+[`scripts/pages-deploy-app-projects.txt`](../scripts/pages-deploy-app-projects.txt)
+(#463); a pull request's dry run does not check it. Then the caller sets two
+inputs (kit-ui: singleton-sd/kit-ui#130):
 
 ```yaml
     with:

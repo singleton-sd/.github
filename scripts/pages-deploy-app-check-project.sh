@@ -24,6 +24,6 @@ esac
 [[ "${PROJECT:-}" =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "PROJECT is not a Pages project name."
 list="$(dirname "${BASH_SOURCE[0]}")/pages-deploy-app-projects.txt"
 if ! grep -Fxq -- "${GITHUB_REPOSITORY} ${PROJECT}" "${list}"; then
-  fail "${GITHUB_REPOSITORY} may not deploy the Pages project ${PROJECT}: scripts/pages-deploy-app-projects.txt in singleton-sd/.github does not list it."
+  fail "${GITHUB_REPOSITORY} may not deploy the Pages project ${PROJECT}: scripts/pages-deploy-app-projects.txt in singleton-sd/.github does not list it. Add it there, and once v1 has the line start a new run (a kit whose packages are already published: with resume_tag). Re-running this run's failed jobs reads the old list."
 fi
 echo "${GITHUB_REPOSITORY} may deploy ${PROJECT}."

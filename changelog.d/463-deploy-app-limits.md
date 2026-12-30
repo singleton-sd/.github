@@ -1,4 +1,5 @@
 - **pages-deploy-app: the caller no longer chooses the runner or any project** (.github#463, part of .github#294).
   - A real deploy fails before the Azure login unless `scripts/pages-deploy-app-projects.txt` lists the project for the caller's repository. Listed now: this repository's two self-test projects and the `kit-ui` Storybook.
   - The `runs_on` input has no effect, dry runs included; a notice says so. `lib-publish.yml` no longer passes it for the Storybook deploy.
-  - Only `push` and `workflow_dispatch` deploy. A `pull_request` can only do a dry run, and every other event, such as `pull_request_target` or `schedule`, is refused, also with `dry_run`.
+  - Only `push` and `workflow_dispatch` deploy. A `pull_request` can only do a dry run: without `dry_run` it now fails instead of deploying a preview (one from a fork is still skipped). Every other event, such as `pull_request_target` or `schedule`, is refused, also with `dry_run`.
+  - After adding a missing project to the list, start a new run (a kit: with `resume_tag`); re-running the failed jobs reads the old list.

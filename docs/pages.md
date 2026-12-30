@@ -743,7 +743,10 @@ When it deploys ([`scripts/pages-deploy-app-plan.mjs`](../scripts/pages-deploy-a
 [`scripts/pages-deploy-app-projects.txt`](../scripts/pages-deploy-app-projects.txt)
 says which repository may deploy which project (#463). The `deploy` job of a
 real deploy checks it before the login and fails for a project that is not
-listed. A new app adds its line there in a reviewed PR; a dry run needs none.
+listed. A new app adds its line there in a reviewed PR; a dry run needs none,
+so a missing line shows only on the first real deploy. After adding it, start
+a new run once `v1` has the line: re-running the failed jobs uses the workflow
+version of the first attempt, with the old list.
 
 **Runner.** The workflow chooses it, dry runs included: `singleton-home-1` for
 a private repository, `ubuntu-latest` for a public one. The `runs_on` input

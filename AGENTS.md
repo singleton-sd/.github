@@ -49,8 +49,9 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   `singleton-ci-docker` on `coolify-1`: an amd64 runner would need a
   privileged QEMU container, which both hosts refuse. `db-migrate.yml` keeps
   its required `runs_on`, and `pages-deploy-app.yml` ignores the caller's
-  (.github#463: it reads a token for every Pages project). Public repos stay on `ubuntu-latest`. This repo is public: its own
-  `self-ci`, `self-test` and `self-release` stay on GitHub-hosted runners.
+  (.github#463: it reads a token for every Pages project). Public repos stay
+  on `ubuntu-latest`. This repo is public: its own `self-ci`, `self-test` and
+  `self-release` stay on GitHub-hosted runners.
 - Add a PR's CHANGELOG entry as `changelog.d/<issue>-<slug>.md`
   ([`changelog.d/README.md`](changelog.d/README.md), .github#309), never in
   `CHANGELOG.md`: self-ci fails that unless the PR is a fold.
