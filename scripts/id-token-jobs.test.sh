@@ -2058,4 +2058,15 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+# .github#436: PREFIX (npm's global prefix: $PREFIX/etc/npmrc) and SYSTEM_WGETRC (wget's system rc) fail
+for steps in \
+  $'      - env:\n          PREFIX: ${{ runner.temp }}/p\n        run: npm ci --ignore-scripts' \
+  $'      - run: echo "PREFIX=$RUNNER_TEMP/p" >> "$GITHUB_ENV"' \
+  $'      - run: SYSTEM_WGETRC="$RUNNER_TEMP/w" wget -qO "$RUNNER_TEMP/x" https://e.com/z' \
+  $'      - run: export SYSTEM_WGETRC="$RUNNER_TEMP/w"'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"

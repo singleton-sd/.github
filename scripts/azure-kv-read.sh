@@ -58,12 +58,39 @@ validate_env_name() {
   if [ "${WRITE_TO}" != env ]; then
     return
   fi
+  # .github#440: one allowlist of env names for jobs that hold a write token. A listed name passes; an
+  # always_refused one fails; any other name warns for one release, then fails (Pato, 30 Dec 2026: warn, then
+  # refuse). The file is read from beside this script only, never from a path the caller sets.
+  case "$(allowlist_status "$n")" in
+    listed) return ;;
+    refused) fail "ENV_NAME '${n}' is refused by scripts/env-allowlist.json; pick another name." ;;
+    unlisted)
+      echo "::warning::ENV_NAME '${n}' is not in singleton-sd/.github scripts/env-allowlist.json. A later release refuses it (.github#440): add it there by PR, with the reason, or use a step output." >&2
+      ;;
+    *) fail "Could not read scripts/env-allowlist.json." ;;
+  esac
   if [[ "$n" =~ ^(GIT_(CONFIG_COUNT|CONFIG_KEY_[0-9]+|CONFIG_VALUE_[0-9]+|TERMINAL_PROMPT|CEILING_DIRECTORIES|AUTH_TOKEN|(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|HTTP_LOW_SPEED_(LIMIT|TIME)|LFS_SKIP_SMUDGE)|GH_TOKEN|GH_REPO|GH_PROMPT_DISABLED|GH_NO_UPDATE_NOTIFIER|NODE_AUTH_TOKEN|AZURE_(CLIENT_ID|TENANT_ID|SUBSCRIPTION_ID))$ ]]; then
     return
   fi
-  if [[ "$n" =~ ^(AZURE_(CORE|EXTENSION|LOGGING|DEFAULTS|CLIENTS|CLOUD|CONFIG|CLI|HTTP|AUTHORITY|FEDERATED|CLIENT_SECRET|CLIENT_CERTIFICATE|USERNAME|PASSWORD|MSAL|IDENTITY|STORAGE)(_[A-Z0-9_]*)?|(NPM_CONFIG|NODE|NVM|YARN|PNPM|COREPACK|PYTHON|PIP|UV|GIT|GH|AZ|LD|DYLD|TAR|XZ|ZSTD|BZIP2?|LZ4?|CURL|WGET|SSL|OPENSSL|REQUESTS|JQ|GREP|AWK|SED|SORT|FIND|XDG|LC|TERMINFO|MALLOC|GLIBC|BASH|DOCKER|SSH|GPG|GNUPG|KRB5|PERL5?|RUBY|JAVA|DOTNET|AWS|GOOGLE|CLOUDSDK|KUBE|HELM|GO|CARGO|RUSTUP|HIST|COMP|ACTIONS|RUNNER)_[A-Z0-9_]*|PYTHON[A-Z0-9_]*|PERL[A-Z0-9_]*|LESS[A-Z0-9_]*|MAN(PAGER|PATH|OPT|SECT|WIDTH)|SSLKEYLOG[A-Z0-9_]*|GNUPGHOME|GZIP|BZIP2?|LANG|LANGUAGE|LOCPATH|GCONV_PATH|NLSPATH|TZ|TZDIR|TERM|SHELL|TMP|TEMP|TMPDIR|HOSTALIASES|RES_OPTIONS|LOCALDOMAIN|EDITOR|VISUAL|PAGER|BROWSER|INPUTRC|(WGET|NET|CURL)RC|KUBECONFIG|CLASSPATH|AWKPATH|INFOPATH|CDPATH|PATH|HOME|[A-Z0-9_]*(_OPTIONS|_OPTS|_OPT|CONFIG|_CONF|HOME|PAGER|EDITOR|BROWSER|ASKPASS|_PROGRAM|_COMMAND|_CMD|_HOOK|_PROXY|_PRELOAD|_LIBRARY|_LIBRARY_PATH|_EXEC_PATH|_PLUGINS?))$ ]]; then
+  if [[ "$n" =~ ^(AZURE_(CORE|EXTENSION|LOGGING|DEFAULTS|CLIENTS|CLOUD|CONFIG|CLI|HTTP|AUTHORITY|FEDERATED|CLIENT_SECRET|CLIENT_CERTIFICATE|USERNAME|PASSWORD|MSAL|IDENTITY|STORAGE)(_[A-Z0-9_]*)?|(NPM_CONFIG|NODE|NVM|YARN|PNPM|COREPACK|PYTHON|PIP|UV|GIT|GH|AZ|LD|DYLD|TAR|XZ|ZSTD|BZIP2?|LZ4?|CURL|WGET|SSL|OPENSSL|REQUESTS|JQ|GREP|AWK|SED|SORT|FIND|XDG|LC|TERMINFO|MALLOC|GLIBC|BASH|DOCKER|SSH|GPG|GNUPG|KRB5|PERL5?|RUBY|JAVA|DOTNET|AWS|GOOGLE|CLOUDSDK|KUBE|HELM|GO|CARGO|RUSTUP|HIST|COMP|ACTIONS|RUNNER)_[A-Z0-9_]*|PYTHON[A-Z0-9_]*|PERL[A-Z0-9_]*|LESS[A-Z0-9_]*|MAN(PAGER|PATH|OPT|SECT|WIDTH)|SSLKEYLOG[A-Z0-9_]*|GNUPGHOME|GZIP|BZIP2?|LANG|LANGUAGE|LOCPATH|GCONV_PATH|NLSPATH|TZ|TZDIR|TERM|SHELL|TMP|TEMP|TMPDIR|HOSTALIASES|RES_OPTIONS|LOCALDOMAIN|EDITOR|VISUAL|PAGER|BROWSER|INPUTRC|(WGET|NET|CURL)RC|SYSTEM_WGETRC|PREFIX|KUBECONFIG|CLASSPATH|AWKPATH|INFOPATH|CDPATH|PATH|HOME|[A-Z0-9_]*(_OPTIONS|_OPTS|_OPT|CONFIG|_CONF|HOME|PAGER|EDITOR|BROWSER|ASKPASS|_PROGRAM|_COMMAND|_CMD|_HOOK|_PROXY|_PRELOAD|_LIBRARY|_LIBRARY_PATH|_EXEC_PATH|_PLUGINS?))$ ]]; then
     fail "ENV_NAME '${n}' is a name a tool reads its options from; pick another name."
   fi
+}
+
+ALLOWLIST_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/env-allowlist.json"
+# Prints listed, refused or unlisted for one name; exits non-zero if the file is missing or malformed.
+allowlist_status() {
+  python3 -I - "$ALLOWLIST_FILE" "$1" <<'PY'
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+n = sys.argv[2]
+if any(re.fullmatch(p, n) for p in d["always_refused"]):
+    print("refused")
+elif n in d["names"]:
+    print("listed")
+else:
+    print("unlisted")
+PY
 }
 
 validate_secret_name() {

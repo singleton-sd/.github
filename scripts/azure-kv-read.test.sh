@@ -284,6 +284,72 @@ for case in "env NODE_AUTH_TOKEN" "output TAR_OPTIONS"; do
 done
 echo "OK refuses a tool's options name in GITHUB_ENV only"
 
+# .github#436 and #440: PREFIX (npm's global prefix) and SYSTEM_WGETRC (wget's system rc) fail in GITHUB_ENV; a name
+# not in scripts/env-allowlist.json warns and is still exported for one release; a listed name, and any step output,
+# exports with no warning
+for name in PREFIX SYSTEM_WGETRC; do
+  : >"$ENV_FILE"
+  got="$(GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+    AZURE_OIDC_SECRETS="${name}=app-connection-string" run_read "$OUT")"
+  if [ "$got" -ne 1 ] || [ -s "$ENV_FILE" ]; then
+    echo "FAIL: ${name} to GITHUB_ENV must fail before export (exit $got)"
+    cat "$OUT"
+    exit 1
+  fi
+done
+echo "OK refuses PREFIX and SYSTEM_WGETRC in GITHUB_ENV"
+: >"$ENV_FILE"
+got="$(GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+  AZURE_OIDC_SECRETS="APP_CONNECTION_STRING=app-connection-string" run_read "$OUT")"
+if [ "$got" -ne 0 ] || ! grep -q "^::warning::ENV_NAME 'APP_CONNECTION_STRING' is not in singleton-sd/.github scripts/env-allowlist.json" "$OUT"; then
+  echo "FAIL: an unlisted name must warn and still export (exit $got)"
+  cat "$OUT"
+  exit 1
+fi
+assert_exported_bytes "$ENV_FILE" APP_CONNECTION_STRING "$SECRET_VALUE" "unlisted name"
+for case in "env CLOUDFLARE_API_TOKEN" "output APP_CONNECTION_STRING"; do
+  read -r to name <<<"$case"
+  : >"$ENV_FILE"
+  out_file="$(mktemp)"
+  got="$(GITHUB_ENV="$ENV_FILE" GITHUB_OUTPUT="$out_file" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+    AZURE_KV_WRITE_TO="$to" AZURE_OIDC_SECRETS="${name}=app-connection-string" run_read "$OUT")"
+  if [ "$got" -ne 0 ] || grep -q "::warning::" "$OUT"; then
+    echo "FAIL: ${name} to ${to} must export with no warning (exit $got)"
+    cat "$OUT"
+    exit 1
+  fi
+  rm -f "$out_file"
+done
+echo "OK warns on a name not in env-allowlist.json, not on a listed name or an output"
+# Every always_refused pattern already fails in validate_env_name (the allowlist can only add refusals)
+python3 -I - "$ROOT/scripts/env-allowlist.json" <<'PY' | while read -r name; do
+import json, sys
+d = json.load(open(sys.argv[1]))
+for p in d["always_refused"] + d["literal_exceptions"]["names"]:
+    print(p.replace(".*", "X").replace("[0-9]+", "0"))
+PY
+  : >"$ENV_FILE"
+  got="$(GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+    AZURE_OIDC_SECRETS="${name}=app-connection-string" run_read "$OUT")"
+  if [ "$got" -ne 1 ] || [ -s "$ENV_FILE" ]; then
+    echo "FAIL: always_refused ${name} must fail before export (exit $got)"
+    cat "$OUT"
+    exit 1
+  fi
+done
+echo "OK every always_refused and literal-only name fails"
+# A missing allowlist fails closed
+cp "$SCRIPT" "$WORKDIR/kv-copy.sh"
+: >"$ENV_FILE"
+got="$(SCRIPT="$WORKDIR/kv-copy.sh"; GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+  AZURE_OIDC_SECRETS="APP_CONNECTION_STRING=app-connection-string" run_read "$OUT")"
+if [ "$got" -ne 1 ] || ! grep -q "Could not read scripts/env-allowlist.json" "$OUT" || [ -s "$ENV_FILE" ]; then
+  echo "FAIL: a missing env-allowlist.json must fail closed (exit $got)"
+  cat "$OUT"
+  exit 1
+fi
+echo "OK a missing env-allowlist.json fails closed"
+
 # Bad secret name
 : >"$ENV_FILE"
 : >"$SUMMARY_FILE"
