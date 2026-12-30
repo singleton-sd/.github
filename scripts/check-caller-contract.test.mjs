@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -322,6 +322,14 @@ test("#428: a start directory linking to a parent is reported, not walked", () =
     const got = result.warnings.map((w) => `${w.rule} ${w.message.split(" (a warning")[0]}`);
     assert.deepEqual(got, ["action-unread actions is a symbolic link to a parent directory, so its actions were not checked"].map((g) => (target === ".." ? g.replace("actions is", "repo/actions is") : g)), `${target}: ${got.join("\n")}`);
   }
+  // A link to the scan root under a working_directory: the scan root, not
+  // the checkout root, is what it must not walk.
+  const repo = tempRoot();
+  write(repo, "sub/.github/workflows/ci.yml", "on: push\njobs: {}\n");
+  write(repo, "sub/tools/x/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/x@main\n");
+  symlinkSync(".", join(repo, "sub", "actions"));
+  const got = checkCallerContract(join(repo, "sub"), { repoRoot: repo }).warnings.map((w) => `${w.rule} ${w.message.split(" (a warning")[0]}`);
+  assert.deepEqual(got, ["action-unread sub/actions is a symbolic link to a parent directory, so its actions were not checked"]);
 });
 
 test("#428: the shared checkout security-scan adds is excluded from the walk and from uses: ./", () => {
@@ -345,9 +353,15 @@ test("#428: the shared checkout security-scan adds is excluded from the walk and
     "action-unread actions/shared is in a directory the scan excludes (the shared checkout), so its actions were not checked",
   ]);
   // The CLI flag, as security-scan passes it.
-  const r = spawnSync(process.execPath, [script, "--root", root, "--exclude", shared], { encoding: "utf8" });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.doesNotMatch(r.stderr, /inline-azure-login/);
+  for (const args of [["--exclude", shared], [`--exclude=${shared}`]]) {
+    const r = spawnSync(process.execPath, [script, "--root", root, ...args], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.doesNotMatch(r.stderr, /inline-azure-login/, args.join(" "));
+  }
+  // security-scan passes both flags.
+  const scan = readFileSync(join(dirname(script), "..", ".github", "workflows", "security-scan.yml"), "utf8");
+  assert.ok(scan.includes('--repo-root "${GITHUB_WORKSPACE}"'), "security-scan passes --repo-root");
+  assert.ok(scan.includes('--exclude "${GITHUB_WORKSPACE}/.github-workflows-src"'), "security-scan passes --exclude");
   // Without the exclusion, those files are read as the caller's.
   assert.ok(checkCallerContract(root).warnings.some((w) => w.rule === "inline-azure-login"));
 });
@@ -358,11 +372,15 @@ test("#428: a symbolic link in the workspace path gives repository paths in mess
   write(real, "actions/x/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/x@main\n");
   const link = join(tempRoot(), "ws");
   symlinkSync(real, link);
-  // SCAN_ROOT is resolved; GITHUB_WORKSPACE may hold the link.
+  write(real, ".github-workflows-src/actions/y/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/y@main\n");
+  symlinkSync("../.github-workflows-src/actions/y", join(real, "actions", "y"));
+  // SCAN_ROOT is resolved; GITHUB_WORKSPACE, and so the --exclude path
+  // security-scan builds from it, may hold the link.
   for (const [root, repoRoot] of [[real, link], [link, real], [link, link]]) {
-    const got = checkCallerContract(root, { repoRoot }).warnings.map((w) => w.message);
-    assert.equal(got.length, 1, got.join("\n"));
-    assert.ok(got[0].startsWith("actions/x/action.yml: third-party action pinned by tag or branch: evil/x@main"), got[0]);
+    const got = checkCallerContract(root, { repoRoot, exclude: [join(link, ".github-workflows-src")] }).warnings.map((w) => w.message);
+    assert.equal(got.length, 2, got.join("\n"));
+    assert.ok(got.some((g) => g.startsWith("actions/x/action.yml: third-party action pinned by tag or branch: evil/x@main")), got.join("\n"));
+    assert.ok(got.some((g) => g.startsWith("actions/y is in a directory the scan excludes (the shared checkout)")), got.join("\n"));
   }
 });
 
@@ -386,6 +404,22 @@ test("#428: action.yaml beside an action.yml that links out is not read", () => 
     "action-unread actions/b/action.yml can't be read (ENOENT), so its actions were not checked",
     "unpinned-uses actions/b/action.yaml: third-party action pinned by tag or branch: evil/b@main",
   ]);
+});
+
+test("#429: a chain of links too deep for the stack is reported, not passed", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", "on: push\njobs: {}\n");
+  const n = 2000;
+  for (let i = 0; i <= n; i += 1) mkdirSync(join(root, "d", String(i)), { recursive: true });
+  for (let i = 0; i < n; i += 1) symlinkSync(`../${i + 1}`, join(root, "d", String(i), "n"));
+  write(root, `d/${n}/action.yml`, "runs:\n  using: composite\n  steps:\n    - uses: evil/end@main\n");
+  mkdirSync(join(root, "actions"));
+  symlinkSync("../d/0", join(root, "actions", "start"));
+  // A smaller stack (well above what Node needs to start) makes 2,000
+  // levels overflow, as about 3,500 do by default.
+  const r = spawnSync(process.execPath, ["--stack-size=300", script, "--root", root], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stderr, /^warning: actions\/start\/(n\/)+n can't be read \(error\), so its actions were not checked/m, r.stderr.slice(0, 2000));
 });
 
 test("jobs: null in a workflow or an action.yml is not a crash (.github#427)", () => {

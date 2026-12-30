@@ -165,7 +165,9 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
       seen.add(real);
       names = readdirSync(real).sort();
     } catch (err) {
-      if (existsSync(dir)) skipped.push({ path: dir, reason: `can't be read (${err && err.code ? err.code : "error"})` });
+      // An error with no code (a RangeError from a very deep chain of
+      // links) is reported too, never passed silently (.github#429).
+      if (existsSync(dir) || !(err && err.code)) skipped.push({ path: dir, reason: `can't be read (${err && err.code ? err.code : "error"})` });
       return;
     }
     // The runner loads action.yml, and action.yaml only when there is no
@@ -174,7 +176,14 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
     let hasYml = false;
     try {
       hasYml = statSync(join(real, "action.yml")).isFile();
-    } catch {
+    } catch (err) {
+      // An error with no code (a RangeError from a very deep chain of
+      // links) leaves the answer unknown: report the directory instead of
+      // guessing (.github#429).
+      if (!(err && err.code)) {
+        skipped.push({ path: dir, reason: "can't be read (error)" });
+        return;
+      }
       hasYml = false;
     }
     for (const name of names) {
@@ -184,12 +193,15 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
       // Only a directory or an action file can hold an action: any other
       // entry that can't be resolved, or leads out, is not reported.
       let isDir = false;
+      let unknown = false;
       try {
         isDir = statSync(join(real, name)).isDirectory();
-      } catch {
+      } catch (err) {
         isDir = false;
+        unknown = !(err && err.code);
       }
-      const relevant = isDir || isActionName(name);
+      // An entry whose kind is unknown might hold an action: report it.
+      const relevant = isDir || unknown || isActionName(name);
       try {
         const target = realpathSync(join(real, name));
         if (!inside(target)) {
@@ -207,7 +219,7 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
           files.push(path);
         }
       } catch (err) {
-        if (relevant) skipped.push({ path, reason: `can't be read (${err && err.code ? err.code : "error"})` });
+        if (relevant || !(err && err.code)) skipped.push({ path, reason: `can't be read (${err && err.code ? err.code : "error"})` });
       }
     }
   };
