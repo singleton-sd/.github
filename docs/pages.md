@@ -288,7 +288,18 @@ inputs differ from a marketing site:
   be left out (.github#332). It copies each
   lockfile alone into an empty folder with its own `.npmrc`, which sends the
   token to `npm.pkg.github.com` only, and runs `pnpm fetch --ignore-scripts
-  --ignore-pnpmfile`. Then it uploads the filled pnpm store as an artifact
+  --ignore-pnpmfile` there as the project and workspace root (.github#343),
+  with empty user and global npm config and an empty `XDG_CONFIG_HOME`
+  (.github#312). `Set up pnpm`, whose `pnpm self-update` picks the pnpm
+  binary, runs with the same empty config. So config an earlier job left on
+  a reused runner is not read. The fetch drops every `npm_config_*` and
+  `pnpm_config_*` variable except proxy and CA settings, and the job fails
+  before `Set up pnpm` if the runner sets any other one. The exception is
+  `npm_config_store_dir`, spelled in lowercase, the pnpm store folder:
+  `Set up pnpm` points it at an empty folder, and the fetch drops it and
+  passes `--store-dir`. A self-hosted runner therefore sets any proxy or CA in its environment (`HTTPS_PROXY`,
+  `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, or `npm_config_https_proxy` and the
+  like), not in the runner user's `~/.npmrc`. Then it uploads the filled pnpm store as an artifact
   for seven days (a re-run of a failed visual job reuses it), as a tar so
   executable bits survive. `pages-visual.yml`
   downloads and unpacks it, and both builds run
