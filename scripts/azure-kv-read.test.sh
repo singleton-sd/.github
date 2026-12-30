@@ -70,7 +70,7 @@ run_read() {
   local outfile="$1"
   shift
   set +e
-  "$@" bash "$SCRIPT" >"$outfile" 2>&1
+  "$@" bash "${RUN_SCRIPT:-$SCRIPT}" >"$outfile" 2>&1
   local got=$?
   set -e
   printf '%s' "$got"
@@ -361,7 +361,7 @@ d = json.load(open(sys.argv[1])); d["names"]["TAR_OPTIONS"] = {"value": "opaque-
 open(sys.argv[2], "w").write(json.dumps(d))
 PY
 : >"$ENV_FILE"
-got="$(SCRIPT="$WORKDIR/pin/azure-kv-read.sh"; GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+got="$(RUN_SCRIPT="$WORKDIR/pin/azure-kv-read.sh" GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
   AZURE_OIDC_SECRETS="APP_CONNECTION_STRING=app-connection-string" run_read "$OUT")"
 if [ "$got" -ne 1 ] || ! grep -q "does not match the pin" "$OUT" || [ -s "$ENV_FILE" ]; then
   echo "FAIL: a rewritten env-allowlist.json must fail closed (exit $got)"
@@ -372,7 +372,7 @@ echo "OK a rewritten env-allowlist.json fails closed"
 # A missing allowlist fails closed
 cp "$SCRIPT" "$WORKDIR/kv-copy.sh"
 : >"$ENV_FILE"
-got="$(SCRIPT="$WORKDIR/kv-copy.sh"; GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+got="$(RUN_SCRIPT="$WORKDIR/kv-copy.sh" GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
   AZURE_OIDC_SECRETS="APP_CONNECTION_STRING=app-connection-string" run_read "$OUT")"
 if [ "$got" -ne 1 ] || ! grep -q "Could not read scripts/env-allowlist.json" "$OUT" || [ -s "$ENV_FILE" ]; then
   echo "FAIL: a missing env-allowlist.json must fail closed (exit $got)"
