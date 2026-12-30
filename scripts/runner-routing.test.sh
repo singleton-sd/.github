@@ -4,12 +4,13 @@
 # runners (.github#70): the singleton-home-1 amd64 runners by default, and
 # singleton-ci-docker (coolify-1, arm64) only for linux/arm64 image builds
 # (.github#120). self-* workflows run in this public repo and stay hosted.
+# Two exceptions, below: assets-publish.yml's npm job, and pages-deploy-app.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SKIP_RE='^\.github/workflows/self-[a-z-]+\.yml$'
 bad=0
 checked=0
-# The one exception: assets-publish.yml's npm job runs only for public repos
+# First exception: assets-publish.yml's npm job runs only for public repos
 # and always on ubuntu-latest, because npm Trusted Publishing supports only
 # cloud-hosted runners (.github#270). It stays exempt only while its if:
 # keeps the public-only gate, so a private caller can never land there.
@@ -19,11 +20,21 @@ hosted_ok() { # <file> <job>
   awk -v job="$2" '$0 == "  " job ":" {p=1; next} p && /^  [a-z]/ {exit} p && /^    if:/ {print; exit}' "$1" |
     grep -qF -- "&& ${PUBLIC_GATE} }}"
 }
+# Second exception: pages-deploy-app.yml reads a token that can edit every
+# Pages project, so its caller must not choose the runner (.github#463). Every
+# job there has exactly this line.
+# shellcheck disable=SC2016 # literal GitHub expression text, not a shell expansion
+FIXED_RUNNER='    runs-on: ${{ fromJSON(format('"'{0}'"', github.event.repository.private) == '"'true'"' && '"'"'["self-hosted","linux","amd64","singleton-home-1"]'"'"' || '"'"'["ubuntu-latest"]'"'"') }}'
 for f in .github/workflows/*.yml; do
   if [[ "$f" =~ $SKIP_RE ]]; then continue; fi
   grep -q '^  workflow_call:' "$f" || continue
   while IFS=$'\t' read -r job line; do
     checked=$((checked + 1))
+    if [ "$f" = .github/workflows/pages-deploy-app.yml ]; then
+      if [ "$line" = "$FIXED_RUNNER" ]; then echo "OK $f / $job: the caller cannot choose the runner (.github#463)"
+      else echo "FAIL $f / $job must use the fixed runner (.github#463): $line"; bad=1; fi
+      continue
+    fi
     case "$line" in
       *"inputs.runs_on"*|*"inputs.docker_runs_on"*) ;;
       "    runs-on: ubuntu-latest")
@@ -38,7 +49,7 @@ if [ "$checked" -lt 10 ]; then
   exit 1
 fi
 if [ "$bad" -ne 0 ]; then exit 1; fi
-echo "runner-routing: $checked jobs route by runs_on/docker_runs_on"
+echo "runner-routing: $checked jobs route by runs_on/docker_runs_on, or are an exception above"
 
 # lib-publish plan runs the tests: Redis or a docker: true caller sends it to
 # the Docker runner; tag, record and publish stay on runs_on.

@@ -174,6 +174,8 @@ elif edit == "client-id":
     job["with"]["client_id"] = "${{ inputs.storybook_azure_client_id }}"
 elif edit == "live":
     job["with"]["dry_run"] = False
+elif edit == "runner":
+    job["with"]["runs_on"] = "${{ inputs.runs_on }}"
 elif edit == "if":
     job["if"] = "${{ !cancelled() && needs.storybook-build.result == 'success' }}"
 elif edit == "concurrency":
@@ -196,6 +198,7 @@ expect_fail "$(sb_call sb-steps steps)" "only to call ./.github/workflows/pages-
 expect_fail "$(sb_call sb-perms permissions)" "exactly contents: read and id-token: write" "Cloudflare deploy job with wider permissions is refused"
 expect_fail "$(sb_call sb-functions functions)" "must be exactly DEPLOY_CALL_WITH" "Cloudflare deploy call turning on functions is refused"
 expect_fail "$(sb_call sb-client client-id)" "must be exactly DEPLOY_CALL_WITH" "Cloudflare deploy call without the deploy app default is refused"
+expect_fail "$(sb_call sb-runner runner)" "must be exactly DEPLOY_CALL_WITH" "Cloudflare deploy call passing a runner is refused"
 expect_fail "$(sb_call sb-if if)" "must be exactly DEPLOY_CALL_NEEDS" "Cloudflare deploy call with a looser if: is refused"
 expect_fail "$(sb_call sb-conc concurrency)" "must be exactly DEPLOY_CALL_NEEDS" "Cloudflare deploy call with another concurrency group is refused"
 expect_fail "$(sb_call sb-live live)" "must be exactly DEPLOY_CALL_WITH" "Cloudflare deploy call forcing a live deploy is refused"

@@ -734,9 +734,23 @@ When it deploys ([`scripts/pages-deploy-app-plan.mjs`](../scripts/pages-deploy-a
 | Trigger | Result |
 | --- | --- |
 | `push` or `workflow_dispatch` on `production_branch` | Production deploy |
-| `pull_request` from the same repository | Plans a preview on branch `pr-<number>`. **Do not call it there:** deployed pull request previews are retired ([above](#no-deployed-pull-request-previews)) and no pull request run may get the deploy token, so callers only build on pull requests and run the deploy job only for a push or dispatch on `main` (the `if:` in the examples). The login would fail anyway: the deploy app trusts `main` only |
+| `pull_request` from the same repository | Fails, unless `dry_run` (plans a preview on branch `pr-<number>`). Deployed pull request previews are retired ([above](#no-deployed-pull-request-previews)) and no pull request run may get the deploy token, so callers only build on pull requests and run the deploy job only for a push or dispatch on `main` (the `if:` in the examples) |
 | `pull_request` from a fork | Skipped (no token reaches fork code paths) |
-| Anything else | Fails, unless `dry_run` (preview plan on branch `dry-run`) |
+| `push` or `workflow_dispatch` on another ref | Fails, unless `dry_run` (preview plan on branch `dry-run`) |
+| Any other event, such as `pull_request_target` or `schedule` | Fails, dry run or not (#463) |
+
+**Projects.** The token can edit every Pages project on the account, so
+[`scripts/pages-deploy-app-projects.txt`](../scripts/pages-deploy-app-projects.txt)
+says which repository may deploy which project (#463). The `deploy` job of a
+real deploy checks it before the login and fails for a project that is not
+listed. A new app adds its line there in a reviewed PR; a dry run needs none,
+so a missing line shows only on the first real deploy. After adding it, start
+a new run once `v1` has the line: re-running the failed jobs uses the workflow
+version of the first attempt, with the old list.
+
+**Runner.** The workflow chooses it, dry runs included: `singleton-home-1` for
+a private repository, `ubuntu-latest` for a public one. The `runs_on` input
+has no effect (#463).
 
 Two jobs, neither runs caller code:
 
