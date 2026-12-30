@@ -20,6 +20,7 @@ for (const script of [
   "commands-stopped.mjs",
   "verify-artifacts.mjs",
   "git-data.mjs",
+  "npm-publish.mjs",
 ]) {
   test(`${script} runs through a symlinked path`, () => {
     const link = join(mkdtempSync(join(tmpdir(), "run-directly-")), "scripts");
@@ -34,8 +35,8 @@ for (const script of [
         `${path}: exit ${r.status}\n${r.stdout}${r.stderr}`,
       );
       // The script ran: it refuses the bad argument or the missing inputs.
-      // Not running at all would exit 0 with nothing on stderr.
-      assert.notEqual(r.stderr.trim(), "", `${path}: nothing on stderr`);
+      // Not running at all would exit 0 with no output.
+      assert.notEqual((r.stdout + r.stderr).trim(), "", `${path}: no output`);
     }
   });
 }
