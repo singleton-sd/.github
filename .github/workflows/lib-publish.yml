@@ -224,6 +224,10 @@ on:
 
 permissions: {}
 
+# npm and pnpm load no compiled code that an earlier job left in /tmp (#453).
+env:
+  NODE_DISABLE_COMPILE_CACHE: "1"
+
 jobs:
   # .github#142: opt-in docs-only skip. Runs no caller code: it checks out
   # the merge commit with depth 2 and compares it with its first parent.

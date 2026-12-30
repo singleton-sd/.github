@@ -61,6 +61,7 @@ runs:
       id: guard
       shell: bash
       env:
+        NODE_DISABLE_COMPILE_CACHE: "1"
         WORKING_DIRECTORY: ${{ inputs.working_directory }}
         PACKAGE_DIR: ${{ inputs.package_dir }}
       run: |
@@ -72,6 +73,7 @@ runs:
       id: publish
       shell: bash
       env:
+        NODE_DISABLE_COMPILE_CACHE: "1"
         ACCESS: ${{ inputs.access }}
         TAG: ${{ inputs.tag }}
         DRY_RUN: ${{ inputs.dry_run }}
@@ -87,6 +89,7 @@ runs:
     - name: Write job summary
       shell: bash
       env:
+        NODE_DISABLE_COMPILE_CACHE: "1"
         PKG_NAME: ${{ steps.guard.outputs.name }}
         PKG_VERSION: ${{ steps.publish.outputs.version }}
         TARBALL: ${{ steps.publish.outputs.tarball }}
