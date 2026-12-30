@@ -132,7 +132,7 @@ PY
 
 # pages-visual-deps.yml: the only token is the run's own, in one step that
 # runs no project code, on every pull request (Dependabot and forks too).
-python3 -I - "$ROOT/.github/workflows/pages-visual-deps.yml" "$T/fetch.sh" "$T/pm.sh" <<'PY' || fail "pages-visual-deps.yml token step"
+python3 -I - "$ROOT/.github/workflows/pages-visual-deps.yml" "$T/fetch.sh" "$T/pm.sh" "$T/prep.sh" <<'PY' || fail "pages-visual-deps.yml token step"
 import re, sys, yaml
 text = open(sys.argv[1]).read()
 wf = yaml.safe_load(text)
@@ -180,6 +180,19 @@ check = [s for s in job["steps"] if s.get("name") == "Check the pnpm version"][0
 setup = [s for s in job["steps"] if s.get("name") == "Set up pnpm"][0]
 assert check.get("id") == "pnpm", check.get("id")
 assert setup["with"].get("version") == "${{ steps.pnpm.outputs.version }}", setup["with"]
+# Set up pnpm (its pnpm self-update) reads no user or global config either
+# (.github#312): the empty config is made in the step just before it.
+prep = job["steps"][names.index("Set up pnpm") - 1]
+assert prep.get("name") == "Prepare empty npm config", prep.get("name")
+cfg = "${{ runner.temp }}/visual-deps-config"
+assert setup.get("env") == {"NPM_CONFIG_USERCONFIG": f"{cfg}/user.npmrc", "NPM_CONFIG_GLOBALCONFIG": f"{cfg}/global.npmrc", "XDG_CONFIG_HOME": f"{cfg}/xdg", "npm_config_store_dir": "${{ runner.temp }}/visual-deps-setup-store"}, setup.get("env")
+open(sys.argv[4], "w").write(prep["run"])
+# One allowlist in both places.
+def allow(text, where):
+    m = re.findall(r"# BEGIN npm-config-allow\n\s*case \"\$\{v,,\}\" in\n\s*([^\n]*)\) ;;\n", text)
+    assert len(m) == 1, (where, m)
+    return m[0]
+assert allow(prep["run"], "prep") == allow(run, "fetch"), "the two npm-config-allow lists differ"
 assert "artifact_name" in on["workflow_call"]["outputs"]
 up = [s for s in job["steps"] if "actions/upload-artifact@" in s.get("uses", "")]
 assert len(up) == 1 and up[0]["with"]["path"] == "${{ env.DEPS_TAR }}", up
@@ -190,7 +203,7 @@ PY
 mkdir -p "$T/bin" "$T/fe"
 cat >"$T/bin/pnpm" <<'SH'
 #!/usr/bin/env bash
-{ echo "pwd=$(pwd)"; echo "args=$*"; echo "files=$(ls -A | tr '\n' ' ')"; echo "token=${NODE_AUTH_TOKEN:-}"; echo "workspace=${NPM_CONFIG_WORKSPACE_DIR:-}"; } >>"$PNPM_LOG"
+{ echo "pwd=$(pwd)"; echo "args=$*"; echo "files=$(ls -A | tr '\n' ' ')"; echo "token=${NODE_AUTH_TOKEN:-}"; echo "workspace=${NPM_CONFIG_WORKSPACE_DIR:-}"; echo "userconfig=${NPM_CONFIG_USERCONFIG:-}"; env | grep -i -E '^(p?npm_config_[^=]*|xdg_config_home)=' | grep -v -E '^(NPM_CONFIG_USERCONFIG|NPM_CONFIG_GLOBALCONFIG|NPM_CONFIG_WORKSPACE_DIR|XDG_CONFIG_HOME)=' | grep -v -i -E '^p?npm_config_(https_proxy|http_proxy|proxy|noproxy|no_proxy|cafile|ca|strict_ssl)=' | sed 's/^/stray=/'; echo "proxy=${npm_config_https_proxy:-}"; echo "globalconfig=${NPM_CONFIG_GLOBALCONFIG:-}"; echo "xdg=${XDG_CONFIG_HOME:-}"; for f in "${NPM_CONFIG_USERCONFIG:-/nonexistent}" "${NPM_CONFIG_GLOBALCONFIG:-/nonexistent}"; do [ -f "$f" ] && [ ! -s "$f" ] && echo "empty=$f"; done; [ -d "${XDG_CONFIG_HOME:-/nonexistent}" ] && [ -z "$(ls -A "${XDG_CONFIG_HOME}")" ] && echo "emptydir=${XDG_CONFIG_HOME}"; } >>"$PNPM_LOG"
 store=""; while [ $# -gt 0 ]; do [ "$1" = --store-dir ] && store="$2"; shift; done
 mkdir -p "$store/v10/files/00" && printf '#!/bin/sh\n' >"$store/v10/files/00/bin-exec" && chmod +x "$store/v10/files/00/bin-exec"
 [ -z "${PNPM_FAIL:-}" ]
@@ -199,7 +212,8 @@ chmod +x "$T/bin/pnpm"
 fetch_run() {
   # repo_private working_directory [base]
   rm -rf "$T/fe/ws" "$T/fe/tmp" "$T/fe/log" "$T/fe/env"; mkdir -p "$T/fe/ws" "$T/fe/tmp"
-  (cd "$T/fe/ws" && eval "$4" && PATH="$T/bin:$PATH" PNPM_LOG="$T/fe/log" NODE_AUTH_TOKEN=tok RUNNER_TEMP="$T/fe/tmp" GITHUB_ENV="$T/fe/env" \
+  # shellcheck disable=SC2016 # a literal ${NODE_AUTH_TOKEN} in the planted _auth
+  (cd "$T/fe/ws" && eval "$4" && env PATH="$T/bin:$PATH" PNPM_LOG="$T/fe/log" NODE_AUTH_TOKEN=tok npm_config_userconfig="$T/planted.npmrc" Npm_Config_GlobalConfig="$T/planted.npmrc" pnpm_config_userconfig="$T/planted.npmrc" PNPM_CONFIG_GLOBALCONFIG="$T/planted.npmrc" npm_config_workspace_dir="$T/planted" pnpm_config_npmrc_auth_file="$T/planted.npmrc" PNPM_CONFIG_NPMRC_AUTH_FILE="$T/planted.npmrc" pnpm_config__auth='{"x":"${NODE_AUTH_TOKEN}"}' npm_config_registry=https://planted.invalid/ xdg_config_home="$T/planted" npm_config_https_proxy=http://proxy.invalid:3128 'npm_config_@singleton-sd:registry=https://planted.invalid/' 'pnpm_config_npmrc-auth-file=/planted' npm_config_strict_ssl=false NPM_CONFIG_STORE_DIR=/planted-store RUNNER_TEMP="$T/fe/tmp" GITHUB_ENV="$T/fe/env" \
     REPO_PRIVATE="$1" WORKING_DIRECTORY="$2" BASE_SHA="$3" bash "$T/fetch.sh") >"$T/out" 2>&1
 }
 lock_pub='lockfileVersion: 9.0'
@@ -208,6 +222,17 @@ fetch_run true apps/web "" "mkdir -p apps/web && echo '${lock_priv}' > apps/web/
 grep -qx "files=.npmrc package.json pnpm-lock.yaml " "$T/fe/log" || fail "the fetch folder must hold only the lockfile, the .npmrc and an empty package.json: $(cat "$T/fe/log")"
 [ "$(cat "$T/fe/tmp/visual-deps-pr/package.json")" = "{}" ] || fail "the fetch package.json must be {} (.github#343)"
 grep -qx "workspace=$T/fe/tmp/visual-deps-pr" "$T/fe/log" || fail "the fetch must pin NPM_CONFIG_WORKSPACE_DIR to its own folder (.github#343): $(cat "$T/fe/log")"
+# No user or global config from a reused runner (.github#312): empty files and
+# an empty XDG folder in RUNNER_TEMP.
+cfg="$T/fe/tmp/visual-deps-config"
+for want in "userconfig=$cfg/user.npmrc" "globalconfig=$cfg/global.npmrc" "xdg=$cfg/xdg" "empty=$cfg/user.npmrc" "empty=$cfg/global.npmrc" "emptydir=$cfg/xdg"; do
+  grep -qx "$want" "$T/fe/log" || fail "the fetch must run with empty user and global config ($want, .github#312): $(cat "$T/fe/log")"
+done
+# No other npm_config_* or pnpm_config_* setting reaches pnpm, in any case:
+# pnpm 11 takes a lowercase npm_config_userconfig over the uppercase one, and
+# pnpm_config_npmrc_auth_file over both. Proxy settings still do.
+if grep -q '^stray=' "$T/fe/log"; then fail "a planted npm or pnpm setting reached pnpm: $(grep '^stray=' "$T/fe/log")"; fi
+grep -qx "proxy=http://proxy.invalid:3128" "$T/fe/log" || fail "the runner's npm proxy setting must reach pnpm: $(cat "$T/fe/log")"
 grep -qx "args=fetch --store-dir $T/fe/tmp/visual-deps-store --ignore-scripts --ignore-pnpmfile" "$T/fe/log" || fail "fetch args: $(cat "$T/fe/log")"
 grep -qx "token=tok" "$T/fe/log" || fail "the fetch should see the token"
 # shellcheck disable=SC2016 # literal ${NODE_AUTH_TOKEN}
@@ -219,6 +244,40 @@ grep -q 'This repository is public' "$T/out" || fail "no public-repo error: $(ca
 [ ! -e "$T/fe/log" ] || fail "pnpm must not run in a public repo with @singleton-sd packages"
 fetch_run false . "" "echo '${lock_pub}' > pnpm-lock.yaml" || fail "a public repo with public packages should pass: $(cat "$T/out")"
 [ ! -s "$T/fe/tmp/visual-deps-pr/.npmrc" ] || fail "a public repo's fetch .npmrc must hold no token line: $(cat "$T/fe/tmp/visual-deps-pr/.npmrc")"
+# A pnpm rc left in the config folder by an earlier step is not read.
+fetch_run true . "" "echo '${lock_pub}' > pnpm-lock.yaml && mkdir -p '$T/fe/tmp/visual-deps-config/xdg/pnpm' && echo 'registry=https://planted.invalid/' > '$T/fe/tmp/visual-deps-config/xdg/pnpm/rc' && echo x > '$T/fe/tmp/visual-deps-config/user.npmrc'" || fail "fetch with a leftover config should pass: $(cat "$T/out")"
+grep -qx "emptydir=$T/fe/tmp/visual-deps-config/xdg" "$T/fe/log" || fail "a leftover pnpm rc must be removed before the fetch: $(cat "$T/fe/log")"
+grep -qx "empty=$T/fe/tmp/visual-deps-config/user.npmrc" "$T/fe/log" || fail "a leftover user.npmrc must be emptied: $(cat "$T/fe/log")"
+
+# "Prepare empty npm config": makes the empty config, and fails on any npm or
+# pnpm setting in the environment other than proxy and CA ones, in any case.
+prep_run() {
+  # shellcheck disable=SC2016 # expanded by the inner bash
+  env -i PATH="$PATH" RUNNER_TEMP="$T" "$@" bash -c 'mkdir -p "$RUNNER_TEMP/visual-deps-config/xdg/pnpm" && echo x > "$RUNNER_TEMP/visual-deps-config/xdg/pnpm/rc" && bash "$0"' "$T/prep.sh" >"$T/out" 2>&1
+}
+# The exact names Set up pnpm's env: replaces pass too.
+prep_run npm_config_https_proxy=http://p.invalid NPM_CONFIG_NOPROXY=localhost Pnpm_Config_CaFile=/x.pem NPM_CONFIG_USERCONFIG=/x NPM_CONFIG_GLOBALCONFIG=/x XDG_CONFIG_HOME=/x || fail "proxy and CA settings should pass: $(cat "$T/out")"
+for f in user.npmrc global.npmrc; do
+  if [ ! -f "$T/visual-deps-config/$f" ] || [ -s "$T/visual-deps-config/$f" ]; then fail "prepare must make an empty $f"; fi
+done
+if [ ! -d "$T/visual-deps-config/xdg" ] || [ -n "$(ls -A "$T/visual-deps-config/xdg")" ]; then fail "prepare must leave an empty xdg folder"; fi
+# The pnpm store folder passes in the one spelling Set up pnpm's env:
+# replaces (.github#362): singleton-ci-docker sets it. Proxy and CA
+# settings still pass with it; other spellings and names still fail.
+mkdir -p "$T/visual-deps-setup-store/left"
+prep_run npm_config_store_dir=/s || fail "npm_config_store_dir should pass: $(cat "$T/out")"
+if [ -e "$T/visual-deps-setup-store" ]; then fail "prepare must remove a leftover setup store"; fi
+prep_run npm_config_store_dir=/s npm_config_https_proxy=http://p.invalid NPM_CONFIG_CAFILE=/x.pem || fail "store dir with proxy and CA should pass: $(cat "$T/out")"
+for bad in NPM_CONFIG_STORE_DIR=/s Npm_Config_Store_Dir=/s npm_config_store_dir_x=/s npm_config_store=/s pnpm_config_store_dir=/s npm_config_registry=https://x.invalid/ NPM_CONFIG_REGISTRY=https://x.invalid/ Npm_Config_Registry=https://x.invalid/ npm_config__authToken=t NPM_CONFIG__AUTHTOKEN=t npm_config__authtoken=t; do
+  if prep_run npm_config_store_dir=/s "$bad"; then fail "prepare must refuse ${bad%%=*} beside npm_config_store_dir"; fi
+  grep -q "^::error::The runner environment sets ${bad%%=*}\." "$T/out" || fail "no stray error naming ${bad%%=*}: $(cat "$T/out")"
+done
+for bad in npm_config_userconfig=/x npm_config_globalconfig=/x PNPM_CONFIG_USERCONFIG=/x pnpm_config_npmrc_auth_file=/x PNPM_CONFIG_NPMRC_AUTH_FILE=/x 'pnpm_config__auth={}' npm_config_registry=https://x.invalid/ Npm_Config_Workspace_Dir=/x 'npm_config_@singleton-sd:registry=https://x.invalid/' 'pnpm_config_npmrc-auth-file=/x' npm_config_strict_ssl=false; do
+  if prep_run "$bad"; then fail "prepare must refuse ${bad%%=*}"; fi
+  grep -q "^::error::The runner environment sets ${bad%%=*}\." "$T/out" || fail "no stray error naming ${bad%%=*}: $(cat "$T/out")"
+done
+rm -rf "$T/visual-deps-config"
+
 # Workspace: the nearest parent's lockfile.
 fetch_run true apps/web "" "mkdir -p apps/web && echo '${lock_pub}' > pnpm-lock.yaml" || fail "workspace root lockfile should pass: $(cat "$T/out")"
 grep -qx "pwd=$T/fe/tmp/visual-deps-pr" "$T/fe/log" || fail "workspace fetch dir"
@@ -240,7 +299,7 @@ for good in '{"packageManager":"pnpm@10.33.4"}' '{"packageManager":"pnpm@10.0.0+
   pm "$good" || fail "packageManager ${good} should pass: $(cat "$T/out")"
 done
 # The version output is the plain X.Y.Z, without the hash (.github#332).
-pm '{"packageManager":"pnpm@10.0.0+sha512.abc123"}' && [ "$(cat "$T/pm.out")" = "version=10.0.0" ] || fail "version output: $(cat "$T/pm.out")"
+if ! pm '{"packageManager":"pnpm@10.0.0+sha512.abc123"}' || [ "$(cat "$T/pm.out")" != "version=10.0.0" ]; then fail "version output: $(cat "$T/pm.out")"; fi
 pm '{"packageManager":"pnpm@11.2.0","devEngines":{"packageManager":{"name":"pnpm","version":"11.2.0"}}}' || fail "a matching devEngines should pass: $(cat "$T/out")"
 [ "$(cat "$T/pm.out")" = "version=11.2.0" ] || fail "version output with devEngines: $(cat "$T/pm.out")"
 pm '{"packageManager":"pnpm@10.0.0","devEngines":{"runtime":{"name":"node"}}}' || fail "devEngines without packageManager should pass: $(cat "$T/out")"

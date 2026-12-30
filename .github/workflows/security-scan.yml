@@ -365,6 +365,7 @@ jobs:
           node .github-workflows-src/scripts/check-caller-contract.mjs \
             --root "${SCAN_ROOT}" \
             --repo-root "${GITHUB_WORKSPACE}" \
+            --exclude "${GITHUB_WORKSPACE}/.github-workflows-src" \
             --banned-steps .github-workflows-src/scripts/banned-steps.json \
             --enforce-banned-steps "${ENFORCE_BANNED_STEPS}" \
             --json-out "${json}"
