@@ -330,6 +330,16 @@ test("#428: a start directory linking to a parent is reported, not walked", () =
   symlinkSync(".", join(repo, "sub", "actions"));
   const got = checkCallerContract(join(repo, "sub"), { repoRoot: repo }).warnings.map((w) => `${w.rule} ${w.message.split(" (a warning")[0]}`);
   assert.deepEqual(got, ["action-unread sub/actions is a symbolic link to a parent directory, so its actions were not checked"]);
+  // A nested link back to the scan root, through a start directory that
+  // leads elsewhere in the checkout.
+  const repo2 = tempRoot();
+  write(repo2, "sub/.github/workflows/ci.yml", "on: push\njobs: {}\n");
+  write(repo2, "sub/vendor/x/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: evil/vendor@main\n");
+  write(repo2, "shared/actions/ok/action.yml", `runs:\n  using: composite\n  steps:\n    - uses: ${PIN}\n`);
+  symlinkSync("../shared/actions", join(repo2, "sub", "actions"));
+  symlinkSync("../../sub", join(repo2, "shared", "actions", "up"));
+  const got2 = checkCallerContract(join(repo2, "sub"), { repoRoot: repo2 }).warnings.map((w) => `${w.rule} ${w.message.split(" (a warning")[0]}`);
+  assert.deepEqual(got2, ["action-unread sub/actions/up is a symbolic link to a parent directory, so its actions were not checked"]);
 });
 
 test("#428: the shared checkout security-scan adds is excluded from the walk and from uses: ./", () => {

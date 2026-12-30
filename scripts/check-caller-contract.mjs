@@ -157,7 +157,9 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
       if (start) startReal = real;
       // A link up to a parent (actions/all -> ..) would walk the whole
       // checkout, the shared one security-scan adds included: report it.
-      else if (startReal.startsWith(real + sep)) {
+      // A nested link back to the scan root is one too, wherever the start
+      // directory led (.github#429).
+      else if (startReal.startsWith(real + sep) || within(realScan, real)) {
         skipped.push({ path: dir, reason: "is a symbolic link to a parent directory" });
         return;
       }
@@ -292,7 +294,10 @@ function resolveLocalAction(root, uses, exclude = []) {
 }
 
 // security-scan's own checkout of this repository sits inside the
-// caller's workspace; its actions are not the caller's (.github#428).
+// caller's workspace; its actions are not the caller's (.github#428). A
+// reference into it is still reported, not skipped: a caller that commits
+// files at that path runs them in its own CI, while the scan sees this
+// repository's copy (.github#429).
 const EXCLUDED_REASON = "is in a directory the scan excludes (the shared checkout)";
 
 // A real path, or the resolved path when it can't be resolved (.github#428:
