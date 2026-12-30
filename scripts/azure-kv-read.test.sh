@@ -284,10 +284,10 @@ for case in "env NODE_AUTH_TOKEN" "output TAR_OPTIONS"; do
 done
 echo "OK refuses a tool's options name in GITHUB_ENV only"
 
-# .github#436 and #440: PREFIX (npm's global prefix) and SYSTEM_WGETRC (wget's system rc) fail in GITHUB_ENV; a name
+# .github#436 and #440: PREFIX, DESTDIR (npm's global prefix) and SYSTEM_WGETRC (wget's system rc) fail in GITHUB_ENV; a name
 # not in scripts/env-allowlist.json warns and is still exported for one release; a listed name, and any step output,
 # exports with no warning
-for name in PREFIX SYSTEM_WGETRC; do
+for name in PREFIX DESTDIR SYSTEM_WGETRC; do
   : >"$ENV_FILE"
   got="$(GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
     AZURE_OIDC_SECRETS="${name}=app-connection-string" run_read "$OUT")"
@@ -297,7 +297,19 @@ for name in PREFIX SYSTEM_WGETRC; do
     exit 1
   fi
 done
-echo "OK refuses PREFIX and SYSTEM_WGETRC in GITHUB_ENV"
+echo "OK refuses PREFIX, DESTDIR and SYSTEM_WGETRC in GITHUB_ENV"
+# with CDPATH set, a relative path to the script still finds the list
+: >"$ENV_FILE"
+got=0
+(cd "$(dirname "$SCRIPT")/.." && CDPATH="$PWD" GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" \
+  KEY_VAULT_NAME="example-vault" AZURE_OIDC_SECRETS="PREFIX=app-connection-string" \
+  bash "scripts/$(basename "$SCRIPT")") >"$OUT" 2>&1 || got=$?
+if [ "$got" -ne 1 ] || ! grep -q "is refused by scripts/env-allowlist.json" "$OUT"; then
+  echo "FAIL: with CDPATH set the script must still read its list (exit $got)"
+  cat "$OUT"
+  exit 1
+fi
+echo "OK finds the list with CDPATH set"
 : >"$ENV_FILE"
 got="$(GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
   AZURE_OIDC_SECRETS="APP_CONNECTION_STRING=app-connection-string" run_read "$OUT")"

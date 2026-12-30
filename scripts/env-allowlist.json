@@ -18,6 +18,7 @@
     "GIT_.*",
     "PREFIX",
     "SYSTEM_WGETRC",
+    "DESTDIR",
     "GITHUB_.*",
     "RUNNER_.*",
     "ACTIONS_.*"

@@ -11,6 +11,6 @@
   `AZURE_CLIENT_ID`) whose value is not a GUID, warn and then fail in the
   same way (.github#443). A listed name still goes through the tool-options
   check. The script pins the file's sha256, so the list can't change without
-  a review of the script. `PREFIX` (npm's global prefix) and `SYSTEM_WGETRC`
-  (wget's system rc) now fail both here and in the id-token-jobs check,
+  a review of the script. `PREFIX` and `DESTDIR` (npm's global prefix) and
+  `SYSTEM_WGETRC` (wget's system rc) now fail both here and in the id-token-jobs check,
   since each makes npm or wget run a program from a downloaded file.
