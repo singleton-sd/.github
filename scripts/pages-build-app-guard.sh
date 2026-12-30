@@ -19,7 +19,7 @@ SCRIPT_NAME='^[A-Za-z0-9:_-]+$'
 ARTIFACT='^[A-Za-z0-9._-]+$'
 BROWSERS='^(chromium|firefox|webkit)( (chromium|firefox|webkit))*$'
 # Only keys meant for the browser bundle: PUBLIC_ or <X>_PUBLIC_.
-PREFIX='^([A-Z][A-Z0-9_]*_)?PUBLIC_$'
+PUBLIC_NAME_RE='^([A-Z][A-Z0-9_]*_)?PUBLIC_$'
 
 check_script() {
   local name="$1" value="$2" optional="${3:-}"
@@ -66,7 +66,7 @@ for raw in "${parts[@]}"; do
   p="${raw#"${raw%%[![:space:]]*}"}"
   p="${p%"${p##*[![:space:]]}"}"
   [ -z "$p" ] && continue
-  if [[ ! "$p" =~ $PREFIX ]]; then
+  if [[ ! "$p" =~ $PUBLIC_NAME_RE ]]; then
     fail "app_config_key_prefixes entry '${p}' is not allowed. Only PUBLIC_ or <NAME>_PUBLIC_ prefixes reach a browser bundle."
   fi
   kept=$((kept + 1))
