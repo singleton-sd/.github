@@ -1801,6 +1801,16 @@ print("missing in azure-kv-read.sh:", bad) if bad else None
 sys.exit(1 if bad else 0)
 PY
 echo "OK azure-kv-read.sh refuses every name DANGER refuses"
+# .github#440: env-allowlist.json may only list names the checker would also accept (it can add refusals, never
+# remove one)
+python3 - "$CHECK" "$ROOT/scripts/env-allowlist.json" <<'PY' || fail "env-allowlist.json lists a name DANGER refuses"
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("c", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+bad = [n for n in json.load(open(sys.argv[2]))["names"] if m.DANGER.match(n)]
+print("refused by DANGER:", bad) if bad else None
+sys.exit(1 if bad else 0)
+PY
+echo "OK env-allowlist.json lists no name DANGER refuses"
 # .github#418 round 2: sh is refused outright, and node only from a NODE_REVIEWED file
 for steps in \
   $'      - run: |\n          node <<\'EOT\'\n          console.log(1)\n          EOT' \

@@ -58,16 +58,19 @@ validate_env_name() {
   if [ "${WRITE_TO}" != env ]; then
     return
   fi
-  # .github#440: one allowlist of env names for jobs that hold a write token. A listed name passes; an
+  # .github#440: one allowlist of env names for jobs that hold a write token. A listed name goes on to the checks below; an
   # always_refused one fails; any other name warns for one release, then fails (Pato, 30 Dec 2026: warn, then
   # refuse). The file is read from beside this script only, never from a path the caller sets.
+  # A listed name still goes through the tool-options check below: the allowlist only adds refusals.
   case "$(allowlist_status "$n")" in
-    listed) return ;;
+    listed:opaque-secret) ;;
+    listed:id) ID_NAMES+=("$n") ;;
+    listed:literal) fail "ENV_NAME '${n}' takes a literal value from workflow text only (scripts/env-allowlist.json), never from Key Vault." ;;
     refused) fail "ENV_NAME '${n}' is refused by scripts/env-allowlist.json; pick another name." ;;
     unlisted)
       echo "::warning::ENV_NAME '${n}' is not in singleton-sd/.github scripts/env-allowlist.json. A later release refuses it (.github#440): add it there by PR, with the reason, or use a step output." >&2
       ;;
-    *) fail "Could not read scripts/env-allowlist.json." ;;
+    *) fail "Could not read scripts/env-allowlist.json, or its content does not match the pin in azure-kv-read.sh." ;;
   esac
   if [[ "$n" =~ ^(GIT_(CONFIG_COUNT|CONFIG_KEY_[0-9]+|CONFIG_VALUE_[0-9]+|TERMINAL_PROMPT|CEILING_DIRECTORIES|AUTH_TOKEN|(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|HTTP_LOW_SPEED_(LIMIT|TIME)|LFS_SKIP_SMUDGE)|GH_TOKEN|GH_REPO|GH_PROMPT_DISABLED|GH_NO_UPDATE_NOTIFIER|NODE_AUTH_TOKEN|AZURE_(CLIENT_ID|TENANT_ID|SUBSCRIPTION_ID))$ ]]; then
     return
@@ -78,16 +81,24 @@ validate_env_name() {
 }
 
 ALLOWLIST_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/env-allowlist.json"
-# Prints listed, refused or unlisted for one name; exits non-zero if the file is missing or malformed.
+# Pinned: an earlier step in the job could rewrite the JSON, but not this script without the id-token check seeing
+# it (.github#440). Change the list and this pin together; azure-kv-read.test.sh checks they match.
+ALLOWLIST_SHA256=b7ad22958ab60082a9a3cd54a1862a05cba381ea2994b658aa1a3b5da3a0e31e
+ID_NAMES=()
+# Prints listed:<value kind>, refused or unlisted for one name; exits non-zero if the file is missing, malformed or
+# does not match the pin.
 allowlist_status() {
-  python3 -I - "$ALLOWLIST_FILE" "$1" <<'PY'
-import json, re, sys
-d = json.load(open(sys.argv[1]))
-n = sys.argv[2]
-if any(re.fullmatch(p, n) for p in d["always_refused"]):
+  python3 -I - "$ALLOWLIST_FILE" "$ALLOWLIST_SHA256" "$1" <<'PY'
+import hashlib, json, re, sys
+raw = open(sys.argv[1], "rb").read()
+if hashlib.sha256(raw).hexdigest() != sys.argv[2]:
+    sys.exit(1)
+d = json.loads(raw)
+n = sys.argv[3]
+if any(re.fullmatch(p, n) for p in d["always_refused"] + d["literal_exceptions"]["names"]):
     print("refused")
 elif n in d["names"]:
-    print("listed")
+    print("listed:" + d["names"][n]["value"])
 else:
     print("unlisted")
 PY
@@ -187,6 +198,11 @@ for i in "${!env_names[@]}"; do
   if [ -z "$value" ]; then
     fail "Key Vault secret '${secret_name}' in vault '${KEY_VAULT_NAME}' is empty."
   fi
+  for id_name in "${ID_NAMES[@]}"; do
+    if [ "$id_name" = "$env_name" ] && [[ ! "$value" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]]; then
+      fail "Key Vault secret '${secret_name}' for ${env_name} is not a GUID."
+    fi
+  done
   export_env "$env_name" "$value"
   echo "Read Key Vault secret name ${secret_name} from vault ${KEY_VAULT_NAME}."
 done

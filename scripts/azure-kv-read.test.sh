@@ -321,7 +321,7 @@ for case in "env CLOUDFLARE_API_TOKEN" "output APP_CONNECTION_STRING"; do
   rm -f "$out_file"
 done
 echo "OK warns on a name not in env-allowlist.json, not on a listed name or an output"
-# Every always_refused pattern already fails in validate_env_name (the allowlist can only add refusals)
+# Every always_refused and literal-only pattern fails
 python3 -I - "$ROOT/scripts/env-allowlist.json" <<'PY' | while read -r name; do
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -338,6 +338,37 @@ PY
   fi
 done
 echo "OK every always_refused and literal-only name fails"
+# A name marked literal (GH_REPO) never comes from Key Vault; an id name needs an id-shaped value
+printf '%s' "00000000-1111-2222-3333-444444444444" >"$SECRET_STORE/client-id"
+for case in "GH_REPO app-connection-string 1" "AZURE_CLIENT_ID app-connection-string 1" "AZURE_CLIENT_ID multi-line-secret 1" "AZURE_CLIENT_ID client-id 0"; do
+  read -r name secret want <<<"$case"
+  : >"$ENV_FILE"
+  got="$(GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+    AZURE_OIDC_SECRETS="${name}=${secret}" run_read "$OUT")"
+  if [ "$got" -ne "$want" ] || { [ "$want" -eq 1 ] && grep -q "${name}<<" "$ENV_FILE"; }; then
+    echo "FAIL: ${name}=${secret} expected exit ${want}, got ${got}"
+    cat "$OUT"
+    exit 1
+  fi
+done
+echo "OK a literal name fails from Key Vault, and an id name needs an id value"
+# The allowlist is pinned: a rewritten env-allowlist.json fails closed
+mkdir -p "$WORKDIR/pin"
+cp "$SCRIPT" "$WORKDIR/pin/azure-kv-read.sh"
+python3 -I - "$ROOT/scripts/env-allowlist.json" "$WORKDIR/pin/env-allowlist.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["names"]["TAR_OPTIONS"] = {"value": "opaque-secret", "why": "planted"}
+open(sys.argv[2], "w").write(json.dumps(d))
+PY
+: >"$ENV_FILE"
+got="$(SCRIPT="$WORKDIR/pin/azure-kv-read.sh"; GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+  AZURE_OIDC_SECRETS="APP_CONNECTION_STRING=app-connection-string" run_read "$OUT")"
+if [ "$got" -ne 1 ] || ! grep -q "does not match the pin" "$OUT" || [ -s "$ENV_FILE" ]; then
+  echo "FAIL: a rewritten env-allowlist.json must fail closed (exit $got)"
+  cat "$OUT"
+  exit 1
+fi
+echo "OK a rewritten env-allowlist.json fails closed"
 # A missing allowlist fails closed
 cp "$SCRIPT" "$WORKDIR/kv-copy.sh"
 : >"$ENV_FILE"
