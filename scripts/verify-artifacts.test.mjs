@@ -1,7 +1,7 @@
 // verify-artifacts.mjs refuses an artifact whose shape could make a later
 // step of a token job read or write somewhere else (.github#449).
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,9 +14,13 @@ import { errorText, escapeData, runnerCommands } from './workflow-command.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./verify-artifacts.mjs', import.meta.url));
 
+const made = [];
+test.after(() => made.forEach((temp) => rmSync(temp, { recursive: true, force: true })));
+
 /** A RUNNER_TEMP with an artifact folder holding index.html. */
 function setup() {
   const temp = mkdtempSync(path.join(tmpdir(), 'verify-artifacts-'));
+  made.push(temp);
   const dir = path.join(temp, 'in');
   mkdirSync(dir);
   writeFileSync(path.join(dir, 'index.html'), 'hi');
@@ -131,6 +135,7 @@ for (const [label, make, pattern] of [
   ['capital sharp s beside sharp s', (d) => { writeFileSync(path.join(d, 'STRA\u1e9eE'), ''); writeFileSync(path.join(d, 'stra\u00dfe'), ''); }, /are one name/],
   ['a newline in a name', (d) => writeFileSync(path.join(d, 'x\n::set-output name=a::b'), ''), /control character/],
   ...['\u0001', '\t', '\r', '\u001f', '\u007f', '\u0085', '\u009f', '\u2028', '\u2029'].map((c) => [`U+${c.charCodeAt(0).toString(16)} in a name`, (d) => writeFileSync(path.join(d, `x${c}y`), ''), /control character/]),
+  ['a stream name', (d) => writeFileSync(path.join(d, 'index.html::$DATA'), ''), /"index\.html::\$DATA" has a colon/],
   ['a backslash in a name', (d) => writeFileSync(path.join(d, '..\\x'), ''), /a backslash/],
   ['a legacy command in a name', (d) => writeFileSync(path.join(d, '##[add-path]x'), ''), /"##\["/],
   ['a name of three dots', (d) => writeFileSync(path.join(d, '...'), ''), /only dots/],
@@ -241,6 +246,7 @@ for (const [label, tar, pattern] of [
   ['a file that is also a folder', tarOf(entry('a'), entry('a/b')), /more than once/],
   ['a folder that is also a file', tarOf(entry('a/b'), entry('a')), /more than once/],
   ['names that differ in case', tarOf(entry('A/x'), entry('a/y')), /one name on some file systems/],
+  ['a stream name', tarOf(entry('a'), entry('a::$DATA')), /has a colon in its name/],
   ['.git/config', tarOf(entry('.git/config')), /part git reads/],
   ['a setuid file', tarOf(entry('a', { mode: 0o4755 })), /setuid or setgid/],
   ['a file name with a trailing slash', tarOf(entry('a/')), /not a plain relative path/],
@@ -348,9 +354,58 @@ test('a broken gzip and one that unpacks too large are refused', () => {
   }
 });
 
+test('an empty ARTIFACT_ARCHIVE is refused, and only an unset one means no archive', () => {
+  const s = setup();
+  writeFileSync(path.join(s.dir, 'site.tar'), tarOf(entry('../x')));
+  refused(run(s, { ARTIFACT_ARCHIVE: '' }), /ARTIFACT_ARCHIVE is set but empty/);
+  refused(runCli(s, { ARTIFACT_ARCHIVE: '' }), /ARTIFACT_ARCHIVE is set but empty/);
+  assert.equal(run(s).status, 0);
+});
+
+test('a command-line argument is refused before anything is checked', () => {
+  const s = setup();
+  const r = spawnSync(process.execPath, [SCRIPT, s.dir], { encoding: 'utf8', env: { PATH: process.env.PATH, ...envOf(s) } });
+  refused({ status: r.status, out: r.stdout, err: r.stderr }, /takes no arguments/);
+  assert.equal(r.stdout, '');
+});
+
+test('an archive with + in its name, as npm pack writes for a version with build data', () => {
+  const { r } = unpackCase(tarOf(entry('package/a')), 'x-y-1.0.0+b.tar');
+  assert.equal(r.status, 0, r.err);
+});
+
+test('every archive error names the archive', () => {
+  const whole = gzipSync(tarOf(entry('a')));
+  for (const bytes of [whole.subarray(0, whole.length - 12), tarOf(entry('a', { patch: (h) => h.write('9', 100) })), tarOf(entry('a:b'))]) {
+    refused(unpackCase(bytes, 'site.tgz').r, /^::error::site\.tgz: ./);
+  }
+});
+
+test('an error in the unpacked folder names the archive too', () => {
+  const s = setup();
+  const out = path.join(s.temp, 'verified-x');
+  mkdirSync(path.join(out, '.git'), { recursive: true });
+  assert.throws(() => main({ ...envOf(s), ARTIFACT_ARCHIVE: 'site.tar' }, () => {}, () => out), /^Error: site\.tar: "\.git" has a part/);
+});
+
+test('a RUNNER_TEMP that does not exist gives a plain message', () => {
+  const s = setup();
+  refused(run({ ...s, temp: path.join(s.temp, 'none') }), /ARTIFACT_DIR/);
+});
+
+test('a setgid RUNNER_TEMP is named, not the artifact', () => {
+  const s = setup();
+  chmodSync(s.temp, 0o2755);
+  refused(run(s), /RUNNER_TEMP itself has the setgid bit/);
+});
+
 test('ARTIFACT_ARCHIVE is a plain file name, and GITHUB_OUTPUT must be set', () => {
   const s = setup();
-  for (const name of ['../x.tar', 'a/b.tar', '/x.tar', '-x.tar', 'x.zip', 'x.tar\n']) refused(run(s, { ARTIFACT_ARCHIVE: name }), /ARTIFACT_ARCHIVE must be/);
-  refused(run(s, { ARTIFACT_ARCHIVE: 'missing.tar' }), /ENOENT/);
+  for (const name of ['../x.tar', 'a/b.tar', '/x.tar', '-x.tar', 'x.zip', 'x.tar\n']) refused(run(s, { ARTIFACT_ARCHIVE: name }), /ARTIFACT_ARCHIVE ".+" must be/);
+  refused(run(s, { ARTIFACT_ARCHIVE: 'missing.tar' }), /missing\.tar: no such file in ARTIFACT_DIR/);
+  mkdirSync(path.join(s.dir, 'd.tar'));
+  symlinkSync('nowhere', path.join(s.temp, 'l.tar'));
+  refused(run(s, { ARTIFACT_ARCHIVE: 'd.tar' }), /d\.tar: not a file/);
+  assert.throws(() => unpack(path.join(s.temp, 'l.tar'), s.temp), /not a file/);
   refused(run(s, { ARTIFACT_ARCHIVE: 'x.tar', GITHUB_OUTPUT: '' }), /GITHUB_OUTPUT is not set/);
 });
