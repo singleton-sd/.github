@@ -40,7 +40,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeSync } from 'node:fs';
 import path from 'node:path';
-import { checkFileName, readManifest } from './lib-publish-verify.mjs';
+import { checkFileName, checkPublishFields, readManifest } from './lib-publish-verify.mjs';
 import { runDirectly } from './run-directly.mjs';
 import { errorText, escapeData, withCommandsStopped } from './workflow-command.mjs';
 
@@ -93,9 +93,7 @@ export function checkManifest(manifest, { NAME, VERSION, DIST_TAG, ACCESS, PROVE
   if (manifest.name !== NAME || manifest.version !== VERSION) {
     throw new Error(`The tarball holds ${JSON.stringify(manifest.name)} ${JSON.stringify(manifest.version)}, not ${NAME} ${VERSION}.`);
   }
-  for (const key of ['tag', 'dist', 'deprecated']) {
-    if (Object.hasOwn(manifest, key)) throw new Error(`package.json has a top-level "${key}", which npm would use to publish: remove it.`);
-  }
+  checkPublishFields(manifest);
   const config = manifest.publishConfig;
   if (config === undefined) return;
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('publishConfig must be an object.');

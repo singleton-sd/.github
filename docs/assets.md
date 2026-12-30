@@ -274,8 +274,12 @@ call, because artifact names must be unique within a run.
   archive and its checksum.
 - `npm` and `pages` hold `id-token: write`, check out only this repository's
   tooling, install nothing and verify the artifact (`scripts/assets-publish.mjs
-  verify`: exact file list, tarball `package.json` name and version, archive
-  checksum) before using it.
+  verify`: exact file list, tarball `package.json` name and version, every
+  entry of the tarball, no top-level `tag`, `dist` or `deprecated` in its
+  `package.json` (npm would use them whatever its flags say, .github#464), a
+  `publishConfig` with only `registry` (npmjs or GitHub Packages), `access`,
+  `provenance`, `directory`, `executableFiles` or `linkDirectory`,
+  archive checksum) before using it.
 - `npm` publishes with `--ignore-scripts` and refuses an auth `.npmrc`. A
   version already on npm with the same integrity is a no-op; with other
   contents it fails.

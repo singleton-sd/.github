@@ -90,6 +90,18 @@ grep -q "private: true" "$out" || {
 rm -f "$out"
 echo "OK rejects private: true"
 
+for key in tag dist deprecated; do
+  field="$WORKDIR/field-$key"
+  write_pkg "$field" "{ \"name\": \"@singleton-sd-selftest/field\", \"version\": \"1.0.0\", \"$key\": \"latest\" }"
+  out="$(assert_exit 1 "top-level $key" WORKING_DIRECTORY="$field" ACTIONS_ID_TOKEN_REQUEST_URL="https://example.test/idtoken")"
+  grep -q "has a top-level \"$key\"" "$out" || {
+    echo "FAIL: expected the top-level $key error"
+    cat "$out"
+    exit 1
+  }
+done
+echo "OK rejects a top-level tag, dist or deprecated (.github#464)"
+
 missing_name="$WORKDIR/missing-name"
 write_pkg "$missing_name" '{ "version": "1.0.0" }'
 out="$(assert_exit 1 "missing name" WORKING_DIRECTORY="$missing_name" ACTIONS_ID_TOKEN_REQUEST_URL="https://example.test/idtoken")"

@@ -587,7 +587,7 @@ def code_problems(lang, code, github_script=False, reviewed_exec=False):
     if lang.startswith("python") and re.search(r"\b(?:getoutput|getstatusoutput|system|popen|spawn\w*|exec[lv]\w*|startfile)\s*\(", code):
         out.append(f"{lang} code runs a command through a shell or os.exec* (getoutput, system, popen, …)")
     if lang == "node" and re.search(r"""\brequire\s*\(\s*(?!['"][^'"`$]*['"]\s*\))|\bcreateRequire\b|\bmodule\.paths\b|\b_initPaths\b|\bModule\._""", code):
-        out.append(f"{lang} code loads a module named at run time or changes where modules load from")
+        out.append(NAMED_AT_RUN_TIME)
     if lang.startswith("python") and re.search(r"\bsys\.(?:path|meta_path|path_hooks|modules)\b|\bsite\.addsitedir\b|\b__import__\b", code):
         out.append(f"{lang} code changes where modules load from (sys.path, sys.modules, site)")
     if not reviewed_exec:
@@ -1738,6 +1738,7 @@ def git_setting_ok(key, value):
 
 
 SAFE_FD = re.compile(r"^(?:[0-9]+|-)$")
+NAMED_AT_RUN_TIME = "node code loads a module named at run time or changes where modules load from"
 CODE_ENV_REVIEWED = {"scripts/app-config-apply.mjs"}
 # code that writes files: where each one writes (reviewed). An int is the argument (after the script) whose
 # folder it writes into: that word is then recorded as the write. None: only $GITHUB_OUTPUT, $GITHUB_ENV,
@@ -1768,8 +1769,10 @@ DYNAMIC_EXPORT_REVIEWED = {"scripts/git-auth-include.sh", "scripts/pages-publish
 NODE_REVIEWED = {
     # GITHUB_ENV/OUTPUT/STEP_SUMMARY appends of PUBLIC_ settings; no process; imports workflow-command.mjs
     "scripts/app-config-apply.mjs": "c29df2c598f810110b3f8e2837b88adc262616fb582e3bef6c0ee5c188ba388d",
-    # git reads and tar -xO (CODE_EXEC_REVIEWED)
-    "scripts/assets-publish.mjs": "996dd2cb34b642aadad773c0d6bb6e8ce5ece02994e885a49806c119de9e545e",
+    # git reads (CODE_EXEC_REVIEWED); imports lib-publish-verify.mjs, run-directly.mjs and workflow-command.mjs
+    "scripts/assets-publish.mjs": "0b9bd187dfb099b595807e6ce53e390b933df498775a3e47c3d5faec4574ade9",
+    # reads tarballs; no process, no write; loads the tar module of the npm on PATH (NPM_TAR_REVIEWED)
+    "scripts/lib-publish-verify.mjs": "aeb4d60a4ea461018a989d3149e521329b14ea7797b3f6645774dabbeb3e5885",
     # GitHub API reads (fetch), a GITHUB_OUTPUT append; no process
     "scripts/lib-publish-storybook-latest.mjs": "2ccd50a0c1cfd0dd15d970db7eec68542e6e88cb2e428b134462fa01df994552",
     # git with hooks off, npm view (CODE_EXEC_REVIEWED)
@@ -1791,9 +1794,13 @@ NODE_REVIEWED = {
 CODE_EXEC_REVIEWED = {
     "scripts/lib-release.mjs",  # git (reads, add/commit/tag/push of the release), npm view, gh api/release
     "scripts/release-version-push.mjs",  # git with hooks off: reads, fetch from a bundle into refs, tag, push
-    "scripts/assets-publish.mjs",  # git log/merge-base (reads) and tar -xO (to stdout)
+    "scripts/assets-publish.mjs",  # git log/merge-base (reads)
     "scripts/commands-stopped.mjs",  # its arguments, read as a command (NODE_RUNS_ARGS)
 }
+# node files that load a module through createRequire, only while their content is the one NODE_REVIEWED pins:
+# lib-publish-verify.mjs loads "tar" from the npm on PATH or next to node (.github#464), the one setup-node
+# installed in the same job.
+NPM_TAR_REVIEWED = {"scripts/lib-publish-verify.mjs"}
 # node files that run their arguments as a command (no shell): the check reads the arguments as one, and the
 # name of the env variable that names the one file each writes (its value must be in the runner's temp dir)
 NODE_RUNS_ARGS = {"scripts/commands-stopped.mjs": "COMMANDS_STOPPED_RAN"}
@@ -3526,6 +3533,7 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
     """node or python code: no package manager, shell or path subprocess; no $GITHUB_ENV/$GITHUB_PATH write
     unless the file is reviewed; local imports are read too."""
     rel = os.path.relpath(path, os.path.realpath(ctx.root)) if path else None
+    npm_tar = False
     if lang == "node":
         # .github#418 round 2: node code is too dynamic to read for what it starts (process.execve,
         # globalThis['ev' + 'al']); only files reviewed by hand, pinned by content, may run in an id-token job
@@ -3535,6 +3543,7 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
         else:
             with open(path, "rb") as handle:
                 digest = hashlib.sha256(handle.read()).hexdigest()
+            npm_tar = rel in NPM_TAR_REVIEWED and NODE_REVIEWED.get(rel) == digest
             if NODE_REVIEWED.get(rel) != digest:
                 ctx.fail(where, f"runs {rel}, a node file not reviewed in NODE_REVIEWED at this content (sha256 {digest}); "
                                 "review every process it starts and file it writes, then pin it there")
@@ -3545,6 +3554,8 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
         for w in sorted(set(writes), key=str):
             py_place_write(ctx, where, rel, w[0], w[1], cwd, argv_write, folder=len(w) > 2 and w[2])
     for problem in code_problems(lang, code, github_script, rel in CODE_EXEC_REVIEWED):
+        if npm_tar and problem == NAMED_AT_RUN_TIME:
+            continue
         ctx.fail(where, problem)
     if SYMLINK_CODE.search(code):
         ctx.symlink = True
@@ -3577,7 +3588,7 @@ def scan_code(ctx, lang, code, where, path=None, github_script=False, argv_write
     if lang == "node":
         if re.search(r"""(?:\bfrom\s*|\bimport\s*\(\s*|\brequire(?:\.resolve)?\s*\(\s*|^\s*import\s+)["'`](?:/|file:|~)""", code, re.M):
             ctx.fail(where, "node code loads a module by an absolute path, which the check does not read")
-        if re.search(r"""\bnew\s+Worker\s*\(|\bworker_threads\b|\bprocess\.dlopen\b|\b_load\s*\(|\bnode:module\b|require\s*\(\s*['"`]module['"`]""", code):
+        if re.search(r"""\bnew\s+Worker\s*\(|\bworker_threads\b|\bprocess\.dlopen\b|\b_load\s*\(|\bnode:module\b|require\s*\(\s*['"`]module['"`]""", code) and not npm_tar:
             ctx.fail(where, "node code starts a worker, loads a native addon or calls the module loader, which the check does not follow")
         if not path and LOCAL_IMPORT.search(code):
             ctx.fail(where, "inline node code loads a relative path, which the check does not read")

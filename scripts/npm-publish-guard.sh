@@ -76,6 +76,13 @@ if not isinstance(data, dict):
 if data.get("private") is True:
     sys.stderr.write("package.json has private: true; refusing to publish\n")
     sys.exit(3)
+# npm takes these from package.json whatever its flags say (.github#464; the
+# same list as checkPublishFields in lib-publish-verify.mjs, which its test
+# compares).
+for key in ("tag", "dist", "deprecated"):
+    if key in data:
+        sys.stderr.write("package.json has a top-level \"%s\", which npm would use to publish: remove it\n" % key)
+        sys.exit(2)
 name = data.get("name")
 version = data.get("version")
 if not isinstance(name, str) or not name.strip():

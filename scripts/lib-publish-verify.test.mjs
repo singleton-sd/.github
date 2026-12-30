@@ -47,6 +47,19 @@ test('entries: everything under package/, one manifest', () => {
   assert.throws(() => checkEntries(['package/package.json', './package/package.json'], 'a'), /found 2/);
 });
 
+test('manifest: no top-level field that npm would publish with (.github#464)', () => {
+  for (const key of ['tag', 'dist', 'deprecated']) {
+    for (const value of ['latest', '', null, {}]) {
+      assert.throws(() => checkManifest({ name: '@singleton-sd/a', version: '1.0.0', [key]: value }, 'a'), new RegExp(`has a top-level "${key}"`));
+    }
+  }
+});
+
+test('npm-publish-guard.sh refuses the same top-level fields (.github#464)', () => {
+  const keys = (file, re) => re.exec(readFileSync(new URL(file, import.meta.url), 'utf8'))[1].replace(/['"]/g, '');
+  assert.equal(keys('npm-publish-guard.sh', /for key in \(([^)]*)\):/), keys('lib-publish-verify.mjs', /for \(const key of \[([^\]]*)\]\)/));
+});
+
 test('entries: nothing named .git at any depth, in any spelling a file system may fold (.github#451)', () => {
   for (const name of ['package/.git', 'package/.git/', 'package/.git/HEAD', './package/.git/HEAD', 'package/lib/.git/HEAD', 'package/.GIT/HEAD', 'package/.git./HEAD', 'package/.g\u200cit/HEAD']) {
     assert.throws(() => checkEntries(['package/package.json', name], 'a'), /is in a \.git folder or is a \.git file/, JSON.stringify(name));
