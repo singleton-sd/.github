@@ -318,6 +318,9 @@ inputs differ from a marketing site:
     - Both run with an empty `HOME`. npm and pnpm try to load optional
       modules they do not ship, and Node looks for those in
       `~/.node_modules` and `~/.node_libraries` too.
+    - In the fetch, git uses `https` only. ssh reads the runner user's
+      `~/.ssh/config` whatever `HOME` says, and a `ProxyCommand` there would
+      run with the token. So a git dependency over ssh fails here.
     - The whole job runs with `NODE_DISABLE_COMPILE_CACHE=1`, because npm and
       pnpm load compiled code from `/tmp/node-compile-cache`.
     - pnpm is set up in `RUNNER_TEMP`, and the job fails if any parent folder

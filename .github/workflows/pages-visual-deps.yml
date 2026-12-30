@@ -416,7 +416,11 @@ jobs:
                 esac
                 # END npm-config-allow
               done < <(env -0)
-              cd "${dir}" && env "${drop[@]}" NPM_CONFIG_WORKSPACE_DIR="${dir}" NPM_CONFIG_USERCONFIG="${config}/user.npmrc" NPM_CONFIG_GLOBALCONFIG="${config}/global.npmrc" XDG_CONFIG_HOME="${config}/xdg" XDG_CACHE_HOME="${cache}" TMPDIR="${tmp}" HOME="${home}" pnpm fetch --store-dir "${store}" --ignore-scripts --ignore-pnpmfile
+              # git over https only: a git dependency over ssh would start
+              # ssh, which reads the runner user's real ~/.ssh/config
+              # whatever HOME says. A ProxyCommand left there would run with
+              # the token (.github#446).
+              cd "${dir}" && env "${drop[@]}" NPM_CONFIG_WORKSPACE_DIR="${dir}" NPM_CONFIG_USERCONFIG="${config}/user.npmrc" NPM_CONFIG_GLOBALCONFIG="${config}/global.npmrc" XDG_CONFIG_HOME="${config}/xdg" XDG_CACHE_HOME="${cache}" TMPDIR="${tmp}" HOME="${home}" GIT_ALLOW_PROTOCOL=https pnpm fetch --store-dir "${store}" --ignore-scripts --ignore-pnpmfile
             )
           }
           if ! pr_lock="$(find_lock .)"; then
