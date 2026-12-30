@@ -1,0 +1,4 @@
+- **autofix can push as the `singleton-autofix` App** (.github#154; Pato, engineering#476 option C and engineering#487 option A).
+  - Pass `autofix_app_private_key`, set the variable `AUTOFIX_APP_ID` and use `ci_workflow: ""`. The push then starts one normal `pull_request` run: no dispatch, and no run that waits for approval.
+  - Only the push job, which runs no caller code, reads the key. Its token has `contents: write` on the caller repo only.
+  - Callers that do not pass the key keep the `GITHUB_TOKEN` push and the dispatch for now.

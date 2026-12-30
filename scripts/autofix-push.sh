@@ -6,7 +6,7 @@
 # written by the shell builtin to a 0600 git config file under RUNNER_TEMP,
 # included through GIT_CONFIG_COUNT/GIT_CONFIG_KEY_n=include.path (appended
 # after any entries already set), and removed on exit. Works for any token
-# (GITHUB_TOKEN today, an App token later, .github#154).
+# (GITHUB_TOKEN or an App token, .github#154).
 # No force: if the branch moved since the fix ran, the push is rejected and
 # the new head gets its own autofix run.
 # Inputs (env): TOKEN, HEAD_REF, GITHUB_OUTPUT, RUNNER_TEMP;

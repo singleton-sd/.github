@@ -149,6 +149,41 @@ expect_fail "$TREE" "set top-level permissions" "a release workflow with empty t
 
 
 
+# autofix.yml's own App token (.github#154): only that job, exactly that step.
+af_call() {
+  local dir="$WORKDIR/$1"
+  mkdir -p "$dir/.github/workflows"
+  python3 -I - "$ROOT/.github/workflows/autofix.yml" "$dir/.github/workflows/autofix.yml" "$2" <<'PY3'
+import sys, yaml
+src, dst, edit = sys.argv[1:]
+doc = yaml.safe_load(open(src))
+jobs = doc["jobs"]
+step = next(s for s in jobs["push"]["steps"] if s.get("id") == "app-token")
+if edit == "fix-job":
+    jobs["fix"]["steps"].append(step)
+elif edit == "permission":
+    step["with"]["permission-actions"] = "write"
+elif edit == "repositories":
+    del step["with"]["repositories"]
+elif edit == "key":
+    step["with"]["private-key"] = "${{ secrets.RELEASE_APP_PRIVATE_KEY }}"
+elif edit != "none":
+    sys.exit(f"unknown edit {edit}")
+yaml.safe_dump(doc, open(dst, "w"), sort_keys=False)
+PY3
+  printf '%s' "$dir"
+}
+bash "$SCRIPT" "$(af_call af-none none)" >"$OUT" 2>&1 || {
+  echo "FAIL the unedited autofix.yml copy"
+  cat "$OUT"
+  exit 1
+}
+echo "OK the unedited autofix.yml (round-tripped) passes"
+expect_fail "$(af_call af-fix fix-job)" "not actions/create-github-app-token" "the App token in autofix's fix job is refused"
+for edit in permission repositories key; do
+  expect_fail "$(af_call "af-$edit" "$edit")" "must be exactly AUTOFIX_TOKEN_WITH" "autofix App token with another $edit is refused"
+done
+
 # storybook-deploy (.github#173): exactly a call to pages-deploy-app.yml.
 sb_call() {
   local dir="$WORKDIR/$1"
