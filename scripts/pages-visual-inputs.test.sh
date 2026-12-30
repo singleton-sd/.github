@@ -143,6 +143,9 @@ assert wf["permissions"] == {}, wf["permissions"]
 assert list(wf["jobs"]) == ["fetch"], list(wf["jobs"])
 job = wf["jobs"]["fetch"]
 assert job["permissions"] == {"contents": "read", "packages": "read"}, job["permissions"]
+# Compiled code an earlier job left in /tmp is not loaded, in any step (.github#446).
+assert job.get("env") == {"NODE_DISABLE_COMPILE_CACHE": "1"}, job.get("env")
+assert text.count("NODE_DISABLE_COMPILE_CACHE") == 1 and "NODE_COMPILE_CACHE" not in text, "only the job sets it"
 # Exactly this: skipped on a fork's pull request (#61), and no actor or
 # Dependabot condition, so Dependabot pull requests are not skipped.
 want = ("(github.event_name != 'pull_request' || "
@@ -185,7 +188,9 @@ assert setup["with"].get("version") == "${{ steps.pnpm.outputs.version }}", setu
 prep = job["steps"][names.index("Set up pnpm") - 1]
 assert prep.get("name") == "Prepare empty npm config", prep.get("name")
 cfg = "${{ runner.temp }}/visual-deps-config"
-assert setup.get("env") == {"NPM_CONFIG_USERCONFIG": f"{cfg}/user.npmrc", "NPM_CONFIG_GLOBALCONFIG": f"{cfg}/global.npmrc", "XDG_CONFIG_HOME": f"{cfg}/xdg", "npm_config_store_dir": "${{ runner.temp }}/visual-deps-setup-store"}, setup.get("env")
+assert setup.get("env") == {"NPM_CONFIG_USERCONFIG": f"{cfg}/user.npmrc", "NPM_CONFIG_GLOBALCONFIG": f"{cfg}/global.npmrc", "XDG_CONFIG_HOME": f"{cfg}/xdg", "npm_config_store_dir": "${{ runner.temp }}/visual-deps-setup-store", "XDG_CACHE_HOME": "${{ runner.temp }}/visual-deps-cache"}, setup.get("env")
+# Its own folder, whose parents the step before checks (.github#446).
+assert setup["with"].get("dest") == "${{ runner.temp }}/visual-deps-setup-pnpm", setup["with"]
 open(sys.argv[4], "w").write(prep["run"])
 # One allowlist in both places.
 def allow(text, where):
@@ -203,7 +208,7 @@ PY
 mkdir -p "$T/bin" "$T/fe"
 cat >"$T/bin/pnpm" <<'SH'
 #!/usr/bin/env bash
-{ echo "pwd=$(pwd)"; echo "args=$*"; echo "files=$(ls -A | tr '\n' ' ')"; echo "token=${NODE_AUTH_TOKEN:-}"; echo "workspace=${NPM_CONFIG_WORKSPACE_DIR:-}"; echo "userconfig=${NPM_CONFIG_USERCONFIG:-}"; env | grep -i -E '^(p?npm_config_[^=]*|xdg_config_home)=' | grep -v -E '^(NPM_CONFIG_USERCONFIG|NPM_CONFIG_GLOBALCONFIG|NPM_CONFIG_WORKSPACE_DIR|XDG_CONFIG_HOME)=' | grep -v -i -E '^p?npm_config_(https_proxy|http_proxy|proxy|noproxy|no_proxy|cafile|ca|strict_ssl)=' | sed 's/^/stray=/'; echo "proxy=${npm_config_https_proxy:-}"; echo "globalconfig=${NPM_CONFIG_GLOBALCONFIG:-}"; echo "xdg=${XDG_CONFIG_HOME:-}"; for f in "${NPM_CONFIG_USERCONFIG:-/nonexistent}" "${NPM_CONFIG_GLOBALCONFIG:-/nonexistent}"; do [ -f "$f" ] && [ ! -s "$f" ] && echo "empty=$f"; done; [ -d "${XDG_CONFIG_HOME:-/nonexistent}" ] && [ -z "$(ls -A "${XDG_CONFIG_HOME}")" ] && echo "emptydir=${XDG_CONFIG_HOME}"; } >>"$PNPM_LOG"
+{ echo "pwd=$(pwd)"; echo "args=$*"; echo "files=$(ls -A | tr '\n' ' ')"; echo "token=${NODE_AUTH_TOKEN:-}"; echo "workspace=${NPM_CONFIG_WORKSPACE_DIR:-}"; echo "userconfig=${NPM_CONFIG_USERCONFIG:-}"; env | grep -i -E '^(p?npm_config_[^=]*|xdg_config_home)=' | grep -v -E '^(NPM_CONFIG_USERCONFIG|NPM_CONFIG_GLOBALCONFIG|NPM_CONFIG_WORKSPACE_DIR|XDG_CONFIG_HOME)=' | grep -v -i -E '^p?npm_config_(https_proxy|http_proxy|proxy|noproxy|no_proxy|cafile|ca|strict_ssl)=' | sed 's/^/stray=/'; echo "proxy=${npm_config_https_proxy:-}"; echo "globalconfig=${NPM_CONFIG_GLOBALCONFIG:-}"; echo "xdg=${XDG_CONFIG_HOME:-}"; echo "cache=${XDG_CACHE_HOME:-}"; env | grep -i '^xdg_cache_home=' | grep -v '^XDG_CACHE_HOME=' | sed 's/^/stray=/'; [ -d "${XDG_CACHE_HOME:-/nonexistent}" ] && [ -z "$(ls -A "${XDG_CACHE_HOME}")" ] && echo "emptycache=${XDG_CACHE_HOME}"; for f in "${NPM_CONFIG_USERCONFIG:-/nonexistent}" "${NPM_CONFIG_GLOBALCONFIG:-/nonexistent}"; do [ -f "$f" ] && [ ! -s "$f" ] && echo "empty=$f"; done; [ -d "${XDG_CONFIG_HOME:-/nonexistent}" ] && [ -z "$(ls -A "${XDG_CONFIG_HOME}")" ] && echo "emptydir=${XDG_CONFIG_HOME}"; } >>"$PNPM_LOG"
 store=""; while [ $# -gt 0 ]; do [ "$1" = --store-dir ] && store="$2"; shift; done
 mkdir -p "$store/v10/files/00" && printf '#!/bin/sh\n' >"$store/v10/files/00/bin-exec" && chmod +x "$store/v10/files/00/bin-exec"
 [ -z "${PNPM_FAIL:-}" ]
@@ -213,7 +218,7 @@ fetch_run() {
   # repo_private working_directory [base]
   rm -rf "$T/fe/ws" "$T/fe/tmp" "$T/fe/log" "$T/fe/env"; mkdir -p "$T/fe/ws" "$T/fe/tmp"
   # shellcheck disable=SC2016 # a literal ${NODE_AUTH_TOKEN} in the planted _auth
-  (cd "$T/fe/ws" && eval "$4" && env PATH="$T/bin:$PATH" PNPM_LOG="$T/fe/log" NODE_AUTH_TOKEN=tok npm_config_userconfig="$T/planted.npmrc" Npm_Config_GlobalConfig="$T/planted.npmrc" pnpm_config_userconfig="$T/planted.npmrc" PNPM_CONFIG_GLOBALCONFIG="$T/planted.npmrc" npm_config_workspace_dir="$T/planted" pnpm_config_npmrc_auth_file="$T/planted.npmrc" PNPM_CONFIG_NPMRC_AUTH_FILE="$T/planted.npmrc" pnpm_config__auth='{"x":"${NODE_AUTH_TOKEN}"}' npm_config_registry=https://planted.invalid/ xdg_config_home="$T/planted" npm_config_https_proxy=http://proxy.invalid:3128 'npm_config_@singleton-sd:registry=https://planted.invalid/' 'pnpm_config_npmrc-auth-file=/planted' npm_config_strict_ssl=false NPM_CONFIG_STORE_DIR=/planted-store RUNNER_TEMP="$T/fe/tmp" GITHUB_ENV="$T/fe/env" \
+  (cd "$T/fe/ws" && eval "$4" && env PATH="$T/bin:$PATH" PNPM_LOG="$T/fe/log" NODE_AUTH_TOKEN=tok npm_config_userconfig="$T/planted.npmrc" Npm_Config_GlobalConfig="$T/planted.npmrc" pnpm_config_userconfig="$T/planted.npmrc" PNPM_CONFIG_GLOBALCONFIG="$T/planted.npmrc" npm_config_workspace_dir="$T/planted" pnpm_config_npmrc_auth_file="$T/planted.npmrc" PNPM_CONFIG_NPMRC_AUTH_FILE="$T/planted.npmrc" pnpm_config__auth='{"x":"${NODE_AUTH_TOKEN}"}' npm_config_registry=https://planted.invalid/ xdg_config_home="$T/planted" XDG_CACHE_HOME="$T/planted" xdg_cache_home="$T/planted" npm_config_https_proxy=http://proxy.invalid:3128 'npm_config_@singleton-sd:registry=https://planted.invalid/' 'pnpm_config_npmrc-auth-file=/planted' npm_config_strict_ssl=false NPM_CONFIG_STORE_DIR=/planted-store RUNNER_TEMP="$T/fe/tmp" GITHUB_ENV="$T/fe/env" \
     REPO_PRIVATE="$1" WORKING_DIRECTORY="$2" BASE_SHA="$3" bash "$T/fetch.sh") >"$T/out" 2>&1
 }
 lock_pub='lockfileVersion: 9.0'
@@ -227,6 +232,10 @@ grep -qx "workspace=$T/fe/tmp/visual-deps-pr" "$T/fe/log" || fail "the fetch mus
 cfg="$T/fe/tmp/visual-deps-config"
 for want in "userconfig=$cfg/user.npmrc" "globalconfig=$cfg/global.npmrc" "xdg=$cfg/xdg" "empty=$cfg/user.npmrc" "empty=$cfg/global.npmrc" "emptydir=$cfg/xdg"; do
   grep -qx "$want" "$T/fe/log" || fail "the fetch must run with empty user and global config ($want, .github#312): $(cat "$T/fe/log")"
+done
+# Nor cached package metadata (.github#445): an empty cache folder.
+for want in "cache=$T/fe/tmp/visual-deps-cache" "emptycache=$T/fe/tmp/visual-deps-cache"; do
+  grep -qx "$want" "$T/fe/log" || fail "the fetch must run with an empty cache folder ($want, .github#445): $(cat "$T/fe/log")"
 done
 # No other npm_config_* or pnpm_config_* setting reaches pnpm, in any case:
 # pnpm 11 takes a lowercase npm_config_userconfig over the uppercase one, and
@@ -248,6 +257,9 @@ fetch_run false . "" "echo '${lock_pub}' > pnpm-lock.yaml" || fail "a public rep
 fetch_run true . "" "echo '${lock_pub}' > pnpm-lock.yaml && mkdir -p '$T/fe/tmp/visual-deps-config/xdg/pnpm' && echo 'registry=https://planted.invalid/' > '$T/fe/tmp/visual-deps-config/xdg/pnpm/rc' && echo x > '$T/fe/tmp/visual-deps-config/user.npmrc'" || fail "fetch with a leftover config should pass: $(cat "$T/out")"
 grep -qx "emptydir=$T/fe/tmp/visual-deps-config/xdg" "$T/fe/log" || fail "a leftover pnpm rc must be removed before the fetch: $(cat "$T/fe/log")"
 grep -qx "empty=$T/fe/tmp/visual-deps-config/user.npmrc" "$T/fe/log" || fail "a leftover user.npmrc must be emptied: $(cat "$T/fe/log")"
+# Nor is cached metadata left there by Set up pnpm (.github#445).
+fetch_run true . "" "echo '${lock_pub}' > pnpm-lock.yaml && mkdir -p '$T/fe/tmp/visual-deps-cache/pnpm'" || fail "fetch with a leftover cache should pass: $(cat "$T/out")"
+grep -qx "emptycache=$T/fe/tmp/visual-deps-cache" "$T/fe/log" || fail "a leftover cache must be removed before the fetch: $(cat "$T/fe/log")"
 
 # "Prepare empty npm config": makes the empty config, and fails on any npm or
 # pnpm setting in the environment other than proxy and CA ones, in any case.
@@ -277,6 +289,37 @@ for bad in npm_config_userconfig=/x npm_config_globalconfig=/x PNPM_CONFIG_USERC
   grep -q "^::error::The runner environment sets ${bad%%=*}\." "$T/out" || fail "no stray error naming ${bad%%=*}: $(cat "$T/out")"
 done
 rm -rf "$T/visual-deps-config"
+
+# Set up pnpm starts with an empty cache folder and no folder of its own
+# (.github#445, .github#446).
+mkdir -p "$T/visual-deps-cache/pnpm" "$T/visual-deps-setup-pnpm/node_modules"
+prep_run XDG_CACHE_HOME=/x || fail "prepare with leftover folders should pass: $(cat "$T/out")"
+if [ ! -d "$T/visual-deps-cache" ] || [ -n "$(ls -A "$T/visual-deps-cache")" ]; then fail "prepare must leave an empty cache folder"; fi
+if [ -e "$T/visual-deps-setup-pnpm" ]; then fail "prepare must remove a leftover setup folder"; fi
+# A package.json or pnpm-workspace.yaml in any parent of that folder is
+# refused (.github#446): beside it, higher up, a link with no target, and a
+# parent of RUNNER_TEMP's real path when RUNNER_TEMP is a link.
+P="$(cd "$T" && pwd -P)/par"
+mkdir -p "$P/home/work/_temp" "$P/other"
+ln -s "$P/home/work/_temp" "$P/other/link"
+for rt in "$P/home/work/_temp" "$P/other/link"; do
+  prep_run RUNNER_TEMP="$rt" || fail "prepare with clean parents should pass: $(cat "$T/out")"
+  for at in home/work/_temp home/work home .; do
+    for f in package.json pnpm-workspace.yaml; do
+      for kind in file link; do
+        planted="$(cd "$P/$at" && pwd -P)/$f"
+        if [ "$kind" = file ]; then echo '{}' >"$planted"; else ln -s "$P/missing" "$planted"; fi
+        if prep_run RUNNER_TEMP="$rt"; then fail "prepare must refuse a $kind $planted (RUNNER_TEMP=$rt)"; fi
+        grep -qF "::error::The runner has $planted, above" "$T/out" || fail "no error naming $planted: $(cat "$T/out")"
+        rm "$planted"
+      done
+    done
+  done
+done
+# The loop reaches / itself.
+# shellcheck disable=SC2016 # literal ${parent}
+grep -qF '[ "${parent}" = / ] && break' "$T/prep.sh" || fail "prepare must check every parent up to /"
+rm -rf "$P" "$T/visual-deps-cache"
 
 # Workspace: the nearest parent's lockfile.
 fetch_run true apps/web "" "mkdir -p apps/web && echo '${lock_pub}' > pnpm-lock.yaml" || fail "workspace root lockfile should pass: $(cat "$T/out")"

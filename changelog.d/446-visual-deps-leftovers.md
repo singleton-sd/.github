@@ -1,0 +1,6 @@
+- **pages-visual-deps: Set up pnpm and the token fetch ignore more files left on a reused runner** (.github#445, .github#446).
+  An earlier job on the same self-hosted runner could change the pnpm that later runs with the package token.
+  - pnpm is set up in `RUNNER_TEMP`, not `~/setup-pnpm`, and the job fails when any parent folder holds a `package.json` or `pnpm-workspace.yaml`. Before, a `~/package.json` that listed `setup-pnpm` under `workspaces` made `npm ci` install from `~/package-lock.json`. If the job fails with "The runner has …/package.json", find out what left the file, then remove it from the runner.
+  - The job sets `NODE_DISABLE_COMPILE_CACHE=1`. Before, npm and pnpm loaded compiled code from `/tmp/node-compile-cache`, which an earlier job could forge.
+  - `Set up pnpm` and `pnpm fetch` run with `XDG_CACHE_HOME` at an empty folder in `RUNNER_TEMP`, because pnpm trusts the cached package metadata there. With the pnpm that pnpm/action-setup v6.1.1 ships, changed metadata only failed the job; an older pnpm (11.5.0) followed a changed tarball address.
+  - Not covered: Node in the runner's tool cache, which an earlier job could replace. docs/pages.md no longer says that nothing left on a runner is read.

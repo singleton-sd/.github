@@ -291,8 +291,20 @@ inputs differ from a marketing site:
   --ignore-pnpmfile` there as the project and workspace root (.github#343),
   with empty user and global npm config and an empty `XDG_CONFIG_HOME`
   (.github#312). `Set up pnpm`, whose `pnpm self-update` picks the pnpm
-  binary, runs with the same empty config. So config an earlier job left on
-  a reused runner is not read. The fetch drops every `npm_config_*` and
+  binary, runs with the same empty config. Both also run with an empty
+  `XDG_CACHE_HOME`, because pnpm trusts cached package metadata, which an
+  earlier job could have changed (.github#445). The whole job runs with
+  `NODE_DISABLE_COMPILE_CACHE=1`, because npm and pnpm load compiled code
+  from `/tmp/node-compile-cache` (.github#446). pnpm is set up
+  in a folder in `RUNNER_TEMP`, and the job fails if any parent folder holds
+  a `package.json` or `pnpm-workspace.yaml`: npm would install from a parent
+  that lists the folder as a workspace (.github#446). So npm and pnpm config,
+  metadata, compiled code and workspace files an earlier job left on a reused runner are not
+  read. **Not covered:** the runner's tool cache. `Set up Node.js` reuses a
+  Node (with its npm) it finds there, and an earlier job that can write to
+  that folder can replace it. Only an ephemeral runner, or one that resets its
+  tool cache between jobs, stops that. The fetch
+  drops every `npm_config_*` and
   `pnpm_config_*` variable except proxy and CA settings, and the job fails
   before `Set up pnpm` if the runner sets any other one. The exception is
   `npm_config_store_dir`, spelled in lowercase, the pnpm store folder:

@@ -75,6 +75,11 @@ jobs:
     permissions:
       contents: read
       packages: read
+    env:
+      # npm and pnpm load compiled code from /tmp/node-compile-cache, which
+      # an earlier job on a reused runner can forge: Node checks only a
+      # checksum (.github#446). Job level, so every step's Node skips it.
+      NODE_DISABLE_COMPILE_CACHE: "1"
     outputs:
       artifact_name: ${{ steps.names.outputs.artifact_name }}
     steps:
@@ -229,12 +234,20 @@ jobs:
       # runner's proxy or CA must come from the environment (HTTPS_PROXY,
       # NO_PROXY, NODE_EXTRA_CA_CERTS or npm_config_https_proxy), not
       # ~/.npmrc.
+      # Also an empty cache folder (.github#445): `pnpm self-update` trusts
+      # an exact version's cached metadata in $XDG_CACHE_HOME/pnpm, which an
+      # earlier job could have changed.
+      # And no package.json above the folder Set up pnpm installs in
+      # (.github#446): npm searches upward, and a parent package.json that
+      # lists the folder under "workspaces" makes `npm ci` use the parent's
+      # .npmrc and package-lock.json. pnpm searches upward for
+      # pnpm-workspace.yaml, so that is refused too.
       - name: Prepare empty npm config
         run: |
           set -euo pipefail
           config="${RUNNER_TEMP}/visual-deps-config"
-          rm -rf "${config}" "${RUNNER_TEMP}/visual-deps-setup-store"
-          mkdir -p "${config}/xdg"
+          rm -rf "${config}" "${RUNNER_TEMP}/visual-deps-setup-store" "${RUNNER_TEMP}/visual-deps-setup-pnpm" "${RUNNER_TEMP}/visual-deps-cache"
+          mkdir -p "${config}/xdg" "${RUNNER_TEMP}/visual-deps-cache"
           : > "${config}/user.npmrc"
           : > "${config}/global.npmrc"
           stray=""
@@ -256,6 +269,19 @@ jobs:
             echo "::error::The runner environment sets${stray}. Only proxy and CA settings may come from npm_config_* or pnpm_config_* here (.github#312): unset the rest on the runner."
             exit 1
           fi
+          # The parents npm and pnpm see: the real path, up to /.
+          parent="$(cd "${RUNNER_TEMP}" && pwd -P)"
+          while :; do
+            for f in package.json pnpm-workspace.yaml; do
+              # -L: also a link whose target is missing now.
+              if [ -e "${parent%/}/${f}" ] || [ -L "${parent%/}/${f}" ]; then
+                echo "::error::The runner has ${parent%/}/${f}, above the folder pnpm is set up in, so npm or pnpm could install from it (.github#446). Find out what left it there, then remove it from the runner."
+                exit 1
+              fi
+            done
+            [ "${parent}" = / ] && break
+            parent="$(dirname "${parent}")"
+          done
 
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -267,7 +293,12 @@ jobs:
           # in visual-deps-config, which the fetch deletes: pnpm may link
           # its own files from here.
           npm_config_store_dir: ${{ runner.temp }}/visual-deps-setup-store
+          # Not the runner user's cached package metadata (.github#445).
+          XDG_CACHE_HOME: ${{ runner.temp }}/visual-deps-cache
         with:
+          # Not the default ~/setup-pnpm: the step above checked this
+          # folder's parents (.github#446).
+          dest: ${{ runner.temp }}/visual-deps-setup-pnpm
           # The checked version (.github#332). The action fails if
           # packageManager differs, and ignores devEngines.
           version: ${{ steps.pnpm.outputs.version }}
@@ -313,6 +344,10 @@ jobs:
           mkdir -p "${config}/xdg"
           : > "${config}/user.npmrc"
           : > "${config}/global.npmrc"
+          # An empty cache folder again, for the same reason (.github#445).
+          cache="${RUNNER_TEMP}/visual-deps-cache"
+          rm -rf "${cache}"
+          mkdir -p "${cache}"
           fetch() {
             local lockfile="$1" dir="$2"
             # A symlink would copy a file from outside the checkout (.github#332).
@@ -358,11 +393,11 @@ jobs:
                 # BEGIN npm-config-allow
                 case "${v,,}" in
                   npm_config_https_proxy|npm_config_http_proxy|npm_config_proxy|npm_config_noproxy|npm_config_no_proxy|npm_config_cafile|npm_config_ca|pnpm_config_https_proxy|pnpm_config_http_proxy|pnpm_config_proxy|pnpm_config_noproxy|pnpm_config_no_proxy|pnpm_config_cafile|pnpm_config_ca) ;;
-                  npm_config_*|pnpm_config_*|xdg_config_home) drop+=(-u "${v}") ;;
+                  npm_config_*|pnpm_config_*|xdg_config_home|xdg_cache_home) drop+=(-u "${v}") ;;
                 esac
                 # END npm-config-allow
               done < <(env -0)
-              cd "${dir}" && env "${drop[@]}" NPM_CONFIG_WORKSPACE_DIR="${dir}" NPM_CONFIG_USERCONFIG="${config}/user.npmrc" NPM_CONFIG_GLOBALCONFIG="${config}/global.npmrc" XDG_CONFIG_HOME="${config}/xdg" pnpm fetch --store-dir "${store}" --ignore-scripts --ignore-pnpmfile
+              cd "${dir}" && env "${drop[@]}" NPM_CONFIG_WORKSPACE_DIR="${dir}" NPM_CONFIG_USERCONFIG="${config}/user.npmrc" NPM_CONFIG_GLOBALCONFIG="${config}/global.npmrc" XDG_CONFIG_HOME="${config}/xdg" XDG_CACHE_HOME="${cache}" pnpm fetch --store-dir "${store}" --ignore-scripts --ignore-pnpmfile
             )
           }
           if ! pr_lock="$(find_lock .)"; then
