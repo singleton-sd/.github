@@ -3,7 +3,7 @@ import test from 'node:test';
 import { AUTOFIX_SUBJECT, BOT_EMAIL, gate, loop } from './autofix-plan.mjs';
 
 const sha = 'a'.repeat(40);
-const pr = { EVENT: 'pull_request', REPO: 'o/r', PR_HEAD_REPO: 'o/r', PR_HEAD_SHA: sha, PR_HEAD_REF: 'feature/x', PR_NUMBER: '41', DRY_RUN: 'false' };
+const pr = { EVENT: 'pull_request', REPO: 'o/r', PR_HEAD_REPO: 'o/r', PR_HEAD_SHA: sha, PR_HEAD_REF: 'feature/x', PR_NUMBER: '41', DEFAULT_BRANCH: 'main', DRY_RUN: 'false' };
 
 test('a same-repo pull request runs on the PR head', () => {
   assert.deepEqual(gate(pr), { run: true, reason: 'same-repo pull request', head_sha: sha, head_ref: 'feature/x', pr_number: '41' });
@@ -165,7 +165,7 @@ test('the push job makes the App token right before the push, and only the push 
   assert.ok(step('Apply, check and commit') < token && step('Dispatch check') < token);
   // The key itself goes to the action only; other steps see whether it is set.
   for (const [i, text] of STEPS.entries()) {
-    const uses = text.match(/secrets\.autofix_app_private_key(?! [!=]= '')/g) ?? [];
+    const uses = text.match(/secrets(?:\.|\[')autofix_app_private_key(?! [!=]= '')/g) ?? [];
     assert.equal(uses.length, i === token ? 1 : 0, text.split('\n')[0]);
     assert.equal(text.includes('steps.app-token.outputs.token'), i === step('Push'), text.split('\n')[0]);
   }
@@ -197,10 +197,35 @@ test('each step of the push runs only in its own case, so a caller without the k
   assert.ok(repo.includes('CI_WORKFLOW: ${{ inputs.ci_workflow }}\n'));
 });
 
+test('autofix never pushes to the default branch (.github#154)', () => {
+  const main = gate({ ...pr, PR_HEAD_REF: 'main' });
+  assert.deepEqual([main.run, main.head_ref, main.head_sha], [false, '', '']);
+  assert.match(main.reason, /default branch/);
+  assert.equal(gate({ ...pr, PR_HEAD_REF: 'main', DEFAULT_BRANCH: 'trunk' }).run, true);
+  // A dry run pushes nothing, so it still runs.
+  assert.equal(gate({ ...pr, PR_HEAD_REF: 'main', DRY_RUN: 'true' }).run, true);
+  assert.throws(() => gate({ ...pr, DEFAULT_BRANCH: '' }), /DEFAULT_BRANCH/);
+  assert.ok(FIX.includes('DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n'));
+});
+
+test('the push job takes its target from the event, not from the job that ran PR code (.github#154)', () => {
+  const push = JOBS.slice(JOBS.indexOf('\n  push:\n'));
+  assert.deepEqual(push.match(/needs\.fix\.outputs\.\w+/g), ['needs.fix.outputs.changed', 'needs.fix.outputs.artifact']);
+  const guard = push.slice(push.indexOf('    if: >-\n'), push.indexOf('    runs-on:')).replace(/\s+/g, ' ');
+  assert.equal(guard.trim(), "if: >- ${{ needs.fix.outputs.changed == 'true' && !inputs.dry_run && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref != github.event.repository.default_branch }}");
+  for (const name of ['Apply, check and commit', 'Push', 'Start CI on the new head']) assert.ok(STEPS[step(name)].includes('HEAD_REF: ${{ github.event.pull_request.head.ref }}\n'), name);
+  assert.ok(STEPS[step('Check out the PR head')].includes('ref: ${{ github.event.pull_request.head.sha }}\n'));
+});
+
 test('the run that the App push starts finds its own commit and stops (.github#154)', () => {
   const commit = STEPS[step('Apply, check and commit')];
   const name = (key) => new RegExp(`-c user\\.${key}='([^']+)'`).exec(commit)[1];
   assert.equal(loop({ HEAD_AUTHOR_EMAIL: name('email'), HEAD_SUBJECT: /-m '([^']+)'/.exec(commit)[1] }).run, false);
+  // And the steps that make a commit wait for that answer.
+  for (const name of ['Run fix commands', 'Build the patch']) {
+    const text = FIX.slice(FIX.indexOf(`- name: ${name}\n`)).split(/\n {6}- /)[0];
+    assert.ok(text.includes("\n        if: ${{ steps.loop.outputs.run == 'true' }}\n"), name);
+  }
 });
 
 test('the App step needs a numeric AUTOFIX_APP_ID when the key is passed (.github#154)', () => {

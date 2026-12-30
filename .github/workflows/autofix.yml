@@ -22,7 +22,8 @@
 #         inputs[pr_number] when ci_workflow declares that input (#55), so
 #         app-verify verifies refs/pull/<n>/merge.
 #
-# Same-repo PRs only; a fork PR is skipped before any checkout. At most one
+# Same-repo PRs only; a fork PR is skipped before any checkout, and so is one
+# whose head is the default branch (#154; a dry run still runs). At most one
 # autofix commit per head: a head that already is one is left alone. If the
 # branch moved while the fix ran, the push is rejected and nothing is done;
 # the new head gets its own run.
@@ -113,9 +114,6 @@ jobs:
     outputs:
       run: ${{ steps.gate.outputs.run == 'true' && steps.loop.outputs.run == 'true' }}
       changed: ${{ steps.patch.outputs.changed || 'false' }}
-      head_sha: ${{ steps.gate.outputs.head_sha }}
-      head_ref: ${{ steps.gate.outputs.head_ref }}
-      pr_number: ${{ steps.gate.outputs.pr_number }}
       artifact: ${{ steps.patch.outputs.artifact }}
     steps:
       - name: Refuse a caller-passed token
@@ -154,6 +152,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           DRY_RUN: ${{ inputs.dry_run }}
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           CI_WORKFLOW: ${{ inputs.ci_workflow }}
@@ -357,7 +356,14 @@ jobs:
   push:
     name: push
     needs: fix
-    if: ${{ needs.fix.outputs.changed == 'true' && !inputs.dry_run }}
+    # The fix job ran the PR's code, so where to push comes from the event, not
+    # from that job's outputs. Never the default branch: a push by the App
+    # starts the workflows that release or deploy from it (.github#154).
+    if: >-
+      ${{ needs.fix.outputs.changed == 'true' && !inputs.dry_run &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref != github.event.repository.default_branch }}
     # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
     # run it on the self-hosted runners too (since .github#120 the
     # singleton-home-1 amd64 ones; the runner wipes HOME, tokens and _work
@@ -389,7 +395,7 @@ jobs:
       - name: Check out the PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.fix.outputs.head_sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
           path: caller
 
@@ -402,7 +408,7 @@ jobs:
       - name: Apply, check and commit
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          HEAD_REF: ${{ needs.fix.outputs.head_ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           set -euo pipefail
           git check-ref-format --branch "${HEAD_REF}" > /dev/null
@@ -474,7 +480,7 @@ jobs:
         # The token stays in env and a 0600 include file; never on a git
         # command line (.github#145, #131).
         env:
-          HEAD_REF: ${{ needs.fix.outputs.head_ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           TOKEN: ${{ steps.repo.outputs.app == 'false' && github.token || steps.app-token.outputs.token }}
         working-directory: caller
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/autofix-push.sh"
@@ -485,9 +491,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           CI_WORKFLOW: ${{ inputs.ci_workflow }}
-          HEAD_REF: ${{ needs.fix.outputs.head_ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_INPUT: ${{ steps.dispatch-check.outputs.pr_input }}
-          PR_NUMBER: ${{ needs.fix.outputs.pr_number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PUSHED_SHA: ${{ steps.push.outputs.sha }}
         run: |
           set -euo pipefail
@@ -534,7 +540,7 @@ jobs:
         if: ${{ always() }}
         env:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
-          HEAD_REF: ${{ needs.fix.outputs.head_ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PUSHED: ${{ steps.push.outputs.pushed }}
           CI_WORKFLOW: ${{ steps.repo.outputs.app == 'false' && inputs.ci_workflow || '' }}
           PR_INPUT: ${{ steps.dispatch-check.outputs.pr_input }}
