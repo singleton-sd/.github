@@ -5,7 +5,8 @@
 // "overrides" in ../package.json put it in the original's place.
 //
 // Same command as the original's prepare step, with the npm on PATH. It does
-// not look in the caller's node_modules/.bin, as the original did.
+// not look in the caller's node_modules/.bin, as the original did, and npm
+// gets only the environment semantic-release was given.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,7 +43,7 @@ export async function prepare(pluginConfig, context) {
       let said = '';
       child.stderr.setEncoding('utf8').on('data', (text) => (said = (said + text).slice(-2000)));
       child.on('error', fail);
-      child.on('close', (code) => (code === 0 ? done() : fail(new Error(`npm version failed (exit code ${code}).\n${said.trim()}`.trim()))));
+      child.on('close', (code, signal) => (code === 0 ? done() : fail(new Error(`npm version failed (${signal ?? `exit code ${code}`}).\n${said.trim()}`.trim()))));
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -62,6 +62,12 @@ test('prepare never runs an npm of the caller, and fails when npm does', async (
   await assert.rejects(prepare(config, context(dir, '1.2.4', { PATH: dir })), /ENOENT/);
 });
 
+test('a killed npm is reported with its signal', async (t) => {
+  const dir = folder(t, { 'package.json': '{"name":"x","version":"1.0.0"}', 'bin/npm': '#!/bin/sh\nkill -9 $$\n' });
+  chmodSync(join(dir, 'bin/npm'), 0o755);
+  await assert.rejects(prepare(config, context(dir, '1.2.3', { PATH: `${join(dir, 'bin')}:${process.env.PATH}` })), /npm version failed \(SIGKILL\)\.$/);
+});
+
 test('verifyConditions refuses a missing, broken or nameless package.json, and publishing', (t) => {
   assert.throws(() => verifyConditions(config, context(folder(t, {}))), /Cannot read .*package\.json \(ENOENT\)\. Set bump_package_json: false/);
   assert.throws(() => verifyConditions(config, context(folder(t, { 'package.json': '{' }))), /not valid JSON/);

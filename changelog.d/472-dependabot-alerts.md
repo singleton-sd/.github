@@ -1,2 +1,2 @@
 - **release tooling without a bundled npm** (.github#472): `release/semantic` replaces `@semantic-release/npm` with a small local plugin, which removes npm and its bundled `tar`, `glob`, `minimatch`, `promzard` and `postcss-selector-parser` from the lockfile (174 packages). Releases write the version with the runner's `npm version`, as before, and no longer look for an `npm` in the caller's `node_modules/.bin`.
-- **pages-deploy-app, pages-build-app**: the pinned wrangler uses `ws` 8.23.2 (.github#472).
+- **pages-deploy-app, pages-build-app**: miniflare, which the pinned wrangler installs, gets `ws` 8.23.2 (.github#472). Wrangler's own file still has 8.23.1 compiled in; only `wrangler dev` and `wrangler tail` use it, and the shared workflows run neither.
