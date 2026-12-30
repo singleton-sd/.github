@@ -246,12 +246,15 @@ jobs:
       # below the same parents: `pnpm self-update` tries the new pnpm in a
       # folder there, and in /tmp it would take a leftover
       # /tmp/pnpm-workspace.yaml as its workspace and run /tmp/.pnpmfile.cjs.
+      # And no node_modules in those parents, and an empty HOME: npm and pnpm
+      # try to load optional modules they do not ship, and Node then looks in
+      # every parent's node_modules, ~/.node_modules and ~/.node_libraries.
       - name: Prepare empty npm config
         run: |
           set -euo pipefail
           config="${RUNNER_TEMP}/visual-deps-config"
-          rm -rf "${config}" "${RUNNER_TEMP}/visual-deps-setup-store" "${RUNNER_TEMP}/visual-deps-setup-pnpm" "${RUNNER_TEMP}/visual-deps-cache" "${RUNNER_TEMP}/visual-deps-tmp"
-          mkdir -p "${config}/xdg" "${RUNNER_TEMP}/visual-deps-cache" "${RUNNER_TEMP}/visual-deps-tmp"
+          rm -rf "${config}" "${RUNNER_TEMP}/visual-deps-setup-store" "${RUNNER_TEMP}/visual-deps-setup-pnpm" "${RUNNER_TEMP}/visual-deps-cache" "${RUNNER_TEMP}/visual-deps-tmp" "${RUNNER_TEMP}/visual-deps-home"
+          mkdir -p "${config}/xdg" "${RUNNER_TEMP}/visual-deps-cache" "${RUNNER_TEMP}/visual-deps-tmp" "${RUNNER_TEMP}/visual-deps-home"
           : > "${config}/user.npmrc"
           : > "${config}/global.npmrc"
           stray=""
@@ -273,13 +276,13 @@ jobs:
             echo "::error::The runner environment sets${stray}. Only proxy and CA settings may come from npm_config_* or pnpm_config_* here (.github#312): unset the rest on the runner."
             exit 1
           fi
-          # The parents npm and pnpm see: the real path, up to /.
+          # The parents npm, pnpm and Node see: the real path, up to /.
           parent="$(cd "${RUNNER_TEMP}" && pwd -P)"
           while :; do
-            for f in package.json pnpm-workspace.yaml; do
+            for f in package.json pnpm-workspace.yaml node_modules; do
               # -L: also a link whose target is missing now.
               if [ -e "${parent%/}/${f}" ] || [ -L "${parent%/}/${f}" ]; then
-                echo "::error::The runner has ${parent%/}/${f}, above the folder pnpm is set up in, so npm or pnpm could install from it (.github#446). Find out what left it there, then remove it from the runner."
+                echo "::error::The runner has ${parent%/}/${f}, above the folder pnpm is set up in, so npm or pnpm could install or load code from it (.github#446). Find out what left it there, then remove it from the runner."
                 exit 1
               fi
             done
@@ -301,6 +304,8 @@ jobs:
           XDG_CACHE_HOME: ${{ runner.temp }}/visual-deps-cache
           # Not /tmp, where pnpm would read a leftover workspace (.github#446).
           TMPDIR: ${{ runner.temp }}/visual-deps-tmp
+          # Not the runner user's, whose ~/.node_modules Node loads from.
+          HOME: ${{ runner.temp }}/visual-deps-home
         with:
           # Not the default ~/setup-pnpm: the step above checked this
           # folder's parents (.github#446).
@@ -350,12 +355,13 @@ jobs:
           mkdir -p "${config}/xdg"
           : > "${config}/user.npmrc"
           : > "${config}/global.npmrc"
-          # Empty cache and temporary folders again, for the same reason
+          # Empty cache, temporary and home folders again, for the same reason
           # (.github#445, .github#446).
           cache="${RUNNER_TEMP}/visual-deps-cache"
           tmp="${RUNNER_TEMP}/visual-deps-tmp"
-          rm -rf "${cache}" "${tmp}"
-          mkdir -p "${cache}" "${tmp}"
+          home="${RUNNER_TEMP}/visual-deps-home"
+          rm -rf "${cache}" "${tmp}" "${home}"
+          mkdir -p "${cache}" "${tmp}" "${home}"
           fetch() {
             local lockfile="$1" dir="$2"
             # A symlink would copy a file from outside the checkout (.github#332).
@@ -405,7 +411,7 @@ jobs:
                 esac
                 # END npm-config-allow
               done < <(env -0)
-              cd "${dir}" && env "${drop[@]}" NPM_CONFIG_WORKSPACE_DIR="${dir}" NPM_CONFIG_USERCONFIG="${config}/user.npmrc" NPM_CONFIG_GLOBALCONFIG="${config}/global.npmrc" XDG_CONFIG_HOME="${config}/xdg" XDG_CACHE_HOME="${cache}" TMPDIR="${tmp}" pnpm fetch --store-dir "${store}" --ignore-scripts --ignore-pnpmfile
+              cd "${dir}" && env "${drop[@]}" NPM_CONFIG_WORKSPACE_DIR="${dir}" NPM_CONFIG_USERCONFIG="${config}/user.npmrc" NPM_CONFIG_GLOBALCONFIG="${config}/global.npmrc" XDG_CONFIG_HOME="${config}/xdg" XDG_CACHE_HOME="${cache}" TMPDIR="${tmp}" HOME="${home}" pnpm fetch --store-dir "${store}" --ignore-scripts --ignore-pnpmfile
             )
           }
           if ! pr_lock="$(find_lock .)"; then

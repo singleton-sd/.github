@@ -188,7 +188,7 @@ assert setup["with"].get("version") == "${{ steps.pnpm.outputs.version }}", setu
 prep = job["steps"][names.index("Set up pnpm") - 1]
 assert prep.get("name") == "Prepare empty npm config", prep.get("name")
 cfg = "${{ runner.temp }}/visual-deps-config"
-assert setup.get("env") == {"NPM_CONFIG_USERCONFIG": f"{cfg}/user.npmrc", "NPM_CONFIG_GLOBALCONFIG": f"{cfg}/global.npmrc", "XDG_CONFIG_HOME": f"{cfg}/xdg", "npm_config_store_dir": "${{ runner.temp }}/visual-deps-setup-store", "XDG_CACHE_HOME": "${{ runner.temp }}/visual-deps-cache", "TMPDIR": "${{ runner.temp }}/visual-deps-tmp"}, setup.get("env")
+assert setup.get("env") == {"NPM_CONFIG_USERCONFIG": f"{cfg}/user.npmrc", "NPM_CONFIG_GLOBALCONFIG": f"{cfg}/global.npmrc", "XDG_CONFIG_HOME": f"{cfg}/xdg", "npm_config_store_dir": "${{ runner.temp }}/visual-deps-setup-store", "XDG_CACHE_HOME": "${{ runner.temp }}/visual-deps-cache", "TMPDIR": "${{ runner.temp }}/visual-deps-tmp", "HOME": "${{ runner.temp }}/visual-deps-home"}, setup.get("env")
 # Its own folder, whose parents the step before checks (.github#446).
 assert setup["with"].get("dest") == "${{ runner.temp }}/visual-deps-setup-pnpm", setup["with"]
 open(sys.argv[4], "w").write(prep["run"])
@@ -208,7 +208,7 @@ PY
 mkdir -p "$T/bin" "$T/fe"
 cat >"$T/bin/pnpm" <<'SH'
 #!/usr/bin/env bash
-{ echo "pwd=$(pwd)"; echo "args=$*"; echo "files=$(ls -A | tr '\n' ' ')"; echo "token=${NODE_AUTH_TOKEN:-}"; echo "workspace=${NPM_CONFIG_WORKSPACE_DIR:-}"; echo "userconfig=${NPM_CONFIG_USERCONFIG:-}"; env | grep -i -E '^(p?npm_config_[^=]*|xdg_config_home)=' | grep -v -E '^(NPM_CONFIG_USERCONFIG|NPM_CONFIG_GLOBALCONFIG|NPM_CONFIG_WORKSPACE_DIR|XDG_CONFIG_HOME)=' | grep -v -i -E '^p?npm_config_(https_proxy|http_proxy|proxy|noproxy|no_proxy|cafile|ca|strict_ssl)=' | sed 's/^/stray=/'; echo "proxy=${npm_config_https_proxy:-}"; echo "globalconfig=${NPM_CONFIG_GLOBALCONFIG:-}"; echo "xdg=${XDG_CONFIG_HOME:-}"; echo "cache=${XDG_CACHE_HOME:-}"; env | grep -i '^xdg_cache_home=' | grep -v '^XDG_CACHE_HOME=' | sed 's/^/stray=/'; [ -d "${XDG_CACHE_HOME:-/nonexistent}" ] && [ -z "$(ls -A "${XDG_CACHE_HOME}")" ] && echo "emptycache=${XDG_CACHE_HOME}"; [ -d "${TMPDIR:-/nonexistent}" ] && [ -z "$(ls -A "${TMPDIR}")" ] && echo "emptytmp=${TMPDIR}"; for f in "${NPM_CONFIG_USERCONFIG:-/nonexistent}" "${NPM_CONFIG_GLOBALCONFIG:-/nonexistent}"; do [ -f "$f" ] && [ ! -s "$f" ] && echo "empty=$f"; done; [ -d "${XDG_CONFIG_HOME:-/nonexistent}" ] && [ -z "$(ls -A "${XDG_CONFIG_HOME}")" ] && echo "emptydir=${XDG_CONFIG_HOME}"; } >>"$PNPM_LOG"
+{ echo "pwd=$(pwd)"; echo "args=$*"; echo "files=$(ls -A | tr '\n' ' ')"; echo "token=${NODE_AUTH_TOKEN:-}"; echo "workspace=${NPM_CONFIG_WORKSPACE_DIR:-}"; echo "userconfig=${NPM_CONFIG_USERCONFIG:-}"; env | grep -i -E '^(p?npm_config_[^=]*|xdg_config_home)=' | grep -v -E '^(NPM_CONFIG_USERCONFIG|NPM_CONFIG_GLOBALCONFIG|NPM_CONFIG_WORKSPACE_DIR|XDG_CONFIG_HOME)=' | grep -v -i -E '^p?npm_config_(https_proxy|http_proxy|proxy|noproxy|no_proxy|cafile|ca|strict_ssl)=' | sed 's/^/stray=/'; echo "proxy=${npm_config_https_proxy:-}"; echo "globalconfig=${NPM_CONFIG_GLOBALCONFIG:-}"; echo "xdg=${XDG_CONFIG_HOME:-}"; echo "cache=${XDG_CACHE_HOME:-}"; env | grep -i '^xdg_cache_home=' | grep -v '^XDG_CACHE_HOME=' | sed 's/^/stray=/'; [ -d "${XDG_CACHE_HOME:-/nonexistent}" ] && [ -z "$(ls -A "${XDG_CACHE_HOME}")" ] && echo "emptycache=${XDG_CACHE_HOME}"; [ -d "${TMPDIR:-/nonexistent}" ] && [ -z "$(ls -A "${TMPDIR}")" ] && echo "emptytmp=${TMPDIR}"; [ -d "${HOME:-/nonexistent}" ] && [ -z "$(ls -A "${HOME}")" ] && echo "emptyhome=${HOME}"; for f in "${NPM_CONFIG_USERCONFIG:-/nonexistent}" "${NPM_CONFIG_GLOBALCONFIG:-/nonexistent}"; do [ -f "$f" ] && [ ! -s "$f" ] && echo "empty=$f"; done; [ -d "${XDG_CONFIG_HOME:-/nonexistent}" ] && [ -z "$(ls -A "${XDG_CONFIG_HOME}")" ] && echo "emptydir=${XDG_CONFIG_HOME}"; } >>"$PNPM_LOG"
 store=""; while [ $# -gt 0 ]; do [ "$1" = --store-dir ] && store="$2"; shift; done
 mkdir -p "$store/v10/files/00" && printf '#!/bin/sh\n' >"$store/v10/files/00/bin-exec" && chmod +x "$store/v10/files/00/bin-exec"
 [ -z "${PNPM_FAIL:-}" ]
@@ -234,9 +234,9 @@ for want in "userconfig=$cfg/user.npmrc" "globalconfig=$cfg/global.npmrc" "xdg=$
   grep -qx "$want" "$T/fe/log" || fail "the fetch must run with empty user and global config ($want, .github#312): $(cat "$T/fe/log")"
 done
 # Nor cached package metadata (.github#445) or files in /tmp (.github#446):
-# an empty cache folder and TMPDIR.
-for want in "cache=$T/fe/tmp/visual-deps-cache" "emptycache=$T/fe/tmp/visual-deps-cache" "emptytmp=$T/fe/tmp/visual-deps-tmp"; do
-  grep -qx "$want" "$T/fe/log" || fail "the fetch must run with an empty cache folder and TMPDIR ($want, .github#445, .github#446): $(cat "$T/fe/log")"
+# an empty cache folder and TMPDIR. Nor modules in the runner user's HOME.
+for want in "cache=$T/fe/tmp/visual-deps-cache" "emptycache=$T/fe/tmp/visual-deps-cache" "emptytmp=$T/fe/tmp/visual-deps-tmp" "emptyhome=$T/fe/tmp/visual-deps-home"; do
+  grep -qx "$want" "$T/fe/log" || fail "the fetch must run with an empty cache folder, TMPDIR and HOME ($want, .github#445, .github#446): $(cat "$T/fe/log")"
 done
 # No other npm_config_* or pnpm_config_* setting reaches pnpm, in any case:
 # pnpm 11 takes a lowercase npm_config_userconfig over the uppercase one, and
@@ -258,10 +258,11 @@ fetch_run false . "" "echo '${lock_pub}' > pnpm-lock.yaml" || fail "a public rep
 fetch_run true . "" "echo '${lock_pub}' > pnpm-lock.yaml && mkdir -p '$T/fe/tmp/visual-deps-config/xdg/pnpm' && echo 'registry=https://planted.invalid/' > '$T/fe/tmp/visual-deps-config/xdg/pnpm/rc' && echo x > '$T/fe/tmp/visual-deps-config/user.npmrc'" || fail "fetch with a leftover config should pass: $(cat "$T/out")"
 grep -qx "emptydir=$T/fe/tmp/visual-deps-config/xdg" "$T/fe/log" || fail "a leftover pnpm rc must be removed before the fetch: $(cat "$T/fe/log")"
 grep -qx "empty=$T/fe/tmp/visual-deps-config/user.npmrc" "$T/fe/log" || fail "a leftover user.npmrc must be emptied: $(cat "$T/fe/log")"
-# Nor is what Set up pnpm left in the cache folder or TMPDIR (.github#445).
-fetch_run true . "" "echo '${lock_pub}' > pnpm-lock.yaml && mkdir -p '$T/fe/tmp/visual-deps-cache/pnpm' '$T/fe/tmp/visual-deps-tmp/left'" || fail "fetch with a leftover cache should pass: $(cat "$T/out")"
+# Nor is what Set up pnpm left in the cache folder, TMPDIR or HOME (.github#445).
+fetch_run true . "" "echo '${lock_pub}' > pnpm-lock.yaml && mkdir -p '$T/fe/tmp/visual-deps-cache/pnpm' '$T/fe/tmp/visual-deps-tmp/left' '$T/fe/tmp/visual-deps-home/.node_modules'" || fail "fetch with a leftover cache should pass: $(cat "$T/out")"
 grep -qx "emptycache=$T/fe/tmp/visual-deps-cache" "$T/fe/log" || fail "a leftover cache must be removed before the fetch: $(cat "$T/fe/log")"
 grep -qx "emptytmp=$T/fe/tmp/visual-deps-tmp" "$T/fe/log" || fail "a leftover TMPDIR must be emptied before the fetch: $(cat "$T/fe/log")"
+grep -qx "emptyhome=$T/fe/tmp/visual-deps-home" "$T/fe/log" || fail "a leftover HOME must be emptied before the fetch: $(cat "$T/fe/log")"
 
 # "Prepare empty npm config": makes the empty config, and fails on any npm or
 # pnpm setting in the environment other than proxy and CA ones, in any case.
@@ -292,15 +293,16 @@ for bad in npm_config_userconfig=/x npm_config_globalconfig=/x PNPM_CONFIG_USERC
 done
 rm -rf "$T/visual-deps-config"
 
-# Set up pnpm starts with an empty cache folder and TMPDIR, and no folder of its own
+# Set up pnpm starts with an empty cache folder, TMPDIR and HOME, and no folder of its own
 # (.github#445, .github#446).
-mkdir -p "$T/visual-deps-cache/pnpm" "$T/visual-deps-setup-pnpm/node_modules" "$T/visual-deps-tmp/left"
+mkdir -p "$T/visual-deps-cache/pnpm" "$T/visual-deps-setup-pnpm/node_modules" "$T/visual-deps-tmp/left" "$T/visual-deps-home/.node_modules"
 prep_run XDG_CACHE_HOME=/x || fail "prepare with leftover folders should pass: $(cat "$T/out")"
 if [ ! -d "$T/visual-deps-cache" ] || [ -n "$(ls -A "$T/visual-deps-cache")" ]; then fail "prepare must leave an empty cache folder"; fi
 if [ ! -d "$T/visual-deps-tmp" ] || [ -n "$(ls -A "$T/visual-deps-tmp")" ]; then fail "prepare must leave an empty TMPDIR"; fi
+if [ ! -d "$T/visual-deps-home" ] || [ -n "$(ls -A "$T/visual-deps-home")" ]; then fail "prepare must leave an empty HOME"; fi
 if [ -e "$T/visual-deps-setup-pnpm" ]; then fail "prepare must remove a leftover setup folder"; fi
-# A package.json or pnpm-workspace.yaml in any parent of that folder is
-# refused (.github#446): beside it, higher up, a link with no target, and a
+# A package.json, pnpm-workspace.yaml or node_modules in any parent of that
+# folder is refused (.github#446): beside it, higher up, a link with no target, and a
 # parent of RUNNER_TEMP's real path when RUNNER_TEMP is a link.
 P="$(cd "$T" && pwd -P)/par"
 mkdir -p "$P/home/work/_temp" "$P/other"
@@ -308,13 +310,13 @@ ln -s "$P/home/work/_temp" "$P/other/link"
 for rt in "$P/home/work/_temp" "$P/other/link"; do
   prep_run RUNNER_TEMP="$rt" || fail "prepare with clean parents should pass: $(cat "$T/out")"
   for at in home/work/_temp home/work home .; do
-    for f in package.json pnpm-workspace.yaml; do
-      for kind in file link; do
+    for f in package.json pnpm-workspace.yaml node_modules; do
+      for kind in file dir link; do
         planted="$(cd "$P/$at" && pwd -P)/$f"
-        if [ "$kind" = file ]; then echo '{}' >"$planted"; else ln -s "$P/missing" "$planted"; fi
+        if [ "$kind" = file ]; then echo '{}' >"$planted"; elif [ "$kind" = dir ]; then mkdir "$planted"; else ln -s "$P/missing" "$planted"; fi
         if prep_run RUNNER_TEMP="$rt"; then fail "prepare must refuse a $kind $planted (RUNNER_TEMP=$rt)"; fi
         grep -qF "::error::The runner has $planted, above" "$T/out" || fail "no error naming $planted: $(cat "$T/out")"
-        rm "$planted"
+        rm -r "$planted"
       done
     done
   done
@@ -322,7 +324,7 @@ done
 # The loop reaches / itself.
 # shellcheck disable=SC2016 # literal ${parent}
 grep -qF '[ "${parent}" = / ] && break' "$T/prep.sh" || fail "prepare must check every parent up to /"
-rm -rf "$P" "$T/visual-deps-cache" "$T/visual-deps-tmp"
+rm -rf "$P" "$T/visual-deps-cache" "$T/visual-deps-tmp" "$T/visual-deps-home"
 
 # Workspace: the nearest parent's lockfile.
 fetch_run true apps/web "" "mkdir -p apps/web && echo '${lock_pub}' > pnpm-lock.yaml" || fail "workspace root lockfile should pass: $(cat "$T/out")"
