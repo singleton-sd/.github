@@ -72,7 +72,6 @@ DEPLOY_CALL_CONCURRENCY = {
 # Exactly what lib-publish passes: no functions, the deploy app by default,
 # dry_run from the caller. Any change here is a policy change.
 DEPLOY_CALL_WITH = {
-    "runs_on": "${{ inputs.runs_on }}",
     "projects": "${{ inputs.storybook_pages_project }}=${{ needs.storybook-build.outputs.artifact }}",
     "production_branch": "${{ github.event.repository.default_branch }}",
     "account_id": "${{ inputs.storybook_cloudflare_account_id }}",

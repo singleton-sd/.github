@@ -224,7 +224,7 @@ is singleton-sd/kit-ui#130.
 | Job | Token | Runs |
 | --- | --- | --- |
 | `storybook-build` | `contents: read`, `packages: read` | After `publish` succeeded (on every `dry_run`, after `plan`, even when no release is planned, except a fork's pull request, which has no read token for private dependencies; a dry run builds its own commit, or with `resume_tag` that tag's commit): check out the release commit, `pnpm install --frozen-lockfile`, run `storybook_script` with no token, check the output (`index.html` at its root, no `_worker.js`, no symlinks) and upload it |
-| `storybook-deploy` | `contents: read`, `id-token: write` (granted to the nested call) | A call to `pages-deploy-app.yml` with the built Storybook as its one project, on the default branch (the project's production branch), with the release commit as the commit hash. Live only on `push` or `workflow_dispatch` with `github.ref` on the default branch (the job `if:`; `pages-deploy-app.yml` deploys production only for those events, and `storybook-build` fails any other live event so nothing skips silently); on a `dry_run` it calls it with `dry_run: true` (no login, no token, nothing deployed). `newest_release_tag` is this release's tag: `pages-deploy-app.yml` checks it ([`scripts/lib-publish-storybook-latest.mjs`](../scripts/lib-publish-storybook-latest.mjs)) before installing wrangler or reading any token, and deploys nothing, with a notice, when a newer release tag exists, so a re-run of an old release never puts its Storybook back in production. One deploy per project at a time (`concurrency`; each dry run has its own group, so it never replaces a pending live deploy or another dry run) |
+| `storybook-deploy` | `contents: read`, `id-token: write` (granted to the nested call) | A call to `pages-deploy-app.yml`, which chooses its own runner whatever `runs_on` says and deploys only a project that [`scripts/pages-deploy-app-projects.txt`](../scripts/pages-deploy-app-projects.txt) lists for the repository (#463), with the built Storybook as its one project, on the default branch (the project's production branch), with the release commit as the commit hash. Live only on `push` or `workflow_dispatch` with `github.ref` on the default branch (the job `if:`; `pages-deploy-app.yml` deploys production only for those events, and `storybook-build` fails any other live event so nothing skips silently); on a `dry_run` it calls it with `dry_run: true` (no login, no token, nothing deployed), which fails for any event but `push`, `workflow_dispatch` and `pull_request` (#463). `newest_release_tag` is this release's tag: `pages-deploy-app.yml` checks it ([`scripts/lib-publish-storybook-latest.mjs`](../scripts/lib-publish-storybook-latest.mjs)) before installing wrangler or reading any token, and deploys nothing, with a notice, when a newer release tag exists, so a re-run of an old release never puts its Storybook back in production. One deploy per project at a time (`concurrency`; each dry run has its own group, so it never replaces a pending live deploy or another dry run) |
 
 - **No pull request run ever reads the Cloudflare token** (engineering#434,
   .github#129): the token can edit every Pages project on the account, and a
@@ -233,7 +233,10 @@ is singleton-sd/kit-ui#130.
 - **The deploy never undoes a release.** Both jobs run after `publish`. If
   either fails, the run fails with an error that says the packages are
   already published and are not affected; fix the cause and re-run the
-  failed jobs (the release jobs are not re-run). The built Storybook is kept
+  failed jobs (the release jobs are not re-run). One exception: when the
+  project is missing from `scripts/pages-deploy-app-projects.txt` (#463), a
+  re-run reads the old list, so once `v1` has the line, dispatch the caller
+  with `resume_tag: vX.Y.Z`. The built Storybook is kept
   for 7 days; after that, dispatch the caller with `resume_tag: vX.Y.Z`: with
   every package already on the registry, a dispatched run still builds the
   Storybook for that release commit. The `chore(release)` push the `tag` job
@@ -251,7 +254,10 @@ is singleton-sd/kit-ui#130.
   branch, and the project must exist (`--force`: a missing project fails,
   it is never created as a Workers deploy).
 
-The caller sets two inputs (kit-ui: singleton-sd/kit-ui#130):
+First add the repository and its project to
+[`scripts/pages-deploy-app-projects.txt`](../scripts/pages-deploy-app-projects.txt)
+(#463); a pull request's dry run does not check it. Then the caller sets two
+inputs (kit-ui: singleton-sd/kit-ui#130):
 
 ```yaml
     with:

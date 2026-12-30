@@ -3,13 +3,19 @@
 # pages-build-app.yml, which uploads each SPA's build output as an artifact.
 #
 # One run deploys one or more Pages projects (a matrix; one failure fails
-# the run). Production only from a push or dispatch on production_branch; a
-# same-repo pull request would get previews on branch pr-<number>; a fork
-# pull request is skipped. Callers never deploy on pull requests: no pull
-# request run may get the token, and deployed pull request previews are
-# retired (.github#277; the preview plan goes in the next major, #283).
-# lib-publish's Storybook dry run calls it on a pull request with
-# dry_run: true (no login, no token).
+# the run). A real deploy runs only from a push or dispatch on
+# production_branch: no pull request run may get the token, and deployed
+# pull request previews are retired (.github#277). A pull request can only do
+# a dry run (dry_run: true, no login, no token), as lib-publish's Storybook
+# does; it plans a preview on branch pr-<number> (that plan goes in the next
+# major, #283). A fork pull request is skipped. Every other event is refused,
+# dry run or not (.github#463).
+#
+# The caller chooses neither the runner of plan and deploy, dry runs included
+# (runs_on has no effect), nor freely the projects: a real deploy fails before
+# the login unless scripts/pages-deploy-app-projects.txt lists the project
+# for the caller's repository (.github#463). To add one, change that file in a
+# reviewed PR.
 #
 # lib-publish.yml calls it nested for its Storybook (.github#173), with
 # newest_release_tag so an older release never replaces a newer one.
@@ -54,16 +60,17 @@ on:
     inputs:
       runs_on:
         description: >-
-          JSON list of runner labels for every job, for example
-          '["ubuntu-latest"]'. Empty (the default) picks the singleton-home-1 amd64 runners
-          ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
-          repo is private, and ubuntu-latest otherwise (public repos, and
-          schedule runs, whose event has no repository) (.github#70).
+          Deprecated, no effect (.github#463). A job that can read the
+          Cloudflare token runs where this workflow says: on the
+          singleton-home-1 amd64 runners when the repo is private, on
+          ubuntu-latest otherwise. Goes in the next major.
         type: string
         default: ""
       projects:
         description: >-
-          One "<pages-project>=<artifact-name>" per line (at most 10). The
+          One "<pages-project>=<artifact-name>" per line (at most 10). A real
+          deploy needs each project listed for the caller's repository in
+          scripts/pages-deploy-app-projects.txt. The
           artifact is the artifact_name output of pages-build-app.yml in the
           same run.
         type: string
@@ -102,7 +109,7 @@ on:
         description: >-
           Plan, download and check every output, install wrangler and print
           the deploy commands. No Azure login, no token, nothing deployed.
-          Allowed on any ref.
+          Allowed on any ref, for a push, workflow_dispatch or pull_request.
         type: boolean
         default: false
       newest_release_tag:
@@ -145,7 +152,7 @@ permissions: {}
 jobs:
   plan:
     name: plan
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -177,13 +184,18 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          RUNS_ON: ${{ inputs.runs_on }}
         run: node .github-workflows-src/scripts/pages-deploy-app-plan.mjs
 
   deploy:
     name: deploy ${{ matrix.project }}
     needs: plan
-    if: ${{ needs.plan.outputs.mode != 'skip' }}
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    # A backstop: plan already fails for every other event (.github#463).
+    if: >-
+      ${{ needs.plan.outputs.mode != 'skip' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && inputs.dry_run)) }}
+    runs-on: ${{ fromJSON(format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -217,6 +229,14 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+
+      # Checked in the job that logs in, and before it does: the token can edit
+      # every Pages project on the account (.github#463).
+      - name: Check this repository may deploy the project
+        if: ${{ !inputs.dry_run }}
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: bash .github-workflows-src/scripts/pages-deploy-app-check-project.sh
 
       # Re-running an older release's run must not put its site back in
       # production (.github#173, .github#125). Before wrangler and any token.
