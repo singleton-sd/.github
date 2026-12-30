@@ -20,6 +20,7 @@ for (const script of [
   "commands-stopped.mjs",
   "verify-artifacts.mjs",
   "git-data.mjs",
+  "npm-publish.mjs",
 ]) {
   test(`${script} runs through a symlinked path`, () => {
     const link = join(mkdtempSync(join(tmpdir(), "run-directly-")), "scripts");

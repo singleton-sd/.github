@@ -522,7 +522,7 @@ test('cross-reader check: names, order and manifest bytes must agree (.github#39
   // No archive makes the two readers differ, so no CLI test reaches this
   // call: pin that readManifest still makes it and parses what it returns.
   const source = readFileSync(SCRIPT, 'utf8');
-  const start = source.indexOf('\nfunction readManifest(');
+  const start = source.indexOf('\nexport function readManifest(');
   const end = source.indexOf('\n}\n', start);
   assert.ok(start >= 0 && end > start, 'readManifest not found');
   const body = source.slice(start, end);

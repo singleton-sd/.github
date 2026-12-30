@@ -351,7 +351,7 @@ export function checkReadersAgree(name, profile, entries) {
   return manifest;
 }
 
-function readManifest(file) {
+export function readManifest(file) {
   const name = path.basename(file);
   let entries;
   try {
