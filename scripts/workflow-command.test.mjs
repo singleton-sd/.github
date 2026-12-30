@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { main as nodeSetupMain } from './check-node-setup.mjs';
+import { cpuMs } from './cpu-time.mjs';
 import { errorText, escapeData, escapeProperty, printable, runnerCommands, withCommandsStopped } from './workflow-command.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
@@ -130,9 +131,9 @@ test('runnerCommands treats U+2028, U+2029 and U+0085 as the runner does', () =>
     assert.deepEqual(runnerCommands(`::stop-commands::a##[b\n#${x}#[ ##[a##[b]\n::error::boom`), ['stop-commands', 'resume', 'error'], JSON.stringify(x));
   }
   // Names after prefixes ICU may pass over stop at the first character a stop token cannot hold, so this is linear.
-  const start = Date.now();
-  runnerCommands(`::stop-commands::tok\n${'#\u0001#['.repeat(64000)}]`);
-  assert.ok(Date.now() - start < 2000, `took ${Date.now() - start} ms`);
+  // About 80 ms of CPU time here; three quadratic versions took 4.8 to 10 seconds.
+  const ms = cpuMs(() => runnerCommands(`::stop-commands::tok\n${'#\u0001#['.repeat(32000)}]`), 1000);
+  assert.ok(ms < 1000, `took ${ms} ms of CPU time`);
   // A combining mark outside the BMP after `##[` counts as one: an over-count, as the runner on
   // libicu 74 does not resume here; kept because ICU versions differ.
   assert.deepEqual(runnerCommands('::stop-commands::a##[b\n##[\u{1D167} ##[a##[b]\n::error::boom'), ['stop-commands', 'resume', 'error']);
