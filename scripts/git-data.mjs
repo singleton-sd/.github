@@ -20,13 +20,21 @@
  *                          is refused, since a missing job output is empty.
  *   MAX_FILES_PER_COMMIT   optional: with more files than this, make several
  *                          commits. The branch still moves once, to the last.
+ *                          It limits the size of a tree, not the number of
+ *                          requests: each different file is one, and GitHub
+ *                          documents 80 requests that create content a minute
+ *                          and 500 an hour.
  *   GITHUB_OUTPUT          optional: gets `commit=` (what the branch is at)
  *                          and `pushed=` (whether this run moved it).
  *
  * The files are added on top of BASE_SHA's tree, over any file of the same
  * path; no file is deleted. If they change nothing there is no commit, and a
  * tag goes on BASE_SHA. No author or committer is sent, so GitHub fills them
- * in from the token.
+ * in from the token. An executable file stays one, but a GitHub artifact does
+ * not keep that bit, so a file from an artifact is committed without it.
+ *
+ * verify-artifacts.mjs checks the shape of the folder only. Which paths may
+ * change, and what is in them, is for the caller to check first.
  *
  * The branch update is never forced, and the tag comes after it, so a moved
  * branch gets no tag. The API cannot do both at once: when a run stops
@@ -215,14 +223,18 @@ export async function main(env = process.env, { log = console.log, args = [], ..
   if (args.length > 0) throw new Error('git-data.mjs takes no arguments: its input is in the environment.');
   const { GH_TOKEN: token, GITHUB_REPOSITORY: repository, TARGET_BRANCH: branch, BASE_SHA: base, COMMIT_MESSAGE: message, RELEASE_TAG: tag, MAX_FILES_PER_COMMIT: size } = readInputs(env);
   verifyArtifact({ RUNNER_TEMP: env.RUNNER_TEMP, ARTIFACT_DIR: env.ARTIFACT_DIR }, log);
+  // Fail now, not after the branch has moved, when it can't be written.
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, '');
   const files = listFiles(env.ARTIFACT_DIR);
   const request = client(token, repository, { log, ...net });
   const head = `heads/${branch}`;
-  const moved = (at) => new Error(`${branch} is at ${at ?? 'no commit: it does not exist'}, not at BASE_SHA ${base}. Nothing was changed on it, and no tag was made.`);
+  const moved = (at) => new Error(`${branch} is at ${at ?? 'no commit: it does not exist, or the token cannot read it'}, not at BASE_SHA ${base}. Nothing was changed on it, and no tag was made.`);
 
   const before = await readRef(request, head);
   if (before === undefined) throw moved(before);
   const tagged = tag && (await readRef(request, `tags/${tag}`));
+  const tagElsewhere = () => new Error(`The tag ${tag} already exists, at ${tagged}. It is not moved, and ${branch} was not changed.`);
+  if (tagged && before === base && tagged !== base) throw tagElsewhere();
   const baseTree = shaOf((await request('GET', `git/commits/${base}`)).tree, 'the tree of BASE_SHA');
   const trees = await makeTrees(request, files, baseTree, size ? Number(size) : files.length);
   const messages = trees.map((_, i) => (i === trees.length - 1 ? message : `${message} (part ${i + 1} of ${trees.length})`));
@@ -235,15 +247,21 @@ export async function main(env = process.env, { log = console.log, args = [], ..
     commit = before;
   }
   // Before the branch moves, so a tag that is somewhere else stops the run with nothing changed.
-  if (tagged && (tagged !== commit || (before === base && trees.length > 0))) throw new Error(`The tag ${tag} already exists, at ${tagged}. It is not moved, and ${branch} was not changed.`);
+  if (tagged && (tagged !== commit || (before === base && trees.length > 0))) throw tagElsewhere();
   if (before === base && trees.length > 0) {
     for (const [i, tree] of trees.entries()) commit = shaOf(await request('POST', 'git/commits', { message: messages[i], tree, parents: [commit] }), 'a commit');
     try {
       await request('PATCH', `git/refs/${head}`, { sha: commit, force: false });
     } catch (error) {
-      const now = await readRef(request, head);
       // The update can have landed although its answer did not arrive.
-      if (now !== commit) throw now === base ? error : moved(now);
+      let now;
+      try {
+        now = await readRef(request, head);
+      } catch {
+        throw new Error(`${branch} may be at this run's commit ${commit}: look at it before you run this again. No tag was made. ${errorText(error)}`, { cause: error });
+      }
+      if (now === base) throw error;
+      if (now !== commit) throw new Error(`${branch} moved during this run and is at ${now ?? 'no commit'}, not at BASE_SHA ${base}. No tag was made. This run's commit ${commit} is below it if the update landed first. ${errorText(error)}`, { cause: error });
     }
     pushed = true;
     log(`Moved ${branch} from ${base} to ${commit} (${files.length} file(s), ${trees.length} commit(s)).`);
@@ -254,7 +272,8 @@ export async function main(env = process.env, { log = console.log, args = [], ..
     try {
       await request('POST', 'git/refs', { ref: `refs/tags/${tag}`, sha: commit });
     } catch (error) {
-      if ((await readRef(request, `tags/${tag}`)) !== commit) throw new Error(`${branch} is at ${commit}, but the tag ${tag} was not made. Run this again with the same input. ${errorText(error)}`, { cause: error });
+      const at = await readRef(request, `tags/${tag}`).catch(() => undefined);
+      if (at !== commit) throw new Error(`${branch} is at ${commit}, but ${at ? `someone else made the tag ${tag}, at ${at}. It is not moved.` : `the tag ${tag} was not made. Run this again with the same input.`} ${errorText(error)}`, { cause: error });
     }
     log(`Tagged ${commit} as ${tag}.`);
   }

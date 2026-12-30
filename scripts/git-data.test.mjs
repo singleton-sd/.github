@@ -111,6 +111,7 @@ async function run(gh, env, f = folder()) {
       wait: async (s) => { waits.push(s); },
       fetch: (url, options) => {
         assert.ok(url.startsWith('https://api.github.com/repos/singleton-sd/site/'), url);
+        assert.ok(options.signal instanceof AbortSignal, 'every request has a time limit');
         return fetch(url.replace('https://api.github.com', gh.origin), options);
       },
     });
@@ -203,7 +204,7 @@ test('a branch that moved before the run is left alone, with no tag', async () =
 test('a branch that moves during the run: the update is refused, and there is no tag', async () => {
   const gh = await github({ hook: (call, g) => { if (call.method === 'PATCH') g.refs['heads/main'] = OTHER; } });
   const r = await run(gh, { RELEASE_TAG: 'v1.2.3' });
-  assert.match(r.error, new RegExp(`^main is at ${OTHER}, not at BASE_SHA`));
+  assert.match(r.error, new RegExp(`^main moved during this run and is at ${OTHER}, not at BASE_SHA .*No tag was made`));
   assert.deepEqual(gh.refs, { 'heads/main': OTHER });
 });
 
@@ -218,6 +219,60 @@ test('a tag that is somewhere else stops the run before anything moves', async (
   const gh = await github({ refs: { 'heads/main': BASE, 'tags/v1.2.3': OTHER } });
   assert.match((await run(gh, { RELEASE_TAG: 'v1.2.3' })).error, /tag v1\.2\.3 already exists, at .*main was not changed/);
   assert.deepEqual(gh.refs, { 'heads/main': BASE, 'tags/v1.2.3': OTHER });
+  assert.deepEqual(gh.did('POST'), [], 'nothing is uploaded first');
+});
+
+test('a GITHUB_OUTPUT that cannot be written stops the run before any request', async () => {
+  const gh = await github();
+  const f = folder();
+  f.output = f.dir;
+  await assert.rejects(main(envOf(f), { log: () => {}, wait: async () => {}, fetch: async () => { throw new Error('no request expected'); } }), /EISDIR/);
+  assert.equal(gh.calls.length, 0);
+});
+
+test('a tag already at BASE_SHA stops a run that would move the branch', async () => {
+  const refs = { 'heads/main': BASE, 'tags/v1.2.3': BASE };
+  const gh = await github({ refs });
+  assert.match((await run(gh, { RELEASE_TAG: 'v1.2.3' })).error, /tag v1\.2\.3 already exists/);
+  assert.deepEqual(gh.refs, refs);
+});
+
+test('a tag someone else makes during the run is named, not moved', async () => {
+  const gh = await github({ hook: (call, g) => { if (call.route === 'git/refs') g.refs['tags/v1.2.3'] = OTHER; } });
+  const r = await run(gh, { RELEASE_TAG: 'v1.2.3' });
+  assert.match(r.error, new RegExp(`someone else made the tag v1\\.2\\.3, at ${OTHER}`));
+  assert.doesNotMatch(r.error, /Run this again/);
+  assert.equal(gh.refs['tags/v1.2.3'], OTHER);
+});
+
+test('an update that may have landed is never reported as nothing changed', async () => {
+  // It lands, its answer is lost, and someone pushes on top of it.
+  const pushed = await github({ hook: (call, g, answer) => {
+    if (call.method !== 'PATCH' || g.refs['heads/main'] !== BASE) return undefined;
+    answer(call);
+    g.refs['heads/main'] = OTHER;
+    return 'drop';
+  } });
+  const r = await run(pushed, { RELEASE_TAG: 'v1.2.3' });
+  const ours = Object.keys(pushed.commits).at(-1);
+  assert.match(r.error, new RegExp(`moved during this run and is at ${OTHER}.*This run's commit ${ours} is below it if`));
+  // It lands, and nothing answers any more.
+  let landed = false;
+  const down = await github({ hook: (call, g, answer) => {
+    if (call.method === 'PATCH' && !landed) landed = Boolean(answer(call));
+    return landed ? [503, { message: 'down' }] : undefined;
+  } });
+  const d = await run(down, { RELEASE_TAG: 'v1.2.3' });
+  assert.match(d.error, new RegExp(`^main may be at this run's commit ${down.refs['heads/main']}: look at it .*PATCH .*503: down`));
+  for (const { error } of [r, d]) assert.doesNotMatch(error, /Nothing was changed/);
+});
+
+test('the token is not shown when the cause of a network error quotes it', async () => {
+  const fail = async () => { throw new Error('fetch failed', { cause: new Error(`bad header ${TOKEN}`) }); };
+  await assert.rejects(main(envOf(folder()), { log: () => {}, wait: async () => {}, fetch: fail }), (error) => {
+    assert.match(error.message, /fetch failed \(bad header \*\*\*\)/);
+    return true;
+  });
 });
 
 test('a run that stopped between the branch and the tag is finished by the next one', async () => {
