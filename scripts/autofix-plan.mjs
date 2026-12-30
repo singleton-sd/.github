@@ -3,7 +3,7 @@
  * Gate for autofix.yml (#49). Inputs come from env, never argv.
  *
  *   node autofix-plan.mjs gate   EVENT, REPO, PR_HEAD_REPO, PR_HEAD_SHA,
- *                                PR_HEAD_REF, PR_NUMBER, GITHUB_SHA,
+ *                                PR_HEAD_REF, PR_NUMBER, DEFAULT_BRANCH, GITHUB_SHA,
  *                                GITHUB_REF_NAME, DRY_RUN, WORKING_DIRECTORY,
  *                                CI_WORKFLOW
  *   node autofix-plan.mjs loop   HEAD_AUTHOR_EMAIL, HEAD_SUBJECT,
@@ -11,7 +11,8 @@
  *   node autofix-plan.mjs dispatch  CI_WORKFLOW_PATH
  *
  * gate: a same-repo pull_request runs on the PR head. A fork PR is skipped
- * (no write token ever reaches fork code). Any other event is skipped,
+ * (no write token ever reaches fork code), and so is one whose head is the
+ * default branch, unless dry_run. Any other event is skipped,
  * unless dry_run, which runs on the pushed commit so self-test can
  * exercise it on main.
  * loop: skip when the head commit is already an autofix commit by
@@ -69,6 +70,12 @@ export function gate(env) {
     const ref = env.PR_HEAD_REF ?? '';
     if (!SHA_RE.test(sha)) throw new Error('pull_request head SHA is missing or malformed.');
     if (!REF_RE.test(ref)) throw new Error(`Unsupported head branch name ${JSON.stringify(ref)}.`);
+    if (!env.DEFAULT_BRANCH) throw new Error('DEFAULT_BRANCH is missing.');
+    // A push by the App starts what releases or deploys from it (.github#154).
+    // A dry run pushes nothing. The push job's own check ignores case too.
+    if (!dryRun && ref === env.DEFAULT_BRANCH) {
+      return { run: false, reason: `the head is the default branch ${ref}: autofix never pushes there`, head_sha: '', head_ref: '', pr_number: '' };
+    }
     const prNumber = env.PR_NUMBER ?? '';
     if (!PR_NUMBER_RE.test(prNumber)) throw new Error('pull_request number is missing or malformed.');
     return { run: true, reason: 'same-repo pull request', head_sha: sha, head_ref: ref, pr_number: prNumber };
@@ -180,7 +187,7 @@ export function dispatch(env) {
     return {
       run: false,
       pr_input: false,
-      reason: `${path.basename(file)} on this branch has no workflow_dispatch trigger: merge the base branch into the PR, or add workflow_dispatch to it`,
+      reason: `${path.basename(file)} on this branch has no workflow_dispatch trigger: merge the base branch into the PR, or add workflow_dispatch to it (a caller that passes the App key sets ci_workflow to "" instead)`,
     };
   }
   const prInput = hasDispatchInput(readFileSync(file, 'utf8'), 'pr_number');

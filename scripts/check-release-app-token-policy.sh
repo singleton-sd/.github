@@ -2,7 +2,8 @@
 # Release-key policy for this repository's workflows (.github#110):
 #   - only actions/release-app-token mints the singleton-release App token:
 #     no workflow step uses actions/create-github-app-token directly, except
-#     the generated never-run nested pins and the allowlisted workflows below;
+#     the generated never-run nested pins, the allowlisted workflows below and
+#     autofix.yml's push job, for the singleton-autofix App (.github#154);
 #   - secrets.RELEASE_APP_PRIVATE_KEY only ever reaches release-app-token's
 #     private-key input (the transition fallback), never an env or run line;
 #   - a job that uses release-app-token requests id-token: write, and in the
@@ -32,6 +33,18 @@ ROOT = Path(sys.argv[1])
 WORKFLOWS = ROOT / ".github" / "workflows"
 # Different Apps (db-template read App, per-copy write App), not singleton-release.
 DIRECT_TOKEN_ALLOWED = {"db-template-sync.yml"}
+# autofix.yml's push job, for the singleton-autofix App (.github#154): exactly
+# these inputs and this if:, so it cannot get another App, repository or
+# permission, or run without the key.
+AUTOFIX_TOKEN = ("autofix.yml", "push")
+AUTOFIX_TOKEN_IF = "${{ steps.repo.outputs.app == 'true' }}"
+AUTOFIX_TOKEN_WITH = {
+    "app-id": "${{ vars.AUTOFIX_APP_ID }}",
+    "private-key": "${{ secrets.autofix_app_private_key }}",
+    "owner": "${{ github.repository_owner }}",
+    "repositories": "${{ steps.repo.outputs.name }}",
+    "permission-contents": "write",
+}
 # Marketing Pages deploys: the retired preview mode (.github#277, still on @v1
 # until .github#301 and #283) runs on pull requests, which the main-only
 # credential can never serve, and the callers are not on Key Vault yet.
@@ -122,7 +135,11 @@ for path in sorted(WORKFLOWS.glob("*.yml")):
             uses = step.get("uses") if isinstance(step.get("uses"), str) else ""
             never_runs = str(step.get("name", "")).startswith("Lock nested pin ") and "run_attempt == 0" in str(step.get("if", ""))
             if "actions/create-github-app-token" in uses and not never_runs and name not in DIRECT_TOKEN_ALLOWED | DEFERRED:
-                errors.append(f"{where}: mint the singleton-release token with actions/release-app-token, not actions/create-github-app-token")
+                if (name, job_id) == AUTOFIX_TOKEN:
+                    if step.get("with") != AUTOFIX_TOKEN_WITH or step.get("if") != AUTOFIX_TOKEN_IF:
+                        errors.append(f"{where}: the singleton-autofix token step's if: and with: must be exactly AUTOFIX_TOKEN_IF and AUTOFIX_TOKEN_WITH")
+                else:
+                    errors.append(f"{where}: mint the singleton-release token with actions/release-app-token, not actions/create-github-app-token")
             is_token_action = bool(TOKEN_ACTION.search(uses))
             uses_token_action = uses_token_action or is_token_action
             if name in DEFERRED:

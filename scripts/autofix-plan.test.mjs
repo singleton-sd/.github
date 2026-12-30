@@ -3,7 +3,7 @@ import test from 'node:test';
 import { AUTOFIX_SUBJECT, BOT_EMAIL, gate, loop } from './autofix-plan.mjs';
 
 const sha = 'a'.repeat(40);
-const pr = { EVENT: 'pull_request', REPO: 'o/r', PR_HEAD_REPO: 'o/r', PR_HEAD_SHA: sha, PR_HEAD_REF: 'feature/x', PR_NUMBER: '41', DRY_RUN: 'false' };
+const pr = { EVENT: 'pull_request', REPO: 'o/r', PR_HEAD_REPO: 'o/r', PR_HEAD_SHA: sha, PR_HEAD_REF: 'feature/x', PR_NUMBER: '41', DEFAULT_BRANCH: 'main', DRY_RUN: 'false' };
 
 test('a same-repo pull request runs on the PR head', () => {
   assert.deepEqual(gate(pr), { run: true, reason: 'same-repo pull request', head_sha: sha, head_ref: 'feature/x', pr_number: '41' });
@@ -60,7 +60,8 @@ test('the loop guard skips only an autofix commit by the bot', () => {
   assert.equal(loop({ HEAD_AUTHOR_EMAIL: BOT_EMAIL, HEAD_SUBJECT: 'chore: bump' }).run, true);
 });
 
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { dispatch, hasDispatchInput, hasWorkflowDispatch } from './autofix-plan.mjs';
@@ -142,4 +143,105 @@ test('dispatch reports pr_input, so only a caller that declares it gets the inpu
   assert.equal(dispatch({}).pr_input, false);
   assert.equal(dispatch({ CI_WORKFLOW_PATH: path.join(dir, 'gone.yml') }).pr_input, false);
   assert.equal(loop({ HEAD_AUTHOR_EMAIL: 'dev@example.com', HEAD_SUBJECT: 'x', CI_WORKFLOW_PATH: withInput }).pr_input, true);
+});
+
+// .github#154: the App key and token stay in the push job, away from caller code.
+const WORKFLOW = readFileSync(new URL('../.github/workflows/autofix.yml', import.meta.url), 'utf8').replace(/^ *#.*\n/gm, '');
+const JOBS = WORKFLOW.slice(WORKFLOW.indexOf('\njobs:\n'));
+const FIX = JOBS.slice(0, JOBS.indexOf('\n  push:\n'));
+const STEPS = JOBS.slice(JOBS.indexOf('\n  push:\n')).split(/\n {6}- (?=name: )/).slice(1);
+const step = (name) => STEPS.findIndex((text) => text.startsWith(`name: ${name}\n`));
+
+test('the job that runs caller code never sees the App key (.github#154)', () => {
+  assert.match(FIX, /\n {2}fix:\n/);
+  assert.doesNotMatch(FIX, /autofix_app|AUTOFIX_APP|app-token/i);
+  assert.doesNotMatch(FIX, /contents: write|toJSON\(secrets\)/);
+  assert.doesNotMatch(JOBS, /toJSON\(|secrets: inherit/);
+});
+
+test('the push job makes the App token right before the push, and only the push gets it (.github#154)', () => {
+  const token = step('Make the singleton-autofix App token');
+  assert.equal(step('Push'), token + 1);
+  assert.ok(step('Apply, check and commit') < token && step('Dispatch check') < token);
+  // The key itself goes to the action only; other steps see whether it is set.
+  for (const [i, text] of STEPS.entries()) {
+    const uses = text.match(/secrets(?:\.|\[')autofix_app_private_key(?! [!=]= '')/g) ?? [];
+    assert.equal(uses.length, i === token ? 1 : 0, text.split('\n')[0]);
+    assert.equal(text.includes('steps.app-token.outputs.token'), i === step('Push'), text.split('\n')[0]);
+  }
+  assert.match(STEPS[token], /\n {8}uses: actions\/create-github-app-token@[0-9a-f]{40} /);
+  assert.match(STEPS[token], /\n {10}repositories: \$\{\{ steps\.repo\.outputs\.name \}\}\n/);
+  assert.deepEqual(STEPS[token].match(/permission-[a-z-]+: \w+/g), ['permission-contents: write']);
+  assert.doesNotMatch(STEPS[token], /skip-token-revoke|continue-on-error/);
+  // No step of this job installs or runs anything of the caller.
+  assert.doesNotMatch(STEPS.join('\n'), /pnpm|npm |npx|setup-pnpm-node|fix_commands/);
+});
+
+test('with the App key the push dispatches nothing, without it GITHUB_TOKEN pushes and dispatches (.github#154)', () => {
+  assert.match(STEPS[step('Push')], /TOKEN: \$\{\{ steps\.repo\.outputs\.app == 'false' && github\.token \|\| steps\.app-token\.outputs\.token \}\}/);
+  assert.match(STEPS[step('Start CI on the new head')], /if: \$\{\{ steps\.push\.outputs\.pushed == 'true' && steps\.repo\.outputs\.app == 'false' && inputs\.ci_workflow != '' \}\}/);
+  assert.match(STEPS[step('Dispatch check')], /CI_WORKFLOW: \$\{\{ secrets\.autofix_app_private_key == '' && inputs\.ci_workflow \|\| '' \}\}/);
+  // An empty ci_workflow, as callers with the key pass it, never stops the run.
+  assert.equal(loop({ HEAD_AUTHOR_EMAIL: 'dev@example.com', HEAD_SUBJECT: 'x' }).run, true);
+});
+
+test('each step of the push runs only in its own case, so a caller without the key never reaches the App step (.github#154)', () => {
+  const cond = (name) => /\n {8}if: (.*)\n/.exec(STEPS[step(name)])?.[1];
+  const checked = "${{ steps.dispatch-check.outputs.run == 'true' }}";
+  assert.equal(cond('Repository name for the App token'), checked);
+  assert.equal(cond('Push'), checked);
+  assert.equal(cond('Make the singleton-autofix App token'), "${{ steps.repo.outputs.app == 'true' }}");
+  const repo = STEPS[step('Repository name for the App token')];
+  assert.ok(repo.includes("HAS_KEY: ${{ secrets.autofix_app_private_key != '' }}\n"));
+  assert.ok(repo.includes('APP_ID: ${{ vars.AUTOFIX_APP_ID }}\n'));
+  assert.ok(repo.includes('CI_WORKFLOW: ${{ inputs.ci_workflow }}\n'));
+});
+
+test('autofix never pushes to the default branch (.github#154)', () => {
+  const main = gate({ ...pr, PR_HEAD_REF: 'main' });
+  assert.deepEqual([main.run, main.head_ref, main.head_sha], [false, '', '']);
+  assert.match(main.reason, /default branch/);
+  assert.equal(gate({ ...pr, PR_HEAD_REF: 'main', DEFAULT_BRANCH: 'trunk' }).run, true);
+  // A dry run pushes nothing, so it still runs.
+  assert.equal(gate({ ...pr, PR_HEAD_REF: 'main', DRY_RUN: 'true' }).run, true);
+  assert.throws(() => gate({ ...pr, DEFAULT_BRANCH: '' }), /DEFAULT_BRANCH/);
+  assert.ok(FIX.includes('DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n'));
+});
+
+test('the push job takes its target from the event, not from the job that ran PR code (.github#154)', () => {
+  const push = JOBS.slice(JOBS.indexOf('\n  push:\n'));
+  assert.deepEqual(push.match(/needs\.fix\.outputs\.\w+/g), ['needs.fix.outputs.changed', 'needs.fix.outputs.artifact']);
+  const guard = push.slice(push.indexOf('    if: >-\n'), push.indexOf('    runs-on:')).replace(/\s+/g, ' ');
+  assert.equal(guard.trim(), "if: >- ${{ needs.fix.outputs.changed == 'true' && !inputs.dry_run && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref != github.event.repository.default_branch }}");
+  for (const name of ['Apply, check and commit', 'Push', 'Start CI on the new head']) assert.ok(STEPS[step(name)].includes('HEAD_REF: ${{ github.event.pull_request.head.ref }}\n'), name);
+  assert.ok(STEPS[step('Check out the PR head')].includes('ref: ${{ github.event.pull_request.head.sha }}\n'));
+});
+
+test('the run that the App push starts finds its own commit and stops (.github#154)', () => {
+  const commit = STEPS[step('Apply, check and commit')];
+  const name = (key) => new RegExp(`-c user\\.${key}='([^']+)'`).exec(commit)[1];
+  assert.equal(loop({ HEAD_AUTHOR_EMAIL: name('email'), HEAD_SUBJECT: /-m '([^']+)'/.exec(commit)[1] }).run, false);
+  // And the steps that make a commit wait for that answer.
+  for (const name of ['Run fix commands', 'Build the patch']) {
+    const text = FIX.slice(FIX.indexOf(`- name: ${name}\n`)).split(/\n {6}- /)[0];
+    assert.ok(text.includes("\n        if: ${{ steps.loop.outputs.run == 'true' }}\n"), name);
+  }
+});
+
+test('the App step needs a numeric AUTOFIX_APP_ID when the key is passed (.github#154)', () => {
+  const text = STEPS[step('Repository name for the App token')];
+  const script = text.slice(text.indexOf('run: |\n') + 7).replace(/^ {10}/gm, '');
+  const dir = mkdtempSync(path.join(tmpdir(), 'autofix-app-'));
+  const run = (env) => {
+    const out = path.join(dir, 'out');
+    writeFileSync(out, '');
+    const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH, GITHUB_REPOSITORY: 'o/repo', GITHUB_OUTPUT: out, ...env } });
+    return [r.status, readFileSync(out, 'utf8')];
+  };
+  assert.deepEqual(run({ HAS_KEY: 'true', APP_ID: '6463749', CI_WORKFLOW: '' }), [0, 'name=repo\napp=true\n']);
+  assert.deepEqual(run({ HAS_KEY: 'false', APP_ID: '', CI_WORKFLOW: 'ci.yml' }), [0, 'name=repo\napp=false\n']);
+  // No key and nothing to dispatch: the new head would get no checks.
+  assert.deepEqual(run({ HAS_KEY: 'false', APP_ID: '6463749', CI_WORKFLOW: '' }), [1, '']);
+  for (const APP_ID of ['', 'abc', '1 2', '1\n2']) assert.deepEqual(run({ HAS_KEY: 'true', APP_ID, CI_WORKFLOW: '' }), [1, '']);
+  rmSync(dir, { recursive: true });
 });

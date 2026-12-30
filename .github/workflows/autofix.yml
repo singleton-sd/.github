@@ -9,19 +9,28 @@
 #   push  (contents: write, actions: write): no install, no caller code. A
 #         fresh checkout of the same head applies the patch, refuses
 #         anything a fixer should not touch (scripts/autofix-patch-check.mjs),
-#         commits as github-actions[bot] and pushes without force. A push
-#         made with GITHUB_TOKEN starts no workflow run, so it then starts
+#         commits as github-actions[bot] and pushes without force.
+#
+# Which token pushes (.github#154; Pato, engineering#476 option C and #487 A):
+#   with autofix_app_private_key: a token of the singleton-autofix App, for
+#         the caller repo only and contents: write only, made in the push job.
+#         The push starts the caller's normal pull_request run, so nothing is
+#         dispatched. That run's own autofix stops at the loop guard.
+#   without it (goes once every caller passes the key): GITHUB_TOKEN. Its push
+#         starts no workflow run, so the job then starts
 #         ci_workflow with workflow_dispatch on the PR branch, with
 #         inputs[pr_number] when ci_workflow declares that input (#55), so
 #         app-verify verifies refs/pull/<n>/merge.
 #
-# Same-repo PRs only; a fork PR is skipped before any checkout. At most one
+# Same-repo PRs only; a fork PR is skipped before any checkout, and so is one
+# whose head is the default branch (#154; a dry run still runs). At most one
 # autofix commit per head: a head that already is one is left alone. If the
 # branch moved while the fix ran, the push is rejected and nothing is done;
 # the new head gets its own run.
 #
 # Callers grant contents: write, actions: write and packages: read (GitHub
-# checks nested-job permissions at parse time), pass no secrets, and own concurrency, for example
+# checks nested-job permissions at parse time), pass no secret but
+# autofix_app_private_key, and own concurrency, for example
 #   concurrency: { group: autofix-${{ github.event.pull_request.number }}, cancel-in-progress: true }
 name: Autofix lint and format
 
@@ -55,7 +64,10 @@ on:
           Caller workflow file (in .github/workflows) to start with
           workflow_dispatch after an autofix push, so the new head gets
           checks. It must have a workflow_dispatch trigger. Empty: no
-          dispatch (the new head then has no checks until the next push).
+          dispatch and no check for the trigger: set it empty when you pass
+          autofix_app_private_key, whose push starts the CI run itself.
+          Empty without that key fails the push job: the new head would have
+          no checks.
         type: string
         default: ci.yml
       dry_run:
@@ -71,6 +83,13 @@ on:
           carry the call job's contents/actions write scopes. The install
           uses the fix job's own read-only token. Kept declared only so a
           caller that still passes it gets a clear error; removed in v2.
+        required: false
+      autofix_app_private_key:
+        description: >-
+          Private key of the singleton-autofix GitHub App (.github#154). Only
+          the push job, which runs no caller code, reads it. Needs the App
+          installed on the caller repo and its ID in the caller's variable
+          AUTOFIX_APP_ID. Never pass the singleton-release key.
         required: false
     outputs:
       changed:
@@ -95,9 +114,6 @@ jobs:
     outputs:
       run: ${{ steps.gate.outputs.run == 'true' && steps.loop.outputs.run == 'true' }}
       changed: ${{ steps.patch.outputs.changed || 'false' }}
-      head_sha: ${{ steps.gate.outputs.head_sha }}
-      head_ref: ${{ steps.gate.outputs.head_ref }}
-      pr_number: ${{ steps.gate.outputs.pr_number }}
       artifact: ${{ steps.patch.outputs.artifact }}
     steps:
       - name: Refuse a caller-passed token
@@ -136,6 +152,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           DRY_RUN: ${{ inputs.dry_run }}
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           CI_WORKFLOW: ${{ inputs.ci_workflow }}
@@ -339,7 +356,14 @@ jobs:
   push:
     name: push
     needs: fix
-    if: ${{ needs.fix.outputs.changed == 'true' && !inputs.dry_run }}
+    # The fix job ran the PR's code, so where to push comes from the event, not
+    # from that job's outputs. Never the default branch: a push by the App
+    # starts the workflows that release or deploy from it (.github#154).
+    if: >-
+      ${{ needs.fix.outputs.changed == 'true' && !inputs.dry_run &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref != github.event.repository.default_branch }}
     # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
     # run it on the self-hosted runners too (since .github#120 the
     # singleton-home-1 amd64 ones; the runner wipes HOME, tokens and _work
@@ -371,7 +395,7 @@ jobs:
       - name: Check out the PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.fix.outputs.head_sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
           path: caller
 
@@ -384,7 +408,7 @@ jobs:
       - name: Apply, check and commit
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          HEAD_REF: ${{ needs.fix.outputs.head_ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           set -euo pipefail
           git check-ref-format --branch "${HEAD_REF}" > /dev/null
@@ -404,13 +428,49 @@ jobs:
       - name: Dispatch check
         id: dispatch-check
         env:
-          CI_WORKFLOW: ${{ inputs.ci_workflow }}
+          # The App's push starts the CI run, so nothing is dispatched.
+          CI_WORKFLOW: ${{ secrets.autofix_app_private_key == '' && inputs.ci_workflow || '' }}
         run: |
           set -euo pipefail
           CI_WORKFLOW_PATH=""
           if [ -n "${CI_WORKFLOW}" ]; then CI_WORKFLOW_PATH="caller/.github/workflows/${CI_WORKFLOW}"; fi
           export CI_WORKFLOW_PATH
           node .github-workflows-src/scripts/autofix-plan.mjs dispatch
+
+      # Made after the last step that reads the PR's files, and right before
+      # the only step that uses it. No fallback: with a key, a token that
+      # cannot be made fails the job. The action revokes it when the job ends.
+      - name: Repository name for the App token
+        id: repo
+        if: ${{ steps.dispatch-check.outputs.run == 'true' }}
+        env:
+          HAS_KEY: ${{ secrets.autofix_app_private_key != '' }}
+          APP_ID: ${{ vars.AUTOFIX_APP_ID }}
+          CI_WORKFLOW: ${{ inputs.ci_workflow }}
+        run: |
+          set -euo pipefail
+          # An unset secret arrives empty, and Dependabot runs get none.
+          if [ "${HAS_KEY}" != "true" ] && [ -z "${CI_WORKFLOW}" ]; then
+            echo "::error::Nothing pushed: autofix_app_private_key is empty and so is ci_workflow, so the new head would get no checks. Check the caller's secret, or set ci_workflow."
+            exit 1
+          fi
+          if [ "${HAS_KEY}" = "true" ] && [[ ! "${APP_ID}" =~ ^[0-9]+$ ]]; then
+            echo "::error::autofix_app_private_key is passed, but the caller's variable AUTOFIX_APP_ID is not a number."
+            exit 1
+          fi
+          echo "name=${GITHUB_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+          echo "app=${HAS_KEY}" >> "$GITHUB_OUTPUT"
+
+      - name: Make the singleton-autofix App token
+        id: app-token
+        if: ${{ steps.repo.outputs.app == 'true' }}
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ vars.AUTOFIX_APP_ID }}
+          private-key: ${{ secrets.autofix_app_private_key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.repo.outputs.name }}
+          permission-contents: write
 
       # No force: if the branch moved since the fix ran, the push is
       # rejected and the new head gets its own autofix run.
@@ -420,20 +480,20 @@ jobs:
         # The token stays in env and a 0600 include file; never on a git
         # command line (.github#145, #131).
         env:
-          HEAD_REF: ${{ needs.fix.outputs.head_ref }}
-          TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          TOKEN: ${{ steps.repo.outputs.app == 'false' && github.token || steps.app-token.outputs.token }}
         working-directory: caller
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/autofix-push.sh"
 
       - name: Start CI on the new head
-        if: ${{ steps.push.outputs.pushed == 'true' && inputs.ci_workflow != '' }}
+        if: ${{ steps.push.outputs.pushed == 'true' && steps.repo.outputs.app == 'false' && inputs.ci_workflow != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           CI_WORKFLOW: ${{ inputs.ci_workflow }}
-          HEAD_REF: ${{ needs.fix.outputs.head_ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_INPUT: ${{ steps.dispatch-check.outputs.pr_input }}
-          PR_NUMBER: ${{ needs.fix.outputs.pr_number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PUSHED_SHA: ${{ steps.push.outputs.sha }}
         run: |
           set -euo pipefail
@@ -480,10 +540,11 @@ jobs:
         if: ${{ always() }}
         env:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
-          HEAD_REF: ${{ needs.fix.outputs.head_ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PUSHED: ${{ steps.push.outputs.pushed }}
-          CI_WORKFLOW: ${{ inputs.ci_workflow }}
+          CI_WORKFLOW: ${{ steps.repo.outputs.app == 'false' && inputs.ci_workflow || '' }}
           PR_INPUT: ${{ steps.dispatch-check.outputs.pr_input }}
+          APP: ${{ steps.repo.outputs.app }}
         run: |
           set -euo pipefail
           {
@@ -491,6 +552,9 @@ jobs:
             echo
             echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
             echo "- Branch: \`${HEAD_REF}\`; pushed: ${PUSHED:-false}; CI dispatched: \`${CI_WORKFLOW:-none}\`; pr_number sent on dispatch: ${PR_INPUT:-false} (the dispatched app-verify summary's 'verified merge result' line shows whether the merge ref was checked)"
+            if [ "${APP:-}" = "true" ] && [ "${PUSHED:-}" = "true" ]; then
+              echo "- Pushed as the singleton-autofix App: the push starts the pull_request run, so nothing is dispatched"
+            fi
             if [ -s "${RUNNER_TEMP}/autofix-files.txt" ]; then
               echo
               echo "### Changed files"

@@ -6,7 +6,7 @@
 # written by the shell builtin to a 0600 git config file under RUNNER_TEMP,
 # included through GIT_CONFIG_COUNT/GIT_CONFIG_KEY_n=include.path (appended
 # after any entries already set), and removed on exit. Works for any token
-# (GITHUB_TOKEN today, an App token later, .github#154).
+# (GITHUB_TOKEN or an App token, .github#154).
 # No force: if the branch moved since the fix ran, the push is rejected and
 # the new head gets its own autofix run.
 # Inputs (env): TOKEN, HEAD_REF, GITHUB_OUTPUT, RUNNER_TEMP;
@@ -45,7 +45,8 @@ pusherr="$(mktemp "${RUNNER_TEMP}/autofix-push-err.XXXXXX")"
 trap 'rm -f "$authcfg" "$pusherr"' EXIT
 # Not guaranteed on a cancel: the runner may SIGKILL this process before the
 # trap runs. The file then stays until the runner's job-end or next-job temp
-# cleanup; the token itself expires when the job ends.
+# cleanup. GITHUB_TOKEN expires when the job ends; an App token that its
+# action could not revoke lives up to 1 hour.
 chmod 600 "$authcfg"
 # Written by the shell builtin, so the header is on no command line.
 printf '[http "%s/"]\n\textraheader = AUTHORIZATION: basic %s\n' "$host" "$auth" >"$authcfg"
