@@ -1,7 +1,7 @@
 // verify-artifacts.mjs refuses an artifact whose shape could make a later
 // step of a token job read or write somewhere else (.github#449).
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -117,15 +117,17 @@ for (const [label, make, pattern] of [
   ['a setgid folder', (d) => { mkdirSync(path.join(d, 's')); chmodSync(path.join(d, 's'), 0o2755); }, /setuid or setgid/],
   ['.git deep down', (d) => mkdirSync(path.join(d, 'a/b/.git'), { recursive: true }), /"a\/b\/\.git" has a part git reads/],
   ['.GIT', (d) => writeFileSync(path.join(d, '.GIT'), ''), /has a part git reads/],
-  ['.git with a zero-width character', (d) => writeFileSync(path.join(d, '.g\u200cit'), ''), /has a part git reads/],
+  ...['\u200c', '\u200f', '\u202a', '\u202e', '\u206a', '\u206f', '\ufeff'].map((c) => [`.git with U+${c.charCodeAt(0).toString(16)}`, (d) => writeFileSync(path.join(d, `.g${c}it`), ''), /has a part git reads/]),
   ['.git with a trailing dot', (d) => writeFileSync(path.join(d, '.git.'), ''), /has a part git reads/],
   ['git~1', (d) => writeFileSync(path.join(d, 'git~1'), ''), /has a part git reads/],
   ['.git as a stream name', (d) => writeFileSync(path.join(d, '.git::$INDEX_ALLOCATION'), ''), /has a part git reads/],
-  ...['.git ::$INDEX_ALLOCATION', '.git.:x', '.git . ::$DATA', '.gitmodules ::$DATA', '.gitattributes.::$DATA', 'gitatt~1', 'gitmod~2', 'gi7eba~1', 'GI7D29~1'].map((name) => [name, (d) => writeFileSync(path.join(d, name), ''), /has a part git reads/]),
+  ...['.git ::$INDEX_ALLOCATION', '.git.:x', '.git . ::$DATA', '.gitmodules ::$DATA', '.gitattributes.::$DATA', 'gitatt~1', 'gitmod~2', 'gi7eba~1', 'GI7D29~1', 'gi7eb~10', 'gi7d~100', 'g~100000'].map((name) => [name, (d) => writeFileSync(path.join(d, name), ''), /has a part git reads/]),
   ['.gitattributes', (d) => writeFileSync(path.join(d, '.gitattributes'), ''), /has a part git reads/],
   ['.GitModules', (d) => writeFileSync(path.join(d, '.GitModules'), ''), /has a part git reads/],
   ['names that differ in case', (d) => writeFileSync(path.join(d, 'INDEX.html'), ''), /are one name on some file systems/],
   ['names that differ in Unicode form', (d) => { writeFileSync(path.join(d, '\u00e9'), ''); writeFileSync(path.join(d, 'e\u0301'), ''); }, /are one name/],
+  ['names that differ in the order of combining marks', (d) => { writeFileSync(path.join(d, '\u03b1\u0345\u0301'), ''); writeFileSync(path.join(d, '\u03b1\u0301\u0345'), ''); }, /are one name/],
+  ['names that are one in upper case', (d) => { writeFileSync(path.join(d, 'stra\u00dfe'), ''); writeFileSync(path.join(d, 'STRASSE'), ''); }, /are one name/],
   ['a newline in a name', (d) => writeFileSync(path.join(d, 'x\n::set-output name=a::b'), ''), /control character/],
   ...['\u0001', '\t', '\r', '\u001f', '\u007f', '\u0085', '\u009f', '\u2028', '\u2029'].map((c) => [`U+${c.charCodeAt(0).toString(16)} in a name`, (d) => writeFileSync(path.join(d, `x${c}y`), ''), /control character/]),
   ['a backslash in a name', (d) => writeFileSync(path.join(d, '..\\x'), ''), /a backslash/],
@@ -256,11 +258,38 @@ for (const [label, tar, pattern] of [
   });
 }
 
-test('an archive is limited to a number of entries', () => {
-  const deep = 'b/'.repeat(20);
-  const tar = tarOf(...Array.from({ length: 3 }, (_, i) => entry(`${deep}${i}`)));
-  assert.equal(readTar(tar, 3).length, 3);
-  assert.throws(() => readTar(tar, 2), /more than 2 entries/);
+test('an archive is limited in the files and folders it makes, named or only implied', () => {
+  // b/c/ is named by an entry of its own, b only by what is in it: 5 paths.
+  const tar = tarOf(entry('b/c/', { type: '5' }), ...[0, 1, 2].map((i) => entry(`b/c/${i}`)));
+  assert.equal(readTar(tar, 5).length, 4);
+  assert.throws(() => readTar(tar, 4), /makes more than 4 files and folders/);
+  // The default: 1,600 entries of 64 parts each make 102,400 paths, 1,500 make 96,000.
+  const deep = (n) => tarOf(...Array.from({ length: n }, (_, i) => entry(`${'a/'.repeat(48)}a`, { prefix: `${i}${'/a'.repeat(14)}` })));
+  assert.equal(readTar(deep(1500)).length, 1500);
+  assert.throws(() => readTar(deep(1600)), /makes more than 100000 files and folders/);
+});
+
+test('an archive over 1 GiB is refused by its size, before it is read', () => {
+  const s = setup();
+  for (const name of ['big.tar', 'big.tgz']) {
+    writeFileSync(path.join(s.dir, name), gzipSync(tarOf(entry('a'))));
+    truncateSync(path.join(s.dir, name), 2 ** 30 + 1);
+    refused(run(s, { ARTIFACT_ARCHIVE: name }), /archive is larger than 1073741824 bytes/);
+  }
+});
+
+test('a byte order mark at the start of a name is kept', () => {
+  const { r } = unpackCase(tarOf(entry(Buffer.from('\ufeffa').toString('latin1'))));
+  assert.equal(r.status, 0, r.err);
+  const s = setup();
+  writeFileSync(path.join(s.dir, '\ufeffb'), '');
+  assert.equal(run(s).status, 0);
+});
+
+test('a refused name is shown with invisible and direction characters escaped', () => {
+  const s = setup();
+  writeFileSync(path.join(s.dir, '.g\u202e\u009bit\\'), '');
+  refused(run(s), /"\.g\\u202e\\u009bit\\\\" has a control character/);
 });
 
 test('data after the gzip end is refused, also behind zeros', () => {

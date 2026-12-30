@@ -39,18 +39,26 @@ import { errorText, escapeData } from './workflow-command.mjs';
 const BLOCK = 512;
 /** Most bytes an archive may unpack to. */
 export const MAX_UNPACKED = 2 ** 30;
-/** Most entries in an archive, and most parts in one of its paths: they bound the time a check takes. */
+/**
+ * Most files and folders an archive may make, counting each folder that is
+ * only named by what is in it, and most parts in one path: a few bytes of
+ * archive can name very many folders.
+ */
 export const MAX_ENTRIES = 100_000;
 const MAX_DEPTH = 64;
-const quote = (text) => JSON.stringify(text);
+/** A name for a message, with the characters a log shows wrongly or not at all escaped too. */
+const quote = (text) =>
+  JSON.stringify(text).replace(/[\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
 /**
  * A name as macOS and Windows compare it: invisible code points dropped, one
- * case, NFC, no trailing dots or spaces (scripts/lib-publish-verify.mjs).
+ * case, one Unicode form (also before the case change: it depends on the order
+ * of combining marks), no trailing dots or spaces (scripts/lib-publish-verify.mjs).
  */
 const fold = (part) =>
   part
     .replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, '')
+    .normalize('NFD')
     .toUpperCase()
     .toLowerCase()
     .normalize('NFC')
@@ -59,10 +67,10 @@ const fold = (part) =>
 /**
  * `.git` and the files git reads its settings from, with their Windows short
  * names (git~1, and git's own list: gi7eba~1 for .gitmodules, gi7d29~1 for
- * .gitattributes). Windows ignores dots and spaces at the end of a name, and
+ * .gitattributes, or less of either before the ~, as gi7eb~10). Windows ignores dots and spaces at the end of a name, and
  * `:` starts a stream name.
  */
-const GIT_PART = /^(\.git|\.gitattributes|\.gitmodules|(git|gitatt|gitmod|gi7eba|gi7d29)~[0-9]+)[. ]*(:|$)/;
+const GIT_PART = /^(\.git|\.gitattributes|\.gitmodules|(git|gitatt|gitmod|(g(i(7(e(ba?)?|d(29?)?)?)?)?)?)~[0-9]+)[. ]*(:|$)/;
 
 function decodeName(bytes, where) {
   try {
@@ -139,7 +147,10 @@ export function readTar(tar, maxEntries = MAX_ENTRIES) {
   const seen = new Map();
   const claim = (key, rel, kind) => {
     const other = seen.get(key);
-    if (other === undefined) return seen.set(key, { rel, kind });
+    if (other === undefined) {
+      if (seen.size === maxEntries) throw new Error(`the archive makes more than ${maxEntries} files and folders.`);
+      return seen.set(key, { rel, kind });
+    }
     if (other.rel !== rel) throw new Error(`${quote(rel)} and ${quote(other.rel)} are one name on some file systems.`);
     if (kind === 'parent' && other.kind !== 'file') return undefined;
     if (kind === 'folder' && other.kind === 'parent') return seen.set(key, { rel, kind });
@@ -178,7 +189,6 @@ export function readTar(tar, maxEntries = MAX_ENTRIES) {
     if (directory && (shown === './' || shown === '.')) continue;
     const parts = (directory ? shown.replace(/\/$/, '') : shown).replace(/^\.\//, '').split('/');
     if (parts.length > MAX_DEPTH) throw new Error(`${quote(shown)} is more than ${MAX_DEPTH} folders deep.`);
-    if (entries.length === maxEntries) throw new Error(`the archive has more than ${maxEntries} entries.`);
     let key = '';
     let rel = '';
     for (const [i, part] of parts.entries()) {
@@ -202,9 +212,9 @@ function gunzipWhole(raw, maxBytes) {
 
 /** Read the archive, check it whole, then write it into a new folder below temp. Returns that folder. */
 export function unpack(archive, temp, maxBytes = MAX_UNPACKED) {
+  if (lstatSync(archive).size > maxBytes) throw new Error(`the archive is larger than ${maxBytes} bytes.`);
   const raw = readFileSync(archive);
   const gzip = raw[0] === 0x1f && raw[1] === 0x8b;
-  if (!gzip && raw.length > maxBytes) throw new Error(`the archive is larger than ${maxBytes} bytes.`);
   const entries = readTar(gzip ? gunzipWhole(raw, maxBytes) : raw);
   const out = mkdtempSync(path.join(temp, 'verified-'));
   for (const { rel, directory, mode, data } of entries) {
