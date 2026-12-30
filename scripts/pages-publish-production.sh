@@ -165,7 +165,7 @@ publish_once() {
   # gh-pages), so compare the full ref name; a failed lookup is an error, not
   # a missing branch.
   local refs
-  if ! refs="$(with_auth git_safe ls-remote --heads "${REPO_URL}")"; then
+  if ! refs="$(with_auth git_safe ls-remote --heads -- "${REPO_URL}")"; then
     echo "::warning::Could not list the branches of ${REPO_URL}." >&2
     return 1
   fi
@@ -181,12 +181,12 @@ publish_once() {
     fi
   fi
   if awk -v want="refs/heads/${PAGES_BRANCH}" '$2 == want { found = 1 } END { exit !found }' <<<"${refs}"; then
-    with_auth git_safe clone --quiet --template= --depth 1 --branch "${PAGES_BRANCH}" --single-branch "${REPO_URL}" "${site}"
+    with_auth git_safe clone --quiet --template= --depth 1 --branch "${PAGES_BRANCH}" --single-branch -- "${REPO_URL}" "${site}"
   else
     echo "${PAGES_BRANCH} does not exist yet; creating it."
     git_safe init --quiet --template= "${site}"
     git_safe -C "${site}" checkout --quiet --orphan "${PAGES_BRANCH}"
-    git_safe -C "${site}" remote add origin "${REPO_URL}"
+    git_safe -C "${site}" remote add origin -- "${REPO_URL}"
   fi
 
   local before
@@ -203,7 +203,7 @@ publish_once() {
     fi
   done
   find "${site}" -mindepth 1 -maxdepth 1 "${keep[@]}" -exec rm -rf {} +
-  cp -R "${SITE_DIST}/." "${site}/"
+  cp -R -- "${SITE_DIST}/." "${site}/"
   touch "${site}/.nojekyll"
   # -f: a .gitignore in the site (or the runner's excludes) must not leave
   # built files out after the old copies were deleted.
