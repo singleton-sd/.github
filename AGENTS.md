@@ -22,8 +22,9 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
 - Never rename a kit's npmjs release workflow file; it is the registered
   Trusted Publisher.
 - Do not store secrets in this repository. Callers pass secrets through the
-  `secrets:` map on `workflow_call` (currently `RELEASE_APP_PRIVATE_KEY`,
-  which goes away once callers read the key from Key Vault, .github#110).
+  `secrets:` map on `workflow_call` (currently `autofix_app_private_key`,
+  .github#154, and `RELEASE_APP_PRIVATE_KEY`, which goes away once callers
+  read the key from Key Vault, .github#110).
 - The singleton-release App ID and vault name are read from App Configuration
   (`platform:GHA_RELEASE_*` in the prod store) by `actions/release-app-token`
   (.github#275). Callers pass no release variable; the policy check refuses one.

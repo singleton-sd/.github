@@ -34,8 +34,10 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 # Different Apps (db-template read App, per-copy write App), not singleton-release.
 DIRECT_TOKEN_ALLOWED = {"db-template-sync.yml"}
 # autofix.yml's push job, for the singleton-autofix App (.github#154): exactly
-# this step, so it cannot get another App, repository or permission.
+# these inputs and this if:, so it cannot get another App, repository or
+# permission, or run without the key.
 AUTOFIX_TOKEN = ("autofix.yml", "push")
+AUTOFIX_TOKEN_IF = "${{ steps.repo.outputs.app == 'true' }}"
 AUTOFIX_TOKEN_WITH = {
     "app-id": "${{ vars.AUTOFIX_APP_ID }}",
     "private-key": "${{ secrets.autofix_app_private_key }}",
@@ -135,8 +137,8 @@ for path in sorted(WORKFLOWS.glob("*.yml")):
             never_runs = str(step.get("name", "")).startswith("Lock nested pin ") and "run_attempt == 0" in str(step.get("if", ""))
             if "actions/create-github-app-token" in uses and not never_runs and name not in DIRECT_TOKEN_ALLOWED | DEFERRED:
                 if (name, job_id) == AUTOFIX_TOKEN:
-                    if step.get("with") != AUTOFIX_TOKEN_WITH:
-                        errors.append(f"{where}: the singleton-autofix token step's with: must be exactly AUTOFIX_TOKEN_WITH")
+                    if step.get("with") != AUTOFIX_TOKEN_WITH or step.get("if") != AUTOFIX_TOKEN_IF:
+                        errors.append(f"{where}: the singleton-autofix token step's if: and with: must be exactly AUTOFIX_TOKEN_IF and AUTOFIX_TOKEN_WITH")
                 else:
                     errors.append(f"{where}: mint the singleton-release token with actions/release-app-token, not actions/create-github-app-token")
             is_token_action = bool(TOKEN_ACTION.search(uses))

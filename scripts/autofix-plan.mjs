@@ -180,7 +180,7 @@ export function dispatch(env) {
     return {
       run: false,
       pr_input: false,
-      reason: `${path.basename(file)} on this branch has no workflow_dispatch trigger: merge the base branch into the PR, or add workflow_dispatch to it`,
+      reason: `${path.basename(file)} on this branch has no workflow_dispatch trigger: merge the base branch into the PR, or add workflow_dispatch to it (a caller that passes the App key sets ci_workflow to "" instead)`,
     };
   }
   const prInput = hasDispatchInput(readFileSync(file, 'utf8'), 'pr_number');

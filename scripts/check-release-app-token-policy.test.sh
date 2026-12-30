@@ -165,6 +165,8 @@ elif edit == "permission":
     step["with"]["permission-actions"] = "write"
 elif edit == "repositories":
     del step["with"]["repositories"]
+elif edit == "if":
+    step["if"] = "${{ always() }}"
 elif edit == "key":
     step["with"]["private-key"] = "${{ secrets.RELEASE_APP_PRIVATE_KEY }}"
 elif edit != "none":
@@ -180,8 +182,8 @@ bash "$SCRIPT" "$(af_call af-none none)" >"$OUT" 2>&1 || {
 }
 echo "OK the unedited autofix.yml (round-tripped) passes"
 expect_fail "$(af_call af-fix fix-job)" "not actions/create-github-app-token" "the App token in autofix's fix job is refused"
-for edit in permission repositories key; do
-  expect_fail "$(af_call "af-$edit" "$edit")" "must be exactly AUTOFIX_TOKEN_WITH" "autofix App token with another $edit is refused"
+for edit in permission repositories key if; do
+  expect_fail "$(af_call "af-$edit" "$edit")" "must be exactly AUTOFIX_TOKEN_IF and AUTOFIX_TOKEN_WITH" "autofix App token with another $edit is refused"
 done
 
 # storybook-deploy (.github#173): exactly a call to pages-deploy-app.yml.

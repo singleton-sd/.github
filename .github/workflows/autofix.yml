@@ -65,6 +65,8 @@ on:
           checks. It must have a workflow_dispatch trigger. Empty: no
           dispatch and no check for the trigger: set it empty when you pass
           autofix_app_private_key, whose push starts the CI run itself.
+          Empty without that key fails the push job: the new head would have
+          no checks.
         type: string
         default: ci.yml
       dry_run:
@@ -438,8 +440,14 @@ jobs:
         env:
           HAS_KEY: ${{ secrets.autofix_app_private_key != '' }}
           APP_ID: ${{ vars.AUTOFIX_APP_ID }}
+          CI_WORKFLOW: ${{ inputs.ci_workflow }}
         run: |
           set -euo pipefail
+          # An unset secret arrives empty, and Dependabot runs get none.
+          if [ "${HAS_KEY}" != "true" ] && [ -z "${CI_WORKFLOW}" ]; then
+            echo "::error::Nothing pushed: autofix_app_private_key is empty and so is ci_workflow, so the new head would get no checks. Check the caller's secret, or set ci_workflow."
+            exit 1
+          fi
           if [ "${HAS_KEY}" = "true" ] && [[ ! "${APP_ID}" =~ ^[0-9]+$ ]]; then
             echo "::error::autofix_app_private_key is passed, but the caller's variable AUTOFIX_APP_ID is not a number."
             exit 1
@@ -467,7 +475,7 @@ jobs:
         # command line (.github#145, #131).
         env:
           HEAD_REF: ${{ needs.fix.outputs.head_ref }}
-          TOKEN: ${{ steps.repo.outputs.app == 'true' && steps.app-token.outputs.token || github.token }}
+          TOKEN: ${{ steps.repo.outputs.app == 'false' && github.token || steps.app-token.outputs.token }}
         working-directory: caller
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/autofix-push.sh"
 
@@ -538,7 +546,7 @@ jobs:
             echo
             echo "- Workflow SHA: \`${WORKFLOW_SHA}\`"
             echo "- Branch: \`${HEAD_REF}\`; pushed: ${PUSHED:-false}; CI dispatched: \`${CI_WORKFLOW:-none}\`; pr_number sent on dispatch: ${PR_INPUT:-false} (the dispatched app-verify summary's 'verified merge result' line shows whether the merge ref was checked)"
-            if [ "${APP:-}" = "true" ]; then
+            if [ "${APP:-}" = "true" ] && [ "${PUSHED:-}" = "true" ]; then
               echo "- Pushed as the singleton-autofix App: the push starts the pull_request run, so nothing is dispatched"
             fi
             if [ -s "${RUNNER_TEMP}/autofix-files.txt" ]; then
