@@ -291,21 +291,53 @@ inputs differ from a marketing site:
   --ignore-pnpmfile` there as the project and workspace root (.github#343),
   with empty user and global npm config and an empty `XDG_CONFIG_HOME`
   (.github#312). `Set up pnpm`, whose `pnpm self-update` picks the pnpm
-  binary, runs with the same empty config. So config an earlier job left on
-  a reused runner is not read. The fetch drops every `npm_config_*` and
-  `pnpm_config_*` variable except proxy and CA settings, and the job fails
-  before `Set up pnpm` if the runner sets any other one. The exception is
-  `npm_config_store_dir`, spelled in lowercase, the pnpm store folder:
-  `Set up pnpm` points it at an empty folder, and the fetch drops it and
-  passes `--store-dir`. A self-hosted runner therefore sets any proxy or CA in its environment (`HTTPS_PROXY`,
-  `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, or `npm_config_https_proxy` and the
-  like), not in the runner user's `~/.npmrc`. Then it uploads the filled pnpm store as an artifact
-  for seven days (a re-run of a failed visual job reuses it), as a tar so
-  executable bits survive. `pages-visual.yml`
+  binary, runs with the same empty config. The fetch drops every
+  `npm_config_*` and `pnpm_config_*` variable except proxy and CA settings,
+  and the job fails before `Set up pnpm` if the runner sets any other one.
+  The exception is `npm_config_store_dir`, spelled in lowercase, the pnpm
+  store folder: `Set up pnpm` points it at an empty folder, and the fetch
+  drops it and passes `--store-dir`. A self-hosted runner therefore sets any
+  proxy or CA in its environment (`HTTPS_PROXY`, `NO_PROXY`,
+  `NODE_EXTRA_CA_CERTS`, or `npm_config_https_proxy` and the like), not in
+  the runner user's `~/.npmrc`. Then it uploads the filled pnpm store as an
+  artifact for seven days (a re-run of a failed visual job reuses it), as a
+  tar so executable bits survive. `pages-visual.yml`
   downloads and unpacks it, and both builds run
   `pnpm install --frozen-lockfile --offline` from it. So the `capture` job,
   which runs the pull request's install scripts, build and `visual_script`,
   holds no token at all.
+  - What an earlier job left on a reused runner (.github#445, .github#446):
+    - `Set up pnpm` and the fetch run with an empty `XDG_CACHE_HOME`, because
+      pnpm reads cached package metadata there. An older pnpm (11.5.0)
+      followed a changed tarball address; the one the action ships only
+      failed.
+    - Both run with a `TMPDIR` of their own. `pnpm self-update` tries the new
+      pnpm in a folder there, and pnpm searches upward for a project or
+      workspace and runs its `.pnpmfile.cjs`. An empty `package.json` and
+      `pnpm-workspace.yaml` in that folder stop the search.
+    - Both run with an empty `HOME`. npm and pnpm try to load optional
+      modules they do not ship, and Node looks for those in
+      `~/.node_modules` and `~/.node_libraries` too.
+    - In the fetch, git uses `https` only. ssh reads the runner user's
+      `~/.ssh/config` whatever `HOME` says, and a `ProxyCommand` there would
+      run with the token. So a git dependency over ssh fails here.
+    - The whole job runs with `NODE_DISABLE_COMPILE_CACHE=1`, because npm and
+      pnpm load compiled code from `/tmp/node-compile-cache`.
+    - pnpm is set up in `RUNNER_TEMP`, and the job fails if any parent folder
+      holds a `package.json`, `package.json5`, `package.yaml`,
+      `pnpm-workspace.yaml` or `node_modules`. npm would install from a parent
+      that lists the folder as a workspace, pnpm would take the parent as its
+      project, and Node loads modules from every parent's `node_modules`.
+    - **Not covered**, and the list may not be complete:
+      - the runner's tool cache. `Set up Node.js` reuses a Node (with its
+        npm) it finds there, and an earlier job that can write to that
+        folder can replace it;
+      - the runner user's `~/.gitconfig`, which `actions/checkout` copies: a
+        `core.hooksPath` left there runs a hook during checkout. So may hooks
+        in the `.git` of a reused workspace (.github#312).
+
+      Only an ephemeral runner, or one that is reset between jobs, stops
+      all of it.
   - Only `@singleton-sd` from GitHub Packages and public packages from the
     default registry are fetched. Another private scope or registry needs a
     change here.
