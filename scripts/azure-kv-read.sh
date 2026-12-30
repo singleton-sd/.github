@@ -58,33 +58,38 @@ validate_env_name() {
   if [ "${WRITE_TO}" != env ]; then
     return
   fi
-  # .github#440: one allowlist of env names for jobs that hold a write token. A listed name goes on to the checks below; an
-  # always_refused one fails; any other name warns for one release, then fails (Pato, 30 Dec 2026: warn, then
-  # refuse). The file is read from beside this script only, never from a path the caller sets.
+  # .github#440: one allowlist of env names for jobs that hold a write token. An always_refused name fails now. What
+  # this list newly refuses otherwise (an unlisted name, a literal one, an id value that is not a GUID) warns for one
+  # release, then fails (Pato, 30 Dec 2026: warn, then refuse; .github#443). The file is read from beside this script
+  # only, never from a path the caller sets.
   # A listed name still goes through the tool-options check below: the allowlist only adds refusals.
+  local unlisted=false
   case "$(allowlist_status "$n")" in
     listed:opaque-secret) ;;
-    listed:id) ID_NAMES+=("$n") ;;
-    listed:literal) fail "ENV_NAME '${n}' takes a literal value from workflow text only (scripts/env-allowlist.json), never from Key Vault." ;;
-    refused) fail "ENV_NAME '${n}' is refused by scripts/env-allowlist.json; pick another name." ;;
-    unlisted)
-      echo "::warning::ENV_NAME '${n}' is not in singleton-sd/.github scripts/env-allowlist.json. A later release refuses it (.github#440): add it there by PR, with the reason, or use a step output." >&2
+    listed:id) ID_NAMES="${ID_NAMES}${n} " ;;
+    listed:literal)
+      echo "::warning::ENV_NAME '${n}' takes a literal value from workflow text only (singleton-sd/.github scripts/env-allowlist.json). A later release refuses it from Key Vault (.github#443): set it in the workflow instead." >&2
       ;;
+    listed:*) fail "ENV_NAME '${n}' has a value kind in scripts/env-allowlist.json that azure-kv-read.sh does not handle." ;;
+    refused) fail "ENV_NAME '${n}' is refused by scripts/env-allowlist.json; pick another name." ;;
+    unlisted) unlisted=true ;;
     *) fail "Could not read scripts/env-allowlist.json, or its content does not match the pin in azure-kv-read.sh." ;;
   esac
-  if [[ "$n" =~ ^(GIT_(CONFIG_COUNT|CONFIG_KEY_[0-9]+|CONFIG_VALUE_[0-9]+|TERMINAL_PROMPT|CEILING_DIRECTORIES|AUTH_TOKEN|(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|HTTP_LOW_SPEED_(LIMIT|TIME)|LFS_SKIP_SMUDGE)|GH_TOKEN|GH_REPO|GH_PROMPT_DISABLED|GH_NO_UPDATE_NOTIFIER|NODE_AUTH_TOKEN|AZURE_(CLIENT_ID|TENANT_ID|SUBSCRIPTION_ID))$ ]]; then
-    return
-  fi
-  if [[ "$n" =~ ^(AZURE_(CORE|EXTENSION|LOGGING|DEFAULTS|CLIENTS|CLOUD|CONFIG|CLI|HTTP|AUTHORITY|FEDERATED|CLIENT_SECRET|CLIENT_CERTIFICATE|USERNAME|PASSWORD|MSAL|IDENTITY|STORAGE)(_[A-Z0-9_]*)?|(NPM_CONFIG|NODE|NVM|YARN|PNPM|COREPACK|PYTHON|PIP|UV|GIT|GH|AZ|LD|DYLD|TAR|XZ|ZSTD|BZIP2?|LZ4?|CURL|WGET|SSL|OPENSSL|REQUESTS|JQ|GREP|AWK|SED|SORT|FIND|XDG|LC|TERMINFO|MALLOC|GLIBC|BASH|DOCKER|SSH|GPG|GNUPG|KRB5|PERL5?|RUBY|JAVA|DOTNET|AWS|GOOGLE|CLOUDSDK|KUBE|HELM|GO|CARGO|RUSTUP|HIST|COMP|ACTIONS|RUNNER)_[A-Z0-9_]*|PYTHON[A-Z0-9_]*|PERL[A-Z0-9_]*|LESS[A-Z0-9_]*|MAN(PAGER|PATH|OPT|SECT|WIDTH)|SSLKEYLOG[A-Z0-9_]*|GNUPGHOME|GZIP|BZIP2?|LANG|LANGUAGE|LOCPATH|GCONV_PATH|NLSPATH|TZ|TZDIR|TERM|SHELL|TMP|TEMP|TMPDIR|HOSTALIASES|RES_OPTIONS|LOCALDOMAIN|EDITOR|VISUAL|PAGER|BROWSER|INPUTRC|(WGET|NET|CURL)RC|SYSTEM_WGETRC|PREFIX|KUBECONFIG|CLASSPATH|AWKPATH|INFOPATH|CDPATH|PATH|HOME|[A-Z0-9_]*(_OPTIONS|_OPTS|_OPT|CONFIG|_CONF|HOME|PAGER|EDITOR|BROWSER|ASKPASS|_PROGRAM|_COMMAND|_CMD|_HOOK|_PROXY|_PRELOAD|_LIBRARY|_LIBRARY_PATH|_EXEC_PATH|_PLUGINS?))$ ]]; then
+  if ! [[ "$n" =~ ^(GIT_(CONFIG_COUNT|CONFIG_KEY_[0-9]+|CONFIG_VALUE_[0-9]+|TERMINAL_PROMPT|CEILING_DIRECTORIES|AUTH_TOKEN|(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|HTTP_LOW_SPEED_(LIMIT|TIME)|LFS_SKIP_SMUDGE)|GH_TOKEN|GH_REPO|GH_PROMPT_DISABLED|GH_NO_UPDATE_NOTIFIER|NODE_AUTH_TOKEN|AZURE_(CLIENT_ID|TENANT_ID|SUBSCRIPTION_ID))$ ]] \
+    && [[ "$n" =~ ^(AZURE_(CORE|EXTENSION|LOGGING|DEFAULTS|CLIENTS|CLOUD|CONFIG|CLI|HTTP|AUTHORITY|FEDERATED|CLIENT_SECRET|CLIENT_CERTIFICATE|USERNAME|PASSWORD|MSAL|IDENTITY|STORAGE)(_[A-Z0-9_]*)?|(NPM_CONFIG|NODE|NVM|YARN|PNPM|COREPACK|PYTHON|PIP|UV|GIT|GH|AZ|LD|DYLD|TAR|XZ|ZSTD|BZIP2?|LZ4?|CURL|WGET|SSL|OPENSSL|REQUESTS|JQ|GREP|AWK|SED|SORT|FIND|XDG|LC|TERMINFO|MALLOC|GLIBC|BASH|DOCKER|SSH|GPG|GNUPG|KRB5|PERL5?|RUBY|JAVA|DOTNET|AWS|GOOGLE|CLOUDSDK|KUBE|HELM|GO|CARGO|RUSTUP|HIST|COMP|ACTIONS|RUNNER)_[A-Z0-9_]*|PYTHON[A-Z0-9_]*|PERL[A-Z0-9_]*|LESS[A-Z0-9_]*|MAN(PAGER|PATH|OPT|SECT|WIDTH)|SSLKEYLOG[A-Z0-9_]*|GNUPGHOME|GZIP|BZIP2?|LANG|LANGUAGE|LOCPATH|GCONV_PATH|NLSPATH|TZ|TZDIR|TERM|SHELL|TMP|TEMP|TMPDIR|HOSTALIASES|RES_OPTIONS|LOCALDOMAIN|EDITOR|VISUAL|PAGER|BROWSER|INPUTRC|(WGET|NET|CURL)RC|SYSTEM_WGETRC|PREFIX|KUBECONFIG|CLASSPATH|AWKPATH|INFOPATH|CDPATH|PATH|HOME|[A-Z0-9_]*(_OPTIONS|_OPTS|_OPT|CONFIG|_CONF|HOME|PAGER|EDITOR|BROWSER|ASKPASS|_PROGRAM|_COMMAND|_CMD|_HOOK|_PROXY|_PRELOAD|_LIBRARY|_LIBRARY_PATH|_EXEC_PATH|_PLUGINS?))$ ]]; then
     fail "ENV_NAME '${n}' is a name a tool reads its options from; pick another name."
+  fi
+  if [ "$unlisted" = true ]; then
+    echo "::warning::ENV_NAME '${n}' is not in singleton-sd/.github scripts/env-allowlist.json. A later release refuses it (.github#443): add it there by PR, with the reason." >&2
   fi
 }
 
 ALLOWLIST_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/env-allowlist.json"
-# Pinned: an earlier step in the job could rewrite the JSON, but not this script without the id-token check seeing
-# it (.github#440). Change the list and this pin together; azure-kv-read.test.sh checks they match.
-ALLOWLIST_SHA256=b7ad22958ab60082a9a3cd54a1862a05cba381ea2994b658aa1a3b5da3a0e31e
-ID_NAMES=()
+# Pinned so the list can't change without a review of this script. It catches drift, not an attacker: a step that can
+# write to this directory can rewrite the script too. Change the list and this pin together; azure-kv-read.test.sh
+# checks they match.
+ALLOWLIST_SHA256=475284377061af824c6a1e573bec322585f2d791daacdf5ebb9b33a1922cba49
+ID_NAMES=" "
 # Prints listed:<value kind>, refused or unlisted for one name; exits non-zero if the file is missing, malformed or
 # does not match the pin.
 allowlist_status() {
@@ -198,11 +203,9 @@ for i in "${!env_names[@]}"; do
   if [ -z "$value" ]; then
     fail "Key Vault secret '${secret_name}' in vault '${KEY_VAULT_NAME}' is empty."
   fi
-  for id_name in "${ID_NAMES[@]}"; do
-    if [ "$id_name" = "$env_name" ] && [[ ! "$value" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]]; then
-      fail "Key Vault secret '${secret_name}' for ${env_name} is not a GUID."
-    fi
-  done
+  if [[ "$ID_NAMES" == *" ${env_name} "* ]] && [[ ! "$value" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]]; then
+    echo "::warning::Key Vault secret '${secret_name}' for ${env_name} is not a GUID. A later release refuses it (.github#443)." >&2
+  fi
   export_env "$env_name" "$value"
   echo "Read Key Vault secret name ${secret_name} from vault ${KEY_VAULT_NAME}."
 done

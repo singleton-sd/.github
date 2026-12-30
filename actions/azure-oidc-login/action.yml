@@ -26,7 +26,7 @@ inputs:
       line. Provide together with key-vault-name, or omit both. Each ENV_NAME
       is exported to later steps and must be in singleton-sd/.github
       scripts/env-allowlist.json: an unlisted name warns for one release and
-      then fails (.github#440).
+      then fails (.github#443).
     required: false
     default: ""
 
