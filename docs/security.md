@@ -90,8 +90,10 @@ the Docker engines refuse privileged containers. Unlike `singleton-ci`, the
 `singleton-home-1` runners have a Docker engine, so write-token and
 `id-token: write` jobs now share a runner pool with Docker jobs that run
 caller test code; each runner's job-completed clean-slate hook and idle prune
-timer reset it between jobs (singleton-sd/infra#42). A separate Docker-less
-label for those jobs is a follow-up if that is not enough. A job that still needs a
+timer reset it between jobs (singleton-sd/infra#42). The scan
+also accepts `singleton-token`, a small pool without Docker for jobs that hold
+a token. Don't move a job there before the handbook's `rules/ci.md` says so:
+no job has run on it yet (.github#441). A job that still needs a
 GitHub-hosted runner goes in `scripts/runner-allowlist.json` with `repo`,
 `workflow`, `job` and a `reason`, in a PR to this repo. `repo: "*"` is
 only for jobs that a template copies into every derived repo. Public repos,
