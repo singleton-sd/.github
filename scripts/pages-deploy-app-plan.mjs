@@ -5,12 +5,14 @@
  *   PROJECTS            one "<pages-project>=<artifact-name>" per line
  *   PRODUCTION_BRANCH   Cloudflare production branch (default main)
  *   DRY_RUN             "true" or "false"
+ *   RUNS_ON             the deprecated input: a notice says it has no effect
  *   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_REPOSITORY, PR_NUMBER, HEAD_REPO
  *
  * Production only from a push (or a dispatch) on the production branch. A
- * same-repo pull request deploys a preview on branch "pr-<number>", never
- * production. A fork pull request is skipped: no OIDC token, no Cloudflare
- * token. Anything else is refused unless dry_run.
+ * same-repo pull request only plans a preview on branch "pr-<number>", and
+ * only on a dry run. A fork pull request is skipped: no OIDC token, no
+ * Cloudflare token. Another ref needs dry_run, and every other event is
+ * refused, dry run or not (.github#463).
  * Writes matrix, branch and mode to GITHUB_OUTPUT.
  */
 import { appendFileSync } from 'node:fs';
@@ -54,19 +56,23 @@ export function planDeploy(env) {
   if (!BRANCH_RE.test(production)) throw new Error(`Invalid production_branch '${production}'.`);
   const event = env.GITHUB_EVENT_NAME ?? '';
   const ref = env.GITHUB_REF ?? '';
+  if (!['push', 'workflow_dispatch', 'pull_request'].includes(event)) {
+    throw new Error(`pages-deploy-app does not run for the event ${event || '(empty)'}, dry run or not: only for push, workflow_dispatch and, as a dry run, pull_request.`);
+  }
 
   if (event === 'pull_request') {
     if (!/^\d{1,10}$/.test(env.PR_NUMBER ?? '')) throw new Error('PR_NUMBER is missing on a pull_request run.');
     if (!env.HEAD_REPO || env.HEAD_REPO !== env.GITHUB_REPOSITORY) {
       return { mode: 'skip', branch: '', projects, reason: 'fork pull request: no preview, no token' };
     }
+    if (dryRun !== 'true') throw new Error('A pull request never deploys: call this workflow with dry_run: true, or only for a push or workflow_dispatch.');
     // Cloudflare treats a deploy to the production branch name as
     // production, so a preview branch must never be that name.
     const branch = `pr-${env.PR_NUMBER}`;
     if (branch === production) throw new Error(`Preview branch ${branch} would be the production branch.`);
     return { mode: 'preview', branch, projects };
   }
-  if ((event === 'push' || event === 'workflow_dispatch') && ref === `refs/heads/${production}`) {
+  if (ref === `refs/heads/${production}`) {
     return { mode: 'production', branch: production, projects };
   }
   if (dryRun === 'true') {
@@ -74,7 +80,7 @@ export function planDeploy(env) {
   }
   throw new Error(
     `pages-deploy-app deploys production only from ${event === 'push' ? 'a push' : 'a push or dispatch'} to ` +
-      `refs/heads/${production}, and previews only on pull_request (event ${event || '(empty)'}, ref ${ref || '(empty)'}).`,
+      `refs/heads/${production} (event ${event}, ref ${ref || '(empty)'}).`,
   );
 }
 
@@ -89,6 +95,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
       `Mode ${plan.mode}${plan.branch ? ` on branch ${plan.branch}` : ''}: ` +
         `${plan.projects.map((p) => `${p.project} <- ${p.artifact}`).join(', ')}${plan.reason ? ` (${plan.reason})` : ''}`,
     );
+    if (process.env.RUNS_ON) console.log('::notice::pages-deploy-app chooses its own runner: the runs_on input has no effect and can be removed.');
     setOutput('mode', plan.mode);
     setOutput('branch', plan.branch);
     setOutput('matrix', JSON.stringify(plan.projects));
