@@ -151,7 +151,7 @@ test('a publishConfig that differs from what the caller asks for stops the run b
   ]) refused(run(setup({ publishConfig: config })), message);
 });
 
-test('a top-level tag or dist stops the run before npm, whatever it says', () => {
+test('a top-level tag, dist or deprecated stops the run before npm, whatever it says', () => {
   for (const tag of ['latest', 'backport', '', null]) refused(run(setup({ tag }), { DIST_TAG: 'backport' }), /has a top-level "tag"/);
   refused(run(setup({ dist: { signatures: [] } })), /has a top-level "dist"/);
   refused(run(setup({ deprecated: 'x' })), /has a top-level "deprecated"/);

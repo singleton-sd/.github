@@ -6,7 +6,8 @@
  *
  * Caller build and pack code ran before these were made, so the privileged
  * publisher trusts nothing in them: the set of package names must be exactly
- * the planned set, every version must be VERSION, and publishConfig may only
+ * the planned set, every version must be VERSION, every entry must be a plain
+ * one under package/ with no .git in its path, and publishConfig may only
  * name GitHub Packages (a packed registry, tag or other key could redirect
  * or retarget `npm publish`). Prints "<file>\t<name>@<version>\t<integrity>"
  * per tarball; integrity is npm's dist.integrity (sha512 of the tarball).
@@ -140,8 +141,7 @@ export function checkEntries(entries, file) {
     if (foldedParts.some((part) => part === '')) {
       throw new Error(`${file}: entry ${JSON.stringify(entry)} has a segment that is empty or '.' or '..' on Windows or macOS.`);
     }
-    // A package has no use for one, and "files" can pull one in by mistake
-    // (.github#451).
+    // A package has no use for one (.github#451).
     if (foldedParts.includes('.git')) throw new Error(`${file}: entry ${JSON.stringify(entry)} is in a .git folder or is a .git file.`);
     const folded = foldedParts.join('/');
     if (clean !== 'package/package.json' && (folded === 'package/package.json' || folded.startsWith('package/package.json/'))) {

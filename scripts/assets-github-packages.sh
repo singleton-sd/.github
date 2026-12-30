@@ -9,7 +9,7 @@
 # default true), GITHUB_OUTPUT. NPMJS_ATTEMPTS / NPMJS_DELAY (7 x 60 s) are for tests.
 #
 # 1. lib-publish-verify.mjs checks the tarball: an @singleton-sd/ name, this
-#    version, plain package/ entries, and no publishConfig that could send it
+#    version, plain package/ entries, no .git, and no publishConfig that could send it
 #    anywhere but GitHub Packages. publishConfig.provenance is refused too.
 # 2. Public repo: the tarball must be byte for byte the one on npmjs.com, so
 #    both registries serve the same package. Still not on npmjs after about
