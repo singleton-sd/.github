@@ -67,13 +67,15 @@ export function checkPublishConfig(publishConfig, file, registries) {
       if (!ALLOWED_PUBLISH_CONFIG.has(key)) {
         throw new Error(`${file}: publishConfig.${key} is not allowed (only ${[...ALLOWED_PUBLISH_CONFIG].join(', ')}).`);
       }
-      if (key === 'registry' && !registries.includes(String(value).replace(/\/+$/, ''))) {
+      // npm would take a list too, and print only part of it.
+      if (['registry', 'access', 'tag'].includes(key) && typeof value !== 'string') throw new Error(`${file}: publishConfig.${key} must be a string.`);
+      if (key === 'registry' && !registries.includes(value.replace(/\/+$/, ''))) {
         throw new Error(`${file}: publishConfig.registry must be ${registries.join(' or ')}.`);
       }
       if (key === 'access' && value !== 'restricted' && value !== 'public') {
         throw new Error(`${file}: publishConfig.access must be restricted or public.`);
       }
-      if (key === 'tag' && !/^[a-z][a-z0-9.-]*$/.test(String(value))) {
+      if (key === 'tag' && !/^[a-z][a-z0-9.-]*$/.test(value)) {
         throw new Error(`${file}: publishConfig.tag ${JSON.stringify(value)} is not a valid dist-tag.`);
       }
     }

@@ -277,7 +277,8 @@ call, because artifact names must be unique within a run.
   verify`: exact file list, tarball `package.json` name and version, every
   entry of the tarball, no top-level `tag`, `dist` or `deprecated` in its
   `package.json` (npm would use them whatever its flags say, .github#464), a
-  `publishConfig` that names no other registry,
+  `publishConfig` with only `registry` (npmjs or GitHub Packages), `access`,
+  `provenance`, `directory`, `executableFiles` or `linkDirectory`,
   archive checksum) before using it.
 - `npm` publishes with `--ignore-scripts` and refuses an auth `.npmrc`. A
   version already on npm with the same integrity is a no-op; with other

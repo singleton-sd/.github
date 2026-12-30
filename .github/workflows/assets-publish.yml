@@ -365,7 +365,7 @@ jobs:
           # commands are still stopped, and drop the annotation.
           fail_out() { local m="$*"; m="${m//'%'/%25}"; m="${m//$'\r'/%0D}"; m="${m//$'\n'/%0A}"; echo "::error::${m}"; exit 1; }
           COMMANDS_STOPPED_RAN="${ran}" node "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/commands-stopped.mjs" \
-            npm publish "${TARBALL}" --provenance --access public --ignore-scripts "${tag_args[@]}" \
+            npm publish "${TARBALL}" --provenance --access public --ignore-scripts --registry https://registry.npmjs.org/ "${tag_args[@]}" \
             || fail_out "npm publish failed for ${NAME}@${VERSION}; its output above is shown without workflow commands."
           # Exit 0 with no marker: the wrapper didn't run npm (.github#334).
           [ -f "${ran}" ] || fail_out "npm publish did not run for ${NAME}@${VERSION}; refusing to report it published."

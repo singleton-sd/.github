@@ -1770,9 +1770,9 @@ NODE_REVIEWED = {
     # GITHUB_ENV/OUTPUT/STEP_SUMMARY appends of PUBLIC_ settings; no process; imports workflow-command.mjs
     "scripts/app-config-apply.mjs": "c29df2c598f810110b3f8e2837b88adc262616fb582e3bef6c0ee5c188ba388d",
     # git reads (CODE_EXEC_REVIEWED); imports lib-publish-verify.mjs, run-directly.mjs and workflow-command.mjs
-    "scripts/assets-publish.mjs": "df5f157cc4dbf3de56b249748a57402c4d85f01b6e9a14711927332aa8828e73",
+    "scripts/assets-publish.mjs": "0b9bd187dfb099b595807e6ce53e390b933df498775a3e47c3d5faec4574ade9",
     # reads tarballs; no process, no write; loads the tar module of the npm on PATH (NPM_TAR_REVIEWED)
-    "scripts/lib-publish-verify.mjs": "4bff325353faf4bd045b890697c1731cdabfbbdb24cbe1413bac996f7ac46e0f",
+    "scripts/lib-publish-verify.mjs": "aeb4d60a4ea461018a989d3149e521329b14ea7797b3f6645774dabbeb3e5885",
     # GitHub API reads (fetch), a GITHUB_OUTPUT append; no process
     "scripts/lib-publish-storybook-latest.mjs": "2ccd50a0c1cfd0dd15d970db7eec68542e6e88cb2e428b134462fa01df994552",
     # git with hooks off, npm view (CODE_EXEC_REVIEWED)

@@ -107,6 +107,9 @@ test('verify refuses extra files, a wrong tarball and a bad checksum', () => {
   assert.equal(config({ access: 'public' }), true);
   for (const registry of ['https://registry.npmjs.org/', 'https://npm.pkg.github.com']) assert.equal(config({ registry }), true);
   assert.throws(() => config({ registry: 'https://example.test/' }), /publishConfig\.registry must be/);
+  for (const registry of [['https://registry.npmjs.org'], null]) assert.throws(() => config({ registry }), /publishConfig\.registry must be a string/);
+  assert.throws(() => config({ tag: 'beta' }), /sets publishConfig\.tag/);
+  assert.throws(() => config({ tag: ['beta'] }), /publishConfig\.tag must be a string/);
   assert.throws(() => config({ '@singleton-sd:registry': 'https://example.test/' }), /is not allowed/);
   assert.throws(() => verify(artifact({ file: '.git/HEAD' })), /is in a \.git folder/);
   assert.throws(() => verify({ ...artifact(), tarball: 'other.tgz' }), /is not singleton-sd-demo-assets/);
@@ -241,7 +244,7 @@ test('npm never moves latest back to an older version (#188)', () => {
   // Nothing may follow tag_args: the continuation line is only the failure.
   assert.match(
     wf,
-    /commands-stopped\.mjs" \\\n\s+npm publish "\$\{TARBALL\}" --provenance --access public --ignore-scripts "\$\{tag_args\[@\]\}" \\\n\s+\|\| fail_out "npm publish failed for /,
+    /commands-stopped\.mjs" \\\n\s+npm publish "\$\{TARBALL\}" --provenance --access public --ignore-scripts --registry https:\/\/registry\.npmjs\.org\/ "\$\{tag_args\[@\]\}" \\\n\s+\|\| fail_out "npm publish failed for /,
   );
 });
 
@@ -333,7 +336,7 @@ test('npm publish step: a latest that is not X.Y.Z warns and publishes with no b
   for (const latest of ['1.0.0-rc.1', 'junk']) {
     const r = runPublishStep({ version: '0.9.0', latest });
     assert.equal(r.status, 0, r.log);
-    assert.match(r.published, /^publish \S+pkg\.tgz --provenance --access public --ignore-scripts$/);
+    assert.match(r.published, /^publish \S+pkg\.tgz --provenance --access public --ignore-scripts --registry https:\/\/registry\.npmjs\.org\/$/);
     assert.match(r.output, /published=true/);
     assert.ok(
       r.log.includes(

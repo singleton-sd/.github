@@ -91,9 +91,11 @@ export function verify({ dir, name, version, tarball, archive }) {
   const pkg = readManifest(join(dir, tarball));
   if (pkg.name !== name || pkg.version !== version) fail(`Tarball holds ${pkg.name}@${pkg.version}, not ${name}@${version}.`);
   checkPublishFields(pkg);
-  // Both: assets-publish-github-packages.yml verifies with this too, and then
-  // allows GitHub Packages only.
+  // Both registries: assets-publish-github-packages.yml verifies with this too,
+  // and then allows GitHub Packages only. The npmjs job passes --registry, which wins.
   checkPublishConfig(pkg.publishConfig, tarball, ['https://registry.npmjs.org', REGISTRY]);
+  // The workflows choose the dist-tag; npm would use this one and log another.
+  if (pkg.publishConfig?.tag !== undefined) fail('package.json sets publishConfig.tag, which npm would use to publish: remove it.');
   const line = readFileSync(join(dir, `${archive}.sha256`), 'utf8').trim();
   if (line !== `${sha256(join(dir, archive))}  ${archive}`) fail(`${archive}.sha256 does not match ${archive}.`);
   return true;
