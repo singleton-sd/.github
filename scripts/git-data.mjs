@@ -233,8 +233,10 @@ export async function main(env = process.env, { log = console.log, args = [], ..
   const before = await readRef(request, head);
   if (before === undefined) throw moved(before);
   const tagged = tag && (await readRef(request, `tags/${tag}`));
-  const tagElsewhere = () => new Error(`The tag ${tag} already exists, at ${tagged}. It is not moved, and ${branch} was not changed.`);
-  if (tagged && before === base && tagged !== base) throw tagElsewhere();
+  const tagTaken = () => new Error(`The tag ${tag} already exists, at ${tagged}. It is not moved. This run changed nothing: ${branch} is at ${before}.`);
+  // Stop before the uploads when the outcome is clear already.
+  if (before !== base && (await request('GET', `git/commits/${before}`)).message !== message) throw moved(before);
+  if (tagged && tagged !== before) throw tagTaken();
   const baseTree = shaOf((await request('GET', `git/commits/${base}`)).tree, 'the tree of BASE_SHA');
   const trees = await makeTrees(request, files, baseTree, size ? Number(size) : files.length);
   const messages = trees.map((_, i) => (i === trees.length - 1 ? message : `${message} (part ${i + 1} of ${trees.length})`));
@@ -246,8 +248,8 @@ export async function main(env = process.env, { log = console.log, args = [], ..
     log(`${branch} is already at ${before}, which an earlier run made from the same input.`);
     commit = before;
   }
-  // Before the branch moves, so a tag that is somewhere else stops the run with nothing changed.
-  if (tagged && (tagged !== commit || (before === base && trees.length > 0))) throw tagElsewhere();
+  // The tag is at BASE_SHA and the branch would move away from it.
+  if (tagged && before === base && trees.length > 0) throw tagTaken();
   if (before === base && trees.length > 0) {
     for (const [i, tree] of trees.entries()) commit = shaOf(await request('POST', 'git/commits', { message: messages[i], tree, parents: [commit] }), 'a commit');
     try {
@@ -272,7 +274,12 @@ export async function main(env = process.env, { log = console.log, args = [], ..
     try {
       await request('POST', 'git/refs', { ref: `refs/tags/${tag}`, sha: commit });
     } catch (error) {
-      const at = await readRef(request, `tags/${tag}`).catch(() => undefined);
+      let at;
+      try {
+        at = await readRef(request, `tags/${tag}`);
+      } catch (unread) {
+        throw new Error(`${branch} is at ${commit}, but this run can't tell whether the tag ${tag} was made: look at it before you run this again. ${errorText(error)} ${errorText(unread)}`, { cause: error });
+      }
       if (at !== commit) throw new Error(`${branch} is at ${commit}, but ${at ? `someone else made the tag ${tag}, at ${at}. It is not moved.` : `the tag ${tag} was not made. Run this again with the same input.`} ${errorText(error)}`, { cause: error });
     }
     log(`Tagged ${commit} as ${tag}.`);

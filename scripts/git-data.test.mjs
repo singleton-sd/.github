@@ -196,7 +196,7 @@ test('a branch that moved before the run is left alone, with no tag', async () =
     const r = await run(gh, { RELEASE_TAG: 'v1.2.3' });
     assert.match(r.error, /^main is at .*, not at BASE_SHA .*no tag was made/);
     assert.deepEqual(gh.refs, refs);
-    assert.ok(!gh.did('POST').includes('git/refs') && gh.did('PATCH').length === 0);
+    assert.ok(gh.did('POST').length === 0 && gh.did('PATCH').length === 0, 'nothing is uploaded first');
     assert.equal(r.output, '');
   }
 });
@@ -211,13 +211,13 @@ test('a branch that moves during the run: the update is refused, and there is no
 test('an update GitHub refuses for another reason, such as a rule on the branch, says that reason', async () => {
   const gh = await github({ hook: (call) => (call.method === 'PATCH' ? [422, { message: 'Repository rule violations found' }] : undefined) });
   const r = await run(gh, { RELEASE_TAG: 'v1.2.3' });
-  assert.match(r.error, /PATCH git\/refs\/heads\/main failed with 422: Repository rule violations found/);
+  assert.match(r.error, /^PATCH git\/refs\/heads\/main failed with 422: Repository rule violations found/);
   assert.deepEqual(gh.refs, { 'heads/main': BASE });
 });
 
 test('a tag that is somewhere else stops the run before anything moves', async () => {
   const gh = await github({ refs: { 'heads/main': BASE, 'tags/v1.2.3': OTHER } });
-  assert.match((await run(gh, { RELEASE_TAG: 'v1.2.3' })).error, /tag v1\.2\.3 already exists, at .*main was not changed/);
+  assert.match((await run(gh, { RELEASE_TAG: 'v1.2.3' })).error, /tag v1\.2\.3 already exists, at .*This run changed nothing: main is at/);
   assert.deepEqual(gh.refs, { 'heads/main': BASE, 'tags/v1.2.3': OTHER });
   assert.deepEqual(gh.did('POST'), [], 'nothing is uploaded first');
 });
@@ -243,6 +243,36 @@ test('a tag someone else makes during the run is named, not moved', async () => 
   assert.match(r.error, new RegExp(`someone else made the tag v1\\.2\\.3, at ${OTHER}`));
   assert.doesNotMatch(r.error, /Run this again/);
   assert.equal(gh.refs['tags/v1.2.3'], OTHER);
+});
+
+test('a re-run stops when the tag is on another commit by then', async () => {
+  const gh = await github();
+  await run(gh);
+  const head = gh.refs['heads/main'];
+  gh.refs['tags/v1.2.3'] = OTHER;
+  const posts = gh.did('POST').length;
+  const r = await run(gh, { RELEASE_TAG: 'v1.2.3' });
+  assert.match(r.error, new RegExp(`tag v1\\.2\\.3 already exists, at ${OTHER}.*main is at ${head}`));
+  assert.equal(gh.did('POST').length, posts);
+});
+
+test('a tag that may have been made is never reported as not made', async () => {
+  let landed = false;
+  const down = await github({ hook: (call, g, answer) => {
+    if (call.route === 'git/refs' && !landed) landed = Boolean(answer(call));
+    return landed ? [503, { message: 'down' }] : undefined;
+  } });
+  // Someone else makes an annotated tag during the run.
+  const annotated = await github({ hook: (call, g) => {
+    if (call.route === 'git/refs') g.annotated = true;
+    return g.annotated && call.route === 'git/ref/tags/v1.2.3' ? [200, { ref: 'refs/tags/v1.2.3', object: { type: 'tag', sha: OTHER } }] : g.annotated ? [422, { message: 'Reference already exists' }] : undefined;
+  } });
+  for (const [gh, why] of [[down, /503: down/], [annotated, /not a plain ref to a commit/]]) {
+    const { error } = await run(gh, { RELEASE_TAG: 'v1.2.3' });
+    assert.match(error, new RegExp(`^main is at ${gh.refs['heads/main']}, but this run can't tell whether the tag v1\\.2\\.3 was made: look at it`));
+    assert.match(error, why);
+    assert.doesNotMatch(error, /was not made/);
+  }
 });
 
 test('an update that may have landed is never reported as nothing changed', async () => {
