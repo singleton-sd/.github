@@ -2,7 +2,7 @@
  * Check a downloaded artifact before anything in a token job reads it
  * (.github#440 step 2, .github#449).
  *
- * Usage: node verify-artifacts.mjs
+ * Usage: node verify-artifacts.mjs   (no arguments: one is refused)
  * Env:
  *   RUNNER_TEMP       set by the runner.
  *   ARTIFACT_DIR      the folder download-artifact wrote, somewhere below
@@ -10,6 +10,18 @@
  *   ARTIFACT_ARCHIVE  optional: a .tar, .tgz or .tar.gz at the top of
  *                     ARTIFACT_DIR, by file name. It is unpacked into a new
  *                     folder, whose path goes to GITHUB_OUTPUT as `dir`.
+ *                     Leave it unset for no archive: an empty value is
+ *                     refused, since a missing job output is empty. An
+ *                     archive it does not name is not looked into.
+ *
+ * Exits 0 or 1. The result holds only while nothing writes to these folders:
+ * no process of an earlier step may still run, and no step may write there
+ * before the read. After an error the artifact, and maybe a partly written
+ * verified-* folder, are still in RUNNER_TEMP, so an `if: always()` step must
+ * not read them.
+ *
+ * Limits: an archive unpacks to at most 1 GiB and 100,000 files and folders,
+ * and a path in it has at most 64 parts.
  *
  * An untrusted build job made these bytes. This says nothing about what is
  * in the files; it refuses a tree whose shape could make a later step read
@@ -19,7 +31,8 @@
  *   - a .git, .gitattributes or .gitmodules part, also as macOS and Windows
  *     spell it;
  *   - names that differ only in case or Unicode form, names that are not
- *     UTF-8, and names with a control character, a backslash or `##[`.
+ *     UTF-8, and names with a control character, a backslash, a colon (a
+ *     stream name on Windows) or `##[`.
  * An archive is read whole and checked before the first write. Only what
  * every tar reader reads the same way is accepted: ustar or GNU headers with
  * plain files and folders. Pax and GNU long-name entries are refused, since
@@ -30,7 +43,7 @@
  * Node's standard library only, and it starts no process: it runs in jobs
  * with a write token.
  */
-import { appendFileSync, closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, statSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { runDirectly } from './run-directly.mjs';
@@ -92,6 +105,7 @@ function checkPart(part, shown) {
   const folded = fold(part);
   if (folded === '') throw new Error(`${quote(shown)} has a name of only dots, spaces or invisible characters.`);
   if (GIT_PART.test(folded)) throw new Error(`${quote(shown)} has a part git reads as its own (.git, .gitattributes or .gitmodules).`);
+  if (part.includes(':')) throw new Error(`${quote(shown)} has a colon in its name, which starts a stream name on Windows.`);
 }
 
 function checkMode(mode, shown) {
@@ -223,7 +237,9 @@ function gunzipWhole(raw, maxBytes) {
 
 /** Read the archive, check it whole, then write it into a new folder below temp. Returns that folder. */
 export function unpack(archive, temp, maxBytes = MAX_UNPACKED) {
-  if (lstatSync(archive).size > maxBytes) throw new Error(`the archive is larger than ${maxBytes} bytes.`);
+  const stat = lstatSync(archive, { throwIfNoEntry: false });
+  if (!stat?.isFile()) throw new Error(stat ? 'not a file.' : 'no such file in ARTIFACT_DIR.');
+  if (stat.size > maxBytes) throw new Error(`the archive is larger than ${maxBytes} bytes.`);
   const raw = readFileSync(archive);
   const gzip = raw[0] === 0x1f && raw[1] === 0x8b;
   const entries = readTar(gzip ? gunzipWhole(raw, maxBytes) : raw);
@@ -250,6 +266,8 @@ function artifactDir(env) {
     if (value === '') throw new Error(`${name} is not set.`);
     if (!path.isAbsolute(value) || /[\u0000-\u001f\u007f]/.test(value)) throw new Error(`${name} must be an absolute path with no control character.`);
   }
+  // New subfolders inherit the bit, so a clean artifact would be blamed for it.
+  if ((statSync(temp, { throwIfNoEntry: false })?.mode & 0o2000) !== 0) throw new Error('RUNNER_TEMP itself has the setgid bit. Clear it on the runner.');
   const rel = path.relative(temp, dir);
   if (path.resolve(dir) !== dir || rel === '' || rel === '..' || rel.startsWith('../') || rel.startsWith('_')) {
     throw new Error(`ARTIFACT_DIR ${quote(dir)} must be a plain path to a folder below RUNNER_TEMP, not RUNNER_TEMP itself or one of the runner's own folders (_*).`);
@@ -259,17 +277,28 @@ function artifactDir(env) {
   return { temp, dir };
 }
 
-export function main(env = process.env, log = console.log, unpackTo = unpack) {
+/** Run fn, and put the archive's name in front of any error. */
+function naming(archive, fn) {
+  try {
+    return fn();
+  } catch (error) {
+    throw new Error(`${archive}: ${errorText(error)}`, { cause: error });
+  }
+}
+
+export function main(env = process.env, log = console.log, unpackTo = unpack, args = []) {
+  if (args.length > 0) throw new Error('verify-artifacts.mjs takes no arguments: set ARTIFACT_DIR.');
   const { temp, dir } = artifactDir(env);
+  const archive = env.ARTIFACT_ARCHIVE;
+  if (archive === '') throw new Error('ARTIFACT_ARCHIVE is set but empty. Leave it unset when there is no archive.');
   const files = verifyTree(dir);
   if (files === 0) throw new Error(`ARTIFACT_DIR ${quote(dir)} holds no files.`);
   log(`Checked ${files} file(s) in the artifact.`);
-  const archive = env.ARTIFACT_ARCHIVE ?? '';
-  if (archive === '') return;
-  if (!/^[A-Za-z0-9_][A-Za-z0-9._-]*\.(tar|tgz|tar\.gz)$/.test(archive)) throw new Error('ARTIFACT_ARCHIVE must be the file name of a .tar, .tgz or .tar.gz in ARTIFACT_DIR.');
+  if (archive === undefined) return;
+  if (!/^[A-Za-z0-9_][A-Za-z0-9._+-]*\.(tar|tgz|tar\.gz)$/.test(archive)) throw new Error(`ARTIFACT_ARCHIVE ${quote(archive)} must be the file name of a .tar, .tgz or .tar.gz in ARTIFACT_DIR.`);
   if (!env.GITHUB_OUTPUT) throw new Error('GITHUB_OUTPUT is not set.');
-  const out = unpackTo(path.join(dir, archive), temp);
-  const unpacked = verifyTree(out);
+  const out = naming(archive, () => unpackTo(path.join(dir, archive), temp));
+  const unpacked = naming(archive, () => verifyTree(out));
   if (unpacked === 0) throw new Error(`${archive} holds no files.`);
   appendFileSync(env.GITHUB_OUTPUT, `dir=${out}\n`);
   log(`Checked and unpacked ${unpacked} file(s) from ${archive}.`);
@@ -277,7 +306,7 @@ export function main(env = process.env, log = console.log, unpackTo = unpack) {
 
 if (runDirectly(import.meta.url)) {
   try {
-    main();
+    main(process.env, console.log, unpack, process.argv.slice(2));
   } catch (error) {
     console.error(`::error::${escapeData(errorText(error))}`);
     process.exitCode = 1;
