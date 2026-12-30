@@ -53,6 +53,7 @@ on:
           the event says the repo is private, and ubuntu-latest otherwise
           (public repos, and schedule runs, whose event has no repository)
           (.github#70, .github#120). Jobs that need Docker follow docker_runs_on.
+          The Storybook deploy chooses its own runner (.github#463).
         type: string
         default: ""
       working_directory:
@@ -1237,7 +1238,6 @@ jobs:
     # The same commit of this repository as lib-publish.yml itself.
     uses: ./.github/workflows/pages-deploy-app.yml # zizmor: ignore[self-repository]
     with:
-      runs_on: ${{ inputs.runs_on }}
       projects: ${{ inputs.storybook_pages_project }}=${{ needs.storybook-build.outputs.artifact }}
       production_branch: ${{ github.event.repository.default_branch }}
       account_id: ${{ inputs.storybook_cloudflare_account_id }}
