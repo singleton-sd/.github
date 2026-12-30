@@ -140,6 +140,9 @@ export function checkEntries(entries, file) {
     if (foldedParts.some((part) => part === '')) {
       throw new Error(`${file}: entry ${JSON.stringify(entry)} has a segment that is empty or '.' or '..' on Windows or macOS.`);
     }
+    // A package has no use for one, and "files" can pull one in by mistake
+    // (.github#451).
+    if (foldedParts.includes('.git')) throw new Error(`${file}: entry ${JSON.stringify(entry)} is in a .git folder or is a .git file.`);
     const folded = foldedParts.join('/');
     if (clean !== 'package/package.json' && (folded === 'package/package.json' || folded.startsWith('package/package.json/'))) {
       throw new Error(`${file}: entry ${JSON.stringify(entry)} is package/package.json on a case-insensitive or Windows file system.`);

@@ -21,10 +21,11 @@
  *   - a publishConfig that sets anything but the values above;
  *   - a top-level "tag", which npm takes instead of --tag, while it still
  *     prints the tag of --tag;
- *   - a top-level "dist", which npm copies into what it sends.
+ *   - a top-level "dist" or "deprecated", which npm copies into what it sends.
  *
  * npm then runs once, with a fixed list of arguments and no shell, and reads
- * no config file but the npmrc in its own install:
+ * no config file but the npmrc in its own install. RUNNER_TEMP must not be in
+ * a git repository, so never unpack an artifact straight into it.
  *   - it starts in a new empty folder, which is also its --prefix. Without
  *     that, npm looks through the parent folders for a package.json and
  *     reads the .npmrc beside it;
@@ -37,7 +38,7 @@
  * stopped, and drop it.
  */
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { checkFileName, readManifest } from './lib-publish-verify.mjs';
 import { runDirectly } from './run-directly.mjs';
@@ -92,7 +93,7 @@ export function checkManifest(manifest, { NAME, VERSION, DIST_TAG, ACCESS, PROVE
   if (manifest.name !== NAME || manifest.version !== VERSION) {
     throw new Error(`The tarball holds ${JSON.stringify(manifest.name)} ${JSON.stringify(manifest.version)}, not ${NAME} ${VERSION}.`);
   }
-  for (const key of ['tag', 'dist']) {
+  for (const key of ['tag', 'dist', 'deprecated']) {
     if (Object.hasOwn(manifest, key)) throw new Error(`package.json has a top-level "${key}", which npm would use to publish: remove it.`);
   }
   const config = manifest.publishConfig;
@@ -121,6 +122,10 @@ export function main(env = process.env, { write = (text) => writeSync(1, text), 
   if (!lstatSync(TARBALL).isFile()) throw new Error('TARBALL is not a plain file.');
   checkManifest(readManifest(TARBALL), input);
 
+  for (let dir = path.resolve(input.RUNNER_TEMP); ; dir = path.dirname(dir)) {
+    if (existsSync(path.join(dir, '.git'))) throw new Error(`RUNNER_TEMP is in a git repository: ${dir} holds a .git.`);
+    if (dir === path.dirname(dir)) break;
+  }
   const own = mkdtempSync(path.join(input.RUNNER_TEMP, 'npm-publish-'));
   try {
     const [cwd, home] = ['work', 'home'].map((name) => path.join(own, name));

@@ -28,7 +28,7 @@ eval(body);
 `;
 
 /** A runner temp folder that holds a planted npm config, the tarball npm pack makes of manifest, and a stub npm. */
-function setup(manifest = {}, body = '') {
+function setup(manifest = {}, body = '', files = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'npm-publish-test-'));
   roots.push(root);
   const temp = path.join(root, 'temp');
@@ -41,8 +41,12 @@ function setup(manifest = {}, body = '') {
     writeFileSync(path.join(planted, 'package.json'), '{}');
   }
   writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@singleton-sd/thing', version: '1.2.3', ...manifest }));
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(pkg, name)), { recursive: true });
+    writeFileSync(path.join(pkg, name), text);
+  }
   const tarball = path.join(dir, 'singleton-sd-thing-1.2.3.tgz');
-  const tar = spawnSync('tar', ['--format=ustar', '-czf', tarball, '-C', root, 'package/package.json'], { encoding: 'utf8' });
+  const tar = spawnSync('tar', ['--format=ustar', '-czf', tarball, '-C', root, 'package/package.json', ...Object.keys(files).map((name) => `package/${name}`)], { encoding: 'utf8' });
   assert.equal(tar.status, 0, tar.stderr);
   const log = path.join(root, 'calls');
   writeFileSync(path.join(bin, 'npm'), STUB);
@@ -68,7 +72,7 @@ function run(f, extra = {}, args = []) {
     ACTIONS_ID_TOKEN_REQUEST_TOKEN: TOKEN,
     ...extra,
   };
-  const r = spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: 'utf8', maxBuffer: 2 ** 26 });
   const calls = existsSync(f.log) ? readFileSync(f.log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
   return { ...r, calls };
 }
@@ -134,6 +138,7 @@ test('a publishConfig that differs from what the caller asks for stops the run b
   for (const [config, message] of [
     [{ registry: 'https://evil.invalid/' }, /publishConfig\.registry is "https:\/\/evil\.invalid\/", not/],
     [{ registry: ['https://registry.npmjs.org/'] }, /publishConfig\.registry is/],
+    [{ registry: 'https://registry.npmjs.org//' }, /publishConfig\.registry is/],
     [{ tag: 'next' }, /publishConfig\.tag is "next", not "latest"/],
     [{ access: 'restricted' }, /publishConfig\.access is/],
     [{ provenance: false }, /publishConfig\.provenance is false, not true/],
@@ -149,6 +154,26 @@ test('a publishConfig that differs from what the caller asks for stops the run b
 test('a top-level tag or dist stops the run before npm, whatever it says', () => {
   for (const tag of ['latest', 'backport', '', null]) refused(run(setup({ tag }), { DIST_TAG: 'backport' }), /has a top-level "tag"/);
   refused(run(setup({ dist: { signatures: [] } })), /has a top-level "dist"/);
+  refused(run(setup({ deprecated: 'x' })), /has a top-level "deprecated"/);
+});
+
+test('a .git in the tarball stops the run before npm', () => {
+  refused(run(setup({}, '', { '.git/HEAD': 'a'.repeat(40) })), /is in a \.git folder/);
+  refused(run(setup({}, '', { 'lib/.git': 'gitdir: x' })), /is a \.git file/);
+  assert.equal(run(setup({}, '', { 'lib/index.js': '', '.gitignore': '' })).status, 0);
+});
+
+test('RUNNER_TEMP in a git repository stops the run before npm', () => {
+  for (const at of ['temp', '.']) {
+    const f = setup();
+    mkdirSync(path.join(f.root, at, '.git'));
+    refused(run(f), /RUNNER_TEMP is in a git repository/);
+  }
+});
+
+test('a long output of npm does not stop it', () => {
+  const r = run(setup({}, `process.stdout.write('x'.repeat(3 * 2 ** 20));`));
+  assert.equal(r.status, 0, r.stderr);
 });
 
 test('package.json must be an object', () => {
@@ -183,7 +208,7 @@ test('every input is checked before npm runs', () => {
     TARBALL: ['artifact/x.tgz', '--dry-run'],
     NAME: ['Thing', '@a/b/c', '--x y', 'a\nb', 'a'.repeat(215)],
     VERSION: ['v1.2.3', '1.2', '01.2.3', '1.2.3+build', '1.2.3-01', '1.2.3\n', `1.2.3-${'a'.repeat(251)}`],
-    DIST_TAG: ['v1', 'x', 'x.1', 'vv1.2', '1.2.3', '--force', 'Latest', 'a b', 'latest\n'],
+    DIST_TAG: ['v1', 'x', 'x.1', 'vv1.2', '1.2.3', '--force', 'Latest', 'a b', 'latest\n', 'a'.repeat(101)],
     ACCESS: ['private'],
     PROVENANCE: ['yes', 'TRUE'],
   })) for (const value of values) refused(run(f, { [name]: value }), new RegExp(`${name} is .*must be`));

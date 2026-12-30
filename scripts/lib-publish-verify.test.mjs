@@ -47,6 +47,13 @@ test('entries: everything under package/, one manifest', () => {
   assert.throws(() => checkEntries(['package/package.json', './package/package.json'], 'a'), /found 2/);
 });
 
+test('entries: nothing named .git at any depth, in any spelling a file system may fold (.github#451)', () => {
+  for (const name of ['package/.git', 'package/.git/', 'package/.git/HEAD', './package/.git/HEAD', 'package/lib/.git/HEAD', 'package/.GIT/HEAD', 'package/.git./HEAD', 'package/.g\u200cit/HEAD']) {
+    assert.throws(() => checkEntries(['package/package.json', name], 'a'), /is in a \.git folder or is a \.git file/, JSON.stringify(name));
+  }
+  checkEntries(['package/package.json', 'package/.gitignore', 'package/.gitattributes', 'package/.github/x.yml', 'package/lib/git/HEAD', 'package/x.git'], 'a');
+});
+
 test('entries: a second name that is package/package.json on macOS or Windows is refused (.github#392)', () => {
   const ok = (name) => checkEntries(['package/package.json', name], 'a');
   const refused = (name, message) => assert.throws(() => ok(name), message, JSON.stringify(name));
