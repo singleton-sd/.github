@@ -347,8 +347,14 @@ fetch_run true apps/web "" "mkdir -p apps/web && echo root > pnpm-lock.yaml && e
 
 # The pnpm version the pull request names must be a plain release.
 pm() { printf '%s' "$1" > "$T/pkg.json"; : > "$T/pm.out"; PACKAGE_JSON="$T/pkg.json" GITHUB_OUTPUT="$T/pm.out" bash "$T/pm.sh" >"$T/out" 2>&1; }
-for good in '{"packageManager":"pnpm@10.33.4"}' '{"packageManager":"pnpm@10.0.0+sha512.abc123"}' '{"packageManager":"pnpm@11.2.0"}'; do
+for good in '{"packageManager":"pnpm@10.33.4"}' '{"packageManager":"pnpm@10.0.0+sha512.abc123"}' '{"packageManager":"pnpm@11.2.0"}' '{"packageManager":"pnpm@11.0.0"}' '{"packageManager":"pnpm@12.3.4"}' '{"packageManager":"pnpm@12.4.0"}' '{"packageManager":"pnpm@12.31.0+sha512.abc123"}' '{"packageManager":"pnpm@13.0.0"}'; do
   pm "$good" || fail "packageManager ${good} should pass: $(cat "$T/out")"
+done
+# pnpm fetch has no --ignore-scripts from 12.0.0 to 12.3.3 (.github#455).
+for bad in 12.0.0 12.2.1 12.3.0 12.3.3 12.3.3+sha512.abc123; do
+  if pm "{\"packageManager\":\"pnpm@$bad\"}"; then fail "pnpm $bad must be refused"; fi
+  grep -q "^::error::pnpm ${bad%%+*} .*devEngines.*10\.33\.4.*12\.3\.4 or later.*#318" "$T/out" || fail "the error must name a version that works: $(cat "$T/out")"
+  [ ! -s "$T/pm.out" ] || fail "a refused version must not be output"
 done
 # The version output is the plain X.Y.Z, without the hash (.github#332).
 if ! pm '{"packageManager":"pnpm@10.0.0+sha512.abc123"}' || [ "$(cat "$T/pm.out")" != "version=10.0.0" ]; then fail "version output: $(cat "$T/pm.out")"; fi

@@ -199,9 +199,17 @@ jobs:
             }
             const version = pm.slice(5).split("+")[0];
             // The PR picks the pnpm that runs with the token. The fetch flags
-            // (--ignore-scripts, --ignore-pnpmfile) are tested on pnpm 10.
-            if (Number(version.split(".")[0]) < 10) {
+            // (--ignore-scripts, --ignore-pnpmfile) were tried on 10, 11 and 12.
+            const [major, minor, patch] = version.split(".").map(Number);
+            if (major < 10) {
               console.error("::error::package.json packageManager must be pnpm 10.0.0 or later for the token fetch.");
+              process.exit(1);
+            }
+            // pnpm fetch refuses --ignore-scripts from 12.0.0 to 12.3.3
+            // (.github#455, every release tried). Later ones take the flag, but
+            // do not send the token from the .npmrc of the fetch (.github#318).
+            if (major === 12 && (minor < 3 || (minor === 3 && patch < 4))) {
+              console.error(`::error::pnpm ${version} cannot run the token fetch: its fetch command has no --ignore-scripts. Set package.json packageManager (and devEngines.packageManager, if set) to pnpm 10.33.4, or in a public repository to 12.3.4 or later. In a private repository pnpm 12 does not send the token yet (.github#318).`);
               process.exit(1);
             }
             // pnpm/action-setup ignores devEngines once version: is set;
@@ -226,13 +234,14 @@ jobs:
       # `pnpm self-update` at a registry that serves another "pnpm".
       # An action step cannot unset variables, so any npm_config_* or
       # pnpm_config_* variable (any case) other than proxy and CA settings
-      # fails the job here, except npm_config_store_dir spelled exactly so
-      # (singleton-ci-docker sets it; .github#362): Set up pnpm points it at
-      # an empty folder (env: keys ignore case, so only this spelling can be
-      # replaced), and the fetch drops it and passes --store-dir. A
-      # runner's proxy or CA must come from the environment (HTTPS_PROXY,
-      # NO_PROXY, NODE_EXTRA_CA_CERTS or npm_config_https_proxy), not
-      # ~/.npmrc.
+      # fails the job here, except the three names that Set up pnpm replaces,
+      # spelled exactly so (env: keys ignore case, so only one spelling can be
+      # replaced): NPM_CONFIG_USERCONFIG, NPM_CONFIG_GLOBALCONFIG and
+      # npm_config_store_dir (singleton-ci-docker sets it; .github#362). Set
+      # up pnpm points the last one at an empty folder, and the fetch drops it
+      # and passes --store-dir. A runner's proxy or CA must come from the
+      # environment (HTTPS_PROXY, NO_PROXY, NODE_EXTRA_CA_CERTS or
+      # npm_config_https_proxy), not ~/.npmrc.
       # Also an empty cache folder (.github#445): `pnpm self-update` reads
       # an exact version's cached metadata in $XDG_CACHE_HOME/pnpm, which an
       # earlier job could have changed. An older pnpm (11.5.0) followed a
