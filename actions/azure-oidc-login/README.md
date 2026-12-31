@@ -34,7 +34,7 @@ jobs:
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           key-vault-name: ${{ vars.AZURE_KEY_VAULT_NAME }}
           secrets: |
-            APP_CONNECTION_STRING=app-connection-string
+            CLOUDFLARE_API_TOKEN=cloudflare-api-token
 ```
 
 `permissions.id-token: write` is required so GitHub can mint an OIDC token.
@@ -54,6 +54,17 @@ without reading the vault.
 `ENV_NAME` must match `^[A-Z][A-Z0-9_]*$`. Secret names must match
 `^[A-Za-z0-9-]{1,127}$`. Values are masked (`::add-mask::`) before they are
 exported to `GITHUB_ENV`.
+
+`ENV_NAME` must also be in
+[`scripts/env-allowlist.json`](../../scripts/env-allowlist.json):
+
+- A name under `always_refused` (such as `PREFIX` or `NODE_OPTIONS`), or one a
+  tool reads its options from, fails.
+- A name that is not listed, a name marked `literal` (such as `GH_REPO`) and an
+  `id` name (such as `AZURE_CLIENT_ID`) whose value is not a GUID print a
+  warning and are still exported. A later release refuses them (.github#443).
+
+Add a name by PR in singleton-sd/.github, with the reason.
 
 ## Job summary
 

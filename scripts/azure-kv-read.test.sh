@@ -70,7 +70,7 @@ run_read() {
   local outfile="$1"
   shift
   set +e
-  "$@" bash "$SCRIPT" >"$outfile" 2>&1
+  "$@" bash "${RUN_SCRIPT:-$SCRIPT}" >"$outfile" 2>&1
   local got=$?
   set -e
   printf '%s' "$got"
@@ -264,7 +264,7 @@ echo "OK rejects bad ENV_NAME"
 : >"$ENV_FILE"
 got="$(GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
   AZURE_OIDC_SECRETS="TAR_OPTIONS=app-connection-string" run_read "$OUT")"
-if [ "$got" -ne 1 ] || ! grep -q "a tool reads its options from" "$OUT" || [ -s "$ENV_FILE" ]; then
+if [ "$got" -ne 1 ] || ! grep -q "a tool reads its options from" "$OUT" || grep -q "::warning::" "$OUT" || [ -s "$ENV_FILE" ]; then
   echo "FAIL: TAR_OPTIONS to GITHUB_ENV must fail before export (exit $got)"
   cat "$OUT"
   exit 1
@@ -283,6 +283,161 @@ for case in "env NODE_AUTH_TOKEN" "output TAR_OPTIONS"; do
   rm -f "$out_file"
 done
 echo "OK refuses a tool's options name in GITHUB_ENV only"
+
+# .github#436 and #440: PREFIX, DESTDIR (npm's global prefix) and SYSTEM_WGETRC (wget's system rc) fail in GITHUB_ENV; a name
+# not in scripts/env-allowlist.json warns and is still exported for one release; a listed name, and any step output,
+# exports with no warning
+for name in PREFIX DESTDIR SYSTEM_WGETRC; do
+  : >"$ENV_FILE"
+  got="$(GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+    AZURE_OIDC_SECRETS="${name}=app-connection-string" run_read "$OUT")"
+  if [ "$got" -ne 1 ] || ! grep -q "is refused by scripts/env-allowlist.json" "$OUT" || [ -s "$ENV_FILE" ]; then
+    echo "FAIL: ${name} to GITHUB_ENV must fail before export (exit $got)"
+    cat "$OUT"
+    exit 1
+  fi
+done
+echo "OK refuses PREFIX, DESTDIR and SYSTEM_WGETRC in GITHUB_ENV"
+# with CDPATH set, a relative path to the script still finds the list
+: >"$ENV_FILE"
+got=0
+(cd "$(dirname "$SCRIPT")/.." && CDPATH="$PWD" GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" \
+  KEY_VAULT_NAME="example-vault" AZURE_OIDC_SECRETS="PREFIX=app-connection-string" \
+  bash "scripts/$(basename "$SCRIPT")") >"$OUT" 2>&1 || got=$?
+if [ "$got" -ne 1 ] || ! grep -q "is refused by scripts/env-allowlist.json" "$OUT"; then
+  echo "FAIL: with CDPATH set the script must still read its list (exit $got)"
+  cat "$OUT"
+  exit 1
+fi
+echo "OK finds the list with CDPATH set"
+: >"$ENV_FILE"
+got="$(GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+  AZURE_OIDC_SECRETS="APP_CONNECTION_STRING=app-connection-string" run_read "$OUT")"
+if [ "$got" -ne 0 ] || ! grep -q "^::warning::ENV_NAME 'APP_CONNECTION_STRING' is not in singleton-sd/.github scripts/env-allowlist.json" "$OUT"; then
+  echo "FAIL: an unlisted name must warn and still export (exit $got)"
+  cat "$OUT"
+  exit 1
+fi
+assert_exported_bytes "$ENV_FILE" APP_CONNECTION_STRING "$SECRET_VALUE" "unlisted name"
+for case in "env CLOUDFLARE_API_TOKEN" "output APP_CONNECTION_STRING"; do
+  read -r to name <<<"$case"
+  : >"$ENV_FILE"
+  out_file="$(mktemp)"
+  got="$(GITHUB_ENV="$ENV_FILE" GITHUB_OUTPUT="$out_file" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+    AZURE_KV_WRITE_TO="$to" AZURE_OIDC_SECRETS="${name}=app-connection-string" run_read "$OUT")"
+  if [ "$got" -ne 0 ] || grep -q "::warning::" "$OUT"; then
+    echo "FAIL: ${name} to ${to} must export with no warning (exit $got)"
+    cat "$OUT"
+    exit 1
+  fi
+  rm -f "$out_file"
+done
+echo "OK warns on a name not in env-allowlist.json, not on a listed name or an output"
+# Every always_refused and literal-only pattern fails
+python3 -I - "$ROOT/scripts/env-allowlist.json" <<'PY' | while read -r name; do
+import json, sys
+d = json.load(open(sys.argv[1]))
+for p in d["always_refused"] + d["literal_exceptions"]["names"]:
+    print(p.replace(".*", "X").replace("[0-9]+", "0"))
+PY
+  : >"$ENV_FILE"
+  got="$(GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+    AZURE_OIDC_SECRETS="${name}=app-connection-string" run_read "$OUT")"
+  if [ "$got" -ne 1 ] || [ -s "$ENV_FILE" ]; then
+    echo "FAIL: always_refused ${name} must fail before export (exit $got)"
+    cat "$OUT"
+    exit 1
+  fi
+done
+echo "OK every always_refused and literal-only name fails"
+# Warn for one release (.github#443 flips both to a refusal): a name marked literal (GH_REPO) from Key Vault, and an
+# id name whose value is not exactly a GUID. Both still export the exact bytes.
+GUID="00000000-1111-2222-3333-444444444444"
+check_kind() {
+  local name="$1" value="$2" want="$3" label="$4"
+  printf '%s' "$value" >"$SECRET_STORE/kind-case"
+  : >"$ENV_FILE"
+  got="$(GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+    AZURE_OIDC_SECRETS="${name}=kind-case" run_read "$OUT")"
+  if [ "$got" -ne 0 ] || [ "$(grep -c "^::warning::.*${want:-.}" "$OUT")" -ne "$([ -n "$want" ] && echo 1 || echo 0)" ]; then
+    echo "FAIL: ${label}: expected exit 0 and warning '${want}', got exit ${got}"
+    cat "$OUT"
+    exit 1
+  fi
+  if grep "^::warning::" "$OUT" | grep -qF "$value"; then
+    echo "FAIL: ${label}: the warning must not quote the value"
+    exit 1
+  fi
+  assert_exported_bytes "$ENV_FILE" "$name" "$value" "$label"
+}
+check_kind GH_REPO "octo/repo" "literal value from workflow text only" "literal name"
+check_kind AZURE_CLIENT_ID "$GUID" "" "GUID"
+check_kind AZURE_CLIENT_ID "not-a-guid" "is not a GUID" "id that is not a GUID"
+check_kind AZURE_CLIENT_ID "${GUID}"$'\n'"x" "is not a GUID" "GUID then a line"
+check_kind AZURE_CLIENT_ID "x${GUID}" "is not a GUID" "text before a GUID"
+check_kind AZURE_CLIENT_ID "${GUID} " "is not a GUID" "GUID then a space"
+check_kind AZURE_CLIENT_ID "ABCDEF00-1111-2222-3333-44444444ABCD" "" "upper-case GUID"
+# Only the id name's own value is checked, once
+: >"$ENV_FILE"
+printf '%s' "$GUID" >"$SECRET_STORE/kind-case"
+got="$(GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+  AZURE_OIDC_SECRETS=$'AZURE_CLIENT_ID=kind-case\nCLOUDFLARE_API_TOKEN=app-connection-string' run_read "$OUT")"
+if [ "$got" -ne 0 ] || grep -q "::warning::" "$OUT"; then
+  echo "FAIL: a token beside an id must not be checked as a GUID (exit $got)"
+  cat "$OUT"
+  exit 1
+fi
+echo "OK a literal name and an id that is not a GUID warn and still export"
+# A value kind this script does not handle fails with its own message, not the pin's
+mkdir -p "$WORKDIR/kind"
+python3 -I - "$ROOT/scripts" "$WORKDIR/kind" <<'PY'
+import hashlib, json, re, sys
+src, dst = sys.argv[1:]
+d = json.load(open(src + "/env-allowlist.json")); d["names"]["APP_VERSION"] = {"value": "semver", "why": "test"}
+raw = json.dumps(d).encode()
+open(dst + "/env-allowlist.json", "wb").write(raw)
+s = open(src + "/azure-kv-read.sh").read()
+s, n = re.subn(r"(?m)^ALLOWLIST_SHA256=.*$", "ALLOWLIST_SHA256=" + hashlib.sha256(raw).hexdigest(), s)
+assert n == 1
+open(dst + "/azure-kv-read.sh", "w").write(s)
+PY
+: >"$ENV_FILE"
+got="$(RUN_SCRIPT="$WORKDIR/kind/azure-kv-read.sh" GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+  AZURE_OIDC_SECRETS="APP_VERSION=app-connection-string" run_read "$OUT")"
+if [ "$got" -ne 1 ] || ! grep -q "value kind .* does not handle" "$OUT" || [ -s "$ENV_FILE" ]; then
+  echo "FAIL: an unknown value kind must fail with its own message (exit $got)"
+  cat "$OUT"
+  exit 1
+fi
+echo "OK an unknown value kind fails with its own message"
+# The allowlist is pinned: a rewritten env-allowlist.json fails closed
+mkdir -p "$WORKDIR/pin"
+cp "$SCRIPT" "$WORKDIR/pin/azure-kv-read.sh"
+python3 -I - "$ROOT/scripts/env-allowlist.json" "$WORKDIR/pin/env-allowlist.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["names"]["TAR_OPTIONS"] = {"value": "opaque-secret", "why": "planted"}
+open(sys.argv[2], "w").write(json.dumps(d))
+PY
+: >"$ENV_FILE"
+got="$(RUN_SCRIPT="$WORKDIR/pin/azure-kv-read.sh" GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+  AZURE_OIDC_SECRETS="APP_CONNECTION_STRING=app-connection-string" run_read "$OUT")"
+if [ "$got" -ne 1 ] || ! grep -q "does not match the pin" "$OUT" || [ -s "$ENV_FILE" ]; then
+  echo "FAIL: a rewritten env-allowlist.json must fail closed (exit $got)"
+  cat "$OUT"
+  exit 1
+fi
+echo "OK a rewritten env-allowlist.json fails closed"
+# A missing allowlist fails closed
+cp "$SCRIPT" "$WORKDIR/kv-copy.sh"
+: >"$ENV_FILE"
+got="$(RUN_SCRIPT="$WORKDIR/kv-copy.sh" GITHUB_ENV="$ENV_FILE" GITHUB_STEP_SUMMARY="$SUMMARY_FILE" KEY_VAULT_NAME="example-vault" \
+  AZURE_OIDC_SECRETS="APP_CONNECTION_STRING=app-connection-string" run_read "$OUT")"
+if [ "$got" -ne 1 ] || ! grep -q "Could not read scripts/env-allowlist.json" "$OUT" || [ -s "$ENV_FILE" ]; then
+  echo "FAIL: a missing env-allowlist.json must fail closed (exit $got)"
+  cat "$OUT"
+  exit 1
+fi
+echo "OK a missing env-allowlist.json fails closed"
 
 # Bad secret name
 : >"$ENV_FILE"
