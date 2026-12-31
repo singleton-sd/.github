@@ -1,0 +1,1 @@
+- **pages-visual-deps: refuse pnpm 12.0.0 to 12.3.3 with a clear message** (.github#455). Their `pnpm fetch` has no `--ignore-scripts`, so the job already failed, with a usage error. "Check the pnpm version" now stops first and names 12.3.4, the first version that works.
