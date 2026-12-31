@@ -1,0 +1,1 @@
+- **Correction to the .github#312 entry:** a runner that sets `NPM_CONFIG_USERCONFIG` or `NPM_CONFIG_GLOBALCONFIG`, in this exact spelling, also passes the check before `Set up pnpm`, because that step replaces both, as it does `XDG_CONFIG_HOME` (.github#447). Only docs and tests change.
