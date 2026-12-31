@@ -12,6 +12,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFil
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { endWith } from "./end-with.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -793,13 +794,5 @@ if (isMain()) {
   } catch (err) {
     process.stderr.write(`::error::${escapeData(errorText(err))}\n`);
   }
-  // A reader that stops early (| head) is no error.
-  for (const stream of [process.stdout, process.stderr]) {
-    stream.on("error", (err) => {
-      if (err.code !== "EPIPE") throw err;
-    });
-  }
-  // Not process.exit(): it drops output a slow pipe has not taken yet, and
-  // the errors come last (.github#448).
-  process.exitCode = code;
+  endWith(code);
 }

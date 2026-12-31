@@ -118,6 +118,7 @@ import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { loadYaml } from "./check-caller-contract.mjs";
+import { endWith } from "./end-with.mjs";
 import { errorText, escapeData, escapeProperty, printable } from "./workflow-command.mjs";
 
 // A command word, not part of a path or name (node_modules, .node, --node).
@@ -1057,5 +1058,5 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     console.error(`::error::${escapeData(`check-node-setup: ${errorText(error)}`)}`);
     code = 2;
   }
-  process.exit(code);
+  endWith(code);
 }

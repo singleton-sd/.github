@@ -5,6 +5,7 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { endWith } from "./end-with.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const KIND = /^[A-Za-z0-9_-]+$/;
@@ -104,7 +105,5 @@ if (isMain()) {
   for (const line of result.printed) {
     process.stdout.write(`${line}\n`);
   }
-  if (result.exit) {
-    process.exit(result.exit);
-  }
+  endWith(result.exit ?? 0);
 }
