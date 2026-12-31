@@ -9,8 +9,9 @@
  * env, for all its jobs, and every step of a composite action sets it too,
  * since those also run in a caller's own job. Nothing may set it to another
  * value, in any env, or name another cache folder. Not covered: a script that
- * unsets it, and a command started with an empty environment (env -i). All workflows and steps,
- * not only those with a token or a visible npm: an exact list would miss one.
+ * unsets it, a command started with an empty environment (env -i), and
+ * Yarn 1, which has a cache of its own (#481). All workflows and steps, not
+ * only those with a token or a visible npm: an exact list would miss one.
  *
  * Usage: node scripts/check-compile-cache.mjs [ROOT]
  */
