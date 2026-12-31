@@ -83,8 +83,8 @@ passes `secrets.node_auth_token`.
 | `redis_server` | `false` | Puts a `redis-server` 8.2 binary on `PATH`, for tests that start and stop their own servers (#457). Separate from `redis`. Needs Docker, so in private repos the job follows `docker_runs_on`. See [Redis and Postgres](#redis-and-postgres) |
 | `image_smoke` | `false` | Local `linux/arm64` build with buildx (QEMU only on non-ARM64 runners). In private repos every job of the run then stays on the arm64 `singleton-ci-docker` runner (.github#120). Does not publish |
 | `docker` | `false` | The `verify` job needs a Docker engine (Testcontainers, docker compose, `docker run`). In private repos it then follows `docker_runs_on`: the `singleton-home-1` amd64 runners, or `singleton-ci-docker` with `image_smoke` (.github#70, .github#120) |
-| `image_smoke_fail_text` | `""` | With `image_smoke`: the image must refuse to start without configuration, and its output must contain this text (#457). See [Image smoke](#image-smoke). An error without `image_smoke` |
-| `image_smoke_fail_code` | `1` | The exit code that `image_smoke_fail_text` expects, 1 to 255 |
+| `image_smoke_fail_text` | `""` | With `image_smoke`: the image must refuse to start without configuration, and its output must contain this text (#457). Only spaces is an error. See [Image smoke](#image-smoke). An error without `image_smoke` |
+| `image_smoke_fail_code` | `1` | The exit code that `image_smoke_fail_text` expects, 1 to 255. Any code other than 1 without that text is an error |
 | `dockerfile` | `Dockerfile` | Relative to `working_directory` |
 | `context` | `.` | Relative to `working_directory` |
 | `concurrency_group` | `""` | Extra discriminator when one workflow calls this more than once |

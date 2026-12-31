@@ -85,13 +85,14 @@ stop="$(sed -n 's/^::stop-commands::\([0-9a-f-]\{36\}\)$/\1/p' <<<"$out")"
 ::set-output name=x::y
 ::${stop}::" ] || fail "noisy: the image's output is not between stop and resume: $out"
 [[ "$out" == *$'\n::error::'* ]] || fail "noisy: no error on a line of its own: $out"
-[ "$(grep -c '^create ' "$DOCKER_LOG")" -eq "$(grep -c '^rm -f ' "$DOCKER_LOG")" ] || fail "a container was not removed"
 if grep '^create ' "$DOCKER_LOG" | grep -vF -- '--pull never' || grep '^create ' "$DOCKER_LOG" | grep -vF -- '--network none'; then fail "created with a pull or a network"; fi
 
 mkdir "$tmp/runner"
 : > "$tmp/path"
 PATH="$bin$PATH" RUNNER_TEMP="$tmp/runner" GITHUB_PATH="$tmp/path" bash "$root/scripts/app-verify-redis-server.sh" | grep -q 'v=8.2.0 --version' || fail "redis-server was not run once"
 [ "$(cat "$tmp/path")" = "$tmp/runner/redis-server-bin" ] && [ -x "$tmp/runner/redis-server-bin/redis-server" ] || fail "redis-server is not on PATH"
+# -v: with the volumes the image declares (.github#493).
+[ "$(grep -c '^create ' "$DOCKER_LOG")" -eq "$(grep -c '^rm -fv ' "$DOCKER_LOG")" ] || fail "a container or its volume was not removed"
 grep -Eq '^REDIS_IMAGE="redis:8\.2-bookworm@sha256:[0-9a-f]{64}"$' "$root/scripts/app-verify-redis-server.sh" || fail "the redis-server image is not pinned by digest"
 echo "OK image fail check and redis-server (stand-in)"
 
@@ -104,14 +105,18 @@ bin=
 busybox="$(sed -n 's/^FROM \(busybox:[^ ]*@sha256:[0-9a-f]*\)$/\1/p' "$root/tests/fixtures/app-image/Dockerfile")"
 [ -n "$busybox" ] || fail "no pinned busybox in the app-image fixture"
 image() { # case, command as JSON
-  printf 'FROM %s\nUSER 10001\nCMD %s\n' "$busybox" "$2" | docker build --quiet -t "app-verify-fail-test:$1" - >/dev/null
+  printf 'FROM %s\nVOLUME /data\nUSER 10001\nCMD %s\n' "$busybox" "$2" | docker build --quiet -t "app-verify-fail-test:$1" - >/dev/null
 }
 image refuses '["sh", "-c", "echo APP_NAME must be set >&2; exit 3"]'
 image starts '["echo", "hello"]'
 image hangs '["sleep", "60"]'
 image broken '["missing-command"]'
+volumes="$(docker volume ls -q | sort)"
 cases
+mkdir "$tmp/runner-docker"
+RUNNER_TEMP="$tmp/runner-docker" GITHUB_PATH="$tmp/path" bash "$root/scripts/app-verify-redis-server.sh" | grep -q '^Redis server v=8\.2\.' || fail "docker: no redis-server 8.2"
+[ "$(docker volume ls -q | sort)" = "$volumes" ] || fail "docker: a volume was left"
 left="$(docker ps -aq --filter 'ancestor=app-verify-fail-test:refuses' --filter 'ancestor=app-verify-fail-test:starts' --filter 'ancestor=app-verify-fail-test:broken' --filter 'ancestor=app-verify-fail-test:hangs')"
 [ -z "$left" ] || fail "containers left: $left"
 docker image rm -f app-verify-fail-test:{refuses,starts,hangs,broken} >/dev/null
-echo "OK image fail check (docker)"
+echo "OK image fail check and redis-server (docker)"

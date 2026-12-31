@@ -1,0 +1,2 @@
+- **app-verify: small follow-ups on `redis_server` and `image_smoke_fail_text`** (.github#493): an `image_smoke_fail_text` of only spaces is an error, because almost any output contains it. The containers of both inputs are removed with their volumes.
+- **Correction to the .github#457 entry:** `redis_server` and `image_smoke_fail_text` are two opt-in inputs; only the second is a check.

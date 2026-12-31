@@ -13,7 +13,8 @@ dest="${RUNNER_TEMP:?}/redis-server-bin"
 mkdir -p "$dest"
 docker pull --quiet "$REDIS_IMAGE"
 cid="$(docker create "$REDIS_IMAGE")"
-trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+# -v: the image declares a volume, which would stay on the runner.
+trap 'docker rm -fv "$cid" >/dev/null 2>&1 || true' EXIT
 docker cp "${cid}:/usr/local/bin/redis-server" "${dest}/redis-server"
 chmod 755 "${dest}/redis-server"
 # Fails here, not in a test, when the runner lacks a library it needs.
