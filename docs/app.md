@@ -80,8 +80,11 @@ passes `secrets.node_auth_token`.
 | `audit` | `false` | `pnpm audit --prod` |
 | `redis` | `false` | Redis service container; sets `REDIS_URL=redis://127.0.0.1:6379` for the test step |
 | `postgres` | `false` | Postgres service container; sets `DATABASE_URL=postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test` for the test step |
+| `redis_server` | `false` | Puts a `redis-server` 8.2 binary on `PATH`, for tests that start and stop their own servers (#457). Separate from `redis`. Needs Docker, so in private repos the job follows `docker_runs_on`. See [Redis and Postgres](#redis-and-postgres) |
 | `image_smoke` | `false` | Local `linux/arm64` build with buildx (QEMU only on non-ARM64 runners). In private repos every job of the run then stays on the arm64 `singleton-ci-docker` runner (.github#120). Does not publish |
 | `docker` | `false` | The `verify` job needs a Docker engine (Testcontainers, docker compose, `docker run`). In private repos it then follows `docker_runs_on`: the `singleton-home-1` amd64 runners, or `singleton-ci-docker` with `image_smoke` (.github#70, .github#120) |
+| `image_smoke_fail_text` | `""` | With `image_smoke`: the image must refuse to start without configuration, and its output must contain this text (#457). See [Image smoke](#image-smoke). An error without `image_smoke` |
+| `image_smoke_fail_code` | `1` | The exit code that `image_smoke_fail_text` expects, 1 to 255 |
 | `dockerfile` | `Dockerfile` | Relative to `working_directory` |
 | `context` | `.` | Relative to `working_directory` |
 | `concurrency_group` | `""` | Extra discriminator when one workflow calls this more than once |
@@ -137,6 +140,12 @@ any step runs.
   container, not a secret. The database is empty; callers run their own
   migrations or schema setup in the test script.
 
+A test can't stop or reconfigure a service container. With
+`redis_server: true` the job copies `redis-server` out of
+`redis:8.2-bookworm`, pinned by digest in
+[`scripts/app-verify-redis-server.sh`](../scripts/app-verify-redis-server.sh),
+and puts it on `PATH` before the install, so a test can start its own server.
+
 `REDIS_URL` and `DATABASE_URL` are set on the test step only. With
 `postgres: false`, `DATABASE_URL` is unset (not empty); with
 `redis: false`, `REDIS_URL` is an empty string, as before. The spec in
@@ -151,6 +160,16 @@ on its port); plain `test` checks only the URLs that are set.
 When `image_smoke` is true, the job sets up QEMU and buildx, runs
 `docker buildx build --platform linux/arm64 --load`, and asserts the
 image architecture is `arm64`. No registry login and no push.
+
+With `image_smoke_fail_text` the job then runs the image as the image's own
+`USER`, with no added environment or arguments and no network. It fails unless
+the image exits with `image_smoke_fail_code` within 120 seconds and its output
+contains the text:
+
+```yaml
+      image_smoke: true
+      image_smoke_fail_text: MY_SERVICE must be set
+```
 
 The build gets `node_auth_token`, or `GITHUB_TOKEN` (`packages: read`) when
 the caller passes none. On a fork's pull request it gets no token at all,

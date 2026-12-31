@@ -146,4 +146,31 @@ run_fail \
   CONTEXT=link-out | grep -F "outside the workspace" >/dev/null \
   || fail "CONTEXT=link-out did not fail closed (#30)"
 
+# image_smoke_fail_text and image_smoke_fail_code (.github#457).
+image_guard() {
+  env GITHUB_WORKSPACE="$WS" WORKING_DIRECTORY=. TYPECHECK_SCRIPT=typecheck LINT_SCRIPT=lint \
+    FORMAT_SCRIPT=format:check BUILD_SCRIPT=build TEST_SCRIPT=test DOCKERFILE=Dockerfile CONTEXT=. \
+    IMAGE_SMOKE="$1" IMAGE_SMOKE_FAIL_TEXT="$2" IMAGE_SMOKE_FAIL_CODE="$3" \
+    bash "$ROOT/scripts/app-verify-guard.sh" 2>&1
+}
+while IFS='|' read -r smoke text code; do
+  image_guard "$smoke" "$text" "$code" >/dev/null || fail "rejected image_smoke=$smoke text=$text code=$code"
+done <<'CASES'
+false||1
+true||1
+true|X must be set|1
+true|$(id) `id` ; "|255
+CASES
+while IFS='|' read -r smoke text code want; do
+  if out="$(image_guard "$smoke" "$text" "$code")"; then fail "accepted image_smoke=$smoke text=$text code=$code"; fi
+  grep -F "$want" <<<"$out" >/dev/null || fail "image_smoke=$smoke text=$text code=$code: $out"
+done <<'CASES'
+false|X must be set|1|needs image_smoke: true
+true||3|needs image_smoke_fail_text
+true|X|0|Expected 1 to 255
+true|X|256|Expected 1 to 255
+true|X|1.5|Expected 1 to 255
+true|X|-1|Expected 1 to 255
+CASES
+
 echo "OK app-verify-guard"

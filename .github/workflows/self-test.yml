@@ -1622,11 +1622,13 @@ jobs:
     uses: ./.github/workflows/app-verify.yml # zizmor: ignore[self-repository]
     with:
       working_directory: tests/fixtures/app-nest
-      # test:redis-token also checks NODE_AUTH_TOKEN reaches the test step,
-      # and is empty on a fork's pull request (engineering#150).
-      test_script: test:redis-token
+      # test:redis-server also checks NODE_AUTH_TOKEN reaches the test step,
+      # is empty on a fork's pull request (engineering#150), and that
+      # redis-server 8.2 is on PATH (.github#457).
+      test_script: test:redis-server
       test_node_auth_token: true
       redis: true
+      redis_server: true
       audit: true
       image_smoke: true
       concurrency_group: full
@@ -2612,6 +2614,10 @@ jobs:
       audit: false
       image_smoke: true
       dockerfile: Dockerfile.secret
+      # The image exits with 3 without APP_NAME (.github#457); the failing
+      # cases run in self-ci (app-verify-image-fail.test.sh).
+      image_smoke_fail_text: APP_NAME must be set
+      image_smoke_fail_code: 3
       concurrency_group: secret
     secrets:
       # Dockerfile.secret fails without the mount; the job then checks the

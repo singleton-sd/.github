@@ -108,8 +108,8 @@ for name, services in want.items():
         errors.append(f"{name}: runs-on still defaults to singleton-ci, got {runs_on!r}")
     if services and not (runs_on.startswith("${{ fromJSON((inputs.docker_runs_on") and docker and private_check and "inputs.runs_on" not in runs_on):
         errors.append(f"{name}: has services, so runs-on must follow docker_runs_on (singleton-home-1, singleton-ci-docker with image_smoke), got {runs_on!r}")
-    if not services and not (runs_on.startswith("${{ fromJSON((inputs.image_smoke || inputs.docker) && (inputs.docker_runs_on") and docker and plain and private_check):
-        errors.append(f"{name}: runs-on must send image_smoke or docker runs to docker_runs_on and otherwise follow runs_on / singleton-home-1, got {runs_on!r}")
+    if not services and not (runs_on.startswith("${{ fromJSON((inputs.image_smoke || inputs.docker || inputs.redis_server) && (inputs.docker_runs_on") and docker and plain and private_check):
+        errors.append(f"{name}: runs-on must send image_smoke, docker or redis_server runs to docker_runs_on and otherwise follow runs_on / singleton-home-1, got {runs_on!r}")
     got = set((job.get("services") or {}).keys())
     if got != services:
         errors.append(f"{name}: services are {sorted(got)}, expected {sorted(services)}")
