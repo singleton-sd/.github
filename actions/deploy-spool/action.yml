@@ -63,6 +63,7 @@ runs:
       id: spool
       shell: bash
       env:
+        NODE_DISABLE_COMPILE_CACHE: "1"
         APP: ${{ inputs.app }}
         DIGEST: ${{ inputs.digest }}
         SERVICES: ${{ inputs.services }}

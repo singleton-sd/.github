@@ -1598,7 +1598,7 @@ GIT_NEUTRAL = {("core.hookspath", "/dev/null"), ("core.fsmonitor", "false"), ("c
 # there): ${{ runner.temp }}/NAME, or that path only when the action logs in itself
 AZ_DIR = re.compile(r"\$\{\{\s*runner\.temp\s*\}\}/[\w.-]+|\$\{?RUNNER_TEMP\}?/[\w.-]+|\"\$\{?RUNNER_TEMP\}?/[\w.-]+\""
                     r"|\$\{\{ inputs\.login == 'true' && format\('\{0\}/[\w.-]+', runner\.temp\) \|\| '' \}\}")
-ENV_NEUTRAL = {("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no"), ("YARN_IGNORE_PATH", "1"), ("LC_ALL", "C"), ("LANG", "C"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_SYSTEM", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1"),
+ENV_NEUTRAL = {("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no"), ("YARN_IGNORE_PATH", "1"), ("LC_ALL", "C"), ("LANG", "C"), ("NODE_DISABLE_COMPILE_CACHE", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_SYSTEM", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1"),
                ("GIT_CONFIG_NOSYSTEM", "true"), ("GIT_TEMPLATE_DIR", ""), ("GIT_PAGER", "cat"), ("PAGER", "cat")}
 
 
