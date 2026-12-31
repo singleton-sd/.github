@@ -63,6 +63,10 @@ on:
 
 permissions: {}
 
+# npm and pnpm load no compiled code that an earlier job left in /tmp (#453).
+env:
+  NODE_DISABLE_COMPILE_CACHE: "1"
+
 jobs:
   fetch:
     # Never for a fork's pull request, whatever the event (#61).
@@ -75,11 +79,6 @@ jobs:
     permissions:
       contents: read
       packages: read
-    env:
-      # npm and pnpm load compiled code from /tmp/node-compile-cache, which
-      # an earlier job on a reused runner can forge: Node checks only a
-      # checksum (.github#446). Job level, so every step's Node skips it.
-      NODE_DISABLE_COMPILE_CACHE: "1"
     outputs:
       artifact_name: ${{ steps.names.outputs.artifact_name }}
     steps:

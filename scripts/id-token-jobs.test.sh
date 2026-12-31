@@ -1993,6 +1993,8 @@ for steps in \
   $'      - run: |\n          export npm_config_userconfig="$RUNNER_TEMP/x.npmrc"\n          npm ci --ignore-scripts' \
   $'      - env:\n          LESSOPEN: "|r12/ok.sh %s"\n        run: git log' \
   $'      - env:\n          MANPAGER: r12/ok.sh\n        run: git status' \
+  $'      - env:\n          NODE_DISABLE_COMPILE_CACHE: "0"\n        run: npm ci --ignore-scripts' \
+  $'      - env:\n          NODE_COMPILE_CACHE: r12\n        run: npm ci --ignore-scripts' \
   $'      - env:\n          GH_EDITOR: r12/ok.sh\n        run: gh pr list' \
   $'      - env:\n          AWKPATH: r12\n        run: git status' \
   $'      - env:\n          LOCPATH: r12\n        run: git status' \
@@ -2009,7 +2011,7 @@ for steps in \
   $'      - run: |\n          python3 -I r15/ok.py "$RUNNER_TEMP/v.json"\n          bash r12/ok.sh' \
   $'      - run: |\n          tar -xzf "$RUNNER_TEMP/a.tgz" -C "$RUNNER_TEMP/o"\n          git status' \
   $'      - run: |\n          git clone https://github.com/o/r "$RUNNER_TEMP/c"\n          git -C "$RUNNER_TEMP/c" status' \
-  $'      - env:\n          RELEASE_TAG: v1\n          AZURE_CLIENT_ID: x\n          AZURE_OIDC_SECRETS: x\n          NPM_TOKEN_OUTCOME: x\n          YARN_IGNORE_PATH: "1"\n        run: |\n          f() {\n            local LC_ALL=C\n            sort r12/ok.sh\n          }\n          f'; do
+  $'      - env:\n          RELEASE_TAG: v1\n          AZURE_CLIENT_ID: x\n          AZURE_OIDC_SECRETS: x\n          NPM_TOKEN_OUTCOME: x\n          YARN_IGNORE_PATH: "1"\n          NODE_DISABLE_COMPILE_CACHE: "1"\n        run: |\n          f() {\n            local LC_ALL=C\n            sort r12/ok.sh\n          }\n          f'; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
