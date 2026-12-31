@@ -46,7 +46,7 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   the `singleton-home-1` amd64 runners,
   `["self-hosted","linux","amd64","singleton-home-1"]` (`runs_on` /
   `docker_runs_on` override). `linux/arm64` image builds (`app-image.yml`,
-  and every `app-verify.yml` job when `image_smoke` is true) stay on
+  and the `image-smoke` job of `app-verify.yml`, .github#511) stay on
   `singleton-ci-docker` on `coolify-1`: an amd64 runner would need a
   privileged QEMU container, which both hosts refuse. `db-migrate.yml` keeps
   its required `runs_on`, and `pages-deploy-app.yml` ignores the caller's

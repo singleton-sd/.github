@@ -13,22 +13,18 @@ python3 -I - "$root/.github/workflows/app-verify.yml" "$tmp/step.sh" <<'PY'
 import sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]
 NAME = "Image must refuse to start without configuration"
-IF = "${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}"
-runs = set()
-for name, job in jobs.items():
-    if not name.startswith("verify"):
-        continue
-    names = [s.get("name") for s in job["steps"]]
-    # A skipped step is green, so check that it runs, and on the fresh image.
-    if names.count(NAME) != 1 or names[names.index(NAME) - 1] != "Arm64 image smoke (no publish)":
-        sys.exit(f"FAIL {name} must run the step once, right after the image smoke")
-    step = job["steps"][names.index(NAME)]
-    if step.get("if") != IF or "continue-on-error" in step:
-        sys.exit(f"FAIL {name}: wrong condition on the step: {step.get('if')}")
-    runs.add(step["run"])
-if len(runs) != 1:
-    sys.exit(f"FAIL expected one version of the step, found {len(runs)}")
-open(sys.argv[2], "w", encoding="utf-8").write(runs.pop())
+# The image-smoke job runs only with image_smoke (.github#511;
+# app-verify-jobs.test.sh checks that).
+IF = "${{ inputs.image_smoke_fail_text != '' }}"
+steps = jobs["image-smoke"]["steps"]
+names = [s.get("name") for s in steps]
+# A skipped step is green, so check that it runs, and on the fresh image.
+if names.count(NAME) != 1 or names[names.index(NAME) - 1] != "Arm64 image smoke (no publish)":
+    sys.exit("FAIL image-smoke must run the step once, right after the image smoke")
+step = steps[names.index(NAME)]
+if step.get("if") != IF or "continue-on-error" in step:
+    sys.exit(f"FAIL image-smoke: wrong condition on the step: {step.get('if')}")
+open(sys.argv[2], "w", encoding="utf-8").write(step["run"])
 PY
 # The runner's own architecture, a short wait and one image per case.
 platform="linux/$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"

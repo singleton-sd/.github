@@ -90,13 +90,13 @@ PY
 echo "runner-routing: setup-buildx steps use the docker driver on self-hosted runners"
 
 # .github#120: private callers default to the singleton-home-1 amd64 runners,
-# except linux/arm64 image builds (app-image.yml, app-verify with image_smoke),
+# except linux/arm64 image builds (app-image.yml, app-verify's image-smoke job),
 # which stay on singleton-ci-docker; db-migrate keeps its required runs_on.
 HOME_LABELS="'[\"self-hosted\",\"linux\",\"amd64\",\"singleton-home-1\"]'"
 CI_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci\"]'"
 DOCKER_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci-docker\"]'"
-SMOKE_DOCKER="(inputs.image_smoke && ${DOCKER_LABELS} || ${HOME_LABELS})"
 bad=0
+smoke_jobs=0
 for f in .github/workflows/*.yml; do
   if [[ "$f" =~ $SKIP_RE ]]; then continue; fi
   grep -q '^  workflow_call:' "$f" || continue
@@ -118,9 +118,17 @@ for f in .github/workflows/*.yml; do
         case "$line" in
           *"$CI_LABELS"*) echo "FAIL $f still defaults to singleton-ci: $line"; bad=1; continue ;;
         esac
-        rest="${line//"$SMOKE_DOCKER"/}"
-        case "$rest" in
-          *"$DOCKER_LABELS"*) echo "FAIL $f sends a non-image_smoke run to singleton-ci-docker: $line"; bad=1; continue ;;
+        # app-verify's arm64 image build has a job of its own (.github#511).
+        if [ "$base/$job" = app-verify.yml/image-smoke ]; then
+          case "$line" in
+            *singleton-home-1*) echo "FAIL $f / $job builds linux/arm64 and must stay on singleton-ci-docker: $line"; bad=1 ;;
+            *"$DOCKER_LABELS"*) smoke_jobs=$((smoke_jobs + 1)) ;;
+            *) echo "FAIL $f / $job must default to singleton-ci-docker: $line"; bad=1 ;;
+          esac
+          continue
+        fi
+        case "$line" in
+          *"$DOCKER_LABELS"*) echo "FAIL $f / $job builds no arm64 image, so it must not use singleton-ci-docker: $line"; bad=1; continue ;;
         esac
         case "$line" in
           *"$HOME_LABELS"*) ;;
@@ -129,8 +137,8 @@ for f in .github/workflows/*.yml; do
     esac
   done < <(awk '/^  [a-z][a-z0-9_-]*:$/ {job=substr($1, 1, length($1) - 1)} /^    runs-on:/ {print job "\t" $0}' "$f")
 done
-if [ "$(grep -c -F "$SMOKE_DOCKER" .github/workflows/app-verify.yml)" -ne 4 ]; then
-  echo "FAIL app-verify: all 4 jobs must keep image_smoke runs on singleton-ci-docker"
+if [ "$smoke_jobs" -ne 1 ]; then
+  echo "FAIL app-verify: no image-smoke job on singleton-ci-docker"
   bad=1
 fi
 if [ "$bad" -ne 0 ]; then exit 1; fi
