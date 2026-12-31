@@ -812,8 +812,20 @@ Two jobs, neither runs caller code:
 Pinned wrangler running with the token is the one stated exception in
 `rules/ci.md` (Pato, 18 Dec 2026). Dependabot opens security updates for
 `tools/wrangler`; a version bump regenerates the lockfile in a reviewed PR.
-Its `overrides` give miniflare `ws` 8.23.4 (#472, #482); drop the entry when
-the miniflare that wrangler installs asks for that version or later.
+wrangler and miniflare pin many packages to an exact version, such as `ws`,
+`undici` and `sharp`. While no newer wrangler installs a fixed version of
+one, Dependabot can't open a PR: its run ends with
+`security_update_not_possible`, and the alert is the only signal (#486).
+Update wrangler if a release has the fix. If none has, add or change an
+`overrides` entry in a manual PR. An entry replaces only the installed
+package. wrangler's own file has some packages compiled in (`ws` is one),
+and only a wrangler release updates those.
+
+`overrides` give miniflare `ws` 8.23.4 (#472, #482). Drop the entry when the
+miniflare that wrangler installs asks for that version or later. Check the
+key of every entry again in each wrangler update: `ws@8.23.1` stops applying
+once miniflare pins another version, and npm does not warn when an entry
+matches nothing.
 
 | Input | Default | Notes |
 | --- | --- | --- |
