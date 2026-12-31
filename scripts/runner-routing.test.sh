@@ -104,6 +104,12 @@ TOKEN_EXPR="inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.even
 token_jobs=0
 SMOKE_DOCKER="(inputs.image_smoke && ${DOCKER_LABELS} || ${HOME_LABELS})"
 bad=0
+# The token runners have no Docker, so no container and no services.
+for token_job in $TOKEN_JOBS; do
+  if awk -v job="${token_job#*:}" '/^  [^ #]/ { on = ($0 == "  " job ":") } on && /^    (container|services):/ { found = 1 } END { exit !found }' ".github/workflows/${token_job%%:*}"; then
+    echo "FAIL $token_job uses a container or services, which need Docker"; bad=1
+  fi
+done
 for f in .github/workflows/*.yml; do
   if [[ "$f" =~ $SKIP_RE ]]; then continue; fi
   grep -q '^  workflow_call:' "$f" || continue

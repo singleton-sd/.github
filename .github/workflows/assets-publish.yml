@@ -31,9 +31,9 @@ on:
           ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
           repo is private, and ubuntu-latest otherwise (public repos)
           (.github#70). In a private repo, empty sends the pages job to the
-          singleton-token runners instead (.github#441). Not the npm job: it runs only for public repos, on
-          ubuntu-latest, because npm Trusted Publishing needs a
-          GitHub-hosted runner (.github#270).
+          singleton-token runners instead (.github#441). Not the npm job: it
+          runs only for public repos, on ubuntu-latest, because npm Trusted
+          Publishing needs a GitHub-hosted runner (.github#270).
         type: string
         default: ""
       tag:

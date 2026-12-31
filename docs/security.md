@@ -97,17 +97,26 @@ of `lib-publish.yml`, `pages` of `assets-publish.yml` and `github-packages` of
 runners above until .github#484 decides on each. `app-image.yml` `push` stays
 because it needs Docker on arm64.
 
-A caller's `runs_on` still wins. If the pool is down, these jobs wait. A waiting
-run, or its failed jobs run again, does not pick up a new `runs_on`, and it
-holds up the next release. Cancel it, set `runs_on` in the caller, then:
+If the pool is down, these jobs wait and hold up the next release. They go on
+when it is back. A caller's `runs_on` still wins, so a release that can't wait
+can use another pool:
 
-- `release-version.yml` `push`: start a new run. Nothing was pushed yet.
-- `lib-publish.yml`: start a normal new run. It finishes the latest tag if that
-  is not published yet. `resume_tag` is only for an older tag whose GitHub
-  Release has a `lib-publish.json` ([lib.md](lib.md)).
-- The assets workflows: the tag exists, so a new run alone publishes nothing.
-  Cut a new release ([Recovering a partial
-  release](assets.md#recovering-a-partial-release)).
+1. Merge a change that sets `runs_on` on every call of these workflows, for
+   example `'["self-hosted","linux","amd64","singleton-home-1"]'`. The waiting
+   run does not pick it up, and neither does **Re-run failed jobs**.
+2. Only then cancel the waiting run. In the other order the run that a
+   library's version commit started takes its place, without `runs_on`.
+3. If the merge did not start the release, start it the way it was started
+   before:
+   - `release-version.yml` `push`: nothing was pushed yet, so it plans again.
+   - `lib-publish.yml`: a normal run finishes the latest tag if that is not
+     published yet. If the cancelled run waited in `record`, the tag still has
+     no GitHub Release: once the pool is back, use **Re-run failed jobs** on
+     the cancelled run. `resume_tag` is only for an older tag whose Release has
+     a `lib-publish.json` ([lib.md](lib.md)).
+   - The assets workflows: the tag exists, so a new run alone publishes
+     nothing. Cut a new release ([Recovering a partial
+     release](assets.md#recovering-a-partial-release)).
 
 Ask for that label alone, `runs-on: [singleton-token]`: with `self-hosted`
 beside it the job never gets a runner. When a repo-local job may use it is in
