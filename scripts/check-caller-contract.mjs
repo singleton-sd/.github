@@ -8,7 +8,7 @@
  *     [--enforce-banned-steps true|false] [--json-out PATH]
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -31,31 +31,34 @@ function isMain() {
   }
 }
 
+// A YAML date (SINCE: 2026-01-01), as a value or a key, is valid in a
+// workflow and becomes its ISO string instead of a parse error
+// (.github#183). Other keys convert as json.dump does (true, null, 1).
+const YAML_TO_JSON = [
+  "import json,sys,yaml",
+  "def key(k):",
+  "    if isinstance(k, str): return k",
+  "    if isinstance(k, bool) or k is None: return json.dumps(k)",
+  "    return str(k)",
+  "def fix(o):",
+  "    if isinstance(o, dict): return {key(k): fix(v) for k, v in o.items()}",
+  "    if isinstance(o, list): return [fix(v) for v in o]",
+  "    return o",
+];
+
 export function loadYaml(text) {
   const proc = spawnSync(
     "python3",
     [
       "-I",
       "-c",
-      // A YAML date (SINCE: 2026-01-01), as a value or a key, is valid in a
-      // workflow and becomes its ISO string instead of a parse error
-      // (.github#183). Other keys convert as json.dump does (true, null, 1).
-      [
-        "import json,sys,yaml",
-        "def key(k):",
-        "    if isinstance(k, str): return k",
-        "    if isinstance(k, bool) or k is None: return json.dumps(k)",
-        "    return str(k)",
-        "def fix(o):",
-        "    if isinstance(o, dict): return {key(k): fix(v) for k, v in o.items()}",
-        "    if isinstance(o, list): return [fix(v) for v in o]",
-        "    return o",
-        "json.dump(fix(yaml.safe_load(sys.stdin)), sys.stdout, default=str)",
-      ].join("\n"),
+      [...YAML_TO_JSON, "json.dump(fix(yaml.safe_load(sys.stdin)), sys.stdout, default=str)"].join("\n"),
     ],
     { input: text, encoding: "utf8", cwd: tmpdir() },
   );
-  if (proc.status !== 0) {
+  // `error` too: past the output limit Python may still end with 0 before it
+  // is stopped, with only part of its output here (.github#488).
+  if (proc.error || proc.status !== 0) {
     const lineMatch = /line (\d+)/.exec(proc.stderr || "");
     const error = new Error("YAML parse error");
     error.line = lineMatch ? Number(lineMatch[1]) : 0;
@@ -65,6 +68,95 @@ export function loadYaml(text) {
     return null;
   }
   return JSON.parse(proc.stdout);
+}
+
+// The most output spawnSync takes by default, so the most loadYaml accepts.
+const MAX_JSON = 1024 * 1024;
+const BATCH_FILES = 200;
+const BATCH_CHARS = 1024 * 1024;
+const MAX_BATCH_JSON = 8 * MAX_JSON;
+
+// Reads many texts with one Python: starting one per file took nearly all of
+// the time (.github#488). Returns the JSON of each text, or "" where
+// loadYaml has to decide: the text does not parse, its JSON is longer than
+// loadYaml accepts, or this Python was stopped. The list is shorter than
+// `texts` when the batch reached its own limit: the rest needs a new batch.
+function yamlToJson(texts) {
+  const proc = spawnSync(
+    "python3",
+    [
+      "-I",
+      "-c",
+      [
+        ...YAML_TO_JSON,
+        "import io",
+        // Stops at the limit while it writes, as loadYaml does.
+        "class Out(io.StringIO):",
+        "    def __init__(self, limit):",
+        "        super().__init__()",
+        "        self.left = limit",
+        "    def write(self, part):",
+        "        self.left -= len(part)",
+        "        if self.left < 0: raise OverflowError",
+        "        return super().write(part)",
+        `left = ${MAX_BATCH_JSON}`,
+        "for text in json.load(sys.stdin):",
+        `    if left < ${MAX_JSON}: break`,
+        "    line = ''",
+        "    try:",
+        `        out = Out(${MAX_JSON})`,
+        // Line ends as sys.stdin reads them in loadYaml.
+        "        json.dump(fix(yaml.safe_load(io.StringIO(text, newline=None))), out, default=str)",
+        "        line = out.getvalue()",
+        "    except Exception:",
+        "        pass",
+        "    left -= len(line)",
+        "    print(line, flush=True)",
+      ].join("\n"),
+    ],
+    { input: JSON.stringify(texts), encoding: "utf8", cwd: tmpdir(), maxBuffer: Infinity },
+  );
+  // Only whole lines: the last one may be cut when Python was stopped.
+  const lines = (proc.stdout || "").split("\n").slice(0, -1);
+  return proc.status === 0 ? lines : texts.map((_, i) => lines[i] || "");
+}
+
+// loadYaml for a list of files: the same value or the same error for each.
+// `ahead()` lists the files likely to be asked for next, as [key, path]; a
+// key can come more than once, and its file is read only when it is new.
+function yamlReader(ahead) {
+  const known = new Map();
+  return (key, text) => {
+    if (!known.has(key)) {
+      const batch = new Map([[key, text]]);
+      let chars = text.length;
+      for (const [nextKey, path] of ahead()) {
+        if (batch.size >= BATCH_FILES || chars > BATCH_CHARS) break;
+        if (known.has(nextKey) || batch.has(nextKey)) continue;
+        let nextText;
+        try {
+          nextText = readFileSync(path, "utf8");
+        } catch {
+          // Reported when its turn comes.
+          continue;
+        }
+        chars += nextText.length;
+        if (chars <= BATCH_CHARS) batch.set(nextKey, nextText);
+      }
+      const json = batch.size > 1 ? yamlToJson([...batch.values()]) : [""];
+      [...batch.keys()].slice(0, json.length).forEach((k, i) => known.set(k, json[i]));
+    }
+    const json = known.get(key);
+    known.set(key, "");
+    if (json) {
+      try {
+        return JSON.parse(json);
+      } catch {
+        // NaN, for one: loadYaml gives the error.
+      }
+    }
+    return loadYaml(text);
+  };
 }
 
 export function loadBannedSteps(path = DEFAULT_BANNED) {
@@ -213,7 +305,10 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
       // An entry whose kind is unknown might hold an action: report it.
       const relevant = isDir || unknown || isActionName(name);
       try {
-        const target = realpathSync(join(real, name));
+        // `real` has no link in it, so only a link needs resolving, which
+        // looks up every parent again (.github#488).
+        const entry = join(real, name);
+        const target = lstatSync(entry).isSymbolicLink() ? realpathSync(entry) : entry;
         if (!inside(target)) {
           if (relevant) skipped.push({ path, reason: "is a symbolic link out of the repository" });
           continue;
@@ -566,12 +661,13 @@ export function checkCallerContract(root, options = {}) {
     return { errors, warnings, files };
   }
 
+  const readWorkflow = yamlReader(() => files.map((file) => [file, file]));
   for (const file of files) {
     const rel = relative(root, file).replace(/\\/g, "/");
     const raw = readFileSync(file, "utf8");
     let loaded;
     try {
-      loaded = loadYaml(raw);
+      loaded = readWorkflow(file, raw);
     } catch (err) {
       const line = err && typeof err.line === "number" && err.line > 0 ? err.line : 0;
       errors.push({
@@ -636,14 +732,23 @@ export function checkCallerContract(root, options = {}) {
     }
   };
   enqueueRefs(localRefs);
+  const reals = new Map();
+  const realOf = (file) => {
+    if (!reals.has(file)) {
+      try {
+        reals.set(file, realpathSync(file));
+      } catch {
+        reals.set(file, file);
+      }
+    }
+    return reals.get(file);
+  };
+  const readAction = yamlReader(function* () {
+    for (const file of queue) yield [realOf(file), realOf(file)];
+  });
   while (queue.length > 0) {
     const file = queue.shift();
-    let key;
-    try {
-      key = realpathSync(file);
-    } catch {
-      key = file;
-    }
+    const key = realOf(file);
     if (seenFiles.has(key)) continue;
     seenFiles.add(key);
     actionFiles.push(file);
@@ -657,7 +762,7 @@ export function checkCallerContract(root, options = {}) {
     }
     let loaded;
     try {
-      loaded = loadYaml(raw);
+      loaded = readAction(key, raw);
     } catch (err) {
       const line = err && typeof err.line === "number" && err.line > 0 ? err.line : 0;
       warnings.push({
