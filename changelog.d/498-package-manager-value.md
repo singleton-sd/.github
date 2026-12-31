@@ -1,0 +1,1 @@
+- **setup-pnpm-node checks the whole `packageManager` value** (.github#498): a value of more than one line was accepted when one of the lines was a valid `pnpm@<version>`. It is now refused with the usual message. Which versions are accepted is unchanged.
