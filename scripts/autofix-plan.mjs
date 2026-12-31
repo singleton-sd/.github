@@ -30,7 +30,7 @@
  */
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { runDirectly } from './run-directly.mjs';
 import { errorText, escapeData } from './workflow-command.mjs';
 
 export const AUTOFIX_SUBJECT = 'style: autofix lint and format';
@@ -213,7 +213,7 @@ function setOutput(name, value) {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (runDirectly(import.meta.url)) {
   try {
     const mode = process.argv[2];
     const modes = { gate, loop, dispatch };

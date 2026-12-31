@@ -29,6 +29,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runDirectly } from './run-directly.mjs';
 import { errorText, escapeData, printable } from './workflow-command.mjs';
 
 const DIR = 'changelog.d';
@@ -247,7 +248,7 @@ function main(argv) {
   process.stdout.write(`changelog-fold: folded ${fragments.length} fragment(s) into ${FILE}\n`);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (runDirectly(import.meta.url)) {
   try {
     main(process.argv.slice(2));
   } catch (err) {

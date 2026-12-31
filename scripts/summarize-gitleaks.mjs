@@ -5,19 +5,11 @@
  * Usage: node scripts/summarize-gitleaks.mjs EXIT_CODE REPORT_JSON DEST_FILE
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 import { endWith } from "./end-with.mjs";
+import { runDirectly } from "./run-directly.mjs";
 import { errorText, escapeData } from "./workflow-command.mjs";
 
 export const FINDINGS_EXIT_CODE = 2;
-
-function isMain() {
-  try {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  } catch {
-    return false;
-  }
-}
 
 // A rule ID comes from the scanned repo's .gitleaks.toml. It is printed on
 // a plain line and written as one line of the results file, so anything but
@@ -95,7 +87,7 @@ export function writeGitleaksResult(dest, result) {
   );
 }
 
-if (isMain()) {
+if (runDirectly(import.meta.url)) {
   // .github#311: a read or write failure is one encoded ::error:: line, not
   // Node's raw report.
   let result;

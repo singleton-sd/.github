@@ -15,8 +15,8 @@
 import { execFileSync } from 'node:child_process';
 import { statSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { endWith } from './end-with.mjs';
+import { runDirectly } from './run-directly.mjs';
 import { errorText, escapeData } from './workflow-command.mjs';
 
 export const MAX_FILES = 500;
@@ -62,7 +62,7 @@ export function checkStaged({ raw, numstat, workingDirectory = '.', patchBytes =
   return { files, errors };
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (runDirectly(import.meta.url)) {
   const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   try {
     const result = checkStaged({
