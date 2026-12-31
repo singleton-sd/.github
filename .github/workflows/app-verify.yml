@@ -139,7 +139,7 @@ on:
         type: string
         default: ""
       image_smoke_fail_code:
-        description: Exit code that image_smoke_fail_text expects (1 to 255)
+        description: Exit code that image_smoke_fail_text expects (1 to 255). Any code other than 1 without that text is an error.
         type: number
         default: 1
       dockerfile:
@@ -617,7 +617,7 @@ jobs:
           # can't pass as the image's own exit code.
           cid="$(docker create --pull never --platform linux/arm64 --network none \
             --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
-          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          trap 'docker rm -fv "$cid" >/dev/null 2>&1 || true' EXIT
           # The image's output must not run workflow commands or hide ours.
           show_logs() {
             local stop
@@ -1077,7 +1077,7 @@ jobs:
           # can't pass as the image's own exit code.
           cid="$(docker create --pull never --platform linux/arm64 --network none \
             --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
-          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          trap 'docker rm -fv "$cid" >/dev/null 2>&1 || true' EXIT
           # The image's output must not run workflow commands or hide ours.
           show_logs() {
             local stop
@@ -1537,7 +1537,7 @@ jobs:
           # can't pass as the image's own exit code.
           cid="$(docker create --pull never --platform linux/arm64 --network none \
             --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
-          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          trap 'docker rm -fv "$cid" >/dev/null 2>&1 || true' EXIT
           # The image's output must not run workflow commands or hide ours.
           show_logs() {
             local stop
@@ -2006,7 +2006,7 @@ jobs:
           # can't pass as the image's own exit code.
           cid="$(docker create --pull never --platform linux/arm64 --network none \
             --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
-          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          trap 'docker rm -fv "$cid" >/dev/null 2>&1 || true' EXIT
           # The image's output must not run workflow commands or hide ours.
           show_logs() {
             local stop

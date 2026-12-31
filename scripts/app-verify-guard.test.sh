@@ -174,5 +174,9 @@ true|X|-1|Expected 1 to 255
 CASES
 if out="$(image_guard true $'X must be set\n' 1)"; then fail "accepted a text of two lines"; fi
 grep -F "must be one line" <<<"$out" >/dev/null || fail "two lines: $out"
+for blank in ' ' $' \t '; do
+  if out="$(image_guard true "$blank" 1)"; then fail "accepted a blank text"; fi
+  grep -F "is only spaces" <<<"$out" >/dev/null || fail "blank text: $out"
+done
 
 echo "OK app-verify-guard"

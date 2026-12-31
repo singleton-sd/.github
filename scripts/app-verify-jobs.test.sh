@@ -78,6 +78,7 @@ def normal(job):
     return job
 
 base = normal(jobs["verify"])
+REDIS = "Provide redis-server on PATH"
 service_defs = {}
 for name, services in want.items():
     job = jobs[name]
@@ -110,6 +111,14 @@ for name, services in want.items():
         errors.append(f"{name}: has services, so runs-on must follow docker_runs_on (singleton-home-1, singleton-ci-docker with image_smoke), got {runs_on!r}")
     if not services and not (runs_on.startswith("${{ fromJSON((inputs.image_smoke || inputs.docker || inputs.redis_server) && (inputs.docker_runs_on") and docker and plain and private_check):
         errors.append(f"{name}: runs-on must send image_smoke, docker or redis_server runs to docker_runs_on and otherwise follow runs_on / singleton-home-1, got {runs_on!r}")
+    # docs/app.md: redis-server is there before any caller code runs, and only
+    # callers that ask for it pull the image (.github#493).
+    names = [s.get("name") for s in job["steps"]]
+    redis = names.index(REDIS) if names.count(REDIS) == 1 else len(names)
+    if redis == len(names) or job["steps"][redis].get("if") != "${{ inputs.redis_server }}":
+        errors.append(f"{name}: needs one step {REDIS!r} with if: inputs.redis_server")
+    if any(s not in names or names.index(s) < redis for s in ("Set up pnpm and Node", "Install dependencies")):
+        errors.append(f"{name}: {REDIS!r} must come before the pnpm and Node setup and the install")
     got = set((job.get("services") or {}).keys())
     if got != services:
         errors.append(f"{name}: services are {sorted(got)}, expected {sorted(services)}")
@@ -166,5 +175,27 @@ PY
 if python3 -I "$TMP/check.py" "$TMP/nodocs.yml" >/dev/null 2>&1; then
   fail "a verify job without !cancelled() was not detected"
 fi
+
+# And redis-server after the install, or without its condition, in all jobs (.github#493).
+for change in moved unconditional; do
+  python3 -I - "$WORKFLOW" "$TMP/redis.yml" "$change" <<'PY'
+import re, sys
+s = open(sys.argv[1], encoding="utf-8").read()
+step = re.compile(r"      - name: Provide redis-server on PATH\n(?:        .*\n|\n)+")
+condition = "        if: ${{ inputs.redis_server }}\n"
+found = set(step.findall(s))
+assert len(step.findall(s)) == 4 and len(found) == 1 and condition in min(found), "fixture marker"
+old = found.pop()
+if sys.argv[3] == "moved":
+    after = "      - name: Typecheck\n"
+    assert s.count(after) == 4, "fixture marker"
+    s = s.replace(old, "").replace(after, old + after)
+else:
+    s = s.replace(old, old.replace(condition, ""))
+open(sys.argv[2], "w", encoding="utf-8").write(s)
+PY
+  if out="$(python3 -I "$TMP/check.py" "$TMP/redis.yml" 2>&1)"; then fail "redis-server ${change} was not detected"; fi
+  [ "$(grep -c "Provide redis-server on PATH" <<<"$out")" -eq 4 ] || fail "redis-server ${change}: expected 4 findings: ${out}"
+done
 
 echo "OK app-verify-jobs"
