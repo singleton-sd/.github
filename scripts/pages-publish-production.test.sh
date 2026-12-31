@@ -119,6 +119,30 @@ cp -R "$DIST" "$TMP/with-upper-git" && mkdir -p "$TMP/with-upper-git/.GIT"
 REPO_URL="file://$TMP/guard.git" SITE_DIST="$TMP/with-upper-git" expect_refusal "site with a .GIT directory" ".git entries"
 cp -R "$DIST" "$TMP/with-attrs" && printf '* text eol=crlf\n' >"$TMP/with-attrs/.gitattributes"
 REPO_URL="file://$TMP/guard.git" SITE_DIST="$TMP/with-attrs" expect_refusal "site with .gitattributes" ".gitattributes"
+# With thousands of them, still the message, and only the first 5 (.github#495).
+# The long folder name makes the 3,000 paths more than a pipe holds.
+long="$(printf 'd%.0s' {1..200})"
+many() { # folder, command that makes an entry in each folder it gets
+  cp -R "$DIST" "$TMP/$1"
+  mkdir "$TMP/$1/$long"
+  (cd "$TMP/$1/$long" && seq 3000 | xargs mkdir)
+  find "$TMP/$1/$long" -mindepth 1 -maxdepth 1 -print0 | xargs -0 -n 500 bash -c "$2" _
+}
+# shellcheck disable=SC2016 # expands in the inner bash
+{
+many many-links 'for d; do ln -s /nowhere "$d/x"; done'
+many many-gits 'for d; do echo x >"$d/.git"; done'
+many many-attrs 'for d; do echo x >"$d/.gitattributes"; done'
+}
+for kind in "links|holds symlinks" "gits|holds .git entries" "attrs|holds .gitattributes files"; do
+  REPO_URL="file://$TMP/guard.git" SITE_DIST="$TMP/many-${kind%%|*}" expect_refusal "site with 3,000 ${kind%%|*}" "${kind#*|}"
+  set +e
+  out="$(REPO_URL="file://$TMP/guard.git" SITE_DIST="$TMP/many-${kind%%|*}" run 2>&1)"
+  code=$?
+  set -e
+  [ "$code" -eq 1 ] || fail "3,000 ${kind%%|*}: exit $code, expected 1"
+  [ "$(grep -o "$long/" <<<"$out" | wc -l)" -eq 5 ] || fail "3,000 ${kind%%|*}: expected 5 paths: $out"
+done
 cp -R "$DIST" "$TMP/with-preview" && mkdir -p "$TMP/with-preview/pr-preview"
 REPO_URL="file://$TMP/guard.git" SITE_DIST="$TMP/with-preview" expect_refusal "site with its own pr-preview/" "replace the PR previews"
 REPO_URL="" expect_refusal "no REPO_URL" "REPO_URL is not set"
