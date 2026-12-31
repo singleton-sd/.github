@@ -664,7 +664,7 @@ export function checkRunnerPolicy(root, options = {}) {
     try {
       loaded = loadYaml(readFileSync(file, "utf8"));
     } catch (error) {
-      result.errors.push(`${rel}: YAML parse error (line ${error.line || 0})`);
+      result.errors.push(`${rel}: YAML parse error${error.line ? ` (line ${error.line})` : ""}`);
       continue;
     }
     const { hosted: now, unreadable } = scanJobs(loaded);

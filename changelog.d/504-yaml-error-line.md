@@ -1,0 +1,1 @@
+- **A YAML parse error names the right line** (.github#504): the caller contract and runner policy checks always said line 10. They now give the line in the file, or none when the error has none. The Node setup check no longer quotes a piece of the file for a value that JSON does not have (`.nan`, `.inf`).

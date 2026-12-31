@@ -491,6 +491,14 @@ test("#183: the label in any input of a reusable-workflow call fails, and --rele
   assert.equal(checkRunnerPolicy(top, { repo: "o/r", private: "true", allowlist: ALLOW, releaseRoot: top }).errors.length, 1);
 });
 
+test("a YAML parse error names the line in the file, or none (.github#504)", () => {
+  const root = repo();
+  write(root, ".github/workflows/a.yml", "on: push\njobs:\n  a: b: c\n");
+  write(root, ".github/workflows/b.yml", "on: push\nx: 2026-13-45\n");
+  const { errors } = checkRunnerPolicy(root, { repo: "o/r", private: "true", allowlist: ALLOW });
+  assert.deepEqual(errors, [".github/workflows/a.yml: YAML parse error (line 3)", ".github/workflows/b.yml: YAML parse error"]);
+});
+
 test("#183: a workflow the check cannot parse is a warning, not a release error", () => {
   const top = repo();
   write(top, ".github/workflows/bad.yml", "jobs: [unclosed\n");
