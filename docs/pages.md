@@ -285,8 +285,11 @@ inputs differ from a marketing site:
   and `pnpm-lock.yaml` of the pull request and the base. The pnpm that runs
   the fetch is `packageManager`'s, which must be `pnpm@X.Y.Z`, 10.0.0 or
   later, but not 12.0.0 to 12.3.3, whose `pnpm fetch` has no
-  `--ignore-scripts` (.github#455). A `devEngines.packageManager` must name
-  the same pnpm version or be left out (.github#332). It copies each
+  `--ignore-scripts` (.github#455). In a private repository use 10.33.4 for
+  now: many newer versions, 12 included, don't send the token from this
+  job's `.npmrc` (.github#318, versions in [lib.md](lib.md)). A
+  `devEngines.packageManager` must name the same pnpm version or be left
+  out (.github#332). It copies each
   lockfile alone into an empty folder with its own `.npmrc`, which sends the
   token to `npm.pkg.github.com` only, and runs `pnpm fetch --ignore-scripts
   --ignore-pnpmfile` there as the project and workspace root (.github#343),
@@ -355,7 +358,8 @@ inputs differ from a marketing site:
     `+sha256`/`+sha512` hash). The pull request picks the pnpm that runs
     with the token, so a URL, tarball or git spec is refused, and so is
     anything older than pnpm 10, and 12.0.0 to 12.3.3 (.github#455). The
-    fetch flags were tried on pnpm 10, 11 and 12.
+    fetch flags were tried on pnpm 10, 11 and 12; which versions send the
+    token is a separate limit (.github#318).
   - Dependabot pull requests: their `GITHUB_TOKEN` gets the job's
     permissions (.github#399), and `packages: read` is read access, so the
     fetch runs there too. No secret

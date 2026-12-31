@@ -353,7 +353,7 @@ done
 # pnpm fetch has no --ignore-scripts from 12.0.0 to 12.3.3 (.github#455).
 for bad in 12.0.0 12.2.1 12.3.0 12.3.3 12.3.3+sha512.abc123; do
   if pm "{\"packageManager\":\"pnpm@$bad\"}"; then fail "pnpm $bad must be refused"; fi
-  grep -q "^::error::pnpm ${bad%%+*} .*12\.3\.4 or later" "$T/out" || fail "the error must name a version that works: $(cat "$T/out")"
+  grep -q "^::error::pnpm ${bad%%+*} .*devEngines.*10\.33\.4.*12\.3\.4 or later.*#318" "$T/out" || fail "the error must name a version that works: $(cat "$T/out")"
   [ ! -s "$T/pm.out" ] || fail "a refused version must not be output"
 done
 # The version output is the plain X.Y.Z, without the hash (.github#332).

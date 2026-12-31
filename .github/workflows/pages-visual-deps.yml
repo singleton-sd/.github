@@ -206,9 +206,10 @@ jobs:
               process.exit(1);
             }
             // pnpm fetch refuses --ignore-scripts from 12.0.0 to 12.3.3
-            // (.github#455, every release tried).
+            // (.github#455, every release tried). Later ones take the flag, but
+            // do not send the token from the .npmrc of the fetch (.github#318).
             if (major === 12 && (minor < 3 || (minor === 3 && patch < 4))) {
-              console.error(`::error::pnpm ${version} can not run the token fetch: its fetch command has no --ignore-scripts. Set package.json packageManager to pnpm 12.3.4 or later.`);
+              console.error(`::error::pnpm ${version} cannot run the token fetch: its fetch command has no --ignore-scripts. Set package.json packageManager (and devEngines.packageManager, if set) to pnpm 10.33.4, or in a public repository to 12.3.4 or later. In a private repository pnpm 12 does not send the token yet (.github#318).`);
               process.exit(1);
             }
             // pnpm/action-setup ignores devEngines once version: is set;
