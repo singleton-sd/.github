@@ -1,0 +1,1 @@
+- **The `.template-version` check always says what is wrong** (.github#491): with more than one line in the file, the check could end on a busy runner with exit code 141 and no message, also in the template itself, where it should pass. What it accepts is unchanged.

@@ -55,7 +55,9 @@ if [[ "$trimmed" =~ ^[0-9a-f]{40}$ ]]; then
   echo "OK .template-version: ${trimmed} (template ${template})"
   exit 0
 fi
-first="$(printf '%s\n' "$trimmed" | head -n 1)"
+# No pipe to head: it can close the pipe first, and pipefail then ends the
+# script without a message (.github#491).
+first="${trimmed%%$'\n'*}"
 if [[ "$first" =~ ^UNSET($|[^A-Za-z0-9_]) ]]; then
   # GitHub repository names are case-insensitive.
   if [ "${repo,,}" = "${template,,}" ]; then
