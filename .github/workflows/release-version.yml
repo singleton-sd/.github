@@ -42,7 +42,8 @@ on:
           JSON list of runner labels, for example '["ubuntu-latest"]'. Empty
           (the default) picks the singleton-home-1 amd64 runners ([self-hosted, linux, amd64,
           singleton-home-1]) when the event says the repo is private, and
-          ubuntu-latest otherwise (.github#70).
+          ubuntu-latest otherwise (.github#70). In a private repo, empty sends
+          the push job to the singleton-token runners instead (.github#441).
         type: string
         default: ""
       working_directory:
@@ -269,8 +270,9 @@ jobs:
     if: ${{ !inputs.dry_run && needs.plan.outputs.released == 'true' }}
     # The only job with id-token: write (main-only Key Vault read of the App
     # key). No npm install, no caller code: git, Node's standard library and
-    # this repository's scripts only.
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    # this repository's scripts only. Private repos run it on the
+    # singleton-token runners: no Docker, fresh for each job (.github#441).
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 10
     permissions:
       contents: read

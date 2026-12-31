@@ -84,17 +84,22 @@ The job summary always includes `workflow_ref`, the caller `sha`, and
 The runner policy wants CI in private repos on the self-hosted org runners:
 the shared workflows default to `[self-hosted, linux, amd64, singleton-home-1]`
 (with or without Docker, .github#120), and `linux/arm64` image builds use
-`[self-hosted, linux, arm64, singleton-ci-docker]`; repo-local workflows may
-still use `[self-hosted, linux, arm64, singleton-ci]`. None has sudo, and
-the Docker engines refuse privileged containers. Unlike `singleton-ci`, the
-`singleton-home-1` runners have a Docker engine, so write-token and
-`id-token: write` jobs now share a runner pool with Docker jobs that run
-caller test code; each runner's job-completed clean-slate hook and idle prune
-timer reset it between jobs (singleton-sd/infra#42). The scan
-also accepts `singleton-token`, a small pool without Docker for jobs that hold
-a token. Ask for that label alone, `runs-on: [singleton-token]`: with
-`self-hosted` beside it the job never gets a runner. Don't move a job there
-before the handbook's `rules/ci.md` allows it (.github#441). A job that still needs a
+`[self-hosted, linux, arm64, singleton-ci-docker]`. None has sudo, and the
+Docker engines refuse privileged containers. Every `singleton-home-1` job gets
+a fresh container.
+
+Jobs that release or publish with a token go to `singleton-token` instead: a
+small pool without Docker, apart from the jobs that run caller test code
+(.github#441). These are `push` of `release-version.yml`, `tag`, `record` and
+`publish` of `lib-publish.yml`, `pages` of `assets-publish.yml`,
+`github-packages` of `assets-publish-github-packages.yml` and `sync` of
+`db-template-sync.yml`. A caller's `runs_on` still overrides it. If the pool is
+down, these jobs wait: pass `runs_on` until it is back. Ask for that label
+alone, `runs-on: [singleton-token]`: with `self-hosted` beside it the job never
+gets a runner. When a repo-local job may use it is in the handbook,
+`rules/ci.md`.
+
+A job that still needs a
 GitHub-hosted runner goes in `scripts/runner-allowlist.json` with `repo`,
 `workflow`, `job` and a `reason`, in a PR to this repo. `repo: "*"` is
 only for jobs that a template copies into every derived repo. Public repos,

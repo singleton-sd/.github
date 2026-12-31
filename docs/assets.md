@@ -248,7 +248,7 @@ workflow.
 | `npm_publish` | `true` | publish to npmjs.com; public repos only: a private repo never reaches npmjs, whatever this says (.github#270) |
 | `pages` | `true` | publish to gh-pages and attach the archive |
 | `dry_run` | `false` | build, pack and verify only, on any ref |
-| `runs_on` | `""` | runner labels; empty: `[self-hosted, linux, amd64, singleton-home-1]` for private repos, `ubuntu-latest` for public ones (.github#70, .github#120). Not the `npm` job: it always runs on `ubuntu-latest`, because npm Trusted Publishing needs a GitHub-hosted runner (.github#270) |
+| `runs_on` | `""` | runner labels; empty: `[self-hosted, linux, amd64, singleton-home-1]` for private repos, `ubuntu-latest` for public ones (.github#70, .github#120). In a private repo, empty sends the job that publishes to `singleton-token` instead (.github#441). Not the `npm` job: it always runs on `ubuntu-latest`, because npm Trusted Publishing needs a GitHub-hosted runner (.github#270) |
 
 `assets-build.yml` takes `working_directory`, `dist_path` and `runs_on` with
 the same defaults, and outputs `version` and `source_sha` (the commit it

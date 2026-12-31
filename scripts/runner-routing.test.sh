@@ -95,6 +95,11 @@ echo "runner-routing: setup-buildx steps use the docker driver on self-hosted ru
 HOME_LABELS="'[\"self-hosted\",\"linux\",\"amd64\",\"singleton-home-1\"]'"
 CI_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci\"]'"
 DOCKER_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci-docker\"]'"
+# .github#441: jobs that release or publish with a token run on the pool
+# without Docker. Exactly these, so a new one is a decision, not an accident.
+TOKEN_LABELS="'[\"singleton-token\"]'"
+TOKEN_JOBS=" release-version.yml:push lib-publish.yml:tag lib-publish.yml:record lib-publish.yml:publish assets-publish.yml:pages assets-publish-github-packages.yml:github-packages db-template-sync.yml:sync "
+token_jobs=0
 SMOKE_DOCKER="(inputs.image_smoke && ${DOCKER_LABELS} || ${HOME_LABELS})"
 bad=0
 for f in .github/workflows/*.yml; do
@@ -104,6 +109,18 @@ for f in .github/workflows/*.yml; do
   while IFS=$'\t' read -r job line; do
     # Never reached by a private caller (see hosted_ok above, .github#270).
     if [ "$line" = "    runs-on: ubuntu-latest" ] && hosted_ok "$f" "$job"; then continue; fi
+    if [[ "$TOKEN_JOBS" == *" $base:$job "* ]]; then
+      token_jobs=$((token_jobs + 1))
+      case "$line" in
+        *singleton-home-1*|*singleton-ci*|*docker_runs_on*) echo "FAIL $f $job must not fall back to a pool with Docker: $line"; bad=1 ;;
+        *"inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && ${TOKEN_LABELS} || '[\"ubuntu-latest\"]')"*) ;;
+        *) echo "FAIL $f $job must default private callers to singleton-token: $line"; bad=1 ;;
+      esac
+      continue
+    fi
+    case "$line" in
+      *singleton-token*) echo "FAIL $f $job is not in TOKEN_JOBS: $line"; bad=1; continue ;;
+    esac
     case "$base" in
       db-migrate.yml)
         # shellcheck disable=SC2016 # literal GitHub expression text, not a shell expansion
@@ -133,6 +150,10 @@ if [ "$(grep -c -F "$SMOKE_DOCKER" .github/workflows/app-verify.yml)" -ne 4 ]; t
   echo "FAIL app-verify: all 4 jobs must keep image_smoke runs on singleton-ci-docker"
   bad=1
 fi
+if [ "$token_jobs" -ne "$(wc -w <<<"$TOKEN_JOBS")" ]; then
+  echo "FAIL found $token_jobs of the jobs in TOKEN_JOBS"
+  bad=1
+fi
 if [ "$bad" -ne 0 ]; then exit 1; fi
 # The scan's actionlint accepts the org CI runner labels, not
 # singleton-release or a near miss.
@@ -151,4 +172,4 @@ sys.exit(f"FAIL security-scan: wrong answer for the runner labels {bad}" if bad 
 PY
 echo "runner-routing: the security scan accepts the caller runner labels, not singleton-release"
 
-echo "runner-routing: private defaults are singleton-home-1, arm64 image builds stay on singleton-ci-docker"
+echo "runner-routing: private defaults are singleton-home-1, token jobs singleton-token, arm64 image builds stay on singleton-ci-docker"
