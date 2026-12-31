@@ -38,10 +38,12 @@ on:
         default: ""
       timeout_seconds:
         description: >-
-          How long to wait for the hook's final state, 1 to 1500 seconds (the
-          job stops at 30 minutes)
+          How long to wait for the hook's final state, 1 to 1500 seconds. The
+          default is longer than the hook's own steps can take together. If
+          the hook is stopped at its service limit (also 1500), the run can
+          still report a timeout. The job stops at 30 minutes.
         type: number
-        default: 900
+        default: 1500
       dry_run:
         description: >-
           Validate and write the request to the runner temp directory only;
