@@ -773,8 +773,8 @@ Two jobs, neither runs caller code:
 Pinned wrangler running with the token is the one stated exception in
 `rules/ci.md` (Pato, 18 Dec 2026). Dependabot opens security updates for
 `tools/wrangler`; a version bump regenerates the lockfile in a reviewed PR.
-Its `overrides` give miniflare `ws` 8.23.4 (#472, #482); drop the entry when wrangler itself asks
-for that version or later.
+Its `overrides` give miniflare `ws` 8.23.4 (#472, #482); drop the entry when
+the miniflare that wrangler installs asks for that version or later.
 
 | Input | Default | Notes |
 | --- | --- | --- |
