@@ -817,9 +817,9 @@ wrangler and miniflare pin many packages to an exact version, such as `ws`,
 one, Dependabot can't open a PR: its run ends with
 `security_update_not_possible`, and the alert is the only signal (#486).
 Update wrangler if a release has the fix. If none has, add or change an
-`overrides` entry in a manual PR. An entry replaces only the installed
-package. wrangler's own file has some packages compiled in (`ws` is one),
-and only a wrangler release updates those.
+`overrides` entry in a manual PR. An entry replaces installed packages only,
+not code compiled into wrangler's own file: that changes with a wrangler
+release.
 
 `overrides` give miniflare `ws` 8.23.4 (#472, #482). Drop the entry when the
 miniflare that wrangler installs asks for that version or later. Check the
