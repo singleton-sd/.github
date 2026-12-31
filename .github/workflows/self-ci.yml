@@ -224,6 +224,9 @@ jobs:
       - name: Test npm network retry
         run: bash scripts/npm-network-retry.test.sh
 
+      - name: Test npm-publish visibility check
+        run: bash scripts/npm-publish-visibility.test.sh
+
       - name: Test npm-publish guard
         run: bash scripts/npm-publish-guard.test.sh
 

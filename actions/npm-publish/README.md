@@ -12,6 +12,14 @@ summary.
 The **caller builds before calling**. This action does not run `npm install`
 and does not run lifecycle scripts (`--ignore-scripts` on pack and publish).
 
+The calling repository must be **public** (ADR-038, .github#515). The first
+step asks GitHub for its visibility, with the job's own `github.token`, and
+stops for a private or internal repository, or when it can't read the answer.
+The runner needs `gh`; GitHub-hosted ones have it.
+No input turns this off. A `dry_run` in a private repository goes on, with a
+warning that a real run would stop. Private packages go to GitHub Packages
+([docs/lib.md](../../docs/lib.md)).
+
 There is **no token input**. The action fails if `NODE_AUTH_TOKEN` or
 `NPM_TOKEN` is set. There is **no `registry-url` input** and the action never
 calls `actions/setup-node` (setting `registry-url` there writes `always-auth`
@@ -66,7 +74,7 @@ Do not set `registry-url` on `setup-node` in that job.
 | `package_dir` | no | `.` | Package directory relative to `working_directory` |
 | `access` | no | `public` | `public` or `restricted` |
 | `tag` | no | `latest` | npm dist-tag |
-| `dry_run` | no | `false` | Adds `--dry-run` and still prints the tarball file list |
+| `dry_run` | no | `false` | Adds `--dry-run` and still prints the tarball file list. In a private repository it also warns that a real run would stop |
 | `registry_check` | no | `true` | If `name@version` already exists, skip and set `published=false` |
 
 ## Outputs

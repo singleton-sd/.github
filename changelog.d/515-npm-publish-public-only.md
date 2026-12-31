@@ -1,0 +1,1 @@
+- **npm-publish: only from a public repository** (.github#515, ADR-038). The action first asks GitHub for the calling repository's visibility and stops for a private or internal one, or when it can't read it. No input turns this off; a dry run goes on and says that a real run would stop. Callers change nothing.
