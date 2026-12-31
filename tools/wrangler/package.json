@@ -4,5 +4,8 @@
   "description": "Pinned wrangler for .github/workflows/pages-deploy-app.yml (#32). Installed with npm ci --ignore-scripts before the Cloudflare token is read.",
   "dependencies": {
     "wrangler": "4.173.1"
+  },
+  "overrides": {
+    "ws@8.23.1": "8.23.2"
   }
 }

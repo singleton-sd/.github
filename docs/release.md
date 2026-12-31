@@ -251,7 +251,10 @@ already tagged stays a no-op, as it is when the tip has not moved (.github#215).
   whose push landed skips it) and creates the GitHub Release.
 - semantic-release and its plugins install from `release/semantic`'s
   lockfile (`npm ci --ignore-scripts`), pinned to releases at least a week
-  old. No caller dependency is installed.
+  old. No caller dependency is installed. `@semantic-release/npm` is replaced
+  by [`npm-plugin`](../release/semantic/npm-plugin/index.mjs) (#472): the
+  original brings a whole npm whose bundled packages cannot be updated, and
+  only its `npm version` step was used.
 - The caller's own semantic-release config (`.releaserc*`,
   `release.config.*`, a `release` key in `package.json`) fails the run.
 - `npm version` runs with lifecycle scripts off; git runs with

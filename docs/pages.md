@@ -773,6 +773,11 @@ Two jobs, neither runs caller code:
 Pinned wrangler running with the token is the one stated exception in
 `rules/ci.md` (Pato, 18 Dec 2026). Dependabot opens security updates for
 `tools/wrangler`; a version bump regenerates the lockfile in a reviewed PR.
+Its `overrides` give miniflare `ws` 8.23.2 (#472). Wrangler also has `ws`
+8.23.1 compiled into its own file, which no lockfile or alert shows. In the
+shared workflows only a failed `pages deploy` uses it: when the Worker takes too
+long to start, wrangler connects to a profiler on the runner itself. It goes
+with a wrangler built on a fixed `ws`.
 
 | Input | Default | Notes |
 | --- | --- | --- |
