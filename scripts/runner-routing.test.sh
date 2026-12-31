@@ -96,9 +96,10 @@ HOME_LABELS="'[\"self-hosted\",\"linux\",\"amd64\",\"singleton-home-1\"]'"
 CI_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci\"]'"
 DOCKER_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci-docker\"]'"
 # .github#441: jobs that release or publish with a token run on the pool
-# without Docker. Exactly these, so a new one is a decision, not an accident.
+# without Docker. Exactly these. This does not find a token job that still
+# uses another pool (.github#484).
 TOKEN_LABELS="'[\"singleton-token\"]'"
-TOKEN_JOBS=" release-version.yml:push lib-publish.yml:tag lib-publish.yml:record lib-publish.yml:publish assets-publish.yml:pages assets-publish-github-packages.yml:github-packages db-template-sync.yml:sync "
+TOKEN_JOBS=" release-version.yml:push lib-publish.yml:tag lib-publish.yml:record lib-publish.yml:publish assets-publish.yml:pages assets-publish-github-packages.yml:github-packages "
 token_jobs=0
 SMOKE_DOCKER="(inputs.image_smoke && ${DOCKER_LABELS} || ${HOME_LABELS})"
 bad=0

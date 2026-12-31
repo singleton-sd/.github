@@ -41,21 +41,21 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   the same guard and read scripts but keeps the key out of `GITHUB_ENV`. Do not send CI to the `singleton-oracle` deploy runners.
 - In private repos, shared-workflow jobs run on the self-hosted org runners
   (.github#70, .github#120; Pato, 19 and 20 Dec 2026). Jobs that need no
-  Docker, and jobs that use Docker only for
-  `services:` or `docker run` (Redis, Postgres, Testcontainers) default to
-  the `singleton-home-1` amd64 runners,
-  `["self-hosted","linux","amd64","singleton-home-1"]` (`runs_on` /
-  `docker_runs_on` override). Release and publish jobs with a token default to
-  `["singleton-token"]`, that label alone (.github#441; list in
-  `scripts/runner-routing.test.sh`): never add a step that needs Docker to
-  them. `linux/arm64` image builds (`app-image.yml`,
-  and every `app-verify.yml` job when `image_smoke` is true) stay on
-  `singleton-ci-docker` on `coolify-1`: an amd64 runner would need a
-  privileged QEMU container, which both hosts refuse. `db-migrate.yml` keeps
-  its required `runs_on`, and `pages-deploy-app.yml` ignores the caller's
-  (.github#463: it reads a token for every Pages project). Public repos stay
-  on `ubuntu-latest`. This repo is public: its own `self-ci`, `self-test` and
-  `self-release` stay on GitHub-hosted runners.
+  Docker, and jobs that use Docker only for `services:` or `docker run`
+  (Redis, Postgres, Testcontainers) default to the `singleton-home-1` amd64
+  runners, `["self-hosted","linux","amd64","singleton-home-1"]` (`runs_on` /
+  `docker_runs_on` override). The release and publish jobs in `TOKEN_JOBS`
+  of `scripts/runner-routing.test.sh` default to `["singleton-token"]`, that
+  label alone (.github#441): never add a step that needs Docker to them.
+  Other jobs with a token stay on `singleton-home-1` until .github#484.
+  `linux/arm64` image builds (`app-image.yml`, and every `app-verify.yml`
+  job when `image_smoke` is true) stay on `singleton-ci-docker` on
+  `coolify-1`: an amd64 runner would need a privileged QEMU container, which
+  both hosts refuse. `db-migrate.yml` keeps its required `runs_on`, and
+  `pages-deploy-app.yml` ignores the caller's (.github#463: it reads a token
+  for every Pages project). Public repos stay on `ubuntu-latest`. This repo
+  is public: its own `self-ci`, `self-test` and `self-release` stay on
+  GitHub-hosted runners.
 - Add a PR's CHANGELOG entry as `changelog.d/<issue>-<slug>.md`
   ([`changelog.d/README.md`](changelog.d/README.md), .github#309), never in
   `CHANGELOG.md`: self-ci fails that unless the PR is a fold.

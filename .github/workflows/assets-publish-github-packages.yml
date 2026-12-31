@@ -45,7 +45,8 @@ on:
           amd64 runners ([self-hosted, linux, amd64, singleton-home-1]) when
           the event says the repo is private, and ubuntu-latest otherwise
           (.github#70). In a private repo, empty sends the github-packages job
-          to the singleton-token runners instead (.github#441). GitHub Packages needs no GitHub-hosted runner.
+          to the singleton-token runners instead (.github#441). GitHub Packages
+          needs no GitHub-hosted runner.
         type: string
         default: ""
       npm_publish:

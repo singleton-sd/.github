@@ -666,9 +666,8 @@ jobs:
       (needs.plan.outputs.needs_tag == 'true' || needs.plan.outputs.needs_bump_commit == 'true') }}
     # Holds a write token: private repos run it on the singleton-token
     # runners, which have no Docker and start fresh for each job (.github#441).
-    # The only lib-publish job with
-    # id-token: write (.github#110): it reads the App key from Key Vault over
-    # main-only OIDC and runs no npm install and no caller code (git and
+    # The only lib-publish job with id-token: write (.github#110): it reads
+    # the App key from Key Vault over main-only OIDC and runs no npm install and no caller code (git and
     # scripts/lib-release.mjs, Node's standard library only).
     runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 10
