@@ -1,9 +1,11 @@
 // .github#246, #247: classify.mjs and run.mjs encode inputs in their
 // ::error:: lines (% as %25, CR as %0D, LF as %0A).
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { tempFolder } from './temp-folder.mjs';
 
@@ -39,6 +41,31 @@ test('run.mjs: tag_prefix in the error', () => {
   const r = run('run.mjs', [], { CALLER_DIR: repo(), TAG_PREFIX: BAD }, HERE);
   assert.equal(r.status, 1);
   assert.deepEqual(r.lines, [`::error::Invalid tag_prefix '${ENCODED}': use 'v' or '<name>-v'.`]);
+});
+
+// A failing run with about 360 KB of output (more than the pipe holds), read
+// only after 2 seconds, and a timer that never ends, as a connection left
+// open would.
+test('run.mjs: a failing run writes all its output, then ends (.github#502)', async () => {
+  const child = spawn(
+    process.execPath,
+    ['--import', 'data:text/javascript,setInterval(() => {}, 1000)', join(HERE, 'run.mjs')],
+    {
+      cwd: HERE,
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: tempFolder('wf-tmp-'), CALLER_DIR: repo(), TAG_PREFIX: '%'.repeat(120_000) },
+      stdio: ['ignore', 'pipe', 'inherit'],
+      timeout: 60_000,
+    },
+  );
+  const closed = once(child, 'close');
+  await setTimeout(2000);
+  let out = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk) => {
+    out += chunk;
+  });
+  assert.deepEqual(await closed, [1, null]);
+  assert.equal(out.length, `::error::Invalid tag_prefix '': use 'v' or '<name>-v'.\n`.length + 360_000);
+  assert.ok(out.endsWith("%25': use 'v' or '<name>-v'.\n"), out.slice(-100));
 });
 
 test('run.mjs: a milestone title is printable in its log line (.github#247)', () => {

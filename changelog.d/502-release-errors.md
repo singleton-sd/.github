@@ -1,0 +1,1 @@
+- **A failed release no longer loses its error lines** (.github#502): the release script ended before a slow log had taken all of its output, which could cut off the error lines at the end. It now exits once everything is written. The exit code is unchanged.
