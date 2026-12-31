@@ -211,13 +211,14 @@ workflow, so callers that don't want it never grant `packages: write`:
 It runs after `publish`, so a public repo's npmjs copy is there to compare
 against, and a failed `publish` skips it. It takes `tag`,
 `working_directory`, `dist_path`, `runs_on` (the same defaults as
-`assets-publish.yml`; GitHub Packages needs no GitHub-hosted runner),
-`npm_publish` (pass the same value as to `assets-publish.yml`) and
-`dry_run`, and outputs `version` and `published`. In a public repo with
-`npm_publish: true` the version must be on npmjs: npmjs caches package data
-for up to 5 minutes, so the lookup is retried for about 6, then the job
-fails (re-run failed jobs once npm has it). Re-running its failed jobs
-is safe: a version already there with the same contents is a no-op.
+`assets-publish.yml`, its `github-packages` job like `pages` there; GitHub
+Packages needs no GitHub-hosted runner), `npm_publish` (pass the same value
+as to `assets-publish.yml`) and `dry_run`, and outputs `version` and
+`published`. In a public repo with `npm_publish: true` the version must be
+on npmjs: npmjs caches package data for up to 5 minutes, so the lookup is
+retried for about 6, then the job fails (re-run failed jobs once npm has
+it). Re-running its failed jobs is safe: a version already there with the
+same contents is a no-op.
 
 Pull requests run the same build with `assets-build.yml` (the build job
 alone: no token, nothing published). No job in it asks for `id-token`, so
@@ -248,7 +249,7 @@ workflow.
 | `npm_publish` | `true` | publish to npmjs.com; public repos only: a private repo never reaches npmjs, whatever this says (.github#270) |
 | `pages` | `true` | publish to gh-pages and attach the archive |
 | `dry_run` | `false` | build, pack and verify only, on any ref |
-| `runs_on` | `""` | runner labels; empty: `[self-hosted, linux, amd64, singleton-home-1]` for private repos, `ubuntu-latest` for public ones (.github#70, .github#120). Not the `npm` job: it always runs on `ubuntu-latest`, because npm Trusted Publishing needs a GitHub-hosted runner (.github#270) |
+| `runs_on` | `""` | runner labels; empty: `[self-hosted, linux, amd64, singleton-home-1]` for private repos, `ubuntu-latest` for public ones (.github#70, .github#120). In a private repo, empty sends the `pages` job to `singleton-token` instead (.github#441). Not the `npm` job: it always runs on `ubuntu-latest`, because npm Trusted Publishing needs a GitHub-hosted runner (.github#270) |
 
 `assets-build.yml` takes `working_directory`, `dist_path` and `runs_on` with
 the same defaults, and outputs `version` and `source_sha` (the commit it

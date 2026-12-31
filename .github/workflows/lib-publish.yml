@@ -52,7 +52,9 @@ on:
           picks the singleton-home-1 amd64 runners ([self-hosted, linux, amd64, singleton-home-1]) when
           the event says the repo is private, and ubuntu-latest otherwise
           (public repos, and schedule runs, whose event has no repository)
-          (.github#70, .github#120). Jobs that need Docker follow docker_runs_on.
+          (.github#70, .github#120). In a private repo, empty sends tag, record
+          and publish to the singleton-token runners instead (.github#441).
+          Jobs that need Docker follow docker_runs_on.
           The Storybook deploy chooses its own runner (.github#463).
         type: string
         default: ""
@@ -662,14 +664,13 @@ jobs:
       ${{ !cancelled() && needs.plan.result == 'success' && !inputs.dry_run &&
       needs.plan.outputs.kind == 'release' &&
       (needs.plan.outputs.needs_tag == 'true' || needs.plan.outputs.needs_bump_commit == 'true') }}
-    # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
-    # run it on the self-hosted runners too (since .github#120 the
-    # singleton-home-1 amd64 ones; the runner wipes HOME, tokens and _work
-    # after every job). The only lib-publish job with
-    # id-token: write (.github#110): it reads the App key from Key Vault over
-    # main-only OIDC and runs no npm install and no caller code (git and
-    # scripts/lib-release.mjs, Node's standard library only).
-    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
+    # Holds a write token: private repos run it on the singleton-token
+    # runners, which have no Docker and start fresh for each job (.github#441).
+    # The only lib-publish job with id-token: write (.github#110): it reads
+    # the App key from Key Vault over main-only OIDC and runs no npm install and
+    # no caller code (git and scripts/lib-release.mjs, Node's standard library
+    # only).
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -817,11 +818,9 @@ jobs:
     name: record
     needs: [plan, tag]
     if: ${{ !cancelled() && !inputs.dry_run && needs.plan.result == 'success' && needs.tag.result == 'success' }}
-    # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
-    # run it on the self-hosted runners too (since .github#120 the
-    # singleton-home-1 amd64 ones; the runner wipes HOME, tokens and _work
-    # after every job).
-    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
+    # Holds a write token: private repos run it on the singleton-token
+    # runners, which have no Docker and start fresh for each job (.github#441).
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 5
     permissions:
       contents: write
@@ -877,11 +876,9 @@ jobs:
       needs.plan.outputs.kind == 'release' && needs.plan.outputs.publish_count != '0' &&
       (needs.tag.result == 'success' || needs.tag.result == 'skipped') &&
       (needs.record.result == 'success' || needs.record.result == 'skipped') }}
-    # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
-    # run it on the self-hosted runners too (since .github#120 the
-    # singleton-home-1 amd64 ones; the runner wipes HOME, tokens and _work
-    # after every job).
-    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
+    # Holds a write token: private repos run it on the singleton-token
+    # runners, which have no Docker and start fresh for each job (.github#441).
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 15
     permissions:
       actions: read

@@ -30,9 +30,10 @@ on:
           '["ubuntu-latest"]'. Empty (the default) picks the singleton-home-1 amd64 runners
           ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
           repo is private, and ubuntu-latest otherwise (public repos)
-          (.github#70). Not the npm job: it runs only for public repos, on
-          ubuntu-latest, because npm Trusted Publishing needs a
-          GitHub-hosted runner (.github#270).
+          (.github#70). In a private repo, empty sends the pages job to the
+          singleton-token runners instead (.github#441). Not the npm job: it
+          runs only for public repos, on ubuntu-latest, because npm Trusted
+          Publishing needs a GitHub-hosted runner (.github#270).
         type: string
         default: ""
       tag:
@@ -380,8 +381,9 @@ jobs:
     needs: build
     if: ${{ !inputs.dry_run && inputs.pages }}
     # id-token: write for the main-only Key Vault read of the App key
-    # (.github#110). No caller checkout, no install.
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    # (.github#110). No caller checkout, no install. Private repos run it on the
+    # singleton-token runners: no Docker, fresh for each job (.github#441).
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 15
     # One gh-pages push per repository at a time, in order. queue: max keeps
     # every waiting run (up to GitHub's 100) instead of only the newest, so a

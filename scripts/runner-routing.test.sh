@@ -95,8 +95,22 @@ echo "runner-routing: setup-buildx steps use the docker driver on self-hosted ru
 HOME_LABELS="'[\"self-hosted\",\"linux\",\"amd64\",\"singleton-home-1\"]'"
 CI_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci\"]'"
 DOCKER_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci-docker\"]'"
+# .github#441: jobs that release or publish with a token run on the pool
+# without Docker. Exactly these. This does not find a token job that still
+# uses another pool (.github#484).
+TOKEN_LABELS="'[\"singleton-token\"]'"
+TOKEN_JOBS=" release-version.yml:push lib-publish.yml:tag lib-publish.yml:record lib-publish.yml:publish assets-publish.yml:pages assets-publish-github-packages.yml:github-packages "
+TOKEN_EXPR="inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && ${TOKEN_LABELS} || '[\"ubuntu-latest\"]')"
+token_jobs=0
 bad=0
 smoke_jobs=0
+# The token runners have no Docker, so no container and no services. Only these
+# two job keys are checked, not what a step runs.
+for token_job in $TOKEN_JOBS; do
+  if awk -v job="${token_job#*:}" '/^  [^ #]/ { on = ($0 ~ "^  " job ":") } on && /^    (container|services):/ { found = 1 } END { exit !found }' ".github/workflows/${token_job%%:*}"; then
+    echo "FAIL $token_job uses a container or services, which need Docker"; bad=1
+  fi
+done
 for f in .github/workflows/*.yml; do
   if [[ "$f" =~ $SKIP_RE ]]; then continue; fi
   grep -q '^  workflow_call:' "$f" || continue
@@ -104,6 +118,19 @@ for f in .github/workflows/*.yml; do
   while IFS=$'\t' read -r job line; do
     # Never reached by a private caller (see hosted_ok above, .github#270).
     if [ "$line" = "    runs-on: ubuntu-latest" ] && hosted_ok "$f" "$job"; then continue; fi
+    if [[ "$TOKEN_JOBS" == *" $base:$job "* ]]; then
+      token_jobs=$((token_jobs + 1))
+      case "$line" in
+        *singleton-home-1*|*singleton-ci*|*docker_runs_on*) echo "FAIL $f $job must not fall back to a pool with Docker: $line"; bad=1 ;;
+        # The whole line: nothing in front of it can pick another runner.
+        "    runs-on: \${{ fromJSON(${TOKEN_EXPR}) }}"|"    runs-on: \${{ fromJSON((${TOKEN_EXPR})) }}") ;;
+        *) echo "FAIL $f $job must default private callers to singleton-token: $line"; bad=1 ;;
+      esac
+      continue
+    fi
+    case "$line" in
+      *singleton-token*) echo "FAIL $f $job is not in TOKEN_JOBS: $line"; bad=1; continue ;;
+    esac
     case "$base" in
       db-migrate.yml)
         # shellcheck disable=SC2016 # literal GitHub expression text, not a shell expansion
@@ -141,6 +168,10 @@ if [ "$smoke_jobs" -ne 1 ]; then
   echo "FAIL app-verify: no image-smoke job on singleton-ci-docker"
   bad=1
 fi
+if [ "$token_jobs" -ne "$(wc -w <<<"$TOKEN_JOBS")" ]; then
+  echo "FAIL found $token_jobs of the jobs in TOKEN_JOBS"
+  bad=1
+fi
 if [ "$bad" -ne 0 ]; then exit 1; fi
 # The scan's actionlint accepts the org CI runner labels, not
 # singleton-release or a near miss.
@@ -159,4 +190,4 @@ sys.exit(f"FAIL security-scan: wrong answer for the runner labels {bad}" if bad 
 PY
 echo "runner-routing: the security scan accepts the caller runner labels, not singleton-release"
 
-echo "runner-routing: private defaults are singleton-home-1, arm64 image builds stay on singleton-ci-docker"
+echo "runner-routing: private defaults are singleton-home-1, token jobs singleton-token, arm64 image builds stay on singleton-ci-docker"

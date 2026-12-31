@@ -1,12 +1,13 @@
 # Security
 
-[`actions/azure-oidc-login`](../actions/azure-oidc-login/README.md) logs in to
-Azure with GitHub OIDC (`azure/login`) and optionally reads Key Vault secrets.
-OIDC only: no client secret, log secret names never values. Ordinary CI runs
-on the self-hosted org runners in private repos (the `singleton-home-1` amd64
-runners, and `singleton-ci-docker` on coolify-1 for `linux/arm64` image
-builds) and on `ubuntu-latest` in public ones, never on the
-`singleton-oracle` deploy runners (.github#70, .github#120).
+[`actions/azure-oidc-login`](../actions/azure-oidc-login/README.md) logs in
+to Azure with GitHub OIDC (`azure/login`) and optionally reads Key Vault
+secrets. OIDC only: no client secret, log secret names never values.
+Ordinary CI runs on the self-hosted org runners in private repos (the
+`singleton-home-1` amd64 runners, `singleton-token` for release and publish
+jobs, and `singleton-ci-docker` on coolify-1 for `linux/arm64` image builds)
+and on `ubuntu-latest` in public ones, never on the `singleton-oracle`
+deploy runners (.github#70, .github#120).
 
 Callers that read Key Vault must use this action. A live Azure login is not
 exercised in this repository.
@@ -84,28 +85,43 @@ The job summary always includes `workflow_ref`, the caller `sha`, and
 The runner policy wants CI in private repos on the self-hosted org runners:
 the shared workflows default to `[self-hosted, linux, amd64, singleton-home-1]`
 (with or without Docker, .github#120), and `linux/arm64` image builds use
-`[self-hosted, linux, arm64, singleton-ci-docker]`; repo-local workflows may
-still use `[self-hosted, linux, arm64, singleton-ci]`. None has sudo, and
-the Docker engines refuse privileged containers. Unlike `singleton-ci`, the
-`singleton-home-1` runners have a Docker engine, so write-token and
-`id-token: write` jobs now share a runner pool with Docker jobs that run
-caller test code; each runner's job-completed clean-slate hook and idle prune
-timer reset it between jobs (singleton-sd/infra#42). The scan
-also accepts `singleton-token`, a small pool without Docker for jobs that hold
-a token. Ask for that label alone, `runs-on: [singleton-token]`: with
-`self-hosted` beside it the job never gets a runner. Don't move a job there
-before the handbook's `rules/ci.md` allows it (.github#441). A job that still needs a
-GitHub-hosted runner goes in `scripts/runner-allowlist.json` with `repo`,
-`workflow`, `job` and a `reason`, in a PR to this repo. `repo: "*"` is
-only for jobs that a template copies into every derived repo. Public repos,
-and runs whose event has no repository (schedule), are skipped. A `runs-on`
-written as an expression only warns. A `runs_on` passed to a shared workflow
-counts like `runs-on`; `[self-hosted, …, ubuntu-…]` is not GitHub-hosted.
-A job that can run only in a public repo is skipped: its `if:` is an `&&`
-chain with `github.event.repository.visibility == 'public'` or
-`format('{0}', github.event.repository.private) == 'false'`. Not
-`!github.event.repository.private`: that is true on a schedule run, whose event
-has no repository, so the job would run hosted in a private repo.
+`[self-hosted, linux, arm64, singleton-ci-docker]`. None has sudo, and the
+Docker engines refuse privileged containers. Every `singleton-home-1` job gets
+a fresh container.
+
+These release and publish jobs hold a token and go to `singleton-token` instead,
+a small pool without Docker, apart from the jobs that run caller test code
+(.github#441): `push` of `release-version.yml`, `tag`, `record` and `publish`
+of `lib-publish.yml`, `pages` of `assets-publish.yml` and `github-packages` of
+`assets-publish-github-packages.yml`. The other jobs with a token stay on the
+runners above until .github#484 decides on each. `app-image.yml` `push` stays
+because it needs Docker on arm64.
+
+If the pool is down, these jobs wait, and later releases wait behind them. They
+go on when it is back. GitHub cancels a job that has waited 24 hours: once the
+pool is back, use **Re-run failed jobs** on that run. If its build artifact has
+expired by then, see the recovery steps in [lib.md](lib.md) or
+[assets.md](assets.md#recovering-a-partial-release).
+
+A caller's `runs_on` still wins, but only for runs that start after it is
+merged. Don't use it to move a release that already waits.
+
+Ask for the label alone, `runs-on: [singleton-token]`: with `self-hosted`
+beside it the job never gets a runner. When a repo-local job may use it is in
+the handbook, `rules/ci.md`.
+
+A job that still needs a GitHub-hosted runner goes in
+`scripts/runner-allowlist.json` with `repo`, `workflow`, `job` and a
+`reason`, in a PR to this repo. `repo: "*"` is only for jobs that a template
+copies into every derived repo. Public repos, and runs whose event has no
+repository (schedule), are skipped. A `runs-on` written as an expression
+only warns. A `runs_on` passed to a shared workflow counts like `runs-on`;
+`[self-hosted, …, ubuntu-…]` is not GitHub-hosted. A job that can run only
+in a public repo is skipped: its `if:` is an `&&` chain with
+`github.event.repository.visibility == 'public'` or `format('{0}',
+github.event.repository.private) == 'false'`. Not
+`!github.event.repository.private`: that is true on a schedule run, whose
+event has no repository, so the job would run hosted in a private repo.
 
 `fail` with `fail_on_findings: true` (the default) fails the job. `warn` does
 not. `skip` is not a failure.
