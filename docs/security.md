@@ -97,28 +97,16 @@ of `lib-publish.yml`, `pages` of `assets-publish.yml` and `github-packages` of
 runners above until .github#484 decides on each. `app-image.yml` `push` stays
 because it needs Docker on arm64.
 
-If the pool is down, these jobs wait and hold up the next release. They go on
-when it is back. A caller's `runs_on` still wins, so a release that can't wait
-can use another pool:
+If the pool is down, these jobs wait, and later releases wait behind them. They
+go on when it is back. GitHub cancels a job that has waited 24 hours: once the
+pool is back, use **Re-run failed jobs** on that run. If its build artifact has
+expired by then, see the recovery steps in [lib.md](lib.md) or
+[assets.md](assets.md#recovering-a-partial-release).
 
-1. Merge a change that sets `runs_on` on every call of these workflows, for
-   example `'["self-hosted","linux","amd64","singleton-home-1"]'`. The waiting
-   run does not pick it up, and neither does **Re-run failed jobs**.
-2. Only then cancel the waiting run. In the other order the run that a
-   library's version commit started takes its place, without `runs_on`.
-3. If the merge did not start the release, start it the way it was started
-   before:
-   - `release-version.yml` `push`: nothing was pushed yet, so it plans again.
-   - `lib-publish.yml`: a normal run finishes the latest tag if that is not
-     published yet. If the cancelled run waited in `record`, the tag still has
-     no GitHub Release: once the pool is back, use **Re-run failed jobs** on
-     the cancelled run. `resume_tag` is only for an older tag whose Release has
-     a `lib-publish.json` ([lib.md](lib.md)).
-   - The assets workflows: the tag exists, so a new run alone publishes
-     nothing. Cut a new release ([Recovering a partial
-     release](assets.md#recovering-a-partial-release)).
+A caller's `runs_on` still wins, but only for runs that start after it is
+merged. Don't use it to move a release that already waits.
 
-Ask for that label alone, `runs-on: [singleton-token]`: with `self-hosted`
+Ask for the label alone, `runs-on: [singleton-token]`: with `self-hosted`
 beside it the job never gets a runner. When a repo-local job may use it is in
 the handbook, `rules/ci.md`.
 
