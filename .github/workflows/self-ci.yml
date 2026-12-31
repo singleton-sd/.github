@@ -282,6 +282,9 @@ jobs:
       - name: Test dist-inside-check
         run: bash scripts/dist-inside-check.test.sh
 
+      - name: Test e2e-report-collect
+        run: bash scripts/e2e-report-collect.test.sh
+
       - name: Test pages-build browser tests and site outputs
         run: bash scripts/pages-build-site-meta.test.sh
       - name: Test pages-build-app-config key prefix allowlist

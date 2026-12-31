@@ -1,4 +1,6 @@
 node_modules/
 tests/fixtures/**/dist/
+tests/fixtures/**/playwright-report/
+tests/fixtures/**/test-results/
 __pycache__/
 *.pyc
