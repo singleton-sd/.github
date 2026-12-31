@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # First step of actions/npm-publish: stop unless the calling repository is
 # public. A package from a private repo is never on npmjs (ADR-038 rule 3,
-# .github#515). GitHub answers, not an input or the event, so nothing the
-# caller passes turns this off and a re-run sees today's visibility.
+# .github#515). GitHub answers, not an input or the event, so no input
+# turns this off and a re-run sees today's visibility.
 set -euo pipefail
 
 if [[ ! "${REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then

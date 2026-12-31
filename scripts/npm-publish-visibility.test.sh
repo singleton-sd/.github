@@ -77,7 +77,8 @@ if [ "$rc" != 1 ] || ! grep -q '^::error::npm-publish needs the GitHub CLI' "$T/
 
 # The step runs first and always, names the repository itself, and is the
 # only one that gets the token.
-python3 -I - <<'PY'
+python3 -I - "$T/step.sh" <<'PY'
+import sys
 import yaml
 steps = yaml.safe_load(open("actions/npm-publish/action.yml"))["runs"]["steps"]
 s = steps[0]
@@ -89,6 +90,21 @@ assert env["GH_TOKEN"] == "${{ github.token }}", env
 assert env["DRY_RUN"] == "${{ inputs.dry_run }}", env
 for other in steps[1:]:
     assert "github.token" not in str(other), other["name"]
+open(sys.argv[1], "w").write(s["run"])
 PY
+
+# The step's own text, run as GitHub runs it: the script's failure must fail
+# the step.
+step() {
+  rc=0
+  : > "$T/log"
+  env GH_JSON="$1" GH_LOG="$T/log" PATH="$T/bin:$PATH" REPOSITORY=singleton-sd/kit DRY_RUN=false \
+    GITHUB_ACTION_PATH="$PWD/actions/npm-publish" \
+    bash --noprofile --norc -eo pipefail "$T/step.sh" > "$T/out" 2>&1 || rc=$?
+}
+step '{"private":true,"visibility":"private"}'
+if [ "$rc" != 1 ] || ! grep -q '^::error::singleton-sd/kit is private' "$T/out"; then fail "the step must stop a private repo (exit $rc): $(cat "$T/out")"; fi
+step '{"private":false,"visibility":"public"}'
+[ "$rc" = 0 ] || fail "the step must pass a public repo: $(cat "$T/out")"
 
 echo "npm-publish-visibility tests passed"
