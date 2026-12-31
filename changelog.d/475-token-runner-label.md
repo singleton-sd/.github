@@ -1,0 +1,1 @@
+- **The security scan no longer reports the `singleton-token` runner label as unknown** (.github#475). The shared workflows don't use these runners yet (.github#441).
