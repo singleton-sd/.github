@@ -422,6 +422,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   main().catch((error) => {
     // stdout, after the guard's resume line on the same stream (.github#247).
     for (const err of error.errors ?? [error]) process.stdout.write(`::error::${escapeData(errorText(err))}\n`);
-    process.exit(1);
+    // Exit once all of it is written: exit() alone drops what a slow pipe has
+    // not taken yet (.github#502). Not endWith(): a failed release may leave
+    // a connection open, which would keep the process alive.
+    process.exitCode = 1;
+    process.stdout.write('', () => process.exit(1));
   });
 }
