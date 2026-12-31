@@ -1801,6 +1801,16 @@ print("missing in azure-kv-read.sh:", bad) if bad else None
 sys.exit(1 if bad else 0)
 PY
 echo "OK azure-kv-read.sh refuses every name DANGER refuses"
+# .github#440: env-allowlist.json may only list names the checker would also accept (it can add refusals, never
+# remove one)
+python3 - "$CHECK" "$ROOT/scripts/env-allowlist.json" <<'PY' || fail "env-allowlist.json lists a name DANGER refuses"
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("c", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+bad = [n for n in json.load(open(sys.argv[2]))["names"] if m.DANGER.match(n)]
+print("refused by DANGER:", bad) if bad else None
+sys.exit(1 if bad else 0)
+PY
+echo "OK env-allowlist.json lists no name DANGER refuses"
 # .github#418 round 2: sh is refused outright, and node only from a NODE_REVIEWED file
 for steps in \
   $'      - run: |\n          node <<\'EOT\'\n          console.log(1)\n          EOT' \
@@ -2073,5 +2083,18 @@ for steps in \
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+# .github#436: PREFIX and DESTDIR (npm's global prefix: $PREFIX/etc/npmrc) and SYSTEM_WGETRC (wget's system rc) fail
+for steps in \
+  $'      - env:\n          PREFIX: ${{ runner.temp }}/p\n        run: npm ci --ignore-scripts' \
+  $'      - run: echo "PREFIX=$RUNNER_TEMP/p" >> "$GITHUB_ENV"' \
+  $'      - env:\n          DESTDIR: ${{ runner.temp }}/p\n        run: npm ci --ignore-scripts' \
+  $'      - run: echo "DESTDIR=$RUNNER_TEMP/p" >> "$GITHUB_ENV"' \
+  $'      - run: SYSTEM_WGETRC="$RUNNER_TEMP/w" wget -qO "$RUNNER_TEMP/x" https://e.com/z' \
+  $'      - run: export SYSTEM_WGETRC="$RUNNER_TEMP/w"'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
 echo "id-token-jobs: all cases passed"

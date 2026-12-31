@@ -1,0 +1,1 @@
+- **Docs: exact pins in `tools/wrangler`** (.github#486). `docs/pages.md` now says what to do when Dependabot cannot open a security update because wrangler or miniflare pins the package: the alert is the signal, a wrangler update comes first, and a manual `overrides` PR is the fallback. It also says that every wrangler update must check the key of each `overrides` entry again.

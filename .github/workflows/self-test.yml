@@ -1191,6 +1191,9 @@ jobs:
       app_config: ${{ github.event_name == 'pull_request' }}
       playwright_browsers: ""
       artifact_name: self-test-pages-app-dist
+      e2e_script: "test:e2e-report"
+      e2e_report_name: self-test-pages-app-e2e-report
+      e2e_report_paths: playwright-report test-results
 
   pages-build-app-check:
     name: pages-build-app-check
@@ -1212,6 +1215,19 @@ jobs:
           grep -q '<title>Fixture app</title>' dist/index.html
           grep -q 'data-env="unset"' dist/index.html
           echo "OK pages-build-app output"
+
+      - name: Download e2e report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: self-test-pages-app-e2e-report
+          path: report
+
+      - name: Check e2e report
+        run: |
+          set -euo pipefail
+          grep -q '<title>Fixture report</title>' report/playwright-report/index.html
+          test -f report/test-results/home/desktop.png
+          echo "OK pages-build-app e2e report"
 
   pages-build-app-fail:
     name: pages-build-app-fail
@@ -1622,11 +1638,13 @@ jobs:
     uses: ./.github/workflows/app-verify.yml # zizmor: ignore[self-repository]
     with:
       working_directory: tests/fixtures/app-nest
-      # test:redis-token also checks NODE_AUTH_TOKEN reaches the test step,
-      # and is empty on a fork's pull request (engineering#150).
-      test_script: test:redis-token
+      # test:redis-server also checks NODE_AUTH_TOKEN reaches the test step,
+      # is empty on a fork's pull request (engineering#150), and that
+      # redis-server 8.2 is on PATH (.github#457).
+      test_script: test:redis-server
       test_node_auth_token: true
       redis: true
+      redis_server: true
       audit: true
       image_smoke: true
       concurrency_group: full
@@ -2612,6 +2630,10 @@ jobs:
       audit: false
       image_smoke: true
       dockerfile: Dockerfile.secret
+      # The image exits with 3 without APP_NAME (.github#457); the failing
+      # cases run in self-ci (app-verify-image-fail.test.sh).
+      image_smoke_fail_text: APP_NAME must be set
+      image_smoke_fail_code: 3
       concurrency_group: secret
     secrets:
       # Dockerfile.secret fails without the mount; the job then checks the

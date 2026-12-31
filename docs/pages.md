@@ -284,8 +284,12 @@ inputs differ from a marketing site:
   pull request code. It checks out only `package.json` (for the pnpm version)
   and `pnpm-lock.yaml` of the pull request and the base. The pnpm that runs
   the fetch is `packageManager`'s, which must be `pnpm@X.Y.Z`, 10.0.0 or
-  later. A `devEngines.packageManager` must name the same pnpm version or
-  be left out (.github#332). It copies each
+  later, but not 12.0.0 to 12.3.3, whose `pnpm fetch` has no
+  `--ignore-scripts` (.github#455). In a private repository use 10.33.4 for
+  now: many newer versions, 12 included, don't send the token from this
+  job's `.npmrc` (.github#318, versions in [lib.md](lib.md)). A
+  `devEngines.packageManager` must name the same pnpm version or be left
+  out (.github#332). It copies each
   lockfile alone into an empty folder with its own `.npmrc`, which sends the
   token to `npm.pkg.github.com` only, and runs `pnpm fetch --ignore-scripts
   --ignore-pnpmfile` there as the project and workspace root (.github#343),
@@ -294,15 +298,17 @@ inputs differ from a marketing site:
   binary, runs with the same empty config. The fetch drops every
   `npm_config_*` and `pnpm_config_*` variable except proxy and CA settings,
   and the job fails before `Set up pnpm` if the runner sets any other one.
-  The exception is `npm_config_store_dir`, spelled in lowercase, the pnpm
-  store folder: `Set up pnpm` points it at an empty folder, and the fetch
-  drops it and passes `--store-dir`. A self-hosted runner therefore sets any
-  proxy or CA in its environment (`HTTPS_PROXY`, `NO_PROXY`,
-  `NODE_EXTRA_CA_CERTS`, or `npm_config_https_proxy` and the like), not in
-  the runner user's `~/.npmrc`. Then it uploads the filled pnpm store as an
-  artifact for seven days (a re-run of a failed visual job reuses it), as a
-  tar so executable bits survive. `pages-visual.yml`
-  downloads and unpacks it, and both builds run
+  Three names are allowed in this exact spelling, because `Set up pnpm`
+  replaces them: `NPM_CONFIG_USERCONFIG`, `NPM_CONFIG_GLOBALCONFIG` and
+  `npm_config_store_dir`, the pnpm store folder. `Set up pnpm` points the last
+  one at an empty folder, and the fetch drops it and passes `--store-dir`.
+  `XDG_CONFIG_HOME` may be set too, and is replaced in the same way. A
+  self-hosted runner therefore sets any proxy or CA in its environment
+  (`HTTPS_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, or
+  `npm_config_https_proxy` and the like), not in the runner user's `~/.npmrc`.
+  Then it uploads the filled pnpm store as an artifact for seven days (a
+  re-run of a failed visual job reuses it), as a tar so executable bits
+  survive. `pages-visual.yml` downloads and unpacks it, and both builds run
   `pnpm install --frozen-lockfile --offline` from it. So the `capture` job,
   which runs the pull request's install scripts, build and `visual_script`,
   holds no token at all.
@@ -351,7 +357,9 @@ inputs differ from a marketing site:
   - `package.json` must name `packageManager: pnpm@X.Y.Z` (optionally with a
     `+sha256`/`+sha512` hash). The pull request picks the pnpm that runs
     with the token, so a URL, tarball or git spec is refused, and so is
-    anything older than pnpm 10 (the fetch flags are tested on pnpm 10).
+    anything older than pnpm 10, and 12.0.0 to 12.3.3 (.github#455). The
+    fetch flags were tried on pnpm 10, 11 and 12; which versions send the
+    token is a separate limit (.github#318).
   - Dependabot pull requests: their `GITHUB_TOKEN` gets the job's
     permissions (.github#399), and `packages: read` is read access, so the
     fetch runs there too. No secret
@@ -643,6 +651,7 @@ because the values end up in a browser bundle.
 | `app_config_key_prefixes` | `PUBLIC_` | Comma-separated; each must end in `PUBLIC_` |
 | `app_prefix`, `app_config_snapshot`, `app_config_endpoint` | `""` | Opt-in (#202): the app prefixes, the snapshot and the store to read, as in `pages-build-app-config.yml`. Ignored with `app_config: false`. See [`docs/config.md`](config.md#app-prefix-read-opt-in) |
 | `artifact_name` | `pages-app-dist` | Also the `artifact_name` output |
+| `e2e_report_name`, `e2e_report_paths` | `""` | Opt-in (#512): keep the e2e report as an artifact, also when e2e fails ([below](#keep-the-e2e-report)) |
 
 Secret `node_auth_token` (optional): pass it through the `secrets:` map only
 when `GITHUB_TOKEN` cannot read the packages; never `secrets: inherit`.
@@ -707,6 +716,36 @@ with no store values: `app_config: true` on its pull requests, where the
 `config` job is skipped (#234), and `app_config: false` on `main`. Its build
 and e2e scripts fail if
 `NODE_AUTH_TOKEN` or an OIDC request token reaches them.
+
+### Keep the e2e report
+
+Set both inputs to keep the Playwright report and screenshots of a run
+(.github#512):
+
+```yaml
+    with:
+      e2e_report_name: e2e-report
+      e2e_report_paths: playwright-report test-results
+```
+
+- The artifact holds each folder under its own name and is kept for 7 days.
+  It is uploaded when e2e passes and when it fails. A failed e2e still fails
+  the job, and the build output is then not uploaded.
+- **Mocked data only.** Everyone who can read the repo can open the artifact;
+  in a public repo that is anyone with a GitHub account. Traces and videos
+  record what the page loaded.
+- `e2e_report_paths` is a space-separated list of folders inside
+  `working_directory`. A folder that e2e did not write gives a warning; if
+  none exists, or they hold only hidden files, there is no artifact.
+- A symlink or special file in a folder fails the job, and nothing is
+  uploaded. Hidden folders are refused, and hidden files are left out.
+- `" : < > | * ?` and line breaks in a file or folder name become `_`,
+  because an artifact can't hold them.
+- If the upload itself fails, the job fails, also after a passed e2e.
+- It needs an `e2e_script`. A run that is cancelled or reaches the job's
+  30-minute limit keeps no report.
+- `e2e_report_name` must differ from `artifact_name`, and from every other
+  artifact in the run: a caller that builds twice needs two names.
 
 ### Default branch other than `main`
 
@@ -773,11 +812,20 @@ Two jobs, neither runs caller code:
 Pinned wrangler running with the token is the one stated exception in
 `rules/ci.md` (Pato, 18 Dec 2026). Dependabot opens security updates for
 `tools/wrangler`; a version bump regenerates the lockfile in a reviewed PR.
-Its `overrides` give miniflare `ws` 8.23.2 (#472). Wrangler also has `ws`
-8.23.1 compiled into its own file, which no lockfile or alert shows. In the
-shared workflows only a failed `pages deploy` uses it: when the Worker takes too
-long to start, wrangler connects to a profiler on the runner itself. It goes
-with a wrangler built on a fixed `ws`.
+wrangler and miniflare pin many packages to an exact version, such as `ws`,
+`undici` and `sharp`. While no newer wrangler installs a fixed version of
+one, Dependabot can't open a PR: its run ends with
+`security_update_not_possible`, and the alert is the only signal (#486).
+Update wrangler if a release has the fix. If none has, add or change an
+`overrides` entry in a manual PR. An entry replaces installed packages only,
+not code compiled into wrangler's own file: that changes with a wrangler
+release.
+
+`overrides` give miniflare `ws` 8.23.4 (#472, #482). Drop the entry when the
+miniflare that wrangler installs asks for that version or later. Check the
+key of every entry again in each wrangler update: `ws@8.23.1` stops applying
+once miniflare pins another version, and npm does not warn when an entry
+matches nothing.
 
 | Input | Default | Notes |
 | --- | --- | --- |

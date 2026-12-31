@@ -4,18 +4,11 @@
  * Usage: node scripts/summarize-actionlint.mjs EXIT_CODE OUTPUT_FILE DEST_FILE
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { endWith } from "./end-with.mjs";
+import { runDirectly } from "./run-directly.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const KIND = /^[A-Za-z0-9_-]+$/;
-
-function isMain() {
-  try {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  } catch {
-    return false;
-  }
-}
 
 function diagnosticsFromJson(output) {
   const loaded = JSON.parse(String(output).trim() || "[]");
@@ -87,7 +80,7 @@ export function writeActionlintResult(dest, result) {
   );
 }
 
-if (isMain()) {
+if (runDirectly(import.meta.url)) {
   // .github#311: a read or write failure is one encoded ::error:: line, not
   // Node's raw report.
   let result;
@@ -104,7 +97,5 @@ if (isMain()) {
   for (const line of result.printed) {
     process.stdout.write(`${line}\n`);
   }
-  if (result.exit) {
-    process.exit(result.exit);
-  }
+  endWith(result.exit ?? 0);
 }

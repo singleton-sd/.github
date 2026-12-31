@@ -67,7 +67,7 @@ while the hook hasn't claimed it.
 | `runs_on` | required | JSON list of runner labels. Live runs need the repo's own runner (`gha-runner-<p>-db`, one per `<p>-db` repo, rules/deploys.md) |
 | `digest` | `""` | Migrate image digest from `app-image.yml`. Required unless `dry_run`; on a dry run, empty becomes an all-zero placeholder |
 | `app` | repo name | Spool `/opt/gha-runner-<app>/deploy-spool`; `[a-z0-9-]` |
-| `timeout_seconds` | `900` | How long to wait for `migrated` or a failure state; 1 to 1500 (the job stops at 30 minutes) |
+| `timeout_seconds` | `1500` | How long to wait for `migrated` or a failure state, 1 to 1500. The default is longer than the hook's own steps can take together; if the hook is stopped at its service limit (also 1500), the run can still report a timeout. The job stops at 30 minutes |
 | `dry_run` | `false` | Write the request to the runner temp dir only; any ref |
 
 Outputs: `state` (`migrated`, `dry_run` or the failure state) and `request`

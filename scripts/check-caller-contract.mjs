@@ -8,10 +8,12 @@
  *     [--enforce-banned-steps true|false] [--json-out PATH]
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { endWith } from "./end-with.mjs";
+import { runDirectly } from "./run-directly.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -22,13 +24,20 @@ const MAJOR_REF = /^v[12](?:\.\d+\.\d+)?$/;
 // A docker:// step pinned to an image digest (.github#410, .github#412).
 const DOCKER_DIGEST_USES = /^docker:\/\/[^@\s]+@sha256:[0-9a-f]{64}$/;
 
-function isMain() {
-  try {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  } catch {
-    return false;
-  }
-}
+// A YAML date (SINCE: 2026-01-01), as a value or a key, is valid in a
+// workflow and becomes its ISO string instead of a parse error
+// (.github#183). Other keys convert as json.dump does (true, null, 1).
+const YAML_TO_JSON = [
+  "import json,sys,yaml",
+  "def key(k):",
+  "    if isinstance(k, str): return k",
+  "    if isinstance(k, bool) or k is None: return json.dumps(k)",
+  "    return str(k)",
+  "def fix(o):",
+  "    if isinstance(o, dict): return {key(k): fix(v) for k, v in o.items()}",
+  "    if isinstance(o, list): return [fix(v) for v in o]",
+  "    return o",
+];
 
 export function loadYaml(text) {
   const proc = spawnSync(
@@ -36,26 +45,24 @@ export function loadYaml(text) {
     [
       "-I",
       "-c",
-      // A YAML date (SINCE: 2026-01-01), as a value or a key, is valid in a
-      // workflow and becomes its ISO string instead of a parse error
-      // (.github#183). Other keys convert as json.dump does (true, null, 1).
       [
-        "import json,sys,yaml",
-        "def key(k):",
-        "    if isinstance(k, str): return k",
-        "    if isinstance(k, bool) or k is None: return json.dumps(k)",
-        "    return str(k)",
-        "def fix(o):",
-        "    if isinstance(o, dict): return {key(k): fix(v) for k, v in o.items()}",
-        "    if isinstance(o, list): return [fix(v) for v in o]",
-        "    return o",
-        "json.dump(fix(yaml.safe_load(sys.stdin)), sys.stdout, default=str)",
+        ...YAML_TO_JSON,
+        "try:",
+        "    loaded = yaml.safe_load(sys.stdin)",
+        // Only the line: the error's text can quote the file.
+        "except yaml.MarkedYAMLError as err:",
+        "    mark = err.problem_mark or err.context_mark",
+        "    sys.exit(f'line {mark.line + 1}' if mark else 1)",
+        "json.dump(fix(loaded), sys.stdout, default=str)",
       ].join("\n"),
     ],
     { input: text, encoding: "utf8", cwd: tmpdir() },
   );
-  if (proc.status !== 0) {
-    const lineMatch = /line (\d+)/.exec(proc.stderr || "");
+  // `error` too: past the output limit Python may still end with 0 before it
+  // is stopped, with only part of its output here (.github#488).
+  if (proc.error || proc.status !== 0) {
+    // A line of its own: a Python traceback names lines of the program above.
+    const lineMatch = /^line (\d+)$/m.exec(proc.stderr || "");
     const error = new Error("YAML parse error");
     error.line = lineMatch ? Number(lineMatch[1]) : 0;
     throw error;
@@ -63,7 +70,102 @@ export function loadYaml(text) {
   if (!proc.stdout) {
     return null;
   }
-  return JSON.parse(proc.stdout);
+  try {
+    return JSON.parse(proc.stdout);
+  } catch {
+    // A value JSON does not have (.nan, .inf). JSON.parse's message quotes
+    // the file.
+    throw new Error("YAML parse error");
+  }
+}
+
+// The most output spawnSync takes by default, so the most loadYaml accepts.
+const MAX_JSON = 1024 * 1024;
+const BATCH_FILES = 200;
+const BATCH_CHARS = 1024 * 1024;
+const MAX_BATCH_JSON = 8 * MAX_JSON;
+
+// Reads many texts with one Python: starting one per file took nearly all of
+// the time (.github#488). Returns the JSON of each text, or "" where
+// loadYaml has to decide: the text does not parse, its JSON is longer than
+// loadYaml accepts, or this Python was stopped. The list is shorter than
+// `texts` when the batch reached its own limit: the rest needs a new batch.
+function yamlToJson(texts) {
+  const proc = spawnSync(
+    "python3",
+    [
+      "-I",
+      "-c",
+      [
+        ...YAML_TO_JSON,
+        "import io",
+        // Stops at the limit while it writes, as loadYaml does.
+        "class Out(io.StringIO):",
+        "    def __init__(self, limit):",
+        "        super().__init__()",
+        "        self.left = limit",
+        "    def write(self, part):",
+        "        self.left -= len(part)",
+        "        if self.left < 0: raise OverflowError",
+        "        return super().write(part)",
+        `left = ${MAX_BATCH_JSON}`,
+        "for text in json.load(sys.stdin):",
+        `    if left < ${MAX_JSON}: break`,
+        "    line = ''",
+        "    try:",
+        `        out = Out(${MAX_JSON})`,
+        // Line ends as sys.stdin reads them in loadYaml.
+        "        json.dump(fix(yaml.safe_load(io.StringIO(text, newline=None))), out, default=str)",
+        "        line = out.getvalue()",
+        "    except Exception:",
+        "        pass",
+        "    left -= len(line)",
+        "    print(line, flush=True)",
+      ].join("\n"),
+    ],
+    { input: JSON.stringify(texts), encoding: "utf8", cwd: tmpdir(), maxBuffer: Infinity },
+  );
+  // Only whole lines: the last one may be cut when Python was stopped.
+  const lines = (proc.stdout || "").split("\n").slice(0, -1);
+  return proc.status === 0 ? lines : texts.map((_, i) => lines[i] || "");
+}
+
+// loadYaml for a list of files: the same value or the same error for each.
+// `ahead()` lists the files likely to be asked for next, as [key, path]; a
+// key can come more than once, and its file is read only when it is new.
+function yamlReader(ahead) {
+  const known = new Map();
+  return (key, text) => {
+    if (!known.has(key)) {
+      const batch = new Map([[key, text]]);
+      let chars = text.length;
+      for (const [nextKey, path] of ahead()) {
+        if (batch.size >= BATCH_FILES || chars > BATCH_CHARS) break;
+        if (known.has(nextKey) || batch.has(nextKey)) continue;
+        let nextText;
+        try {
+          nextText = readFileSync(path, "utf8");
+        } catch {
+          // Reported when its turn comes.
+          continue;
+        }
+        chars += nextText.length;
+        if (chars <= BATCH_CHARS) batch.set(nextKey, nextText);
+      }
+      const json = batch.size > 1 ? yamlToJson([...batch.values()]) : [""];
+      [...batch.keys()].slice(0, json.length).forEach((k, i) => known.set(k, json[i]));
+    }
+    const json = known.get(key);
+    known.set(key, "");
+    if (json) {
+      try {
+        return JSON.parse(json);
+      } catch {
+        // NaN, for one: loadYaml gives the error.
+      }
+    }
+    return loadYaml(text);
+  };
 }
 
 export function loadBannedSteps(path = DEFAULT_BANNED) {
@@ -106,6 +208,8 @@ export function listCallerWorkflowFiles(root) {
   ];
 }
 
+const MAX_SHOWN_PATH = 1000;
+
 // The caller's own composite and container actions (.github#426): every
 // action.yml or action.yaml under actions/ or .github/actions/, at any
 // depth. The runner follows symbolic links, so the walk does too, but only
@@ -132,8 +236,9 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
   // `dir` is the path as the caller sees it, for messages; `known` is its
   // real path when the caller already resolved it. Entries are resolved
   // from the real path, so no call re-resolves a long chain of links
-  // (.github#427 round 5).
-  const walk = (dir, start = false, known = "") => {
+  // (.github#427 round 5). It yields each subdirectory instead of calling
+  // itself, so depth never uses the JS stack (.github#448); see `walk`.
+  const visit = function* (dir, start, known) {
     let real;
     let names;
     try {
@@ -167,9 +272,10 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
       seen.add(real);
       names = readdirSync(real).sort();
     } catch (err) {
-      // An error with no code (a RangeError from a very deep chain of
-      // links) is reported too, never passed silently (.github#429).
-      if (existsSync(dir) || !(err && err.code)) skipped.push({ path: dir, reason: `can't be read (${err && err.code ? err.code : "error"})` });
+      // An error with no code is reported too, never passed silently
+      // (.github#429). `dir` may be too long to look up, so try the real
+      // path first (.github#448).
+      if (existsSync(real || dir) || !(err && err.code)) skipped.push({ path: dir, reason: `can't be read (${err && err.code ? err.code : "error"})` });
       return;
     }
     // The runner loads action.yml, and action.yaml only when there is no
@@ -179,19 +285,22 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
     try {
       hasYml = statSync(join(real, "action.yml")).isFile();
     } catch (err) {
-      // An error with no code (a RangeError from a very deep chain of
-      // links) leaves the answer unknown: report the directory instead of
-      // guessing (.github#429).
+      // An error with no code leaves the answer unknown: report the
+      // directory instead of guessing (.github#429).
       if (!(err && err.code)) {
         skipped.push({ path: dir, reason: "can't be read (error)" });
         return;
       }
       hasYml = false;
     }
+    // Through many links the path as the caller sees it grows without limit,
+    // and every open directory keeps one: go on from the real path instead
+    // (.github#448). Only here, so a refused link keeps its own name.
+    const shown = dir.length - root.length > MAX_SHOWN_PATH ? real : dir;
     for (const name of names) {
       if (name === "node_modules" || name === ".git") continue;
       if (name === "action.yaml" && hasYml) continue;
-      const path = join(dir, name);
+      const path = join(shown, name);
       // Only a directory or an action file can hold an action: any other
       // entry that can't be resolved, or leads out, is not reported.
       let isDir = false;
@@ -205,7 +314,10 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
       // An entry whose kind is unknown might hold an action: report it.
       const relevant = isDir || unknown || isActionName(name);
       try {
-        const target = realpathSync(join(real, name));
+        // `real` has no link in it, so only a link needs resolving, which
+        // looks up every parent again (.github#488).
+        const entry = join(real, name);
+        const target = lstatSync(entry).isSymbolicLink() ? realpathSync(entry) : entry;
         if (!inside(target)) {
           if (relevant) skipped.push({ path, reason: "is a symbolic link out of the repository" });
           continue;
@@ -216,7 +328,7 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
         }
         const stat = statSync(target);
         if (stat.isDirectory()) {
-          walk(path, false, target);
+          yield [path, target];
         } else if (stat.isFile() && isActionName(name)) {
           files.push(path);
         }
@@ -225,8 +337,18 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
       }
     }
   };
-  walk(join(root, "actions"), true);
-  walk(join(root, ".github", "actions"), true);
+  // Depth first, in the order of a recursive walk: the last open directory
+  // goes on until it yields a subdirectory or ends.
+  const walk = (start) => {
+    const open = [visit(start, true, "")];
+    while (open.length > 0) {
+      const { value, done } = open.at(-1).next();
+      if (done) open.pop();
+      else open.push(visit(value[0], false, value[1]));
+    }
+  };
+  walk(join(root, "actions"));
+  walk(join(root, ".github", "actions"));
   return { files, skipped };
 }
 
@@ -525,6 +647,10 @@ function collectActionFindings(rel, loaded, banned, enforceBannedSteps) {
 
 export function checkCallerContract(root, options = {}) {
   const enforceBannedSteps = options.enforceBannedSteps !== false;
+  // Tests replace these two to reach the safety nets below: no known input
+  // makes them throw (.github#448).
+  const stepUses = options.localStepUses || localStepUses;
+  const resolveAction = options.resolveLocalAction || resolveLocalAction;
   const banned = options.bannedSteps || loadBannedSteps(options.bannedStepsPath);
   const files = listCallerWorkflowFiles(root);
   const errors = [];
@@ -544,12 +670,13 @@ export function checkCallerContract(root, options = {}) {
     return { errors, warnings, files };
   }
 
+  const readWorkflow = yamlReader(() => files.map((file) => [file, file]));
   for (const file of files) {
     const rel = relative(root, file).replace(/\\/g, "/");
     const raw = readFileSync(file, "utf8");
     let loaded;
     try {
-      loaded = loadYaml(raw);
+      loaded = readWorkflow(file, raw);
     } catch (err) {
       const line = err && typeof err.line === "number" && err.line > 0 ? err.line : 0;
       errors.push({
@@ -572,7 +699,7 @@ export function checkCallerContract(root, options = {}) {
     warnings.push(...found.warnings);
     // A starter's uses: ./path names a path in a future caller, not here.
     try {
-      if (rel.startsWith(".github/workflows/")) localRefs.push(...localStepUses(loaded));
+      if (rel.startsWith(".github/workflows/")) localRefs.push(...stepUses(loaded));
     } catch {
       // A malformed workflow is the workflow checks' to report.
     }
@@ -604,7 +731,7 @@ export function checkCallerContract(root, options = {}) {
     for (const ref of refs) {
       let resolved;
       try {
-        resolved = resolveLocalAction(repoRoot, ref, exclude);
+        resolved = resolveAction(repoRoot, ref, exclude);
       } catch (err) {
         unread({ path: join(repoRoot, ref.slice(2)), reason: `could not be checked (${err && err.name ? err.name : "error"})` });
         continue;
@@ -614,14 +741,23 @@ export function checkCallerContract(root, options = {}) {
     }
   };
   enqueueRefs(localRefs);
+  const reals = new Map();
+  const realOf = (file) => {
+    if (!reals.has(file)) {
+      try {
+        reals.set(file, realpathSync(file));
+      } catch {
+        reals.set(file, file);
+      }
+    }
+    return reals.get(file);
+  };
+  const readAction = yamlReader(function* () {
+    for (const file of queue) yield [realOf(file), realOf(file)];
+  });
   while (queue.length > 0) {
     const file = queue.shift();
-    let key;
-    try {
-      key = realpathSync(file);
-    } catch {
-      key = file;
-    }
+    const key = realOf(file);
     if (seenFiles.has(key)) continue;
     seenFiles.add(key);
     actionFiles.push(file);
@@ -635,7 +771,7 @@ export function checkCallerContract(root, options = {}) {
     }
     let loaded;
     try {
-      loaded = loadYaml(raw);
+      loaded = readAction(key, raw);
     } catch (err) {
       const line = err && typeof err.line === "number" && err.line > 0 ? err.line : 0;
       warnings.push({
@@ -651,7 +787,7 @@ export function checkCallerContract(root, options = {}) {
     // Whatever the file holds, a finding here never fails the scan.
     try {
       warnings.push(...collectActionFindings(rel, loaded, banned, enforceBannedSteps));
-      enqueueRefs(localStepUses(loaded));
+      enqueueRefs(stepUses(loaded));
     } catch (err) {
       unread({ path: file, reason: `could not be checked (${err && err.name ? err.name : "error"})` });
     }
@@ -762,7 +898,7 @@ export function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-if (isMain()) {
+if (runDirectly(import.meta.url)) {
   // A thrown error is one encoded ::error:: line, not Node's raw report with
   // the message and stack (a path from the caller can hold a CR or LF,
   // .github#261).
@@ -772,5 +908,5 @@ if (isMain()) {
   } catch (err) {
     process.stderr.write(`::error::${escapeData(errorText(err))}\n`);
   }
-  process.exit(code);
+  endWith(code);
 }

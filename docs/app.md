@@ -80,14 +80,17 @@ passes `secrets.node_auth_token`.
 | `audit` | `false` | `pnpm audit --prod` |
 | `redis` | `false` | Redis service container; sets `REDIS_URL=redis://127.0.0.1:6379` for the test step |
 | `postgres` | `false` | Postgres service container; sets `DATABASE_URL=postgres://app_verify_test:app_verify_test@127.0.0.1:5432/app_verify_test` for the test step |
-| `image_smoke` | `false` | Local `linux/arm64` build with buildx (QEMU only on non-ARM64 runners). In private repos every job of the run then stays on the arm64 `singleton-ci-docker` runner (.github#120). Does not publish |
-| `docker` | `false` | The `verify` job needs a Docker engine (Testcontainers, docker compose, `docker run`). In private repos it then follows `docker_runs_on`: the `singleton-home-1` amd64 runners, or `singleton-ci-docker` with `image_smoke` (.github#70, .github#120) |
+| `redis_server` | `false` | Puts a `redis-server` 8.2 binary on `PATH`, for tests that start and stop their own servers (#457). Separate from `redis`. Needs Docker, so in private repos the job follows `docker_runs_on`. See [Redis and Postgres](#redis-and-postgres) |
+| `image_smoke` | `false` | Local `linux/arm64` build with buildx (QEMU only on non-ARM64 runners), in a job of its own, `image-smoke`, beside the verify job. In private repos only that job runs on the arm64 `singleton-ci-docker` runner (.github#120, .github#511). Does not publish. See [Image smoke](#image-smoke) |
+| `docker` | `false` | The `verify` job needs a Docker engine (Testcontainers, docker compose, `docker run`). In private repos it then follows `docker_runs_on`: by default the `singleton-home-1` amd64 runners (.github#70, .github#120) |
+| `image_smoke_fail_text` | `""` | With `image_smoke`: the image must refuse to start without configuration, and its output must contain this text (#457). Only spaces is an error. See [Image smoke](#image-smoke). An error without `image_smoke` |
+| `image_smoke_fail_code` | `1` | The exit code that `image_smoke_fail_text` expects, 1 to 255. Any code other than 1 without that text is an error |
 | `dockerfile` | `Dockerfile` | Relative to `working_directory` |
 | `context` | `.` | Relative to `working_directory` |
 | `concurrency_group` | `""` | Extra discriminator when one workflow calls this more than once |
 | `pr_number` | `""` | For the `workflow_dispatch` run that `autofix.yml` starts after its push (#55). When set on `workflow_dispatch`, each job checks that `refs/pull/<n>/head` is the dispatched commit, then checks out `refs/pull/<n>/merge` once its second parent is that commit, and verifies the merge result with the base branch, as a `pull_request` run does ([`scripts/app-verify-merge-ref.sh`](../scripts/app-verify-merge-ref.sh)). Both checks are retried for about 2.5 minutes while GitHub updates the refs (autofix reads the PR before it dispatches, which asks GitHub to recompute the test merge; app-verify's `contents: read` token cannot, and its auth header goes through a temporary git config file, never a command line); if they never hold (a merge conflict, a closed PR, a wrong number), the run fails. Empty, or any other event: the checked-out commit is verified, as before. See [autofix.yml](#autofixyml) |
 | `template_version_check` | `""` | For repos made from a template that records a **commit SHA** (#60): the template repo, for example `singleton-sd/react-app-template`. Not for db-template copies: their `.template-version` holds a release tag (`X.Y.Z`, [db.md](db.md)), which this check rejects. When set, each job checks `.template-version` in `working_directory` before the install ([`scripts/template-version-check.sh`](../scripts/template-version-check.sh)): a 40-character lowercase commit SHA passes; the template's `UNSET` marker (first word `UNSET`) passes only when the repository is that template itself; a missing, empty, over-4-KiB or other file fails with an error that names the template README's "Use this template" step. Empty: not checked |
-| `docs_only_skip` | `false` | Opt-in (#142). On a `pull_request` run, a `changes` job (`contents: read`, no caller code) checks out the merge commit with depth 2 and lists what the pull request changes against the base branch ([`scripts/docs-only-changes.sh`](../scripts/docs-only-changes.sh)). If every path is docs (any `*.md` except under `.changeset/` or `__snapshots__/`, or a `.md`, `.txt`, image or `.pdf` file under `docs/` at the repository root, so `docs/package.json` or code there is not docs), the verify job is skipped. A skipped job reports success, so a required `verify` check stays green, in well under a minute. Renames count as the old and the new path, so moving code into `docs/` or renaming `x.ts` to `x.md` runs the full job. Deleted files count too. Any other file, an empty diff, any other event (`push`, `workflow_dispatch`), or any failure of the `changes` job runs the full job. **Lint and format are skipped too** (they need the install), so Markdown that fails `prettier --check` or markdownlint can merge and then fail the next code PR. Leave it off if a build, test, lint or format check reads Markdown (a docs site, a README imported by the build, `prettier --check .`), or run a Markdown check of your own that needs no install. Output `docs_only`: `true`/`false` when the check ran, otherwise empty |
+| `docs_only_skip` | `false` | Opt-in (#142). On a `pull_request` run, a `changes` job (`contents: read`, no caller code) checks out the merge commit with depth 2 and lists what the pull request changes against the base branch ([`scripts/docs-only-changes.sh`](../scripts/docs-only-changes.sh)). If every path is docs (any `*.md` except under `.changeset/` or `__snapshots__/`, or a `.md`, `.txt`, image or `.pdf` file under `docs/` at the repository root, so `docs/package.json` or code there is not docs), the verify job, and `image-smoke` with it, is skipped. A skipped job reports success, so a required `verify` check stays green, in well under a minute. Renames count as the old and the new path, so moving code into `docs/` or renaming `x.ts` to `x.md` runs the full job. Deleted files count too. Any other file, an empty diff, any other event (`push`, `workflow_dispatch`), or any failure of the `changes` job runs the full jobs. **Lint and format are skipped too** (they need the install), so Markdown that fails `prettier --check` or markdownlint can merge and then fail the next code PR. Leave it off if a build, test, lint or format check reads Markdown (a docs site, a README imported by the build, `prettier --check .`), or run a Markdown check of your own that needs no install. Output `docs_only`: `true`/`false` when the check ran, otherwise empty |
 
 Disabled checks are skipped (`if:`), not silently passed. The job summary
 lists ran vs skipped, plus `github.workflow_ref`, `github.sha`, the
@@ -117,7 +120,7 @@ and `postgres` inputs:
 | `false` | `true` | `verify-postgres` | Postgres |
 | `true` | `true` | `verify-postgres-redis` | Postgres and Redis |
 
-Exactly one job runs, and an unrequested container never starts.
+Exactly one of these jobs runs, and an unrequested container never starts.
 Turning on a second service changes the job name, so update the caller's
 required checks with it. `scripts/app-verify-jobs.test.sh` (self-ci) fails
 if the copies differ outside `name`, `if`, `concurrency` and `services`.
@@ -137,6 +140,12 @@ any step runs.
   container, not a secret. The database is empty; callers run their own
   migrations or schema setup in the test script.
 
+A test can't stop or reconfigure a service container. With
+`redis_server: true` the job copies `redis-server` out of
+`redis:8.2-bookworm`, pinned by digest in
+[`scripts/app-verify-redis-server.sh`](../scripts/app-verify-redis-server.sh),
+and puts it on `PATH` before the install, so a test can start its own server.
+
 `REDIS_URL` and `DATABASE_URL` are set on the test step only. With
 `postgres: false`, `DATABASE_URL` is unset (not empty); with
 `redis: false`, `REDIS_URL` is an empty string, as before. The spec in
@@ -148,9 +157,36 @@ on its port); plain `test` checks only the URLs that are set.
 
 ### Image smoke
 
-When `image_smoke` is true, the job sets up QEMU and buildx, runs
-`docker buildx build --platform linux/arm64 --load`, and asserts the
-image architecture is `arm64`. No registry login and no push.
+When `image_smoke` is true, a separate job, `image-smoke` (check name
+`<caller job> / image-smoke`), sets up buildx, and QEMU on a runner that is not
+arm64, runs `docker buildx build --platform linux/arm64 --load`, and asserts
+the image architecture is `arm64`. No registry login and no push.
+
+The job runs beside the verify job (.github#511). In private repos it is the
+only one that waits for the arm64 `singleton-ci-docker` runner; the verify job
+runs where it would without `image_smoke`, on the amd64 `singleton-home-1`
+runners. So:
+
+- The tests run on amd64, not arm64. Only the image build, and the check below,
+  run on arm64.
+- With `pr_number`, each job looks up the merge result when it starts, so the
+  two can check different ones if the base branch moves in between. Each job
+  summary names its own.
+- The image is built from a clean checkout, as in `app-image.yml`: nothing that
+  the verify job installed or built is in the build context.
+- The build runs even if the verify job fails. A failure of either job fails
+  the run. If a repo requires checks by name, add `<caller job> / image-smoke`:
+  a required verify check alone does not cover the image.
+
+With `image_smoke_fail_text` the job then runs the image as the image's own
+`USER`, with no added environment or arguments and no network. It fails unless
+the image exits with `image_smoke_fail_code` within 120 seconds and its output
+contains the text:
+
+```yaml
+      image_smoke: true
+      image_smoke_fail_text: MY_SERVICE must be set
+```
 
 The build gets `node_auth_token`, or `GITHUB_TOKEN` (`packages: read`) when
 the caller passes none. On a fork's pull request it gets no token at all,

@@ -51,9 +51,11 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import { listCallerWorkflowFiles, loadYaml } from "./check-caller-contract.mjs";
+import { endWith } from "./end-with.mjs";
+import { runDirectly } from "./run-directly.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -663,7 +665,7 @@ export function checkRunnerPolicy(root, options = {}) {
     try {
       loaded = loadYaml(readFileSync(file, "utf8"));
     } catch (error) {
-      result.errors.push(`${rel}: YAML parse error (line ${error.line || 0})`);
+      result.errors.push(`${rel}: YAML parse error${error.line ? ` (line ${error.line})` : ""}`);
       continue;
     }
     const { hosted: now, unreadable } = scanJobs(loaded);
@@ -767,15 +769,7 @@ export function main(argv = process.argv.slice(2)) {
   return result.errors.length ? 1 : 0;
 }
 
-function isMain() {
-  try {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  } catch {
-    return false;
-  }
-}
-
-if (isMain()) {
+if (runDirectly(import.meta.url)) {
   // .github#311: anything main does not catch (writing --json-out, a bad
   // result) is one encoded ::error:: line, not Node's raw report.
   let code;
@@ -785,5 +779,5 @@ if (isMain()) {
     process.stderr.write(`::error::${escapeData(`runner-policy: ${errorText(error)}`)}\n`);
     code = 2;
   }
-  process.exit(code);
+  endWith(code);
 }

@@ -60,7 +60,7 @@ error and the job summary:
 | `kind` | `deploy` | `deploy` or `db-migrate` |
 | `spool_dir` | `""` | Override the spool path |
 | `status_dir` | `""` | Override the status path |
-| `timeout_seconds` | `900` | |
+| `timeout_seconds` | `900` | For `kind: db-migrate` pass `1500`, like `db-migrate.yml` does: a migration can take longer |
 | `dry_run` | `false` | `true` or `false` only. Write the request to `RUNNER_TEMP` only; allowed on any ref |
 
 Outputs: `state`, `request_file` (dry_run).

@@ -1,0 +1,1 @@
+- **pages-publish-production says what it refuses, also with thousands of entries** (.github#495): with thousands of symlinks, `.git` entries or `.gitattributes` files in the built site, the script could end with exit code 141 and no message. The deploy was refused then too; what it refuses is unchanged.

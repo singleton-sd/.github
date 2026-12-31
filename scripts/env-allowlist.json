@@ -1,0 +1,64 @@
+{
+  "_doc": "Env names a job that holds a write token may set (.github#440). always_refused fails whatever else is listed. Each entry in names says what its value must be: opaque-secret (a token or key, never parsed by a tool), id (a GUID), or literal (a fixed value in workflow text; never from Key Vault or a job output). Add a name by PR in singleton-sd/.github only, with the reason. azure-kv-read.sh reads this file at runtime: an exported name not listed here, a literal name and an id value that is not a GUID fail (.github#443).",
+  "always_refused": [
+    "BASH_ENV",
+    "ENV",
+    "BASH_FUNC_.*",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "IFS",
+    "PATH",
+    "HOME",
+    "PS4",
+    "PROMPT_COMMAND",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "LD_.*",
+    "DYLD_.*",
+    "GIT_.*",
+    "PREFIX",
+    "SYSTEM_WGETRC",
+    "DESTDIR",
+    "GITHUB_.*",
+    "RUNNER_.*",
+    "ACTIONS_.*"
+  ],
+  "literal_exceptions": {
+    "_doc": "Names always_refused would match that the static checker allows only with a literal value in workflow text. Never allowed from Key Vault or a job output, so azure-kv-read.sh refuses them.",
+    "names": [
+      "GIT_CONFIG_COUNT",
+      "GIT_CONFIG_KEY_[0-9]+",
+      "GIT_CONFIG_VALUE_[0-9]+"
+    ]
+  },
+  "names": {
+    "GH_TOKEN": {
+      "value": "opaque-secret",
+      "why": "gh's token; gh sends it only to GH_HOST, which is never allowed"
+    },
+    "GH_REPO": {
+      "value": "literal",
+      "why": "repository gh acts on"
+    },
+    "NODE_AUTH_TOKEN": {
+      "value": "opaque-secret",
+      "why": "npm registry token, read through the .npmrc that setup-node writes"
+    },
+    "AZURE_CLIENT_ID": {
+      "value": "id",
+      "why": "azure/login federated identity"
+    },
+    "AZURE_TENANT_ID": {
+      "value": "id",
+      "why": "azure/login federated identity"
+    },
+    "AZURE_SUBSCRIPTION_ID": {
+      "value": "id",
+      "why": "azure/login federated identity"
+    },
+    "CLOUDFLARE_API_TOKEN": {
+      "value": "opaque-secret",
+      "why": "wrangler's API token (pages-deploy-app.yml reads it from Key Vault)"
+    }
+  }
+}

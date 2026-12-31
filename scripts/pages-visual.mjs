@@ -18,7 +18,7 @@
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { runDirectly } from "./run-directly.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 /** Markers per report_name, so two sites in one repository keep their own. */
@@ -722,6 +722,6 @@ export async function main(argv = process.argv.slice(2), env = process.env, api 
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+if (runDirectly(import.meta.url)) {
   process.exitCode = await main();
 }

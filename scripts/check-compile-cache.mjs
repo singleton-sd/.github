@@ -17,8 +17,10 @@
  */
 import { readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { actionFiles, loadYaml, workflowFiles } from "./lint-contract.mjs";
+import { endWith } from "./end-with.mjs";
+import { runDirectly } from "./run-directly.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const OFF = "NODE_DISABLE_COMPILE_CACHE";
@@ -68,11 +70,12 @@ export function main([root = join(dirname(fileURLToPath(import.meta.url)), "..")
   return bad === 0 ? 0 : 1;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+if (runDirectly(import.meta.url)) {
+  let code = 2;
   try {
-    process.exitCode = main(process.argv.slice(2));
+    code = main(process.argv.slice(2));
   } catch (error) {
     console.error(`::error::${escapeData(`check-compile-cache: ${errorText(error)}`)}`);
-    process.exitCode = 2;
   }
+  endWith(code);
 }

@@ -95,6 +95,29 @@ grep -Fxq "Resolved pnpm version: 10.33.4" "$out" || {
 rm -f "$out"
 echo "OK accepts pnpm@10.33.4+sha512"
 
+for ok in 10.33.4-rc.1 10.33.4-rc.1+sha512.abc; do
+  write_pkg "$WORKDIR/ok" "{ \"packageManager\": \"pnpm@${ok}\" }"
+  : >"$WORKDIR/outputs"
+  out="$(assert_exit 0 "valid pnpm@${ok}" WORKING_DIRECTORY="$WORKDIR/ok" GITHUB_OUTPUT="$WORKDIR/outputs")" || { echo "$out"; exit 1; }
+  rm -f "$out"
+  [ "$(cat "$WORKDIR/outputs")" = "pnpm-version=10.33.4-rc.1" ] || { echo "FAIL: outputs for ${ok}"; cat "$WORKDIR/outputs"; exit 1; }
+done
+echo "OK writes the version of a pre-release, without the hash"
+
+# One right line is not enough (.github#498). \n here is JSON's.
+for bad in 'pnpm@10.33.4\nextra=1' 'extra=1\npnpm@10.33.4' 'pnpm@10.33.4\r\nextra=1' '\npnpm@10.33.4' 'pnpm@10.33.4 ' 'pnpm@10.33' 'pnpm@10.33.4+'; do
+  write_pkg "$WORKDIR/bad" "{ \"packageManager\": \"${bad}\" }"
+  : >"$WORKDIR/outputs"
+  out="$(assert_exit 1 "packageManager ${bad}" WORKING_DIRECTORY="$WORKDIR/bad" GITHUB_OUTPUT="$WORKDIR/outputs")" || { echo "$out"; exit 1; }
+  if [ "$(wc -l <"$out")" -ne 1 ] || ! grep -q "^::error::packageManager must be pnpm@<semver>" "$out" || [ -s "$WORKDIR/outputs" ]; then
+    echo "FAIL: packageManager ${bad} should give one error line and no output"
+    cat "$out" "$WORKDIR/outputs"
+    exit 1
+  fi
+  rm -f "$out"
+done
+echo "OK rejects a value that is not one version, also over more lines"
+
 conflict="$WORKDIR/conflict"
 write_pkg "$conflict" '{ "name": "conflict", "private": true, "packageManager": "pnpm@10.33.4", "devEngines": { "packageManager": { "name": "pnpm", "version": "9.15.0" } } }'
 out="$(assert_exit 1 "conflicting devEngines pnpm 9.15.0" WORKING_DIRECTORY="$conflict")"

@@ -89,7 +89,7 @@ jobs:
         run: node scripts/changelog-fold.mjs --check-pr HEAD^1
 
       - name: Run Node tests
-        run: node --test scripts/changelog-fold.test.mjs scripts/smoke-live.test.mjs scripts/lint-contract.test.mjs scripts/check-caller-contract.test.mjs scripts/gitleaks-log-opts.test.mjs scripts/summarize-gitleaks.test.mjs scripts/summarize-actionlint.test.mjs scripts/npm-optional-missing.test.mjs scripts/app-config-apply.test.mjs scripts/assert-helper-gone.test.mjs scripts/lib-release.test.mjs scripts/lib-release-record.test.mjs scripts/lib-publish-jobs.test.mjs scripts/lib-publish-storybook-latest.test.mjs scripts/fork-token-guard.test.mjs scripts/lib-publish-verify.test.mjs scripts/pages-env-apply.test.mjs scripts/pages-build-app-pr-login.test.mjs scripts/pages-deploy-app-plan.test.mjs scripts/autofix-plan.test.mjs scripts/autofix-patch-check.test.mjs scripts/check-runner-policy.test.mjs scripts/assets-publish.test.mjs scripts/release-docs.test.mjs scripts/check-node-setup.test.mjs scripts/pages-visual.test.mjs scripts/pages-visual-images.test.mjs scripts/workflow-command.test.mjs scripts/release-version-push.test.mjs scripts/python-isolation.test.mjs scripts/token-jobs-replay.test.mjs scripts/run-directly.test.mjs scripts/commands-stopped.test.mjs scripts/verify-artifacts.test.mjs scripts/git-data.test.mjs scripts/npm-publish-script.test.mjs scripts/check-compile-cache.test.mjs
+        run: node --test scripts/changelog-fold.test.mjs scripts/smoke-live.test.mjs scripts/lint-contract.test.mjs scripts/check-caller-contract.test.mjs scripts/gitleaks-log-opts.test.mjs scripts/summarize-gitleaks.test.mjs scripts/summarize-actionlint.test.mjs scripts/npm-optional-missing.test.mjs scripts/app-config-apply.test.mjs scripts/assert-helper-gone.test.mjs scripts/lib-release.test.mjs scripts/lib-release-record.test.mjs scripts/lib-publish-jobs.test.mjs scripts/lib-publish-storybook-latest.test.mjs scripts/fork-token-guard.test.mjs scripts/lib-publish-verify.test.mjs scripts/pages-env-apply.test.mjs scripts/pages-build-app-pr-login.test.mjs scripts/pages-deploy-app-plan.test.mjs scripts/autofix-plan.test.mjs scripts/autofix-patch-check.test.mjs scripts/check-runner-policy.test.mjs scripts/assets-publish.test.mjs scripts/release-docs.test.mjs scripts/check-node-setup.test.mjs scripts/pages-visual.test.mjs scripts/pages-visual-images.test.mjs scripts/workflow-command.test.mjs scripts/release-version-push.test.mjs scripts/python-isolation.test.mjs scripts/token-jobs-replay.test.mjs scripts/run-directly.test.mjs scripts/commands-stopped.test.mjs scripts/verify-artifacts.test.mjs scripts/git-data.test.mjs scripts/npm-publish-script.test.mjs scripts/check-compile-cache.test.mjs scripts/report-output.test.mjs
 
       - name: Verify actions.lock
         env:
@@ -282,6 +282,9 @@ jobs:
       - name: Test dist-inside-check
         run: bash scripts/dist-inside-check.test.sh
 
+      - name: Test e2e-report-collect
+        run: bash scripts/e2e-report-collect.test.sh
+
       - name: Test pages-build browser tests and site outputs
         run: bash scripts/pages-build-site-meta.test.sh
       - name: Test pages-build-app-config key prefix allowlist
@@ -309,6 +312,9 @@ jobs:
 
       - name: Test app-verify image secret check
         run: bash scripts/image-secret-check.test.sh
+
+      - name: Test app-verify's image fail check and redis-server (.github#457)
+        run: bash scripts/app-verify-image-fail.test.sh
 
       - name: Test Redis image pin (lib-publish matches app-verify)
         run: bash scripts/redis-image-pin.test.sh

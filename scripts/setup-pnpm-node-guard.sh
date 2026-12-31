@@ -85,7 +85,9 @@ if [ -z "$pm" ]; then
   fail "package.json is missing packageManager. Set packageManager to pnpm@<semver> (for example pnpm@10.33.4). Do not pass a version input."
 fi
 
-if ! printf '%s\n' "$pm" | grep -Eq '^pnpm@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+# The whole value: grep would accept it when one of its lines is right
+# (.github#498).
+if [[ ! "$pm" =~ ^pnpm@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
   fail "packageManager must be pnpm@<semver> (optional +sha512 hash). Got: ${pm}"
 fi
 

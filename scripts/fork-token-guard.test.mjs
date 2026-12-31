@@ -19,7 +19,7 @@ function tokenLines(file) {
 }
 
 for (const [file, guarded, unguarded] of [
-  ['app-verify.yml', 12, 0],
+  ['app-verify.yml', 9, 0],
   ['lib-publish.yml', 4, 1],
   ['app-image.yml', 2, 0],
   ['pages-build-app.yml', 1, 0],

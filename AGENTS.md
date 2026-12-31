@@ -48,8 +48,8 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   of `scripts/runner-routing.test.sh` default to `["singleton-token"]`, that
   label alone (.github#441): never add a step that needs Docker to them.
   Other jobs with a token stay on `singleton-home-1` until .github#484.
-  `linux/arm64` image builds (`app-image.yml`, and every `app-verify.yml`
-  job when `image_smoke` is true) stay on `singleton-ci-docker` on
+  `linux/arm64` image builds (`app-image.yml`, and the `image-smoke` job of
+  `app-verify.yml`, .github#511) stay on `singleton-ci-docker` on
   `coolify-1`: an amd64 runner would need a privileged QEMU container, which
   both hosts refuse. `db-migrate.yml` keeps its required `runs_on`, and
   `pages-deploy-app.yml` ignores the caller's (.github#463: it reads a token

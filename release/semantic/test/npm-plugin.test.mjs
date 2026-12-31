@@ -1,8 +1,8 @@
 // The local stand-in for @semantic-release/npm (.github#472).
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -62,21 +62,25 @@ test('prepare never runs an npm of the caller, and fails when npm does', async (
   await assert.rejects(prepare(config, context(dir, '1.2.4', { PATH: dir })), /ENOENT/);
 });
 
-test('npm reads no npmrc of the machine and does not look for a new npm', async (t) => {
+test('npm reads no user npmrc and does not look for a new npm', async (t) => {
   const dir = folder(t, { 'package.json': '{"name":"x","version":"1.0.0"}', 'bin/npm': '#!/bin/sh\nprintf "%s\\n" "$@" > args\n' });
   chmodSync(join(dir, 'bin/npm'), 0o755);
   await prepare(config, context(dir, '1.2.3', { PATH: `${join(dir, 'bin')}:${process.env.PATH}` }));
   const args = readFileSync(join(dir, 'args'), 'utf8').split('\n');
   const file = args[args.indexOf('--userconfig') + 1];
   assert.match(file, /npm-version-[^/]+\/\.npmrc$/);
-  assert.equal(existsSync(file), false);
+  assert.equal(existsSync(dirname(file)), false, 'the temp folder is gone');
   assert.ok(args.includes('--no-update-notifier'));
 });
 
-test('a killed npm is reported with its signal', async (t) => {
-  const dir = folder(t, { 'package.json': '{"name":"x","version":"1.0.0"}', 'bin/npm': '#!/bin/sh\nkill -9 $$\n' });
+test('a killed npm is reported with its signal, and the temp folder is gone', async (t) => {
+  const dir = folder(t, { 'package.json': '{"name":"x","version":"1.0.0"}', 'bin/npm': '#!/bin/sh\nkill -9 $$\n', 'tmp/keep': '' });
+  const { TMPDIR } = process.env;
+  t.after(() => (TMPDIR === undefined ? delete process.env.TMPDIR : (process.env.TMPDIR = TMPDIR)));
+  process.env.TMPDIR = join(dir, 'tmp');
   chmodSync(join(dir, 'bin/npm'), 0o755);
   await assert.rejects(prepare(config, context(dir, '1.2.3', { PATH: `${join(dir, 'bin')}:${process.env.PATH}` })), /npm version failed \(SIGKILL\)\.$/);
+  assert.deepEqual(readdirSync(join(dir, 'tmp')), ['keep']);
 });
 
 test('verifyConditions refuses a missing, broken or nameless package.json, and publishing', (t) => {

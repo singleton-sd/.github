@@ -4,18 +4,10 @@
  * Usage: EVENT_NAME PR_BASE PR_HEAD PUSH_BEFORE PUSH_AFTER node scripts/gitleaks-log-opts.mjs
  */
 import { spawnSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { runDirectly } from "./run-directly.mjs";
 import { errorText, escapeData } from "./workflow-command.mjs";
 
 const ZERO = "0000000000000000000000000000000000000000";
-
-function isMain() {
-  try {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  } catch {
-    return false;
-  }
-}
 
 function git(cwd, args) {
   const proc = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -61,7 +53,7 @@ export function computeGitleaksLogOpts(input, gitCwd = process.cwd()) {
   return `${after} --not ${others.join(" ")}`;
 }
 
-if (isMain()) {
+if (runDirectly(import.meta.url)) {
   try {
     const opts = computeGitleaksLogOpts({
       eventName: process.env.EVENT_NAME || "",

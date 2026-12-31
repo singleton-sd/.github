@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -12,6 +13,7 @@ import {
   classifyUses,
   listCallerActionFiles,
   loadBannedSteps,
+  loadYaml,
   main,
 } from "./check-caller-contract.mjs";
 import { cpuMs } from "./cpu-time.mjs";
@@ -302,6 +304,16 @@ test("the safety nets turn an unexpected exception into a warning (.github#427)"
   const result = checkCallerContract(root, { bannedSteps: boom });
   assert.deepEqual(result.errors, []);
   assert.deepEqual(result.warnings.map((w) => `${w.rule} ${w.message.split(" (a warning")[0]}`), ["action-unread actions/x/action.yml could not be checked (Error), so its actions were not checked"]);
+  // The other two nets: reading the uses: ./ steps (of a workflow, where
+  // nothing is reported, and of an action), and resolving one (.github#448).
+  const fail = () => {
+    throw new Error("boom");
+  };
+  for (const [options, path] of [[{ localStepUses: fail }, "actions/x/action.yml"], [{ resolveLocalAction: fail }, "actions/x"]]) {
+    const got = checkCallerContract(root, options);
+    assert.deepEqual(got.errors, []);
+    assert.deepEqual(got.warnings.map((w) => `${w.rule} ${w.message.split(" (a warning")[0]}`), [`action-unread ${path} could not be checked (Error), so its actions were not checked`]);
+  }
 });
 
 test("the plain copy of an error starts with error: (.github#427)", () => {
@@ -420,20 +432,95 @@ test("#428: action.yaml beside an action.yml that links out is not read", () => 
   ]);
 });
 
-test("#429: a chain of links too deep for the stack is reported, not passed", () => {
+// d/0/n -> ../1, d/1/n -> ../2, ... d/<n>/action.yml.
+function linkChain(root, n, name = "n") {
+  write(root, ".github/workflows/ci.yml", "on: push\njobs: {}\n");
+  for (let i = 0; i <= n; i += 1) mkdirSync(join(root, "d", String(i)), { recursive: true });
+  for (let i = 0; i < n; i += 1) symlinkSync(`../${i + 1}`, join(root, "d", String(i), name));
+  write(root, `d/${n}/action.yml`, "runs:\n  using: composite\n  steps:\n    - uses: evil/x@main\n");
+  mkdirSync(join(root, "actions"));
+}
+
+test("#448: an action behind 5,000 links is checked, at the default stack size", () => {
+  const root = tempRoot();
+  linkChain(root, 5000);
+  symlinkSync("../d/0", join(root, "actions", "start"));
+  const r = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+  assert.equal(r.status, 0, (r.stdout + r.stderr).slice(0, 2000));
+  // The path starts again from the real one when it gets too long.
+  const [, shown] = r.stderr.match(/^warning: (\S+): third-party action pinned by tag or branch: evil\/x@main/m) ?? assert.fail(r.stderr.slice(0, 2000));
+  assert.ok(shown.length < 1100, `${shown.length}`);
+  assert.equal(realpathSync(join(root, shown)), realpathSync(join(root, "d/5000/action.yml")));
+  assert.doesNotMatch(r.stderr, /can't be read/);
+});
+
+test("#448: a shorter link into a deep chain reports its action once, whichever comes first", () => {
+  for (const [first, second] of [["0", "2500"], ["2500", "0"]]) {
+    const root = tempRoot();
+    linkChain(root, 5000);
+    symlinkSync(`../d/${first}`, join(root, "actions", "a"));
+    symlinkSync(`../d/${second}`, join(root, "actions", "b"));
+    const result = checkCallerContract(root);
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.warnings.map((w) => w.rule), ["unpinned-uses"]);
+  }
+});
+
+test("#448: long names in a deep chain, with a reported link at every level, don't use up the memory", () => {
+  const root = tempRoot();
+  const n = 3000;
+  linkChain(root, n, "n".repeat(250));
+  for (let i = 0; i <= n; i += 1) symlinkSync(tmpdir(), join(root, "d", String(i), "out"));
+  symlinkSync("../d/0", join(root, "actions", "start"));
+  const r = spawnSync(process.execPath, ["--max-old-space-size=200", script, "--root", root], { encoding: "utf8", maxBuffer: 2 ** 26 });
+  assert.equal(r.status, 0, (r.stdout + r.stderr).slice(0, 2000));
+  assert.match(r.stderr, /action\.yml: third-party action pinned by tag or branch: evil\/x@main/);
+  assert.equal(r.stderr.match(/^warning: \S+ is a symbolic link out of the repository/gm).length, n + 1);
+});
+
+test("#448: links to a parent directory keep their names where the path gets too long", () => {
   const root = tempRoot();
   write(root, ".github/workflows/ci.yml", "on: push\njobs: {}\n");
-  const n = 2000;
-  for (let i = 0; i <= n; i += 1) mkdirSync(join(root, "d", String(i)), { recursive: true });
-  for (let i = 0; i < n; i += 1) symlinkSync(`../${i + 1}`, join(root, "d", String(i), "n"));
-  write(root, `d/${n}/action.yml`, "runs:\n  using: composite\n  steps:\n    - uses: evil/end@main\n");
+  const dir = join("actions", ...["p", "q", "r", "s"].map((c) => c.repeat(200)));
+  mkdirSync(join(root, dir), { recursive: true });
+  const links = ["a", "b", "c"].map((c) => join(dir, c.repeat(250)));
+  for (const link of links) symlinkSync(root, join(root, link));
+  const result = checkCallerContract(root);
+  assert.deepEqual(result.warnings.map((w) => w.message.split(" is a symbolic link to a parent directory")[0]), links);
+});
+
+test("#448: a long path to the checked folder does not shorten the paths in it", () => {
+  const root = join(tempRoot(), ...["p", "q", "r", "s", "t", "u"].map((c) => c.repeat(200)));
+  mkdirSync(join(root, "d"), { recursive: true });
+  write(root, ".github/workflows/ci.yml", "on: push\njobs: {}\n");
   mkdirSync(join(root, "actions"));
+  symlinkSync("../d", join(root, "actions", "a"));
+  symlinkSync(tmpdir(), join(root, "d", "out"));
+  const result = checkCallerContract(root);
+  assert.deepEqual(result.warnings.map((w) => w.message.split(" is a symbolic link")[0]), [join("actions", "a", "out")]);
+});
+
+test("#448: a reader that stops early does not fail the check", () => {
+  const root = tempRoot();
+  linkChain(root, 3000, "n".repeat(100));
+  for (let i = 0; i <= 3000; i += 1) symlinkSync(tmpdir(), join(root, "d", String(i), "out"));
   symlinkSync("../d/0", join(root, "actions", "start"));
-  // A smaller stack (well above what Node needs to start) makes 2,000
-  // levels overflow, as about 3,500 do by default.
-  const r = spawnSync(process.execPath, ["--stack-size=300", script, "--root", root], { encoding: "utf8" });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stderr, /^warning: actions\/start\/(n\/)+n can't be read \(error\), so its actions were not checked/m, r.stderr.slice(0, 2000));
+  const r = spawnSync("bash", ["-c", '{ "$0" "$@"; echo "rc=$?" >&3; } 3>&2 2>&1 | head -n 1', process.execPath, script, "--root", root], { encoding: "utf8" });
+  assert.equal(r.stderr, "rc=0\n");
+});
+
+test("#448: a directory that can't be read is reported behind any number of links", { skip: process.getuid?.() === 0 && "root can read every directory" }, () => {
+  const root = tempRoot();
+  linkChain(root, 60);
+  symlinkSync("../d/0", join(root, "actions", "start"));
+  const end = join(root, "d", "60");
+  chmodSync(end, 0o000);
+  try {
+    const result = checkCallerContract(root);
+    assert.deepEqual(result.warnings.map((w) => w.message.split(", so its")[0]), [`actions/start/${"n/".repeat(59)}n can't be read (EACCES)`]);
+  } finally {
+    chmodSync(end, 0o755);
+  }
 });
 
 test("jobs: null in a workflow or an action.yml is not a crash (.github#427)", () => {
@@ -839,6 +926,174 @@ test("CLI exits 1 on tag-pinned caller and 0 on clean", () => {
   assert.match(passed.stdout, /check-caller-contract: passed/);
 });
 
+// Puts a python3 first on PATH that notes each start, runs `extra`, then
+// starts the real one. Returns the number of starts.
+function countPython(run, extra = "") {
+  const bin = tempRoot();
+  const log = join(bin, "log");
+  writeFileSync(log, "");
+  const real = spawnSync("sh", ["-c", "command -v python3"], { encoding: "utf8" }).stdout.trim();
+  writeFileSync(join(bin, "python3"), `#!/bin/sh\necho x >> '${log}'\nreal='${real}'\n${extra}\nexec "$real" "$@"\n`);
+  chmodSync(join(bin, "python3"), 0o755);
+  const previous = process.env.PATH;
+  process.env.PATH = `${bin}:${previous}`;
+  try {
+    run();
+  } finally {
+    process.env.PATH = previous;
+  }
+  return readFileSync(log, "utf8").length / 2;
+}
+
+const ONE_JOB = workflow("  a:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - run: echo\n");
+const composite = (uses, before = "") => `${before}runs:\n  using: composite\n  steps:\n    - uses: ${uses}\n`;
+
+test("a YAML parse error names the line in the file, or none (.github#504)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/a.yml", "on: push\njobs:\n  a: b: c\n");
+  write(root, ".github/workflows/b.yml", `on: push\n${"# x\n".repeat(20)}jobs: *none\n`);
+  // Errors with no line of their own: a value that is no date, and a list in itself.
+  write(root, ".github/workflows/c.yml", "on: push\nx: 2026-13-45\n");
+  write(root, ".github/workflows/d.yml", "on: push\nx: &x [*x]\n");
+  write(root, "actions/a/action.yml", "name: a\nruns:\n  using: composite\n  steps:\n    - run: |\n        x\n   bad: y\n");
+  const { errors, warnings } = checkCallerContract(root);
+  assert.deepEqual(errors.map((e) => e.message), [
+    "YAML parse error in .github/workflows/a.yml at line 3",
+    "YAML parse error in .github/workflows/b.yml at line 22",
+    "YAML parse error in .github/workflows/c.yml",
+    "YAML parse error in .github/workflows/d.yml",
+  ]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /^YAML parse error in actions\/a\/action\.yml at line 7 \(/);
+});
+
+test("the reader's errors never quote the file (.github#504)", () => {
+  for (const text of ["owntext: .nan\n", "owntext: .inf\n", "owntext: a: b\n", "owntext: 2026-13-45\n"]) {
+    assert.throws(() => loadYaml(text), { message: "YAML parse error" }, text);
+  }
+});
+
+test("many action and workflow files share a few Python starts (.github#488)", () => {
+  const root = tempRoot();
+  for (let i = 0; i < 450; i += 1) write(root, `actions/a${i}/action.yml`, composite(`o/r${i}@v1`));
+  for (let i = 0; i < 20; i += 1) write(root, `.github/workflows/w${i}.yml`, ONE_JOB);
+  let result;
+  const starts = countPython(() => {
+    result = checkCallerContract(root);
+  });
+  assert.equal(result.files.length, 470);
+  assert.equal(result.warnings.length, 450);
+  assert.ok(starts >= 1 && starts <= 5, `${starts} Python starts`);
+});
+
+test("files read together are reported as when read alone (.github#488)", () => {
+  const texts = [
+    composite("o/a@v1"),
+    "a: [\n",
+    "",
+    "- a\n",
+    composite("o/nan@v1", "x: .nan\n"),
+    composite("o/self@v1", "x: &x [*x]\n"),
+    composite("o/crlf@v1").replaceAll("\n", "\r\n"),
+    composite("o/cr@v1").replaceAll("\n", "\r"),
+    composite('"o/é\u2028@v1"', "2026-01-01: 2026-01-02\n"),
+    composite("o/two@v1", "---\na: 1\n---\n"),
+    // More JSON than loadYaml accepts.
+    composite("o/long@v1", `x: ${"é".repeat(200000)}\n`),
+    composite("docker://x:1"),
+  ];
+  const name = (i) => `actions/a${String(i).padStart(2, "0")}/action.yml`;
+  const alone = texts.flatMap((text, i) => {
+    const root = tempRoot();
+    write(root, ".github/workflows/ci.yml", ONE_JOB);
+    write(root, name(i), text);
+    return checkCallerContract(root).warnings;
+  });
+  assert.equal(alone.length, texts.length);
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", ONE_JOB);
+  texts.forEach((text, i) => write(root, name(i), text));
+  assert.deepEqual(checkCallerContract(root).warnings, alone);
+
+  // A Python that stops part way: the files it did not reach are read alone.
+  const starts = countPython(() => {
+    assert.deepEqual(checkCallerContract(root).warnings, alone);
+  }, `case "$3" in *"for text in"*) '${process.execPath}' -e 'process.stdout.write("{\\"runs\\"")'; exit 137 ;; esac`);
+  assert.equal(starts, 1 + 1 + texts.length);
+});
+
+test("a file whose JSON is over the limit is not built in memory (.github#488)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", ONE_JOB);
+  write(root, "actions/a/action.yml", composite("o/a@v1"));
+  write(root, "actions/b/action.yml", `x: &x ${"y".repeat(20_000)}\nz: [${Array(10_000).fill("*x").join(", ")}]\n${composite("o/b@v1")}`);
+  write(root, "actions/c/action.yml", composite("o/c@v1"));
+  const peak = join(root, "peak");
+  countPython(() => {
+    assert.deepEqual(
+      checkCallerContract(root).warnings.map((w) => w.rule),
+      ["unpinned-uses", "yaml-parse", "unpinned-uses"],
+    );
+  }, `case "$3" in *"for text in"*) exec "$real" -I -c "$3
+import resource
+open('${peak}', 'w').write(str(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss))" ;; esac`);
+  // About 200 MB of JSON; Python alone takes about 20 MB.
+  assert.ok(Number(readFileSync(peak, "utf8")) < 100_000, `peak ${readFileSync(peak, "utf8")} KB`);
+});
+
+test("output over the limit is refused, also when Python ends with 0 (.github#488)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", ONE_JOB);
+  countPython(() => {
+    assert.deepEqual(checkCallerContract(root).errors.map((e) => e.message), ["YAML parse error in .github/workflows/ci.yml"]);
+  }, "trap 'exit 0' TERM; head -c 1100000 /dev/zero | tr '\\0' 1; sleep 1; exit 0");
+});
+
+test("files whose JSON is long together are still all checked (.github#488)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", ONE_JOB);
+  const long = `x: &x ${"y".repeat(9_000)}\nz: [${Array(100).fill("*x").join(", ")}]\n`;
+  for (let i = 0; i < 12; i += 1) write(root, `actions/a${i}/action.yml`, composite(`o/r${i}@v1`, long));
+  let warnings;
+  const starts = countPython(() => {
+    ({ warnings } = checkCallerContract(root));
+  });
+  assert.equal(new Set(warnings.map((w) => w.message.match(/o\/r\d+@v1/)[0])).size, 12);
+  // The workflow, then two batches: one stops at about 8 MB.
+  assert.equal(starts, 1 + 2);
+});
+
+test("an action named by many steps is not read once per step (.github#488)", () => {
+  const root = tempRoot();
+  const steps = ["./t/a", ...Array(2000).fill("./t/b")].map((uses) => `      - uses: ${uses}\n`).join("");
+  write(root, ".github/workflows/ci.yml", workflow(`  a:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n${steps}`));
+  for (const name of ["a", "b"]) write(root, `t/${name}/action.yml`, composite(`o/${name}@v1`));
+  const { readFileSync: read } = fs;
+  let reads = 0;
+  fs.readFileSync = (path, ...rest) => {
+    if (String(path).endsWith("/t/b/action.yml")) reads += 1;
+    return read(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.equal(checkCallerContract(root).warnings.length, 2);
+  } finally {
+    fs.readFileSync = read;
+    syncBuiltinESMExports();
+  }
+  assert.ok(reads >= 1 && reads <= 2, `${reads} reads`);
+});
+
+test("many folders deep in the tree do not make the check slow (.github#488)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", ONE_JOB);
+  const deep = join(root, "actions", ...Array(1200).fill("d"));
+  for (let i = 0; i < 800; i += 1) mkdirSync(join(deep, `s${i}`), { recursive: true });
+  write(root, `actions${"/d".repeat(1200)}/s799/action.yml`, composite("o/a@v1"));
+  const ms = cpuMs(() => assert.equal(checkCallerContract(root).warnings.length, 1), 8000);
+  assert.ok(ms < 8000, `${ms} ms of CPU time`);
+});
+
 test("isolated python ignores caller yaml.py", () => {
   const root = tempRoot();
   write(root, "yaml.py", "raise SystemExit('hijacked-yaml-import')\n");
@@ -934,7 +1189,7 @@ test("main() --help exits 0", () => {
 // (workflow-command.mjs) reads the log as the runner does.
 
 test("a thrown error prints one encoded ::error:: line, not a raw report", () => {
-  const root = join(mkdtempSync(join(tmpdir(), "caller-contract-")), "x\r\n::stop-commands::y%");
+  const root = join(tempRoot(), "x\r\n::stop-commands::y%");
   mkdirSync(join(root, ".github"), { recursive: true });
   writeFileSync(join(root, ".github/workflows"), ""); // a file, so reading the folder throws
   const cli = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });

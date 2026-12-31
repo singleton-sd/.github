@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Publish a built marketing site to the root of the gh-pages branch and keep
 # the preview folder (.github#126). pages-deploy-production.yml runs it; it
-# needs git and coreutils only.
+# needs git and the usual shell tools only.
 #
 # The preview folder input is checked before anything is cloned or pushed:
 # an empty value would be an empty clean-exclude, which deletes every PR
@@ -72,18 +72,20 @@ fi
 [ -n "${SITE_DIST}" ] || fail "SITE_DIST is not set."
 [ -d "${SITE_DIST}" ] || fail "The built site ${SITE_DIST} is not a directory. Did the build upload the artifact?"
 [ -f "${SITE_DIST}/index.html" ] || fail "The built site has no index.html at its root."
-links="$(find "${SITE_DIST}" -type l -print | head -n 5)"
+# sed, not head: head stops reading after 5 lines, and with many more find then
+# fails on the closed pipe and the message is lost (.github#495).
+links="$(find "${SITE_DIST}" -type l -print | sed -n '1,5p')"
 if [ -n "${links}" ]; then
   fail "The built site holds symlinks, which production deploys refuse: ${links//$'\n'/, }"
 fi
 # A .git entry anywhere (any case: macOS runners fold it) would replace the deploy clone's git config (hooks,
 # gpg.program, ...) while the token is in the environment, or become a gitlink.
-gits="$(find "${SITE_DIST}" -iname .git -print | head -n 5)"
+gits="$(find "${SITE_DIST}" -iname .git -print | sed -n '1,5p')"
 if [ -n "${gits}" ]; then
   fail "The built site holds .git entries, which production deploys refuse: ${gits//$'\n'/, }"
 fi
 # .gitattributes could rewrite file bytes (eol, working-tree-encoding) on add.
-attrs="$(find "${SITE_DIST}" -iname .gitattributes -print | head -n 5)"
+attrs="$(find "${SITE_DIST}" -iname .gitattributes -print | sed -n '1,5p')"
 if [ -n "${attrs}" ]; then
   fail "The built site holds .gitattributes files, which production deploys refuse: ${attrs//$'\n'/, }"
 fi
