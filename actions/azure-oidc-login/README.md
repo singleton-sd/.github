@@ -60,9 +60,12 @@ exported to `GITHUB_ENV`.
 
 - A name under `always_refused` (such as `PREFIX` or `NODE_OPTIONS`), or one a
   tool reads its options from, fails.
-- A name that is not listed, a name marked `literal` (such as `GH_REPO`) and an
-  `id` name (such as `AZURE_CLIENT_ID`) whose value is not a GUID print a
-  warning and are still exported. A later release refuses them (.github#443).
+- A name that is not listed, a name marked `literal` (such as `GH_REPO`, which
+  the workflow sets itself) and an `id` name (such as `AZURE_CLIENT_ID`) whose
+  value is not a GUID fail too (.github#443).
+
+Every name and value is checked before the first export, so when one fails, no
+secret reaches `GITHUB_ENV`.
 
 Add a name by PR in singleton-sd/.github, with the reason.
 

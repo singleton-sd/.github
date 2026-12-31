@@ -58,17 +58,16 @@ validate_env_name() {
   if [ "${WRITE_TO}" != env ]; then
     return
   fi
-  # .github#440: one allowlist of env names for jobs that hold a write token. An always_refused name fails now. What
-  # this list newly refuses otherwise (an unlisted name, a literal one, an id value that is not a GUID) warns for one
-  # release, then fails (Pato, 30 Dec 2026: warn, then refuse; .github#443). The file is read from beside this script
-  # only, never from a path the caller sets.
+  # .github#440: one allowlist of env names for jobs that hold a write token. An always_refused name, an unlisted one,
+  # a literal one and (below, once read) an id value that is not a GUID all fail, before anything is exported
+  # (.github#443). The file is read from beside this script only, never from a path the caller sets.
   # A listed name still goes through the tool-options check below: the allowlist only adds refusals.
   local unlisted=false
   case "$(allowlist_status "$n")" in
     listed:opaque-secret) ;;
     listed:id) ID_NAMES="${ID_NAMES}${n} " ;;
     listed:literal)
-      echo "::warning::ENV_NAME '${n}' takes a literal value from workflow text only (singleton-sd/.github scripts/env-allowlist.json). A later release refuses it from Key Vault (.github#443): set it in the workflow instead." >&2
+      fail "ENV_NAME '${n}' takes a literal value from workflow text only (singleton-sd/.github scripts/env-allowlist.json), never from Key Vault: set it in the workflow instead."
       ;;
     listed:*) fail "ENV_NAME '${n}' has a value kind in scripts/env-allowlist.json that azure-kv-read.sh does not handle." ;;
     refused) fail "ENV_NAME '${n}' is refused by scripts/env-allowlist.json; pick another name." ;;
@@ -80,7 +79,7 @@ validate_env_name() {
     fail "ENV_NAME '${n}' is a name a tool reads its options from; pick another name."
   fi
   if [ "$unlisted" = true ]; then
-    echo "::warning::ENV_NAME '${n}' is not in singleton-sd/.github scripts/env-allowlist.json. A later release refuses it (.github#443): add it there by PR, with the reason." >&2
+    fail "ENV_NAME '${n}' is not in singleton-sd/.github scripts/env-allowlist.json: add it there by PR, with the reason."
   fi
 }
 
@@ -89,7 +88,7 @@ ALLOWLIST_FILE="$(cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)/env-
 # Pinned so the list can't change without a review of this script. It catches drift, not an attacker: a step that can
 # write to this directory can rewrite the script too. Change the list and this pin together; azure-kv-read.test.sh
 # checks they match.
-ALLOWLIST_SHA256=77e239f99420725b90f8fae458e59b28ebf4b68b58668df273bd3f32dbbdde3b
+ALLOWLIST_SHA256=27e4c181cb3b3c0d7adb5aa2a80aa89780481997326822483e78fc74b0d0bacb
 ID_NAMES=" "
 # Prints listed:<value kind>, refused or unlisted for one name; exits non-zero if the file is missing, malformed or
 # does not match the pin.
@@ -182,6 +181,9 @@ if [ "${#env_names[@]}" -eq 0 ]; then
   fail "secrets mapping is empty."
 fi
 
+# Read and check every value first, then export: a value that fails leaves nothing in GITHUB_ENV for a later step that
+# runs anyway (if: always()) (.github#443).
+values=()
 for i in "${!env_names[@]}"; do
   env_name="${env_names[$i]}"
   secret_name="${secret_names[$i]}"
@@ -205,10 +207,14 @@ for i in "${!env_names[@]}"; do
     fail "Key Vault secret '${secret_name}' in vault '${KEY_VAULT_NAME}' is empty."
   fi
   if [[ "$ID_NAMES" == *" ${env_name} "* ]] && [[ ! "$value" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]]; then
-    echo "::warning::Key Vault secret '${secret_name}' for ${env_name} is not a GUID. A later release refuses it (.github#443)." >&2
+    fail "Key Vault secret '${secret_name}' for ${env_name} is not a GUID (singleton-sd/.github scripts/env-allowlist.json)."
   fi
-  export_env "$env_name" "$value"
-  echo "Read Key Vault secret name ${secret_name} from vault ${KEY_VAULT_NAME}."
+  values+=("$value")
+done
+
+for i in "${!env_names[@]}"; do
+  export_env "${env_names[$i]}" "${values[$i]}"
+  echo "Read Key Vault secret name ${secret_names[$i]} from vault ${KEY_VAULT_NAME}."
 done
 
 {
