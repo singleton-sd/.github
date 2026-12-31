@@ -172,5 +172,7 @@ true|X|256|Expected 1 to 255
 true|X|1.5|Expected 1 to 255
 true|X|-1|Expected 1 to 255
 CASES
+if out="$(image_guard true $'X must be set\n' 1)"; then fail "accepted a text of two lines"; fi
+grep -F "must be one line" <<<"$out" >/dev/null || fail "two lines: $out"
 
 echo "OK app-verify-guard"

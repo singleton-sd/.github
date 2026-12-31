@@ -70,6 +70,9 @@ fail_code="${IMAGE_SMOKE_FAIL_CODE:-1}"
 if [ -n "$fail_text" ] && [ "${IMAGE_SMOKE:-false}" != true ]; then
   fail "image_smoke_fail_text needs image_smoke: true."
 fi
+if [[ "$fail_text" == *$'\n'* ]]; then
+  fail "image_smoke_fail_text must be one line."
+fi
 if [ -z "$fail_text" ] && [ "$fail_code" != 1 ]; then
   fail "image_smoke_fail_code needs image_smoke_fail_text."
 fi

@@ -134,7 +134,7 @@ on:
           With image_smoke (.github#457): also run the image as its own user,
           with no configuration and no network, and fail unless it exits
           with image_smoke_fail_code within 120 seconds and its output
-          contains this text, for example "MY_SERVICE must be set". Empty
+          contains this text (one line), for example "MY_SERVICE must be set". Empty
           (the default): not checked. An error without image_smoke.
         type: string
         default: ""
@@ -618,14 +618,26 @@ jobs:
           cid="$(docker create --pull never --platform linux/arm64 --network none \
             --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
-          docker start "$cid" >/dev/null
-          if ! code="$(timeout 120 docker wait "$cid")"; then
+          # The image's output must not run workflow commands or hide ours.
+          show_logs() {
+            local stop
+            stop="$(cat /proc/sys/kernel/random/uuid)"
+            echo "::stop-commands::${stop}"
             docker logs --tail 50 "$cid" 2>&1 || true
+            printf '\n::%s::\n' "$stop"
+          }
+          docker start "$cid" >/dev/null
+          rc=0
+          code="$(timeout 120 docker wait "$cid")" || rc=$?
+          show_logs
+          if [ "$rc" -eq 124 ]; then
             echo "::error::the image did not exit within 120 seconds without configuration."
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::docker wait failed (exit ${rc})."
             exit 1
           fi
           logs="$(docker logs "$cid" 2>&1 | tr -d '\000')"
-          docker logs --tail 50 "$cid" 2>&1
           if [ "$code" != "$FAIL_CODE" ]; then
             echo "::error::without configuration the image exited with ${code}, expected image_smoke_fail_code ${FAIL_CODE}."
             exit 1
@@ -1066,14 +1078,26 @@ jobs:
           cid="$(docker create --pull never --platform linux/arm64 --network none \
             --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
-          docker start "$cid" >/dev/null
-          if ! code="$(timeout 120 docker wait "$cid")"; then
+          # The image's output must not run workflow commands or hide ours.
+          show_logs() {
+            local stop
+            stop="$(cat /proc/sys/kernel/random/uuid)"
+            echo "::stop-commands::${stop}"
             docker logs --tail 50 "$cid" 2>&1 || true
+            printf '\n::%s::\n' "$stop"
+          }
+          docker start "$cid" >/dev/null
+          rc=0
+          code="$(timeout 120 docker wait "$cid")" || rc=$?
+          show_logs
+          if [ "$rc" -eq 124 ]; then
             echo "::error::the image did not exit within 120 seconds without configuration."
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::docker wait failed (exit ${rc})."
             exit 1
           fi
           logs="$(docker logs "$cid" 2>&1 | tr -d '\000')"
-          docker logs --tail 50 "$cid" 2>&1
           if [ "$code" != "$FAIL_CODE" ]; then
             echo "::error::without configuration the image exited with ${code}, expected image_smoke_fail_code ${FAIL_CODE}."
             exit 1
@@ -1514,14 +1538,26 @@ jobs:
           cid="$(docker create --pull never --platform linux/arm64 --network none \
             --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
-          docker start "$cid" >/dev/null
-          if ! code="$(timeout 120 docker wait "$cid")"; then
+          # The image's output must not run workflow commands or hide ours.
+          show_logs() {
+            local stop
+            stop="$(cat /proc/sys/kernel/random/uuid)"
+            echo "::stop-commands::${stop}"
             docker logs --tail 50 "$cid" 2>&1 || true
+            printf '\n::%s::\n' "$stop"
+          }
+          docker start "$cid" >/dev/null
+          rc=0
+          code="$(timeout 120 docker wait "$cid")" || rc=$?
+          show_logs
+          if [ "$rc" -eq 124 ]; then
             echo "::error::the image did not exit within 120 seconds without configuration."
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::docker wait failed (exit ${rc})."
             exit 1
           fi
           logs="$(docker logs "$cid" 2>&1 | tr -d '\000')"
-          docker logs --tail 50 "$cid" 2>&1
           if [ "$code" != "$FAIL_CODE" ]; then
             echo "::error::without configuration the image exited with ${code}, expected image_smoke_fail_code ${FAIL_CODE}."
             exit 1
@@ -1971,14 +2007,26 @@ jobs:
           cid="$(docker create --pull never --platform linux/arm64 --network none \
             --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
-          docker start "$cid" >/dev/null
-          if ! code="$(timeout 120 docker wait "$cid")"; then
+          # The image's output must not run workflow commands or hide ours.
+          show_logs() {
+            local stop
+            stop="$(cat /proc/sys/kernel/random/uuid)"
+            echo "::stop-commands::${stop}"
             docker logs --tail 50 "$cid" 2>&1 || true
+            printf '\n::%s::\n' "$stop"
+          }
+          docker start "$cid" >/dev/null
+          rc=0
+          code="$(timeout 120 docker wait "$cid")" || rc=$?
+          show_logs
+          if [ "$rc" -eq 124 ]; then
             echo "::error::the image did not exit within 120 seconds without configuration."
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::docker wait failed (exit ${rc})."
             exit 1
           fi
           logs="$(docker logs "$cid" 2>&1 | tr -d '\000')"
-          docker logs --tail 50 "$cid" 2>&1
           if [ "$code" != "$FAIL_CODE" ]; then
             echo "::error::without configuration the image exited with ${code}, expected image_smoke_fail_code ${FAIL_CODE}."
             exit 1
