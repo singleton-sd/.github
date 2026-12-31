@@ -310,6 +310,9 @@ jobs:
       - name: Test app-verify image secret check
         run: bash scripts/image-secret-check.test.sh
 
+      - name: Test app-verify's image fail check and redis-server (.github#457)
+        run: bash scripts/app-verify-image-fail.test.sh
+
       - name: Test Redis image pin (lib-publish matches app-verify)
         run: bash scripts/redis-image-pin.test.sh
 

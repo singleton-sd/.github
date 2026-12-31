@@ -63,4 +63,21 @@ check_workspace_path dockerfile "${wd%/}/${DOCKERFILE:-Dockerfile}"
 check_relative_path context "${CONTEXT:-.}"
 check_workspace_path context "${wd%/}/${CONTEXT:-.}"
 
+# .github#457: the check runs only with image_smoke. Without it, fail instead
+# of leaving out a check the caller asked for.
+fail_text="${IMAGE_SMOKE_FAIL_TEXT:-}"
+fail_code="${IMAGE_SMOKE_FAIL_CODE:-1}"
+if [ -n "$fail_text" ] && [ "${IMAGE_SMOKE:-false}" != true ]; then
+  fail "image_smoke_fail_text needs image_smoke: true."
+fi
+if [[ "$fail_text" == *$'\n'* ]]; then
+  fail "image_smoke_fail_text must be one line."
+fi
+if [ -z "$fail_text" ] && [ "$fail_code" != 1 ]; then
+  fail "image_smoke_fail_code needs image_smoke_fail_text."
+fi
+if [[ ! "$fail_code" =~ ^[1-9][0-9]{0,2}$ ]] || [ "$fail_code" -gt 255 ]; then
+  fail "Invalid image_smoke_fail_code '${fail_code}'. Expected 1 to 255."
+fi
+
 echo "OK app-verify inputs"

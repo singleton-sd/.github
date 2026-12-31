@@ -103,6 +103,15 @@ on:
           on the job.
         type: boolean
         default: false
+      redis_server:
+        description: >-
+          Put a redis-server binary (8.2, from an image pinned by digest) on
+          PATH, for tests that start and stop their own servers
+          (.github#457). Independent of redis, which starts a service
+          container. Needs Docker, so in private repos the job follows
+          docker_runs_on.
+        type: boolean
+        default: false
       docker:
         description: >-
           The verify job needs a Docker engine (Testcontainers, docker compose,
@@ -120,6 +129,19 @@ on:
           QEMU container (.github#120).
         type: boolean
         default: false
+      image_smoke_fail_text:
+        description: >-
+          With image_smoke (.github#457): also run the image as its own user,
+          with no configuration and no network, and fail unless it exits
+          with image_smoke_fail_code within 120 seconds and its output
+          contains this text (one line), for example "MY_SERVICE must be set". Empty
+          (the default): not checked. An error without image_smoke.
+        type: string
+        default: ""
+      image_smoke_fail_code:
+        description: Exit code that image_smoke_fail_text expects (1 to 255)
+        type: number
+        default: 1
       dockerfile:
         description: Dockerfile path relative to working_directory
         type: string
@@ -238,7 +260,7 @@ jobs:
     name: verify
     needs: changes
     if: ${{ !cancelled() && !inputs.redis && !inputs.postgres && needs.changes.outputs.docs_only != 'true' }}
-    runs-on: ${{ fromJSON((inputs.image_smoke || inputs.docker) && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON((inputs.image_smoke || inputs.docker || inputs.redis_server) && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify
@@ -298,6 +320,9 @@ jobs:
           TEST_SCRIPT: ${{ inputs.test_script }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
+          IMAGE_SMOKE: ${{ inputs.image_smoke }}
+          IMAGE_SMOKE_FAIL_TEXT: ${{ inputs.image_smoke_fail_text }}
+          IMAGE_SMOKE_FAIL_CODE: ${{ inputs.image_smoke_fail_code }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-guard.sh"
 
       # .github#60: opt-in; plain bash, before the install and caller code.
@@ -307,6 +332,10 @@ jobs:
           TEMPLATE_REPO: ${{ inputs.template_version_check }}
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/template-version-check.sh"
+
+      - name: Provide redis-server on PATH
+        if: ${{ inputs.redis_server }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-redis-server.sh"
 
       - name: Set up pnpm and Node
         id: setup
@@ -575,6 +604,50 @@ jobs:
           fi
           echo "OK linux/arm64 image architecture ${arch}"
 
+      # .github#457: opt-in. Inline on purpose, like the smoke step: repo code
+      # could have rewritten the helper copy.
+      - name: Image must refuse to start without configuration
+        if: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
+        env:
+          FAIL_TEXT: ${{ inputs.image_smoke_fail_text }}
+          FAIL_CODE: ${{ inputs.image_smoke_fail_code }}
+        run: |
+          set -euo pipefail
+          # Created, started and awaited in separate steps: a Docker error
+          # can't pass as the image's own exit code.
+          cid="$(docker create --pull never --platform linux/arm64 --network none \
+            --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          # The image's output must not run workflow commands or hide ours.
+          show_logs() {
+            local stop
+            stop="$(cat /proc/sys/kernel/random/uuid)"
+            echo "::stop-commands::${stop}"
+            docker logs --tail 50 "$cid" 2>&1 || true
+            printf '\n::%s::\n' "$stop"
+          }
+          docker start "$cid" >/dev/null
+          rc=0
+          code="$(timeout 120 docker wait "$cid")" || rc=$?
+          show_logs
+          if [ "$rc" -eq 124 ]; then
+            echo "::error::the image did not exit within 120 seconds without configuration."
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::docker wait failed (exit ${rc})."
+            exit 1
+          fi
+          logs="$(docker logs "$cid" 2>&1 | tr -d '\000')"
+          if [ "$code" != "$FAIL_CODE" ]; then
+            echo "::error::without configuration the image exited with ${code}, expected image_smoke_fail_code ${FAIL_CODE}."
+            exit 1
+          fi
+          if [[ "$logs" != *"$FAIL_TEXT"* ]]; then
+            echo "::error::without configuration the image's output does not contain image_smoke_fail_text."
+            exit 1
+          fi
+          echo "OK the image refuses to start without configuration (exit ${code})"
+
       - name: Write job summary
         if: always()
         env:
@@ -594,6 +667,8 @@ jobs:
           REDIS: ${{ inputs.redis }}
           POSTGRES: ${{ inputs.postgres }}
           IMAGE_SMOKE: ${{ inputs.image_smoke }}
+          IMAGE_FAIL_CHECK: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
+          REDIS_SERVER: ${{ inputs.redis_server }}
         run: |
           set -euo pipefail
           ran_or_skip() {
@@ -626,6 +701,8 @@ jobs:
             ran_or_skip redis "$REDIS"
             ran_or_skip postgres "$POSTGRES"
             ran_or_skip image_smoke "$IMAGE_SMOKE"
+            ran_or_skip image_fail_check "$IMAGE_FAIL_CHECK"
+            ran_or_skip redis_server "$REDIS_SERVER"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Restore shared actions checkout
@@ -703,6 +780,9 @@ jobs:
           TEST_SCRIPT: ${{ inputs.test_script }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
+          IMAGE_SMOKE: ${{ inputs.image_smoke }}
+          IMAGE_SMOKE_FAIL_TEXT: ${{ inputs.image_smoke_fail_text }}
+          IMAGE_SMOKE_FAIL_CODE: ${{ inputs.image_smoke_fail_code }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-guard.sh"
 
       # .github#60: opt-in; plain bash, before the install and caller code.
@@ -712,6 +792,10 @@ jobs:
           TEMPLATE_REPO: ${{ inputs.template_version_check }}
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/template-version-check.sh"
+
+      - name: Provide redis-server on PATH
+        if: ${{ inputs.redis_server }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-redis-server.sh"
 
       - name: Set up pnpm and Node
         id: setup
@@ -980,6 +1064,50 @@ jobs:
           fi
           echo "OK linux/arm64 image architecture ${arch}"
 
+      # .github#457: opt-in. Inline on purpose, like the smoke step: repo code
+      # could have rewritten the helper copy.
+      - name: Image must refuse to start without configuration
+        if: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
+        env:
+          FAIL_TEXT: ${{ inputs.image_smoke_fail_text }}
+          FAIL_CODE: ${{ inputs.image_smoke_fail_code }}
+        run: |
+          set -euo pipefail
+          # Created, started and awaited in separate steps: a Docker error
+          # can't pass as the image's own exit code.
+          cid="$(docker create --pull never --platform linux/arm64 --network none \
+            --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          # The image's output must not run workflow commands or hide ours.
+          show_logs() {
+            local stop
+            stop="$(cat /proc/sys/kernel/random/uuid)"
+            echo "::stop-commands::${stop}"
+            docker logs --tail 50 "$cid" 2>&1 || true
+            printf '\n::%s::\n' "$stop"
+          }
+          docker start "$cid" >/dev/null
+          rc=0
+          code="$(timeout 120 docker wait "$cid")" || rc=$?
+          show_logs
+          if [ "$rc" -eq 124 ]; then
+            echo "::error::the image did not exit within 120 seconds without configuration."
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::docker wait failed (exit ${rc})."
+            exit 1
+          fi
+          logs="$(docker logs "$cid" 2>&1 | tr -d '\000')"
+          if [ "$code" != "$FAIL_CODE" ]; then
+            echo "::error::without configuration the image exited with ${code}, expected image_smoke_fail_code ${FAIL_CODE}."
+            exit 1
+          fi
+          if [[ "$logs" != *"$FAIL_TEXT"* ]]; then
+            echo "::error::without configuration the image's output does not contain image_smoke_fail_text."
+            exit 1
+          fi
+          echo "OK the image refuses to start without configuration (exit ${code})"
+
       - name: Write job summary
         if: always()
         env:
@@ -999,6 +1127,8 @@ jobs:
           REDIS: ${{ inputs.redis }}
           POSTGRES: ${{ inputs.postgres }}
           IMAGE_SMOKE: ${{ inputs.image_smoke }}
+          IMAGE_FAIL_CHECK: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
+          REDIS_SERVER: ${{ inputs.redis_server }}
         run: |
           set -euo pipefail
           ran_or_skip() {
@@ -1031,6 +1161,8 @@ jobs:
             ran_or_skip redis "$REDIS"
             ran_or_skip postgres "$POSTGRES"
             ran_or_skip image_smoke "$IMAGE_SMOKE"
+            ran_or_skip image_fail_check "$IMAGE_FAIL_CHECK"
+            ran_or_skip redis_server "$REDIS_SERVER"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Restore shared actions checkout
@@ -1108,6 +1240,9 @@ jobs:
           TEST_SCRIPT: ${{ inputs.test_script }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
+          IMAGE_SMOKE: ${{ inputs.image_smoke }}
+          IMAGE_SMOKE_FAIL_TEXT: ${{ inputs.image_smoke_fail_text }}
+          IMAGE_SMOKE_FAIL_CODE: ${{ inputs.image_smoke_fail_code }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-guard.sh"
 
       # .github#60: opt-in; plain bash, before the install and caller code.
@@ -1117,6 +1252,10 @@ jobs:
           TEMPLATE_REPO: ${{ inputs.template_version_check }}
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/template-version-check.sh"
+
+      - name: Provide redis-server on PATH
+        if: ${{ inputs.redis_server }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-redis-server.sh"
 
       - name: Set up pnpm and Node
         id: setup
@@ -1385,6 +1524,50 @@ jobs:
           fi
           echo "OK linux/arm64 image architecture ${arch}"
 
+      # .github#457: opt-in. Inline on purpose, like the smoke step: repo code
+      # could have rewritten the helper copy.
+      - name: Image must refuse to start without configuration
+        if: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
+        env:
+          FAIL_TEXT: ${{ inputs.image_smoke_fail_text }}
+          FAIL_CODE: ${{ inputs.image_smoke_fail_code }}
+        run: |
+          set -euo pipefail
+          # Created, started and awaited in separate steps: a Docker error
+          # can't pass as the image's own exit code.
+          cid="$(docker create --pull never --platform linux/arm64 --network none \
+            --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          # The image's output must not run workflow commands or hide ours.
+          show_logs() {
+            local stop
+            stop="$(cat /proc/sys/kernel/random/uuid)"
+            echo "::stop-commands::${stop}"
+            docker logs --tail 50 "$cid" 2>&1 || true
+            printf '\n::%s::\n' "$stop"
+          }
+          docker start "$cid" >/dev/null
+          rc=0
+          code="$(timeout 120 docker wait "$cid")" || rc=$?
+          show_logs
+          if [ "$rc" -eq 124 ]; then
+            echo "::error::the image did not exit within 120 seconds without configuration."
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::docker wait failed (exit ${rc})."
+            exit 1
+          fi
+          logs="$(docker logs "$cid" 2>&1 | tr -d '\000')"
+          if [ "$code" != "$FAIL_CODE" ]; then
+            echo "::error::without configuration the image exited with ${code}, expected image_smoke_fail_code ${FAIL_CODE}."
+            exit 1
+          fi
+          if [[ "$logs" != *"$FAIL_TEXT"* ]]; then
+            echo "::error::without configuration the image's output does not contain image_smoke_fail_text."
+            exit 1
+          fi
+          echo "OK the image refuses to start without configuration (exit ${code})"
+
       - name: Write job summary
         if: always()
         env:
@@ -1404,6 +1587,8 @@ jobs:
           REDIS: ${{ inputs.redis }}
           POSTGRES: ${{ inputs.postgres }}
           IMAGE_SMOKE: ${{ inputs.image_smoke }}
+          IMAGE_FAIL_CHECK: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
+          REDIS_SERVER: ${{ inputs.redis_server }}
         run: |
           set -euo pipefail
           ran_or_skip() {
@@ -1436,6 +1621,8 @@ jobs:
             ran_or_skip redis "$REDIS"
             ran_or_skip postgres "$POSTGRES"
             ran_or_skip image_smoke "$IMAGE_SMOKE"
+            ran_or_skip image_fail_check "$IMAGE_FAIL_CHECK"
+            ran_or_skip redis_server "$REDIS_SERVER"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Restore shared actions checkout
@@ -1522,6 +1709,9 @@ jobs:
           TEST_SCRIPT: ${{ inputs.test_script }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
+          IMAGE_SMOKE: ${{ inputs.image_smoke }}
+          IMAGE_SMOKE_FAIL_TEXT: ${{ inputs.image_smoke_fail_text }}
+          IMAGE_SMOKE_FAIL_CODE: ${{ inputs.image_smoke_fail_code }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-guard.sh"
 
       # .github#60: opt-in; plain bash, before the install and caller code.
@@ -1531,6 +1721,10 @@ jobs:
           TEMPLATE_REPO: ${{ inputs.template_version_check }}
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/template-version-check.sh"
+
+      - name: Provide redis-server on PATH
+        if: ${{ inputs.redis_server }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-redis-server.sh"
 
       - name: Set up pnpm and Node
         id: setup
@@ -1799,6 +1993,50 @@ jobs:
           fi
           echo "OK linux/arm64 image architecture ${arch}"
 
+      # .github#457: opt-in. Inline on purpose, like the smoke step: repo code
+      # could have rewritten the helper copy.
+      - name: Image must refuse to start without configuration
+        if: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
+        env:
+          FAIL_TEXT: ${{ inputs.image_smoke_fail_text }}
+          FAIL_CODE: ${{ inputs.image_smoke_fail_code }}
+        run: |
+          set -euo pipefail
+          # Created, started and awaited in separate steps: a Docker error
+          # can't pass as the image's own exit code.
+          cid="$(docker create --pull never --platform linux/arm64 --network none \
+            --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          # The image's output must not run workflow commands or hide ours.
+          show_logs() {
+            local stop
+            stop="$(cat /proc/sys/kernel/random/uuid)"
+            echo "::stop-commands::${stop}"
+            docker logs --tail 50 "$cid" 2>&1 || true
+            printf '\n::%s::\n' "$stop"
+          }
+          docker start "$cid" >/dev/null
+          rc=0
+          code="$(timeout 120 docker wait "$cid")" || rc=$?
+          show_logs
+          if [ "$rc" -eq 124 ]; then
+            echo "::error::the image did not exit within 120 seconds without configuration."
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::docker wait failed (exit ${rc})."
+            exit 1
+          fi
+          logs="$(docker logs "$cid" 2>&1 | tr -d '\000')"
+          if [ "$code" != "$FAIL_CODE" ]; then
+            echo "::error::without configuration the image exited with ${code}, expected image_smoke_fail_code ${FAIL_CODE}."
+            exit 1
+          fi
+          if [[ "$logs" != *"$FAIL_TEXT"* ]]; then
+            echo "::error::without configuration the image's output does not contain image_smoke_fail_text."
+            exit 1
+          fi
+          echo "OK the image refuses to start without configuration (exit ${code})"
+
       - name: Write job summary
         if: always()
         env:
@@ -1818,6 +2056,8 @@ jobs:
           REDIS: ${{ inputs.redis }}
           POSTGRES: ${{ inputs.postgres }}
           IMAGE_SMOKE: ${{ inputs.image_smoke }}
+          IMAGE_FAIL_CHECK: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
+          REDIS_SERVER: ${{ inputs.redis_server }}
         run: |
           set -euo pipefail
           ran_or_skip() {
@@ -1850,6 +2090,8 @@ jobs:
             ran_or_skip redis "$REDIS"
             ran_or_skip postgres "$POSTGRES"
             ran_or_skip image_smoke "$IMAGE_SMOKE"
+            ran_or_skip image_fail_check "$IMAGE_FAIL_CHECK"
+            ran_or_skip redis_server "$REDIS_SERVER"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Restore shared actions checkout
