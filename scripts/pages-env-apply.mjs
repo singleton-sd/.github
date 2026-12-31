@@ -19,8 +19,8 @@
  * with no values.
  */
 import { appendFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 import { githubEnvBlock, parsePrefixes } from "./app-config-apply.mjs";
+import { runDirectly } from "./run-directly.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 export function parseApplied(raw) {
@@ -103,13 +103,9 @@ export function envBlocks(applied, rawPrefixes, createDelimiter, { publicOnly = 
     .join("");
 }
 
-const isCli =
-  Boolean(process.argv[1]) &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
-
 // .github#311: a thrown error is one encoded ::error:: line, not Node's
 // raw report (message, cause and stack).
-if (isCli) {
+if (runDirectly(import.meta.url)) {
   try {
     const envPath = process.env.GITHUB_ENV;
     if (!envPath) {

@@ -119,3 +119,22 @@ test('classify.mjs runs when started through a symlinked path', async () => {
     assert.match(r.stderr, /Unknown command 'no-such-command'/);
   }
 });
+
+// The same for run.mjs, which release-version.yml starts (.github#506). With
+// no environment it refuses its inputs before it does anything.
+test('run.mjs runs when started through a symlinked path', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { symlinkSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const root = fileURLToPath(new URL('../../..', import.meta.url));
+  const cwd = tempFolder('run-link-');
+  const link = join(cwd, 'repo');
+  symlinkSync(root, link);
+  const [direct, linked] = [root, link].map((folder) => {
+    const r = spawnSync(process.execPath, [join(folder, 'release/semantic/run.mjs')], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH } });
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+  });
+  assert.equal(direct.status, 1, direct.stdout + direct.stderr);
+  assert.match(direct.stdout, /^::error::/);
+  assert.deepEqual(linked, direct);
+});

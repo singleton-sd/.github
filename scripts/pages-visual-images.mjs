@@ -19,8 +19,8 @@
  */
 import { appendFileSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
-import { pathToFileURL } from "node:url";
 import { githubClient, readBaseStatus, readSummary, safeRoute } from "./pages-visual.mjs";
+import { runDirectly } from "./run-directly.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 /** The two screenshots shown for each page, and their width in the comment. */
@@ -299,6 +299,6 @@ export async function main(argv = process.argv.slice(2), env = process.env, api 
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+if (runDirectly(import.meta.url)) {
   process.exitCode = await main();
 }

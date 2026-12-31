@@ -1,0 +1,1 @@
+- **16 more check and helper scripts run when they are started through a symbolic link** (.github#506): they did nothing and reported success when the path to them held a link, such as a linked runner workspace. They now use `runDirectly`, as the release scripts already did (.github#334). Nothing changes for a script started by its real path. Two scripts are left (.github#509).

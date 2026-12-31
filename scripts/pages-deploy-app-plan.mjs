@@ -16,8 +16,7 @@
  * Writes matrix, branch and mode to GITHUB_OUTPUT.
  */
 import { appendFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { runDirectly } from './run-directly.mjs';
 import { errorText, escapeData } from './workflow-command.mjs';
 
 const PROJECT_RE = /^[a-z0-9][a-z0-9-]{0,57}$/;
@@ -88,7 +87,7 @@ function setOutput(name, value) {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (runDirectly(import.meta.url)) {
   try {
     const plan = planDeploy(process.env);
     console.log(

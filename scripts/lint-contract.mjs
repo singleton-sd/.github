@@ -16,8 +16,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { endWith } from "./end-with.mjs";
+import { runDirectly } from "./run-directly.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -105,14 +106,6 @@ const NESTED_PIN_WITH_KEYS = {
   // zizmor github-app: name a permission even on the never-run stub.
   "actions/create-github-app-token": ["permission-contents: write"],
 };
-
-function isMain() {
-  try {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  } catch {
-    return false;
-  }
-}
 
 function listFiles(dir, acc = []) {
   if (!existsSync(dir)) {
@@ -1676,7 +1669,7 @@ function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-if (isMain()) {
+if (runDirectly(import.meta.url)) {
   // A thrown error is one encoded ::error:: line, not Node's raw report with
   // the message and stack (a path from the caller can hold a CR or LF,
   // .github#261).

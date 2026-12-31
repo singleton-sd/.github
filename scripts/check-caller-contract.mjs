@@ -11,8 +11,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { endWith } from "./end-with.mjs";
+import { runDirectly } from "./run-directly.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -22,14 +23,6 @@ const SHA_REF = /^[0-9a-fA-F]{40}$/;
 const MAJOR_REF = /^v[12](?:\.\d+\.\d+)?$/;
 // A docker:// step pinned to an image digest (.github#410, .github#412).
 const DOCKER_DIGEST_USES = /^docker:\/\/[^@\s]+@sha256:[0-9a-f]{64}$/;
-
-function isMain() {
-  try {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  } catch {
-    return false;
-  }
-}
 
 // A YAML date (SINCE: 2026-01-01), as a value or a key, is valid in a
 // workflow and becomes its ISO string instead of a parse error
@@ -905,7 +898,7 @@ export function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-if (isMain()) {
+if (runDirectly(import.meta.url)) {
   // A thrown error is one encoded ::error:: line, not Node's raw report with
   // the message and stack (a path from the caller can hold a CR or LF,
   // .github#261).
