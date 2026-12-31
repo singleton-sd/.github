@@ -190,8 +190,8 @@ jobs:
     if: ${{ !inputs.dry_run }}
     # Holds a packages: write token. Private repos run it on the
     # singleton-token runners, which have no Docker and start fresh for each
-    # job (.github#441). No caller checkout, no
-    # install: the tarball is verified and published with --ignore-scripts.
+    # job (.github#441). No caller checkout, no install: the tarball is
+    # verified and published with --ignore-scripts.
     runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]')) }}
     # Up to about 6 minutes waiting for npmjs's CDN, plus the publish.
     timeout-minutes: 15

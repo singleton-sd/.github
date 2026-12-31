@@ -100,6 +100,7 @@ DOCKER_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci-docker\"]'"
 # uses another pool (.github#484).
 TOKEN_LABELS="'[\"singleton-token\"]'"
 TOKEN_JOBS=" release-version.yml:push lib-publish.yml:tag lib-publish.yml:record lib-publish.yml:publish assets-publish.yml:pages assets-publish-github-packages.yml:github-packages "
+TOKEN_EXPR="inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && ${TOKEN_LABELS} || '[\"ubuntu-latest\"]')"
 token_jobs=0
 SMOKE_DOCKER="(inputs.image_smoke && ${DOCKER_LABELS} || ${HOME_LABELS})"
 bad=0
@@ -114,7 +115,8 @@ for f in .github/workflows/*.yml; do
       token_jobs=$((token_jobs + 1))
       case "$line" in
         *singleton-home-1*|*singleton-ci*|*docker_runs_on*) echo "FAIL $f $job must not fall back to a pool with Docker: $line"; bad=1 ;;
-        *"inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && ${TOKEN_LABELS} || '[\"ubuntu-latest\"]')"*) ;;
+        # The whole line: nothing in front of it can pick another runner.
+        "    runs-on: \${{ fromJSON(${TOKEN_EXPR}) }}"|"    runs-on: \${{ fromJSON((${TOKEN_EXPR})) }}") ;;
         *) echo "FAIL $f $job must default private callers to singleton-token: $line"; bad=1 ;;
       esac
       continue

@@ -98,9 +98,16 @@ runners above until .github#484 decides on each. `app-image.yml` `push` stays
 because it needs Docker on arm64.
 
 A caller's `runs_on` still wins. If the pool is down, these jobs wait. A waiting
-run does not pick up a new `runs_on`, and it holds up the next release: cancel
-it, then start a new run with `runs_on` set (`lib-publish.yml`: with
-`resume_tag` if the tag already exists).
+run, or its failed jobs run again, does not pick up a new `runs_on`, and it
+holds up the next release. Cancel it, set `runs_on` in the caller, then:
+
+- `release-version.yml` `push`: start a new run. Nothing was pushed yet.
+- `lib-publish.yml`: start a normal new run. It finishes the latest tag if that
+  is not published yet. `resume_tag` is only for an older tag whose GitHub
+  Release has a `lib-publish.json` ([lib.md](lib.md)).
+- The assets workflows: the tag exists, so a new run alone publishes nothing.
+  Cut a new release ([Recovering a partial
+  release](assets.md#recovering-a-partial-release)).
 
 Ask for that label alone, `runs-on: [singleton-token]`: with `self-hosted`
 beside it the job never gets a runner. When a repo-local job may use it is in
