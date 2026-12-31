@@ -57,6 +57,19 @@ check "UNSETTLED is not the marker" 1 "$tpl" "$tpl" "UNSETTLED\n" "40-character"
 check "marker not on the first line" 1 "$tpl" "$tpl" "note\nUNSET\n" "40-character"
 check "other repo with a similar name" 1 singleton-sd/react-app-template-2 "$tpl" "UNSET\n" "UNSET marker"
 
+# More lines after the first (.github#491): the result must not depend on a
+# pipe to head, which can close first. A head that always fails stands in.
+mkdir "$tmp/bin"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/head"
+chmod +x "$tmp/bin/head"
+long="$(printf 'x\\n%.0s' $(seq 1 1500))"
+old_path="$PATH"
+PATH="$tmp/bin:$PATH"
+check "many lines after a SHA" 1 singleton-sd/foo-fe "$tpl" "${sha}\n${long}" "40-character"
+check "many lines after the marker, template" 0 "$tpl" "$tpl" "UNSET\n${long}" "UNSET marker in the template itself"
+check "many lines after the marker, copy" 1 singleton-sd/foo-fe "$tpl" "UNSET\n${long}" "UNSET marker"
+PATH="$old_path"
+
 # The input itself is validated.
 for bad in "react-app-template" "a/b/c" "a b/c" "a/b;id" "/x"; do
   check "bad input '${bad}'" 1 singleton-sd/foo-fe "$bad" "${sha}\n" "owner/repo"
