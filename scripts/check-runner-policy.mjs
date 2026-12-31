@@ -54,6 +54,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { listCallerWorkflowFiles, loadYaml } from "./check-caller-contract.mjs";
+import { endWith } from "./end-with.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -785,5 +786,5 @@ if (isMain()) {
     process.stderr.write(`::error::${escapeData(`runner-policy: ${errorText(error)}`)}\n`);
     code = 2;
   }
-  process.exit(code);
+  endWith(code);
 }

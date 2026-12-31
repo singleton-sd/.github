@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { endWith } from "./end-with.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -1685,5 +1686,5 @@ if (isMain()) {
   } catch (err) {
     process.stderr.write(`::error::${escapeData(errorText(err))}\n`);
   }
-  process.exit(code);
+  endWith(code);
 }

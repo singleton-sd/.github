@@ -6,6 +6,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { endWith } from "./end-with.mjs";
 import { errorText, escapeData } from "./workflow-command.mjs";
 
 export const FINDINGS_EXIT_CODE = 2;
@@ -111,4 +112,5 @@ if (isMain()) {
   for (const line of result.printed) {
     process.stdout.write(`${line}\n`);
   }
+  endWith(0);
 }

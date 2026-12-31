@@ -487,6 +487,17 @@ test("#448: links to a parent directory keep their names where the path gets too
   assert.deepEqual(result.warnings.map((w) => w.message.split(" is a symbolic link to a parent directory")[0]), links);
 });
 
+test("#448: a long path to the checked folder does not shorten the paths in it", () => {
+  const root = join(tempRoot(), ...["p", "q", "r", "s", "t", "u"].map((c) => c.repeat(200)));
+  mkdirSync(join(root, "d"), { recursive: true });
+  write(root, ".github/workflows/ci.yml", "on: push\njobs: {}\n");
+  mkdirSync(join(root, "actions"));
+  symlinkSync("../d", join(root, "actions", "a"));
+  symlinkSync(tmpdir(), join(root, "d", "out"));
+  const result = checkCallerContract(root);
+  assert.deepEqual(result.warnings.map((w) => w.message.split(" is a symbolic link")[0]), [join("actions", "a", "out")]);
+});
+
 test("#448: a reader that stops early does not fail the check", () => {
   const root = tempRoot();
   linkChain(root, 3000, "n".repeat(100));

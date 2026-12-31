@@ -16,6 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { endWith } from './end-with.mjs';
 import { errorText, escapeData } from './workflow-command.mjs';
 
 export const MAX_FILES = 500;
@@ -71,8 +72,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
       patchBytes: process.env.PATCH_FILE ? statSync(process.env.PATCH_FILE).size : 0,
     });
     for (const e of result.errors) console.error(`::error::autofix refused: ${escapeData(e)}`);
-    if (result.errors.length) process.exit(1);
-    for (const f of result.files) console.log(f);
+    if (!result.errors.length) for (const f of result.files) console.log(f);
+    endWith(result.errors.length ? 1 : 0);
   } catch (error) {
     console.error(`::error::${escapeData(errorText(error))}`);
     process.exit(1);
