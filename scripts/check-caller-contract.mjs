@@ -56,7 +56,9 @@ export function loadYaml(text) {
     ],
     { input: text, encoding: "utf8", cwd: tmpdir() },
   );
-  if (proc.status !== 0) {
+  // `error` too: past the output limit Python may still end with 0 before it
+  // is stopped, with only part of its output here (.github#488).
+  if (proc.error || proc.status !== 0) {
     const lineMatch = /line (\d+)/.exec(proc.stderr || "");
     const error = new Error("YAML parse error");
     error.line = lineMatch ? Number(lineMatch[1]) : 0;
@@ -77,7 +79,8 @@ const MAX_BATCH_JSON = 8 * MAX_JSON;
 // Reads many texts with one Python: starting one per file took nearly all of
 // the time (.github#488). Returns the JSON of each text, or "" where
 // loadYaml has to decide: the text does not parse, its JSON is longer than
-// loadYaml accepts, the batch is over its own limit, or this Python stopped.
+// loadYaml accepts, or this Python was stopped. The list is shorter than
+// `texts` when the batch reached its own limit: the rest needs a new batch.
 function yamlToJson(texts) {
   const proc = spawnSync(
     "python3",
@@ -98,15 +101,15 @@ function yamlToJson(texts) {
         "        return super().write(part)",
         `left = ${MAX_BATCH_JSON}`,
         "for text in json.load(sys.stdin):",
+        `    if left < ${MAX_JSON}: break`,
         "    line = ''",
-        "    if left > 0:",
-        "        try:",
-        `            out = Out(min(left, ${MAX_JSON}))`,
+        "    try:",
+        `        out = Out(${MAX_JSON})`,
         // Line ends as sys.stdin reads them in loadYaml.
-        "            json.dump(fix(yaml.safe_load(io.StringIO(text, newline=None))), out, default=str)",
-        "            line = out.getvalue()",
-        "        except Exception:",
-        "            pass",
+        "        json.dump(fix(yaml.safe_load(io.StringIO(text, newline=None))), out, default=str)",
+        "        line = out.getvalue()",
+        "    except Exception:",
+        "        pass",
         "    left -= len(line)",
         "    print(line, flush=True)",
       ].join("\n"),
@@ -115,7 +118,7 @@ function yamlToJson(texts) {
   );
   // Only whole lines: the last one may be cut when Python was stopped.
   const lines = (proc.stdout || "").split("\n").slice(0, -1);
-  return texts.map((_, i) => lines[i] || "");
+  return proc.status === 0 ? lines : texts.map((_, i) => lines[i] || "");
 }
 
 // loadYaml for a list of files: the same value or the same error for each.
@@ -141,7 +144,7 @@ function yamlReader(ahead) {
         if (chars <= BATCH_CHARS) batch.set(nextKey, nextText);
       }
       const json = batch.size > 1 ? yamlToJson([...batch.values()]) : [""];
-      [...batch.keys()].forEach((k, i) => known.set(k, json[i]));
+      [...batch.keys()].slice(0, json.length).forEach((k, i) => known.set(k, json[i]));
     }
     const json = known.get(key);
     known.set(key, "");

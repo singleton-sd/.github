@@ -1015,6 +1015,14 @@ open('${peak}', 'w').write(str(resource.getrusage(resource.RUSAGE_SELF).ru_maxrs
   assert.ok(Number(readFileSync(peak, "utf8")) < 100_000, `peak ${readFileSync(peak, "utf8")} KB`);
 });
 
+test("output over the limit is refused, also when Python ends with 0 (.github#488)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", ONE_JOB);
+  countPython(() => {
+    assert.deepEqual(checkCallerContract(root).errors.map((e) => e.message), ["YAML parse error in .github/workflows/ci.yml"]);
+  }, "trap 'exit 0' TERM; head -c 1100000 /dev/zero | tr '\\0' 1; sleep 1; exit 0");
+});
+
 test("files whose JSON is long together are still all checked (.github#488)", () => {
   const root = tempRoot();
   write(root, ".github/workflows/ci.yml", ONE_JOB);
@@ -1025,11 +1033,11 @@ test("files whose JSON is long together are still all checked (.github#488)", ()
     ({ warnings } = checkCallerContract(root));
   });
   assert.equal(new Set(warnings.map((w) => w.message.match(/o\/r\d+@v1/)[0])).size, 12);
-  // The workflow, the batch (8 MB) and the 3 files past it.
-  assert.equal(starts, 1 + 1 + 3);
+  // The workflow, then two batches: one stops at about 8 MB.
+  assert.equal(starts, 1 + 2);
 });
 
-test("an action named by many steps is read once or twice, not once per step (.github#488)", () => {
+test("an action named by many steps is not read once per step (.github#488)", () => {
   const root = tempRoot();
   const steps = ["./t/a", ...Array(2000).fill("./t/b")].map((uses) => `      - uses: ${uses}\n`).join("");
   write(root, ".github/workflows/ci.yml", workflow(`  a:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n${steps}`));
