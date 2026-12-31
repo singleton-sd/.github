@@ -476,6 +476,26 @@ test("#448: long names in a deep chain, with a reported link at every level, don
   assert.equal(r.stderr.match(/^warning: \S+ is a symbolic link out of the repository/gm).length, n + 1);
 });
 
+test("#448: links to a parent directory keep their names where the path gets too long", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", "on: push\njobs: {}\n");
+  const dir = join("actions", ...["p", "q", "r", "s"].map((c) => c.repeat(200)));
+  mkdirSync(join(root, dir), { recursive: true });
+  const links = ["a", "b", "c"].map((c) => join(dir, c.repeat(250)));
+  for (const link of links) symlinkSync(root, join(root, link));
+  const result = checkCallerContract(root);
+  assert.deepEqual(result.warnings.map((w) => w.message.split(" is a symbolic link to a parent directory")[0]), links);
+});
+
+test("#448: a reader that stops early does not fail the check", () => {
+  const root = tempRoot();
+  linkChain(root, 3000, "n".repeat(100));
+  for (let i = 0; i <= 3000; i += 1) symlinkSync(tmpdir(), join(root, "d", String(i), "out"));
+  symlinkSync("../d/0", join(root, "actions", "start"));
+  const r = spawnSync("bash", ["-c", '{ "$0" "$@"; echo "rc=$?" >&3; } 3>&2 2>&1 | head -n 1', process.execPath, script, "--root", root], { encoding: "utf8" });
+  assert.equal(r.stderr, "rc=0\n");
+});
+
 test("#448: a directory that can't be read is reported behind any number of links", { skip: process.getuid?.() === 0 && "root can read every directory" }, () => {
   const root = tempRoot();
   linkChain(root, 60);
@@ -988,7 +1008,7 @@ test("main() --help exits 0", () => {
 // (workflow-command.mjs) reads the log as the runner does.
 
 test("a thrown error prints one encoded ::error:: line, not a raw report", () => {
-  const root = join(mkdtempSync(join(tmpdir(), "caller-contract-")), "x\r\n::stop-commands::y%");
+  const root = join(tempRoot(), "x\r\n::stop-commands::y%");
   mkdirSync(join(root, ".github"), { recursive: true });
   writeFileSync(join(root, ".github/workflows"), ""); // a file, so reading the folder throws
   const cli = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });

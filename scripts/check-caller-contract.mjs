@@ -191,10 +191,14 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
       }
       hasYml = false;
     }
+    // Through many links the path as the caller sees it grows without limit,
+    // and every open directory keeps one: go on from the real path instead
+    // (.github#448). Only here, so a refused link keeps its own name.
+    const shown = dir.length - root.length > MAX_SHOWN_PATH ? real : dir;
     for (const name of names) {
       if (name === "node_modules" || name === ".git") continue;
       if (name === "action.yaml" && hasYml) continue;
-      const path = join(dir, name);
+      const path = join(shown, name);
       // Only a directory or an action file can hold an action: any other
       // entry that can't be resolved, or leads out, is not reported.
       let isDir = false;
@@ -219,10 +223,7 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
         }
         const stat = statSync(target);
         if (stat.isDirectory()) {
-          // Through many links the path as the caller sees it grows without
-          // limit, and every open directory keeps one: go on from the real
-          // path instead (.github#448).
-          yield [path.length > MAX_SHOWN_PATH ? target : path, target];
+          yield [path, target];
         } else if (stat.isFile() && isActionName(name)) {
           files.push(path);
         }
@@ -791,6 +792,12 @@ if (isMain()) {
     code = main();
   } catch (err) {
     process.stderr.write(`::error::${escapeData(errorText(err))}\n`);
+  }
+  // A reader that stops early (| head) is no error.
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on("error", (err) => {
+      if (err.code !== "EPIPE") throw err;
+    });
   }
   // Not process.exit(): it drops output a slow pipe has not taken yet, and
   // the errors come last (.github#448).
