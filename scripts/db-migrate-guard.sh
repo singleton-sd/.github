@@ -33,7 +33,7 @@ fi
 
 # The job's timeout-minutes is 30: the wait must end before the job is
 # killed, so the client still withdraws an unclaimed request itself.
-timeout="${TIMEOUT_SECONDS:-900}"
+timeout="${TIMEOUT_SECONDS:-1500}"
 if [[ ! "${timeout}" =~ ^[0-9]{1,4}$ ]] || [ "${timeout}" -lt 1 ] || [ "${timeout}" -gt 1500 ]; then
   fail "timeout_seconds must be a whole number from 1 to 1500 (the job stops at 30 minutes)."
 fi

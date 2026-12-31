@@ -46,4 +46,15 @@ bad "timeout zero" "${LIVE[@]}" DIGEST="${D}" TIMEOUT_SECONDS=0
 bad "timeout not a number" "${LIVE[@]}" DIGEST="${D}" TIMEOUT_SECONDS=1e3
 bad "app starting with dash" "${LIVE[@]}" DIGEST="${D}" APP=-x
 
+# The default equals the hook's service limit (1500 s), and the job outlasts
+# the longest wait by at least 4 minutes (.github#476).
+if python3 -I - "${ROOT}/.github/workflows/db-migrate.yml" <<'PY'
+import sys, yaml
+wf = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+default = wf[True]["workflow_call"]["inputs"]["timeout_seconds"]["default"]  # YAML 1.1 reads "on" as True
+job = wf["jobs"]["migrate"]["timeout-minutes"] * 60
+sys.exit(0 if default == 1500 and job >= 1500 + 240 else f"default {default} s, job limit {job} s")
+PY
+then echo "OK default timeout"; else echo "FAIL default timeout"; fails=1; fi
+
 exit "${fails}"
