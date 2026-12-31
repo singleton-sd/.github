@@ -312,8 +312,9 @@ const EXEMPT_SNAPSHOTS = new Map([
     ".github/workflows/db-template-sync.yml:sync",
     // Re-checked for .github#279: only the two create-github-app-token pins
     // moved (v3.4.0 to v3.5.0); the action runs nothing from the workspace. For
-    // .github#453: only NODE_DISABLE_COMPILE_CACHE was added to the env.
-    "98a59890b229ab26f24e27ae1c5ad52221618abe60643734b9e5528be4a5147f",
+    // .github#453: only NODE_DISABLE_COMPILE_CACHE was added to the env. For
+    // .github#484: only the runner changed, with the input that picks it.
+    "9cb855f5eaaf5247ea774b19c00eaab3e6540648813313449e78a006b855e8e3",
   ],
 ]);
 

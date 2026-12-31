@@ -4,8 +4,8 @@
 to Azure with GitHub OIDC (`azure/login`) and optionally reads Key Vault
 secrets. OIDC only: no client secret, log secret names never values.
 Ordinary CI runs on the self-hosted org runners in private repos (the
-`singleton-home-1` amd64 runners, `singleton-token` for release and publish
-jobs, and `singleton-ci-docker` on coolify-1 for `linux/arm64` image builds)
+`singleton-home-1` amd64 runners, `singleton-token` for jobs that hold a
+token, and `singleton-ci-docker` on coolify-1 for `linux/arm64` image builds)
 and on `ubuntu-latest` in public ones, never on the `singleton-oracle`
 deploy runners (.github#70, .github#120).
 
@@ -89,16 +89,40 @@ the shared workflows default to `[self-hosted, linux, amd64, singleton-home-1]`
 Docker engines refuse privileged containers. Every `singleton-home-1` job gets
 a fresh container.
 
-These release and publish jobs hold a token and go to `singleton-token` instead,
-a small pool without Docker, apart from the jobs that run caller test code
-(.github#441): `push` of `release-version.yml`, `tag`, `record` and `publish`
-of `lib-publish.yml`, `pages` of `assets-publish.yml` and `github-packages` of
-`assets-publish-github-packages.yml`. The other jobs with a token stay on the
-runners above until .github#484 decides on each. `app-image.yml` `push` stays
-because it needs Docker on arm64.
+The jobs that hold a token go to `singleton-token` instead, a small pool
+without Docker, apart from the jobs that run caller test code (.github#441,
+.github#484):
 
-If the pool is down, these jobs wait, and later releases wait behind them. They
-go on when it is back. GitHub cancels a job that has waited 24 hours: once the
+| Workflow | Jobs |
+|---|---|
+| `release-version.yml` | `push` |
+| `lib-publish.yml` | `tag`, `record`, `publish` |
+| `assets-publish.yml` | `pages` |
+| `assets-publish-github-packages.yml` | `github-packages` |
+| `autofix.yml` | `push` |
+| `config-read.yml` | `read` |
+| `pages-build-app.yml`, `pages-build-app-config.yml` | `config` |
+| `pages-visual-images.yml` | `post`, `cleanup` |
+| `pages-deploy-app.yml` | `deploy`, also for the Storybook of `lib-publish.yml` |
+| `pages-deploy-production.yml` | `deploy` |
+| `db-template-sync.yml` | `sync`; a caller on a schedule passes `sync_runs_on` |
+
+These stay where they are:
+
+- `app-image.yml` `push` builds with Docker on arm64.
+- `assets-publish.yml` `npm` needs a GitHub-hosted runner for npm Trusted
+  Publishing.
+- `pages-deploy.yml` is deprecated (.github#360).
+- `pages-visual.yml` `comment` and `cleanup` can only write to pull requests. The
+  pool is for `id-token: write`, GitHub App tokens, and `packages` or `contents`
+  write (handbook, `rules/ci.md`).
+
+`scripts/runner-routing.test.sh` holds both lists. It fails for a job with a
+write permission or a GitHub App token that is in neither; it does not see a
+token passed only as a secret.
+
+If the pool is down, these jobs wait, those of pull requests included, and later
+releases and deploys wait behind them. They go on when it is back. GitHub cancels a job that has waited 24 hours: once the
 pool is back, use **Re-run failed jobs** on that run. If its build artifact has
 expired by then, see the recovery steps in [lib.md](lib.md) or
 [assets.md](assets.md#recovering-a-partial-release).
@@ -115,7 +139,8 @@ A job that still needs a GitHub-hosted runner goes in
 `reason`, in a PR to this repo. `repo: "*"` is only for jobs that a template
 copies into every derived repo. Public repos, and runs whose event has no
 repository (schedule), are skipped. A `runs-on` written as an expression
-only warns. A `runs_on` passed to a shared workflow counts like `runs-on`;
+only warns. A `runs_on`, `docker_runs_on` or
+`sync_runs_on` passed to a shared workflow counts like `runs-on`;
 `[self-hosted, …, ubuntu-…]` is not GitHub-hosted. A job that can run only
 in a public repo is skipped: its `if:` is an `&&` chain with
 `github.event.repository.visibility == 'public'` or `format('{0}',

@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  SHARED_RUNNER_INPUTS,
   checkRunnerPolicy,
   expandMatrix,
   isHosted,
@@ -292,6 +293,36 @@ test("#183: a caller job on singleton-release fails, new or existing, PR or push
     console.log = log;
   }
   assert.match(lines.join("\n"), /::error::.*singleton-release/);
+});
+
+test("#484: sync_runs_on counts like runs_on", () => {
+  const run = (value) => {
+    const root = repo();
+    const base = commit(root);
+    write(root, ".github/workflows/ci.yml", wf(
+      "  a:\n    uses: singleton-sd/.github/.github/workflows/db-template-sync.yml@v1\n" +
+      `    with:\n      runs_on: '["self-hosted","linux","amd64","singleton-home-1"]'\n      sync_runs_on: '${value}'\n`));
+    commit(root);
+    return checkRunnerPolicy(root, { repo: "o/r", private: "true", baseSha: base, allowlist: ALLOW });
+  };
+  assert.match(run('["ubuntu-latest"]').errors[0], /job a runs on GitHub-hosted ubuntu-latest/);
+  assert.match(run('["self-hosted","linux"]').errors[0], /no pool label \(with\.sync_runs_on\)/);
+  assert.match(run('["singleton-release"]').errors[0], /singleton-release runner \(with\.sync_runs_on\)/);
+  assert.equal(run("not json").warnings.length, 1);
+  assert.equal(run("${{ inputs.x }}").warnings.length, 1);
+  const ok = run('["singleton-token"]');
+  assert.deepEqual([ok.errors, ok.warnings], [[], []]);
+});
+
+test("#484: every runner input of the shared workflows is checked", () => {
+  const dir = new URL("../.github/workflows/", import.meta.url);
+  const found = new Set();
+  for (const file of readdirSync(dir)) {
+    for (const [, key] of readFileSync(new URL(file, dir), "utf8").matchAll(/^      (\w*runs_on):$/gm)) {
+      found.add(key);
+    }
+  }
+  assert.deepEqual([...found].sort(), [...SHARED_RUNNER_INPUTS].sort());
 });
 
 test("#183: the label is caught in every form a caller can write", () => {

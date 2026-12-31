@@ -14,8 +14,8 @@
  *   while they move.
  * - Without --base-sha (pushes): every hosted job that isn't allow-listed is
  *   a warning.
- * - A runs_on or docker_runs_on passed to a shared workflow counts like
- *   runs-on. An expression (${{ ... }}) cannot be read and is a warning.
+ * - A runs_on, docker_runs_on or sync_runs_on passed to a shared workflow
+ *   counts like runs-on. An expression (${{ ... }}) cannot be read and is a warning.
  * - A job whose if: runs it only in public repositories
  *   (github.event.repository.visibility == 'public', or
  *   format('{0}', github.event.repository.private) == 'false', in an &&
@@ -116,6 +116,11 @@ export function isHosted(labels) {
   return !clean.includes("self-hosted") && clean.some((label) => HOSTED.test(label));
 }
 
+// The inputs by which a caller picks a runner of singleton-sd/.github's shared
+// workflows. Add a new one here; scripts/check-runner-policy.test.mjs fails
+// for a *runs_on input that is missing.
+export const SHARED_RUNNER_INPUTS = ["runs_on", "docker_runs_on", "sync_runs_on"];
+
 /** runs_on passed to a reusable workflow: a JSON label list or one label. */
 function withRunsOnLabels(value) {
   if (typeof value !== "string" || value.trim() === "") {
@@ -175,14 +180,9 @@ function scanJobs(loaded) {
     if ("runs-on" in job) {
       labels = runnerLabels(job["runs-on"]);
     } else if (typeof job.uses === "string" && job.with && typeof job.with === "object") {
-      // A shared workflow called with a hosted runs_on or docker_runs_on.
-      const plain = withRunsOnLabels(job.with.runs_on);
-      const docker = withRunsOnLabels(job.with.docker_runs_on);
-      if (plain === null || docker === null) {
-        labels = null;
-      } else {
-        labels = isHosted(plain) ? plain : docker;
-      }
+      // A shared workflow called with a hosted runner input.
+      const each = SHARED_RUNNER_INPUTS.map((key) => withRunsOnLabels(job.with[key]));
+      labels = each.includes(null) ? null : (each.find(isHosted) ?? []);
     }
     if (labels === null) {
       unreadable.push(id);
@@ -464,10 +464,7 @@ export function releaseJobs(loaded) {
     // shared workflows; for any other called workflow they are its own inputs.
     const shared = typeof job.uses === "string" && /^singleton-sd\/\.github\/\.github\/workflows\//i.test(job.uses);
     const present = ([, value]) => value !== undefined && value !== null && value !== "";
-    const withRunsOn = [
-      ["with.runs_on", withs.runs_on],
-      ["with.docker_runs_on", withs.docker_runs_on],
-    ].filter(present);
+    const withRunsOn = SHARED_RUNNER_INPUTS.map((key) => [`with.${key}`, withs[key]]).filter(present);
     const fields = [["runs-on", job["runs-on"]], ...(shared ? withRunsOn : [])].filter(present);
     // A plain runs-on string is one label; the shared inputs are JSON that
     // the shared workflow passes to fromJSON(), so anything else fails there.
@@ -477,8 +474,8 @@ export function releaseJobs(loaded) {
     // App slug elsewhere does not count); the no-pool test reads only inputs
     // named like a runner request (runs_on, runner, runner_labels...).
     const norm = (key) => key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/-/g, "_").toLowerCase();
-    const RUNNER_INPUTS = new Set(["runs_on", "docker_runs_on", "runner", "runners", "runner_label", "runner_labels", "runs_on_labels"]);
-    const inputs = typeof job.uses === "string" ? Object.entries(withs).filter(([key]) => key !== "runs_on" && key !== "docker_runs_on") : [];
+    const RUNNER_INPUTS = new Set([...SHARED_RUNNER_INPUTS, "runner", "runners", "runner_label", "runner_labels", "runs_on_labels"]);
+    const inputs = typeof job.uses === "string" ? Object.entries(withs).filter(([key]) => !SHARED_RUNNER_INPUTS.includes(key)) : [];
     const RUN_TOKENS = new Set(["run", "runs", "runner", "runners", "label", "labels"]);
     const runToken = (key) => norm(key).split("_").some((part) => RUN_TOKENS.has(part));
     const labelFields = [...fields, ...(shared ? [] : withRunsOn), ...inputs.filter(([key]) => runToken(key)).map(([key, value]) => [`with.${key}`, value])];
@@ -547,7 +544,7 @@ export function releaseJobs(loaded) {
       const scanned = ([name, value]) =>
         !publicOnly(job.if) &&
         ((name === "runs-on" && runnerLabels(value) === null) ||
-          ((name === "with.runs_on" || name === "with.docker_runs_on") && withRunsOnLabels(value) === null));
+          (SHARED_RUNNER_INPUTS.some((key) => name === `with.${key}`) && withRunsOnLabels(value) === null));
       const covered = unread.every(scanned);
       found.push({ id, where: unread.map(([name]) => name).join(", "), why: "unreadable", covered });
     }

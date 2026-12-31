@@ -62,7 +62,7 @@ on:
         description: >-
           Deprecated, no effect (.github#463). A job that can read the
           Cloudflare token runs where this workflow says: on the
-          singleton-home-1 amd64 runners when the repo is private, on
+          singleton-token runners when the repo is private (.github#484), on
           ubuntu-latest otherwise. Goes in the next major.
         type: string
         default: ""
@@ -199,7 +199,7 @@ jobs:
       ${{ needs.plan.outputs.mode != 'skip' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && inputs.dry_run)) }}
-    runs-on: ${{ fromJSON(format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 20
     permissions:
       contents: read

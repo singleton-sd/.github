@@ -16,8 +16,8 @@ on:
       runs_on:
         description: >-
           JSON list of runner labels for every job, for example
-          '["ubuntu-latest"]'. Empty (the default) picks the singleton-home-1 amd64 runners
-          ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
+          '["ubuntu-latest"]'. Empty (the default) picks the singleton-token runners
+          ([singleton-token], no Docker, .github#484) when the event says the
           repo is private, and ubuntu-latest otherwise (.github#70).
         type: string
         default: ""
@@ -69,7 +69,7 @@ jobs:
       (github.event_name == 'pull_request' &&
       contains(fromJSON('["opened","reopened","synchronize"]'), github.event.action) &&
       github.event.pull_request.head.repo.full_name == github.repository))
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 10
     # One writer per pull request at a time; each one checks the pull request
     # first, so a push or a close cannot leave older images behind.
@@ -138,7 +138,7 @@ jobs:
       !cancelled() && !inputs.dry_run &&
       github.event_name == 'pull_request' && github.event.action == 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 5
     concurrency:
       group: pages-visual-images-${{ github.repository }}-${{ inputs.report_name }}-${{ github.event.pull_request.number }}
