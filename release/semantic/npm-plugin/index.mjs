@@ -31,7 +31,7 @@ export async function prepare(pluginConfig, context) {
   const { env, stdout, stderr, logger, nextRelease } = context;
   const cwd = root(pluginConfig, context);
   logger.log('Write version %s to package.json in %s', nextRelease.version, cwd);
-  // An empty user config: no npmrc of the machine applies.
+  // An empty user config: no user npmrc applies. npm's global one still does.
   const dir = mkdtempSync(join(tmpdir(), 'npm-version-'));
   try {
     await new Promise((done, fail) => {

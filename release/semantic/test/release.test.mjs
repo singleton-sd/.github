@@ -2,8 +2,7 @@
 // Each test builds a throwaway repo with a bare "origin" and runs real
 // releases into it (no GitHub plugin, no network).
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,6 +19,7 @@ import {
   refuseCallerConfig,
 } from '../run.mjs';
 import { RELEASE_COMMITTER_EMAIL, allowedFiles } from '../../../scripts/release-version-push.mjs';
+import { tempFolder } from './temp-folder.mjs';
 
 const CHILD = new URL('./run-child.mjs', import.meta.url).pathname;
 /**
@@ -52,7 +52,7 @@ const ENV = {
 const BOT = identity('singleton-release[bot]', RELEASE_COMMITTER_EMAIL);
 
 function fixture({ tags = [] } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'rv-test-'));
+  const dir = tempFolder('rv-test-');
   const origin = join(dir, 'origin.git');
   const work = join(dir, 'work');
   git(dir, 'init', '--quiet', '--bare', '--initial-branch=main', origin);
@@ -80,7 +80,9 @@ function commit(work, message) {
 /** Run a release in a child process; resolves the result or rejects with the error messages. */
 async function runChild(args) {
   const { spawnSync } = await import('node:child_process');
-  const res = spawnSync(process.execPath, [CHILD, JSON.stringify({ env: ENV, ...args })], { encoding: 'utf8' });
+  // run() makes its throwaway copy in TMPDIR and leaves it there.
+  const env = { ...process.env, TMPDIR: tempFolder('rv-tmp-') };
+  const res = spawnSync(process.execPath, [CHILD, JSON.stringify({ env: ENV, ...args })], { encoding: 'utf8', env });
   const line = res.stdout.split('\n').find((l) => l.startsWith('RESULT ') || l.startsWith('ERROR '));
   if (!line) throw new Error(`no result from child: ${res.stderr}`);
   if (line.startsWith('ERROR ')) throw new Error(JSON.parse(line.slice(6)).join(' | '));
@@ -113,7 +115,7 @@ test('bare X.Y.Z tags from an earlier tool seed the next version; the seed is no
 test('first release after bare tags links the compare page to the real bare tag (.github#191)', async () => {
   const f = fixture({ tags: ['0.2.1'] });
   commit(f.work, 'fix: after release-it');
-  const exportDir = mkdtempSync(join(tmpdir(), 'rv-export-'));
+  const exportDir = tempFolder('rv-export-');
   const out = await runChild({
     cwd: f.work,
     mode: 'local',
@@ -129,7 +131,7 @@ test('first release after bare tags links the compare page to the real bare tag 
 test('first release with no tags links to the commit list, not compare/v0.0.0 (.github#268)', async () => {
   const f = fixture();
   commit(f.work, 'feat: first feature');
-  const exportDir = mkdtempSync(join(tmpdir(), 'rv-export-'));
+  const exportDir = tempFolder('rv-export-');
   const out = await runChild({
     cwd: f.work,
     mode: 'local',
@@ -245,7 +247,7 @@ test('source_sha: a tip moved only by release commits still releases (.github#19
  * onlyReleaseCommitsSince. `wd` holds package.json and CHANGELOG.md.
  */
 function gateFixture({ wd = '.', tag = 'v1.0.1', committer = BOT, extraFile = '' } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'rv-gate-'));
+  const dir = tempFolder('rv-gate-');
   git(dir, 'init', '--quiet', '--initial-branch=main');
   const base = join(dir, wd);
   mkdirSync(base, { recursive: true });
@@ -629,7 +631,7 @@ test('local mode with exportDir bundles the release; the push job pushes it unto
   const f = fixture({ tags: ['v1.0.0'] });
   commit(f.work, 'fix: y');
   const sourceSha = git(f.work, 'rev-parse', 'HEAD');
-  const exportDir = mkdtempSync(join(tmpdir(), 'rv-export-'));
+  const exportDir = tempFolder('rv-export-');
   const out = await runChild({
     cwd: f.work,
     mode: 'local',

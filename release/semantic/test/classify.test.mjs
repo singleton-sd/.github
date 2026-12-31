@@ -1,17 +1,17 @@
 // lib-publish's plan step: semantic-release commit-analyzer classification
 // and release notes (.github#101).
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertNode, capNotes, classify, commitsSince, latestTag, NOTES_LIMIT, notes } from '../classify.mjs';
+import { tempFolder } from './temp-folder.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
 function repo(tags = []) {
-  const dir = mkdtempSync(join(tmpdir(), 'classify-'));
+  const dir = tempFolder('classify-');
   git(dir, 'init', '--quiet', '--initial-branch=main');
   git(dir, 'config', 'user.name', 'fixture');
   git(dir, 'config', 'user.email', 'fixture@example.invalid');
@@ -111,7 +111,7 @@ test('classify.mjs runs when started through a symlinked path', async () => {
   const { symlinkSync } = await import('node:fs');
   const { fileURLToPath } = await import('node:url');
   const root = fileURLToPath(new URL('../../..', import.meta.url));
-  const link = join(mkdtempSync(join(tmpdir(), 'classify-link-')), 'repo');
+  const link = join(tempFolder('classify-link-'), 'repo');
   symlinkSync(root, link);
   for (const script of [join(root, 'release/semantic/classify.mjs'), join(link, 'release/semantic/classify.mjs')]) {
     const r = spawnSync(process.execPath, [script, 'no-such-command'], { encoding: 'utf8' });

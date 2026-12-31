@@ -1,18 +1,18 @@
 // .github#246, #247: classify.mjs and run.mjs encode inputs in their
 // ::error:: lines (% as %25, CR as %0D, LF as %0A).
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { tempFolder } from './temp-folder.mjs';
 
 const BAD = 'x\r\n::stop-commands::y%';
 const ENCODED = 'x%0D%0A::stop-commands::y%25';
 const HERE = new URL('..', import.meta.url).pathname;
 
 function repo() {
-  const dir = mkdtempSync(join(tmpdir(), 'wf-cmd-'));
+  const dir = tempFolder('wf-cmd-');
   const git = (...args) => execFileSync('git', ['-C', dir, ...args], { stdio: 'pipe' });
   git('init', '--quiet', '--initial-branch=main');
   git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--quiet', '--allow-empty', '-m', 'chore: init');
@@ -23,7 +23,7 @@ function run(script, args, env, cwd) {
   const r = spawnSync(process.execPath, [join(HERE, script), ...args], {
     cwd,
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: tempFolder('wf-tmp-'), ...env },
   });
   const split = (text) => text.split(/\r\n|\r|\n/).filter(Boolean);
   return { status: r.status, lines: split(r.stdout + r.stderr), stdout: split(r.stdout) };
