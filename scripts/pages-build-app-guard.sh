@@ -56,6 +56,31 @@ if [ -z "$artifact" ] || [[ ! "$artifact" =~ $ARTIFACT ]]; then
   fail "Invalid artifact_name '${artifact}'. Expected ${ARTIFACT}."
 fi
 
+# The e2e report artifact (.github#512): both inputs or neither.
+report="${E2E_REPORT_NAME:-}"
+report_paths=()
+IFS=$' \t\n' read -r -d '' -a report_paths <<< "${E2E_REPORT_PATHS:-}" || true
+if [ -n "$report" ]; then
+  if [[ ! "$report" =~ $ARTIFACT ]]; then
+    fail "Invalid e2e_report_name '${report}'. Expected ${ARTIFACT}."
+  fi
+  [ "$report" != "$artifact" ] || fail "e2e_report_name must not be the same as artifact_name ('${artifact}')."
+  [ -n "${E2E_SCRIPT:-}" ] || fail "e2e_report_name needs an e2e_script."
+  [ "${#report_paths[@]}" -gt 0 ] || fail "e2e_report_name needs e2e_report_paths."
+  for path in "${report_paths[@]}"; do
+    check_relative_path e2e_report_paths "$path"
+    check_workspace_path e2e_report_paths "${wd%/}/${path}"
+    normal="$(python3 -I -c 'import os,sys; print(os.path.normpath(sys.argv[1]))' "$path")"
+    case "$normal" in
+      . | .. | ../*) fail "e2e_report_paths entry '${path}' must be a folder inside working_directory." ;;
+      # The upload leaves hidden folders out, so it would keep nothing.
+      .* | */.*) fail "e2e_report_paths entry '${path}' is or goes through a hidden folder." ;;
+    esac
+  done
+elif [ "${#report_paths[@]}" -gt 0 ]; then
+  fail "e2e_report_paths needs e2e_report_name."
+fi
+
 prefixes="${KEY_PREFIXES:-}"
 [ -n "$prefixes" ] || fail "app_config_key_prefixes is empty."
 # app-config-list.sh reads every line (newlines become commas), so check

@@ -643,6 +643,7 @@ because the values end up in a browser bundle.
 | `app_config_key_prefixes` | `PUBLIC_` | Comma-separated; each must end in `PUBLIC_` |
 | `app_prefix`, `app_config_snapshot`, `app_config_endpoint` | `""` | Opt-in (#202): the app prefixes, the snapshot and the store to read, as in `pages-build-app-config.yml`. Ignored with `app_config: false`. See [`docs/config.md`](config.md#app-prefix-read-opt-in) |
 | `artifact_name` | `pages-app-dist` | Also the `artifact_name` output |
+| `e2e_report_name`, `e2e_report_paths` | `""` | Opt-in (#512): keep the e2e report as an artifact, also when e2e fails ([below](#keep-the-e2e-report)) |
 
 Secret `node_auth_token` (optional): pass it through the `secrets:` map only
 when `GITHUB_TOKEN` cannot read the packages; never `secrets: inherit`.
@@ -707,6 +708,33 @@ with no store values: `app_config: true` on its pull requests, where the
 `config` job is skipped (#234), and `app_config: false` on `main`. Its build
 and e2e scripts fail if
 `NODE_AUTH_TOKEN` or an OIDC request token reaches them.
+
+### Keep the e2e report
+
+Set both inputs to keep the Playwright report and screenshots of a run
+(.github#512):
+
+```yaml
+    with:
+      e2e_report_name: e2e-report
+      e2e_report_paths: playwright-report test-results
+```
+
+- The artifact holds each folder under its own name and is kept for 7 days.
+  It is uploaded when e2e passes and when it fails. A failed e2e still fails
+  the job, and the build output is then not uploaded.
+- **Mocked data only.** Everyone who can read the repo can open the artifact;
+  in a public repo that is anyone with a GitHub account. Traces and videos
+  record what the page loaded.
+- `e2e_report_paths` is a space-separated list of folders inside
+  `working_directory`. A folder that e2e did not write gives a warning; if
+  none exists, there is no artifact.
+- A symlink or special file in a folder fails the job, and nothing is
+  uploaded. Hidden folders are refused, and hidden files are left out.
+- It needs an `e2e_script`. A run that is cancelled or reaches the job's
+  30-minute limit keeps no report.
+- `e2e_report_name` must differ from `artifact_name`, and from every other
+  artifact in the run: a caller that builds twice needs two names.
 
 ### Default branch other than `main`
 

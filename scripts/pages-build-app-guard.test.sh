@@ -59,4 +59,25 @@ run_ok KEY_PREFIXES=$'PUBLIC_\nNEXT_PUBLIC_'
 run_fail "entry 'A%0D::stop-commands::x%25' is not allowed" KEY_PREFIXES=$'A\r::stop-commands::x%'
 run_fail "must be a path relative" WORKING_DIRECTORY="$ROOT/tests/fixtures/pages-app"
 
+# The e2e report (.github#512): off by default, both inputs or neither.
+run_ok E2E_REPORT_NAME= E2E_REPORT_PATHS=
+run_ok E2E_REPORT_NAME=e2e-report E2E_REPORT_PATHS=playwright-report
+run_ok E2E_REPORT_NAME=e2e-report E2E_REPORT_PATHS=$'playwright-report  ./test-results\nout/shots\n'
+run_fail "needs e2e_report_paths" E2E_REPORT_NAME=e2e-report
+run_fail "needs e2e_report_paths" E2E_REPORT_NAME=e2e-report E2E_REPORT_PATHS=$' \n '
+run_fail "needs e2e_report_name" E2E_REPORT_PATHS=playwright-report
+run_fail "needs an e2e_script" E2E_REPORT_NAME=e2e-report E2E_REPORT_PATHS=playwright-report E2E_SCRIPT=
+run_fail "must not be the same as artifact_name" E2E_REPORT_NAME=pages-dist E2E_REPORT_PATHS=playwright-report
+run_fail "Invalid e2e_report_name" E2E_REPORT_NAME='a/b' E2E_REPORT_PATHS=playwright-report
+run_fail "must be a path relative" E2E_REPORT_NAME=e2e-report E2E_REPORT_PATHS=/tmp
+run_fail "resolves outside" E2E_REPORT_NAME=e2e-report E2E_REPORT_PATHS=../../../..
+# Every entry is checked, not only the first.
+run_fail "resolves outside" E2E_REPORT_NAME=e2e-report E2E_REPORT_PATHS='playwright-report ../../../..'
+run_fail "must be a folder inside working_directory" E2E_REPORT_NAME=e2e-report E2E_REPORT_PATHS=.
+run_fail "must be a folder inside working_directory" E2E_REPORT_NAME=e2e-report E2E_REPORT_PATHS=a/..
+run_fail "must be a folder inside working_directory" E2E_REPORT_NAME=e2e-report E2E_REPORT_PATHS=../pages-astro
+run_fail "hidden folder" E2E_REPORT_NAME=e2e-report E2E_REPORT_PATHS=.playwright/report
+run_fail "hidden folder" E2E_REPORT_NAME=e2e-report E2E_REPORT_PATHS=out/.report
+run_fail "may only contain" E2E_REPORT_NAME=e2e-report E2E_REPORT_PATHS='report;id'
+
 echo "pages-build-app-guard tests passed"

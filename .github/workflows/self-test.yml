@@ -1191,6 +1191,9 @@ jobs:
       app_config: ${{ github.event_name == 'pull_request' }}
       playwright_browsers: ""
       artifact_name: self-test-pages-app-dist
+      e2e_script: "test:e2e-report"
+      e2e_report_name: self-test-pages-app-e2e-report
+      e2e_report_paths: playwright-report test-results
 
   pages-build-app-check:
     name: pages-build-app-check
@@ -1212,6 +1215,19 @@ jobs:
           grep -q '<title>Fixture app</title>' dist/index.html
           grep -q 'data-env="unset"' dist/index.html
           echo "OK pages-build-app output"
+
+      - name: Download e2e report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: self-test-pages-app-e2e-report
+          path: report
+
+      - name: Check e2e report
+        run: |
+          set -euo pipefail
+          grep -q '<title>Fixture report</title>' report/playwright-report/index.html
+          test -f report/test-results/home/desktop.png
+          echo "OK pages-build-app e2e report"
 
   pages-build-app-fail:
     name: pages-build-app-fail

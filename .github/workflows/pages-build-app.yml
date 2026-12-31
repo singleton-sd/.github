@@ -103,6 +103,22 @@ on:
         description: Name of the uploaded build output artifact
         type: string
         default: pages-app-dist
+      e2e_report_name:
+        description: >-
+          Opt-in (.github#512): name of an artifact that keeps the
+          e2e_report_paths folders for 7 days, also when e2e fails. Not the
+          same as artifact_name. Everyone who can read the repo can open it,
+          so the tests must use mocked data only. Empty (the default) keeps
+          nothing.
+        type: string
+        default: ""
+      e2e_report_paths:
+        description: >-
+          Space-separated folders to keep in e2e_report_name, each inside
+          working_directory, for example "playwright-report test-results".
+          No hidden folders. Needs e2e_report_name.
+        type: string
+        default: ""
       functions:
         description: >-
           Compile the caller's functions/ folder (the ADR-033 /api/bff proxy
@@ -187,6 +203,8 @@ jobs:
           E2E_SCRIPT: ${{ inputs.e2e_script }}
           PLAYWRIGHT_BROWSERS: ${{ inputs.playwright_browsers }}
           ARTIFACT_NAME: ${{ inputs.artifact_name }}
+          E2E_REPORT_NAME: ${{ inputs.e2e_report_name }}
+          E2E_REPORT_PATHS: ${{ inputs.e2e_report_paths }}
           KEY_PREFIXES: ${{ inputs.app_config_key_prefixes }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/pages-build-app-guard.sh"
 
@@ -243,6 +261,8 @@ jobs:
           E2E_SCRIPT: ${{ inputs.e2e_script }}
           PLAYWRIGHT_BROWSERS: ${{ inputs.playwright_browsers }}
           ARTIFACT_NAME: ${{ inputs.artifact_name }}
+          E2E_REPORT_NAME: ${{ inputs.e2e_report_name }}
+          E2E_REPORT_PATHS: ${{ inputs.e2e_report_paths }}
           KEY_PREFIXES: ${{ inputs.app_config_key_prefixes }}
         run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/pages-build-app-guard.sh"
 
@@ -349,6 +369,7 @@ jobs:
           fi
 
       - name: Run e2e
+        id: e2e
         if: ${{ inputs.e2e_script != '' }}
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
@@ -357,6 +378,76 @@ jobs:
           set -euo pipefail
           cd "$WORKING_DIRECTORY"
           pnpm run "$SCRIPT"
+
+      # Also after a failed e2e, which is when the report is needed; not when
+      # e2e never ran or the run was cancelled (.github#512).
+      - name: Collect the e2e report
+        id: e2e-report
+        if: ${{ !cancelled() && inputs.e2e_report_name != '' && (steps.e2e.outcome == 'success' || steps.e2e.outcome == 'failure') }}
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          E2E_REPORT_PATHS: ${{ inputs.e2e_report_paths }}
+        # Inline, not a helper file: caller code ran in this job and could
+        # have changed any file it can write. upload-artifact follows
+        # symlinks, so only plain files and folders are copied, to a new
+        # folder that always has the same layout.
+        # scripts/e2e-report-collect.test.sh extracts and runs this block.
+        run: |
+          set -euo pipefail
+          # BEGIN e2e-report-collect
+          python3 -I -c '
+          import os, shutil, stat, sys
+          workspace, wd, paths, out = os.path.realpath(sys.argv[1]), sys.argv[2], sys.argv[3].split(), sys.argv[4]
+          base = os.path.realpath(os.path.join(workspace, wd))
+          if base != workspace and not base.startswith(workspace.rstrip(os.sep) + os.sep):
+              sys.exit("working_directory resolves outside the workspace.")
+          def unreadable(err):
+              sys.exit(f"cannot read {err.filename!r}: {err.strerror}")
+          if os.path.islink(out) or os.path.isfile(out):
+              os.unlink(out)
+          elif os.path.isdir(out):
+              shutil.rmtree(out)
+          found = []
+          for path in paths:
+              rel = os.path.normpath(path)
+              if os.path.isabs(rel) or rel.split(os.sep)[0] in (os.curdir, os.pardir):
+                  sys.exit(f"{path!r} is not a folder inside working_directory.")
+              folder = os.path.join(base, rel)
+              if not os.path.lexists(folder):
+                  print(f"::warning title=No e2e report folder::{rel} does not exist after e2e, so the artifact does not have it.")
+                  continue
+              if os.path.realpath(folder) != folder:
+                  sys.exit(f"{path!r} is or goes through a symlink.")
+              if not os.path.isdir(folder):
+                  sys.exit(f"{path!r} is not a folder.")
+              for root, dirs, files in os.walk(folder, onerror=unreadable):
+                  for name in dirs + files:
+                      entry = os.path.join(root, name)
+                      mode = os.lstat(entry).st_mode
+                      if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                          sys.exit(f"{entry!r} is a symlink or a special file; the report may hold only files and folders.")
+              found.append((folder, rel))
+          if not found:
+              sys.exit()
+          os.mkdir(out)
+          for folder, rel in found:
+              shutil.copytree(folder, os.path.join(out, rel), symlinks=True, dirs_exist_ok=True)
+              print(f"OK {rel}")
+          ' "${GITHUB_WORKSPACE}" "${WORKING_DIRECTORY}" "${E2E_REPORT_PATHS}" "${RUNNER_TEMP}/pages-e2e-report"
+          if [ -d "${RUNNER_TEMP}/pages-e2e-report" ]; then
+            echo "collected=true" >> "$GITHUB_OUTPUT"
+          fi
+          # END e2e-report-collect
+
+      - name: Upload the e2e report
+        id: e2e-report-upload
+        if: ${{ !cancelled() && steps.e2e-report.outputs.collected == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.e2e_report_name }}
+          path: ${{ runner.temp }}/pages-e2e-report
+          if-no-files-found: warn
+          retention-days: 7
 
       # No token in this step. Compiles only the caller's functions/ folder;
       # the check then refuses any route other than /api/bff/* (rules/ci.md,
@@ -444,6 +535,7 @@ jobs:
           APP_CONFIG_READ: ${{ needs.config.result == 'success' }}
           ARTIFACT_NAME: ${{ inputs.artifact_name }}
           FUNCTIONS: ${{ inputs.functions }}
+          E2E_REPORT: ${{ steps.e2e-report-upload.outputs.artifact-id != '' && inputs.e2e_report_name || '' }}
         run: |
           set -euo pipefail
           {
@@ -455,6 +547,9 @@ jobs:
             echo "- App Configuration read: \`${APP_CONFIG_READ}\` (push or dispatch on the default branch only)"
             echo "- artifact: \`${ARTIFACT_NAME}\`"
             echo "- functions (/api/bff only): \`${FUNCTIONS}\`"
+            if [ -n "${E2E_REPORT}" ]; then
+              echo "- e2e report: \`${E2E_REPORT}\`"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Caller code could have created this path (a planted .git config can

@@ -5,6 +5,7 @@
   "packageManager": "pnpm@10.33.4",
   "scripts": {
     "build": "node ./build.mjs",
-    "test:e2e": "node ./e2e/check.mjs"
+    "test:e2e": "node ./e2e/check.mjs",
+    "test:e2e-report": "node ./e2e/report.mjs"
   }
 }
