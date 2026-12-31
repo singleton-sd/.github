@@ -1,0 +1,1 @@
+- **The `release/semantic` tests leave no folders behind** (.github#480): each run left dozens in the temp folder. A test now also fails when the npm stand-in does not remove its own. No change for callers.
