@@ -152,9 +152,9 @@ for key, value in SMOKE_JOB.items():
         errors.append(f"image-smoke: {key} is {smoke.get(key)!r}, expected {value!r}")
 # With the services, as the verify jobs' own names have: two calls for one
 # folder with different services must not cancel each other.
-GROUP = "-app-verify-image-smoke-${{ inputs.redis }}-${{ inputs.postgres }}"
-if not str(smoke.get("concurrency", {}).get("group", "")).endswith(GROUP):
-    errors.append(f"image-smoke: concurrency group must end with {GROUP}")
+GROUP = jobs["verify"]["concurrency"]["group"].replace("-app-verify-verify", "-app-verify-image-smoke-${{ inputs.redis }}-${{ inputs.postgres }}")
+if smoke.get("concurrency", {}).get("group") != GROUP or "${{ inputs.concurrency_group }}" not in GROUP:
+    errors.append(f"image-smoke: concurrency group must be {GROUP}")
 if "continue-on-error" in smoke or any("continue-on-error" in s for s in smoke["steps"]):
     errors.append("image-smoke: a failure must fail the run, so no continue-on-error")
 if any("pnpm" in str(s.get("run", "")) or str(s.get("uses", "")).startswith("./") for s in smoke["steps"]):
@@ -175,7 +175,7 @@ else:
     build = smoke["steps"][names.index(ORDER[6])]
     if "if" in build:
         errors.append(f"image-smoke: the build must always run, if is {build['if']!r}")
-    if "docker buildx build --platform linux/arm64 --load" not in build["run"] or 'if [ "$arch" != arm64 ]; then' not in build["run"]:
+    if "docker buildx build --platform linux/arm64 --load" not in build["run"] or not re.search(r'if \[ "\$arch" != arm64 \]; then\n  echo "::error::[^\n]*\n  exit 1\nfi\n', build["run"]):
         errors.append("image-smoke: must build linux/arm64 and check the image's architecture")
     if build["env"].get("NODE_AUTH_TOKEN") != "${{ " + FORK + "(secrets.node_auth_token || github.token) || '' }}":
         errors.append("image-smoke: the build token must be empty on a fork's pull request (#61)")
@@ -273,6 +273,9 @@ smoke_case "a token on a fork's pull request" "${FORK_GUARD}(secrets.node_auth_t
 smoke_case "a build for another platform" "docker buildx build --platform linux/arm64 --load" "docker buildx build --load" "must build linux/arm64"
 # shellcheck disable=SC2016 # literal text of the workflow
 smoke_case "no architecture check" 'if [ "$arch" != arm64 ]; then' "if false; then" "must build linux/arm64"
+smoke_case "an architecture check that can't fail" $'expected arm64"\n            exit 1' $'expected arm64"\n            true' "must build linux/arm64"
+# shellcheck disable=SC2016 # literal text of the workflow
+smoke_case "a group without concurrency_group" '-${{ inputs.concurrency_group }}-app-verify-image-smoke' '-app-verify-image-smoke' "concurrency group must be"
 smoke_case "an image build that waits for verify" "    needs: changes" "    needs: [changes, verify]" "image-smoke: needs is"
 # shellcheck disable=SC2016 # literal text of the workflow
 smoke_case "a drifted guard step" 'IMAGE_SMOKE: ${{ inputs.image_smoke }}' "IMAGE_SMOKE: true" "differs from the verify job's"

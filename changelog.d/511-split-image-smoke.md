@@ -2,6 +2,6 @@
   - Its tests run on amd64 instead of arm64.
   - The run has one more check, `<caller job> / image-smoke`. The names of the other checks stay the same. A repo that requires checks by name must add it.
   - The image is built from a clean checkout, and also when the verify job fails.
-  - `runs_on`, if set, now applies to its verify job, unless `docker`, `redis_server`, `redis` or `postgres` sends that job to `docker_runs_on`. If you set `runs_on` to runners without Docker and your tests need it, set `docker: true` too.
+  - `docker_runs_on`, if set, applies to its verify job only with `docker`, `redis_server`, `redis` or `postgres`. Otherwise that job follows `runs_on`. If you set `runs_on` to runners without Docker and your tests need it, set `docker: true` too.
 
   Without `image_smoke` nothing changes, except that `image-smoke` is listed as a skipped job.

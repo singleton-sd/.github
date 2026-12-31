@@ -15,9 +15,11 @@ on:
           arm64, singleton-ci-docker]) for the image-smoke job, whose
           linux/arm64 build needs an arm64 runner, and the singleton-home-1
           amd64 runners ([self-hosted, linux, amd64, singleton-home-1]) for
-          the verify job. A value set here applies to both jobs. Both runners
-          have an unprivileged Docker engine in an isolated container. Public
-          repos get ubuntu-latest (.github#70, .github#120, .github#511).
+          the verify job. A value set here applies to image-smoke, and to the
+          verify job only when that job needs Docker (docker, redis_server,
+          redis or postgres). Both runners have an unprivileged Docker engine
+          in an isolated container. Public repos get ubuntu-latest (.github#70,
+          .github#120, .github#511).
         type: string
         default: ""
       runs_on:
