@@ -23,7 +23,7 @@ function run(script, args, env, cwd) {
   const r = spawnSync(process.execPath, [join(HERE, script), ...args], {
     cwd,
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: tempFolder('wf-tmp-'), ...env },
   });
   const split = (text) => text.split(/\r\n|\r|\n/).filter(Boolean);
   return { status: r.status, lines: split(r.stdout + r.stderr), stdout: split(r.stdout) };
