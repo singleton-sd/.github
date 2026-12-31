@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -302,6 +302,16 @@ test("the safety nets turn an unexpected exception into a warning (.github#427)"
   const result = checkCallerContract(root, { bannedSteps: boom });
   assert.deepEqual(result.errors, []);
   assert.deepEqual(result.warnings.map((w) => `${w.rule} ${w.message.split(" (a warning")[0]}`), ["action-unread actions/x/action.yml could not be checked (Error), so its actions were not checked"]);
+  // The other two nets: reading the uses: ./ steps (of a workflow, where
+  // nothing is reported, and of an action), and resolving one (.github#448).
+  const fail = () => {
+    throw new Error("boom");
+  };
+  for (const [options, path] of [[{ localStepUses: fail }, "actions/x/action.yml"], [{ resolveLocalAction: fail }, "actions/x"]]) {
+    const got = checkCallerContract(root, options);
+    assert.deepEqual(got.errors, []);
+    assert.deepEqual(got.warnings.map((w) => `${w.rule} ${w.message.split(" (a warning")[0]}`), [`action-unread ${path} could not be checked (Error), so its actions were not checked`]);
+  }
 });
 
 test("the plain copy of an error starts with error: (.github#427)", () => {
@@ -420,20 +430,84 @@ test("#428: action.yaml beside an action.yml that links out is not read", () => 
   ]);
 });
 
-test("#429: a chain of links too deep for the stack is reported, not passed", () => {
+// d/0/n -> ../1, d/1/n -> ../2, ... d/<n>/action.yml.
+function linkChain(root, n, name = "n") {
+  write(root, ".github/workflows/ci.yml", "on: push\njobs: {}\n");
+  for (let i = 0; i <= n; i += 1) mkdirSync(join(root, "d", String(i)), { recursive: true });
+  for (let i = 0; i < n; i += 1) symlinkSync(`../${i + 1}`, join(root, "d", String(i), name));
+  write(root, `d/${n}/action.yml`, "runs:\n  using: composite\n  steps:\n    - uses: evil/x@main\n");
+  mkdirSync(join(root, "actions"));
+}
+
+test("#448: an action behind 5,000 links is checked, at the default stack size", () => {
+  const root = tempRoot();
+  linkChain(root, 5000);
+  symlinkSync("../d/0", join(root, "actions", "start"));
+  const r = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+  assert.equal(r.status, 0, (r.stdout + r.stderr).slice(0, 2000));
+  // The path starts again from the real one when it gets too long.
+  const [, shown] = r.stderr.match(/^warning: (\S+): third-party action pinned by tag or branch: evil\/x@main/m) ?? assert.fail(r.stderr.slice(0, 2000));
+  assert.ok(shown.length < 1100, `${shown.length}`);
+  assert.equal(realpathSync(join(root, shown)), realpathSync(join(root, "d/5000/action.yml")));
+  assert.doesNotMatch(r.stderr, /can't be read/);
+});
+
+test("#448: a shorter link into a deep chain reports its action once, whichever comes first", () => {
+  for (const [first, second] of [["0", "2500"], ["2500", "0"]]) {
+    const root = tempRoot();
+    linkChain(root, 5000);
+    symlinkSync(`../d/${first}`, join(root, "actions", "a"));
+    symlinkSync(`../d/${second}`, join(root, "actions", "b"));
+    const result = checkCallerContract(root);
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.warnings.map((w) => w.rule), ["unpinned-uses"]);
+  }
+});
+
+test("#448: long names in a deep chain, with a reported link at every level, don't use up the memory", () => {
+  const root = tempRoot();
+  const n = 3000;
+  linkChain(root, n, "n".repeat(250));
+  for (let i = 0; i <= n; i += 1) symlinkSync(tmpdir(), join(root, "d", String(i), "out"));
+  symlinkSync("../d/0", join(root, "actions", "start"));
+  const r = spawnSync(process.execPath, ["--max-old-space-size=200", script, "--root", root], { encoding: "utf8", maxBuffer: 2 ** 26 });
+  assert.equal(r.status, 0, (r.stdout + r.stderr).slice(0, 2000));
+  assert.match(r.stderr, /action\.yml: third-party action pinned by tag or branch: evil\/x@main/);
+  assert.equal(r.stderr.match(/^warning: \S+ is a symbolic link out of the repository/gm).length, n + 1);
+});
+
+test("#448: links to a parent directory keep their names where the path gets too long", () => {
   const root = tempRoot();
   write(root, ".github/workflows/ci.yml", "on: push\njobs: {}\n");
-  const n = 2000;
-  for (let i = 0; i <= n; i += 1) mkdirSync(join(root, "d", String(i)), { recursive: true });
-  for (let i = 0; i < n; i += 1) symlinkSync(`../${i + 1}`, join(root, "d", String(i), "n"));
-  write(root, `d/${n}/action.yml`, "runs:\n  using: composite\n  steps:\n    - uses: evil/end@main\n");
-  mkdirSync(join(root, "actions"));
+  const dir = join("actions", ...["p", "q", "r", "s"].map((c) => c.repeat(200)));
+  mkdirSync(join(root, dir), { recursive: true });
+  const links = ["a", "b", "c"].map((c) => join(dir, c.repeat(250)));
+  for (const link of links) symlinkSync(root, join(root, link));
+  const result = checkCallerContract(root);
+  assert.deepEqual(result.warnings.map((w) => w.message.split(" is a symbolic link to a parent directory")[0]), links);
+});
+
+test("#448: a reader that stops early does not fail the check", () => {
+  const root = tempRoot();
+  linkChain(root, 3000, "n".repeat(100));
+  for (let i = 0; i <= 3000; i += 1) symlinkSync(tmpdir(), join(root, "d", String(i), "out"));
   symlinkSync("../d/0", join(root, "actions", "start"));
-  // A smaller stack (well above what Node needs to start) makes 2,000
-  // levels overflow, as about 3,500 do by default.
-  const r = spawnSync(process.execPath, ["--stack-size=300", script, "--root", root], { encoding: "utf8" });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stderr, /^warning: actions\/start\/(n\/)+n can't be read \(error\), so its actions were not checked/m, r.stderr.slice(0, 2000));
+  const r = spawnSync("bash", ["-c", '{ "$0" "$@"; echo "rc=$?" >&3; } 3>&2 2>&1 | head -n 1', process.execPath, script, "--root", root], { encoding: "utf8" });
+  assert.equal(r.stderr, "rc=0\n");
+});
+
+test("#448: a directory that can't be read is reported behind any number of links", { skip: process.getuid?.() === 0 && "root can read every directory" }, () => {
+  const root = tempRoot();
+  linkChain(root, 60);
+  symlinkSync("../d/0", join(root, "actions", "start"));
+  const end = join(root, "d", "60");
+  chmodSync(end, 0o000);
+  try {
+    const result = checkCallerContract(root);
+    assert.deepEqual(result.warnings.map((w) => w.message.split(", so its")[0]), [`actions/start/${"n/".repeat(59)}n can't be read (EACCES)`]);
+  } finally {
+    chmodSync(end, 0o755);
+  }
 });
 
 test("jobs: null in a workflow or an action.yml is not a crash (.github#427)", () => {
@@ -934,7 +1008,7 @@ test("main() --help exits 0", () => {
 // (workflow-command.mjs) reads the log as the runner does.
 
 test("a thrown error prints one encoded ::error:: line, not a raw report", () => {
-  const root = join(mkdtempSync(join(tmpdir(), "caller-contract-")), "x\r\n::stop-commands::y%");
+  const root = join(tempRoot(), "x\r\n::stop-commands::y%");
   mkdirSync(join(root, ".github"), { recursive: true });
   writeFileSync(join(root, ".github/workflows"), ""); // a file, so reading the folder throws
   const cli = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });

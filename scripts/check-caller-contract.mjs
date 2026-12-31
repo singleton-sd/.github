@@ -106,6 +106,8 @@ export function listCallerWorkflowFiles(root) {
   ];
 }
 
+const MAX_SHOWN_PATH = 1000;
+
 // The caller's own composite and container actions (.github#426): every
 // action.yml or action.yaml under actions/ or .github/actions/, at any
 // depth. The runner follows symbolic links, so the walk does too, but only
@@ -132,8 +134,9 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
   // `dir` is the path as the caller sees it, for messages; `known` is its
   // real path when the caller already resolved it. Entries are resolved
   // from the real path, so no call re-resolves a long chain of links
-  // (.github#427 round 5).
-  const walk = (dir, start = false, known = "") => {
+  // (.github#427 round 5). It yields each subdirectory instead of calling
+  // itself, so depth never uses the JS stack (.github#448); see `walk`.
+  const visit = function* (dir, start, known) {
     let real;
     let names;
     try {
@@ -167,9 +170,10 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
       seen.add(real);
       names = readdirSync(real).sort();
     } catch (err) {
-      // An error with no code (a RangeError from a very deep chain of
-      // links) is reported too, never passed silently (.github#429).
-      if (existsSync(dir) || !(err && err.code)) skipped.push({ path: dir, reason: `can't be read (${err && err.code ? err.code : "error"})` });
+      // An error with no code is reported too, never passed silently
+      // (.github#429). `dir` may be too long to look up, so try the real
+      // path first (.github#448).
+      if (existsSync(real || dir) || !(err && err.code)) skipped.push({ path: dir, reason: `can't be read (${err && err.code ? err.code : "error"})` });
       return;
     }
     // The runner loads action.yml, and action.yaml only when there is no
@@ -179,19 +183,22 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
     try {
       hasYml = statSync(join(real, "action.yml")).isFile();
     } catch (err) {
-      // An error with no code (a RangeError from a very deep chain of
-      // links) leaves the answer unknown: report the directory instead of
-      // guessing (.github#429).
+      // An error with no code leaves the answer unknown: report the
+      // directory instead of guessing (.github#429).
       if (!(err && err.code)) {
         skipped.push({ path: dir, reason: "can't be read (error)" });
         return;
       }
       hasYml = false;
     }
+    // Through many links the path as the caller sees it grows without limit,
+    // and every open directory keeps one: go on from the real path instead
+    // (.github#448). Only here, so a refused link keeps its own name.
+    const shown = dir.length - root.length > MAX_SHOWN_PATH ? real : dir;
     for (const name of names) {
       if (name === "node_modules" || name === ".git") continue;
       if (name === "action.yaml" && hasYml) continue;
-      const path = join(dir, name);
+      const path = join(shown, name);
       // Only a directory or an action file can hold an action: any other
       // entry that can't be resolved, or leads out, is not reported.
       let isDir = false;
@@ -216,7 +223,7 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
         }
         const stat = statSync(target);
         if (stat.isDirectory()) {
-          walk(path, false, target);
+          yield [path, target];
         } else if (stat.isFile() && isActionName(name)) {
           files.push(path);
         }
@@ -225,8 +232,18 @@ export function walkCallerActionFiles(root, boundary = root, exclude = []) {
       }
     }
   };
-  walk(join(root, "actions"), true);
-  walk(join(root, ".github", "actions"), true);
+  // Depth first, in the order of a recursive walk: the last open directory
+  // goes on until it yields a subdirectory or ends.
+  const walk = (start) => {
+    const open = [visit(start, true, "")];
+    while (open.length > 0) {
+      const { value, done } = open.at(-1).next();
+      if (done) open.pop();
+      else open.push(visit(value[0], false, value[1]));
+    }
+  };
+  walk(join(root, "actions"));
+  walk(join(root, ".github", "actions"));
   return { files, skipped };
 }
 
@@ -525,6 +542,10 @@ function collectActionFindings(rel, loaded, banned, enforceBannedSteps) {
 
 export function checkCallerContract(root, options = {}) {
   const enforceBannedSteps = options.enforceBannedSteps !== false;
+  // Tests replace these two to reach the safety nets below: no known input
+  // makes them throw (.github#448).
+  const stepUses = options.localStepUses || localStepUses;
+  const resolveAction = options.resolveLocalAction || resolveLocalAction;
   const banned = options.bannedSteps || loadBannedSteps(options.bannedStepsPath);
   const files = listCallerWorkflowFiles(root);
   const errors = [];
@@ -572,7 +593,7 @@ export function checkCallerContract(root, options = {}) {
     warnings.push(...found.warnings);
     // A starter's uses: ./path names a path in a future caller, not here.
     try {
-      if (rel.startsWith(".github/workflows/")) localRefs.push(...localStepUses(loaded));
+      if (rel.startsWith(".github/workflows/")) localRefs.push(...stepUses(loaded));
     } catch {
       // A malformed workflow is the workflow checks' to report.
     }
@@ -604,7 +625,7 @@ export function checkCallerContract(root, options = {}) {
     for (const ref of refs) {
       let resolved;
       try {
-        resolved = resolveLocalAction(repoRoot, ref, exclude);
+        resolved = resolveAction(repoRoot, ref, exclude);
       } catch (err) {
         unread({ path: join(repoRoot, ref.slice(2)), reason: `could not be checked (${err && err.name ? err.name : "error"})` });
         continue;
@@ -651,7 +672,7 @@ export function checkCallerContract(root, options = {}) {
     // Whatever the file holds, a finding here never fails the scan.
     try {
       warnings.push(...collectActionFindings(rel, loaded, banned, enforceBannedSteps));
-      enqueueRefs(localStepUses(loaded));
+      enqueueRefs(stepUses(loaded));
     } catch (err) {
       unread({ path: file, reason: `could not be checked (${err && err.name ? err.name : "error"})` });
     }
@@ -772,5 +793,13 @@ if (isMain()) {
   } catch (err) {
     process.stderr.write(`::error::${escapeData(errorText(err))}\n`);
   }
-  process.exit(code);
+  // A reader that stops early (| head) is no error.
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on("error", (err) => {
+      if (err.code !== "EPIPE") throw err;
+    });
+  }
+  // Not process.exit(): it drops output a slow pipe has not taken yet, and
+  // the errors come last (.github#448).
+  process.exitCode = code;
 }
