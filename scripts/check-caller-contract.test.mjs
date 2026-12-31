@@ -13,6 +13,7 @@ import {
   classifyUses,
   listCallerActionFiles,
   loadBannedSteps,
+  loadYaml,
   main,
 } from "./check-caller-contract.mjs";
 import { cpuMs } from "./cpu-time.mjs";
@@ -946,6 +947,31 @@ function countPython(run, extra = "") {
 
 const ONE_JOB = workflow("  a:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - run: echo\n");
 const composite = (uses, before = "") => `${before}runs:\n  using: composite\n  steps:\n    - uses: ${uses}\n`;
+
+test("a YAML parse error names the line in the file, or none (.github#504)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/a.yml", "on: push\njobs:\n  a: b: c\n");
+  write(root, ".github/workflows/b.yml", `on: push\n${"# x\n".repeat(20)}jobs: *none\n`);
+  // Errors with no line of their own: a value that is no date, and a list in itself.
+  write(root, ".github/workflows/c.yml", "on: push\nx: 2026-13-45\n");
+  write(root, ".github/workflows/d.yml", "on: push\nx: &x [*x]\n");
+  write(root, "actions/a/action.yml", "name: a\nruns:\n  using: composite\n  steps:\n    - run: |\n        x\n   bad: y\n");
+  const { errors, warnings } = checkCallerContract(root);
+  assert.deepEqual(errors.map((e) => e.message), [
+    "YAML parse error in .github/workflows/a.yml at line 3",
+    "YAML parse error in .github/workflows/b.yml at line 22",
+    "YAML parse error in .github/workflows/c.yml",
+    "YAML parse error in .github/workflows/d.yml",
+  ]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /^YAML parse error in actions\/a\/action\.yml at line 7 \(/);
+});
+
+test("the reader's errors never quote the file (.github#504)", () => {
+  for (const text of ["owntext: .nan\n", "owntext: .inf\n", "owntext: a: b\n", "owntext: 2026-13-45\n"]) {
+    assert.throws(() => loadYaml(text), { message: "YAML parse error" }, text);
+  }
+});
 
 test("many action and workflow files share a few Python starts (.github#488)", () => {
   const root = tempRoot();

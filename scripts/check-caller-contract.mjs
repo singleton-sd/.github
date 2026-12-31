@@ -52,14 +52,24 @@ export function loadYaml(text) {
     [
       "-I",
       "-c",
-      [...YAML_TO_JSON, "json.dump(fix(yaml.safe_load(sys.stdin)), sys.stdout, default=str)"].join("\n"),
+      [
+        ...YAML_TO_JSON,
+        "try:",
+        "    loaded = yaml.safe_load(sys.stdin)",
+        // Only the line: the error's text can quote the file.
+        "except yaml.MarkedYAMLError as err:",
+        "    mark = err.problem_mark or err.context_mark",
+        "    sys.exit(f'line {mark.line + 1}' if mark else 1)",
+        "json.dump(fix(loaded), sys.stdout, default=str)",
+      ].join("\n"),
     ],
     { input: text, encoding: "utf8", cwd: tmpdir() },
   );
   // `error` too: past the output limit Python may still end with 0 before it
   // is stopped, with only part of its output here (.github#488).
   if (proc.error || proc.status !== 0) {
-    const lineMatch = /line (\d+)/.exec(proc.stderr || "");
+    // A line of its own: a Python traceback names lines of the program above.
+    const lineMatch = /^line (\d+)$/m.exec(proc.stderr || "");
     const error = new Error("YAML parse error");
     error.line = lineMatch ? Number(lineMatch[1]) : 0;
     throw error;
@@ -67,7 +77,13 @@ export function loadYaml(text) {
   if (!proc.stdout) {
     return null;
   }
-  return JSON.parse(proc.stdout);
+  try {
+    return JSON.parse(proc.stdout);
+  } catch {
+    // A value JSON does not have (.nan, .inf). JSON.parse's message quotes
+    // the file.
+    throw new Error("YAML parse error");
+  }
 }
 
 // The most output spawnSync takes by default, so the most loadYaml accepts.
