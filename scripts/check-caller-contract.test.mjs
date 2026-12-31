@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -922,6 +923,141 @@ test("CLI exits 1 on tag-pinned caller and 0 on clean", () => {
   const passed = spawnSync(process.execPath, [script, "--root", good], { encoding: "utf8" });
   assert.equal(passed.status, 0, passed.stderr);
   assert.match(passed.stdout, /check-caller-contract: passed/);
+});
+
+// Puts a python3 first on PATH that notes each start, runs `extra`, then
+// starts the real one. Returns the number of starts.
+function countPython(run, extra = "") {
+  const bin = tempRoot();
+  const log = join(bin, "log");
+  writeFileSync(log, "");
+  const real = spawnSync("sh", ["-c", "command -v python3"], { encoding: "utf8" }).stdout.trim();
+  writeFileSync(join(bin, "python3"), `#!/bin/sh\necho x >> '${log}'\nreal='${real}'\n${extra}\nexec "$real" "$@"\n`);
+  chmodSync(join(bin, "python3"), 0o755);
+  const previous = process.env.PATH;
+  process.env.PATH = `${bin}:${previous}`;
+  try {
+    run();
+  } finally {
+    process.env.PATH = previous;
+  }
+  return readFileSync(log, "utf8").length / 2;
+}
+
+const ONE_JOB = workflow("  a:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n      - run: echo\n");
+const composite = (uses, before = "") => `${before}runs:\n  using: composite\n  steps:\n    - uses: ${uses}\n`;
+
+test("many action and workflow files share a few Python starts (.github#488)", () => {
+  const root = tempRoot();
+  for (let i = 0; i < 450; i += 1) write(root, `actions/a${i}/action.yml`, composite(`o/r${i}@v1`));
+  for (let i = 0; i < 20; i += 1) write(root, `.github/workflows/w${i}.yml`, ONE_JOB);
+  let result;
+  const starts = countPython(() => {
+    result = checkCallerContract(root);
+  });
+  assert.equal(result.files.length, 470);
+  assert.equal(result.warnings.length, 450);
+  assert.ok(starts >= 1 && starts <= 5, `${starts} Python starts`);
+});
+
+test("files read together are reported as when read alone (.github#488)", () => {
+  const texts = [
+    composite("o/a@v1"),
+    "a: [\n",
+    "",
+    "- a\n",
+    composite("o/nan@v1", "x: .nan\n"),
+    composite("o/self@v1", "x: &x [*x]\n"),
+    composite("o/crlf@v1").replaceAll("\n", "\r\n"),
+    composite("o/cr@v1").replaceAll("\n", "\r"),
+    composite('"o/é\u2028@v1"', "2026-01-01: 2026-01-02\n"),
+    composite("o/two@v1", "---\na: 1\n---\n"),
+    // More JSON than loadYaml accepts.
+    composite("o/long@v1", `x: ${"é".repeat(200000)}\n`),
+    composite("docker://x:1"),
+  ];
+  const name = (i) => `actions/a${String(i).padStart(2, "0")}/action.yml`;
+  const alone = texts.flatMap((text, i) => {
+    const root = tempRoot();
+    write(root, ".github/workflows/ci.yml", ONE_JOB);
+    write(root, name(i), text);
+    return checkCallerContract(root).warnings;
+  });
+  assert.equal(alone.length, texts.length);
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", ONE_JOB);
+  texts.forEach((text, i) => write(root, name(i), text));
+  assert.deepEqual(checkCallerContract(root).warnings, alone);
+
+  // A Python that stops part way: the files it did not reach are read alone.
+  const starts = countPython(() => {
+    assert.deepEqual(checkCallerContract(root).warnings, alone);
+  }, `case "$3" in *"for text in"*) '${process.execPath}' -e 'process.stdout.write("{\\"runs\\"")'; exit 137 ;; esac`);
+  assert.equal(starts, 1 + 1 + texts.length);
+});
+
+test("a file whose JSON is over the limit is not built in memory (.github#488)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", ONE_JOB);
+  write(root, "actions/a/action.yml", composite("o/a@v1"));
+  write(root, "actions/b/action.yml", `x: &x ${"y".repeat(20_000)}\nz: [${Array(10_000).fill("*x").join(", ")}]\n${composite("o/b@v1")}`);
+  write(root, "actions/c/action.yml", composite("o/c@v1"));
+  const peak = join(root, "peak");
+  countPython(() => {
+    assert.deepEqual(
+      checkCallerContract(root).warnings.map((w) => w.rule),
+      ["unpinned-uses", "yaml-parse", "unpinned-uses"],
+    );
+  }, `case "$3" in *"for text in"*) exec "$real" -I -c "$3
+import resource
+open('${peak}', 'w').write(str(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss))" ;; esac`);
+  // About 200 MB of JSON; Python alone takes about 20 MB.
+  assert.ok(Number(readFileSync(peak, "utf8")) < 100_000, `peak ${readFileSync(peak, "utf8")} KB`);
+});
+
+test("files whose JSON is long together are still all checked (.github#488)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", ONE_JOB);
+  const long = `x: &x ${"y".repeat(9_000)}\nz: [${Array(100).fill("*x").join(", ")}]\n`;
+  for (let i = 0; i < 12; i += 1) write(root, `actions/a${i}/action.yml`, composite(`o/r${i}@v1`, long));
+  let warnings;
+  const starts = countPython(() => {
+    ({ warnings } = checkCallerContract(root));
+  });
+  assert.equal(new Set(warnings.map((w) => w.message.match(/o\/r\d+@v1/)[0])).size, 12);
+  // The workflow, the batch (8 MB) and the 3 files past it.
+  assert.equal(starts, 1 + 1 + 3);
+});
+
+test("an action named by many steps is read once or twice, not once per step (.github#488)", () => {
+  const root = tempRoot();
+  const steps = ["./t/a", ...Array(2000).fill("./t/b")].map((uses) => `      - uses: ${uses}\n`).join("");
+  write(root, ".github/workflows/ci.yml", workflow(`  a:\n    runs-on: ubuntu-latest\n    permissions: {}\n    steps:\n${steps}`));
+  for (const name of ["a", "b"]) write(root, `t/${name}/action.yml`, composite(`o/${name}@v1`));
+  const { readFileSync: read } = fs;
+  let reads = 0;
+  fs.readFileSync = (path, ...rest) => {
+    if (String(path).endsWith("/t/b/action.yml")) reads += 1;
+    return read(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.equal(checkCallerContract(root).warnings.length, 2);
+  } finally {
+    fs.readFileSync = read;
+    syncBuiltinESMExports();
+  }
+  assert.ok(reads >= 1 && reads <= 2, `${reads} reads`);
+});
+
+test("many folders deep in the tree do not make the check slow (.github#488)", () => {
+  const root = tempRoot();
+  write(root, ".github/workflows/ci.yml", ONE_JOB);
+  const deep = join(root, "actions", ...Array(1200).fill("d"));
+  for (let i = 0; i < 800; i += 1) mkdirSync(join(deep, `s${i}`), { recursive: true });
+  write(root, `actions${"/d".repeat(1200)}/s799/action.yml`, composite("o/a@v1"));
+  const ms = cpuMs(() => assert.equal(checkCallerContract(root).warnings.length, 1), 8000);
+  assert.ok(ms < 8000, `${ms} ms of CPU time`);
 });
 
 test("isolated python ignores caller yaml.py", () => {

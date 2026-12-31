@@ -1,0 +1,1 @@
+- **The caller contract check is fast with thousands of action files** (.github#488): files that parse are read with a few Python starts, not one each, and it no longer looks up every parent folder again for each entry. 1,000 `action.yml` files take under a second, where they took about 26. What it reports is unchanged.
