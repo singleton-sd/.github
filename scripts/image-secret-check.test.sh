@@ -7,16 +7,12 @@ wf="$root/.github/workflows/app-verify.yml"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# All four jobs (verify, verify-redis, verify-postgres,
-# verify-postgres-redis) must carry the same block.
+# Only the image-smoke job builds an image, so there is one block (.github#511).
 awk '/# BEGIN image-secret-check/{n++; on=1; next} /# END image-secret-check/{on=0} on{print > ("'"$tmp"'/block" n)}' "$wf"
-for n in 1 2 3 4; do
-  [ -f "$tmp/block$n" ] || { echo "FAIL expected four image-secret-check blocks"; exit 1; }
-done
-[ ! -f "$tmp/block5" ] || { echo "FAIL expected exactly four image-secret-check blocks"; exit 1; }
-for n in 2 3 4; do
-  cmp -s "$tmp/block1" "$tmp/block$n" || { echo "FAIL block $n differs from the verify job's"; exit 1; }
-done
+if [ ! -f "$tmp/block1" ] || [ -f "$tmp/block2" ]; then
+  echo "FAIL expected one image-secret-check block"
+  exit 1
+fi
 # Strip the run: block indentation (10 spaces).
 sed 's/^          //' "$tmp/block1" > "$tmp/check.sh"
 

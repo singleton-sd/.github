@@ -12,11 +12,12 @@ on:
           JSON list of runner labels for the jobs that need Docker (services:,
           docker run, buildx). Empty (the default), when the event says the
           repo is private, picks singleton-ci-docker ([self-hosted, linux,
-          arm64, singleton-ci-docker]) with image_smoke, whose linux/arm64
-          build needs an arm64 runner, and the singleton-home-1 amd64 runners
-          ([self-hosted, linux, amd64, singleton-home-1]) otherwise. Both have
-          an unprivileged Docker engine in an isolated container. Public repos
-          get ubuntu-latest (.github#70, .github#120).
+          arm64, singleton-ci-docker]) for the image-smoke job, whose
+          linux/arm64 build needs an arm64 runner, and the singleton-home-1
+          amd64 runners ([self-hosted, linux, amd64, singleton-home-1]) for
+          the verify job. A value set here applies to both jobs. Both runners
+          have an unprivileged Docker engine in an isolated container. Public
+          repos get ubuntu-latest (.github#70, .github#120, .github#511).
         type: string
         default: ""
       runs_on:
@@ -115,16 +116,16 @@ on:
       docker:
         description: >-
           The verify job needs a Docker engine (Testcontainers, docker compose,
-          docker run). Sends it to the docker_runs_on runners in private repos
-          (singleton-home-1 amd64, or singleton-ci-docker with image_smoke),
-          like image_smoke (.github#70, .github#120).
+          docker run). Sends it to the docker_runs_on runners, in private
+          repos singleton-home-1 amd64 by default (.github#70, .github#120).
         type: boolean
         default: false
       image_smoke:
         description: >-
           Build a linux/arm64 image locally with QEMU and buildx and assert
-          the architecture. Does not publish, log in, or use registry secrets.
-          In private repos it keeps every job of this run on the arm64
+          the architecture, in a job of its own (image-smoke, .github#511)
+          that runs beside the verify job. Does not publish, log in, or use
+          registry secrets. In private repos that job runs on the arm64
           singleton-ci-docker runner: the amd64 runners refuse the privileged
           QEMU container (.github#120).
         type: boolean
@@ -175,7 +176,8 @@ on:
           Opt-in (.github#142). On a pull_request run, when every file the
           pull request changes is docs (any *.md outside .changeset/, or
           anything under docs/ at the repository root, renames counted as
-          their old and new path, deletions included), skip the verify job (install, checks, build, test, image); a
+          their old and new path, deletions included), skip the verify job
+          (install, checks, build, test) and the image-smoke job; a
           skipped job reports success, so the required check stays green.
           Any other file, any other event or any error in the check runs
           the full jobs. Lint and format checks are skipped too (they
@@ -199,7 +201,7 @@ on:
       docs_only:
         description: >-
           With docs_only_skip on a pull_request run: true when only docs
-          changed and the verify job was skipped, false otherwise. Empty when
+          changed and the verify and image-smoke jobs were skipped, false otherwise. Empty when
           the check did not run (.github#142).
         value: ${{ jobs.changes.outputs.docs_only }}
     secrets:
@@ -260,7 +262,7 @@ jobs:
     name: verify
     needs: changes
     if: ${{ !cancelled() && !inputs.redis && !inputs.postgres && needs.changes.outputs.docs_only != 'true' }}
-    runs-on: ${{ fromJSON((inputs.image_smoke || inputs.docker || inputs.redis_server) && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON((inputs.docker || inputs.redis_server) && (inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) || (inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify
@@ -453,201 +455,6 @@ jobs:
           cd "$WORKING_DIRECTORY"
           pnpm audit --prod
 
-      - name: Set up QEMU
-        # Native arm64 runners build linux/arm64 without emulation.
-        if: ${{ inputs.image_smoke && runner.arch != 'ARM64' }}
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-
-      - name: Set up Docker Buildx
-        if: ${{ inputs.image_smoke }}
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          # The self-hosted Docker runners refuse privileged containers, so the
-          # docker-container driver cannot start BuildKit there; the docker
-          # driver uses the engine's own BuildKit (.github#70).
-          driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
-
-      - name: Arm64 image smoke (no publish)
-        if: ${{ inputs.image_smoke }}
-        env:
-          WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          DOCKERFILE: ${{ inputs.dockerfile }}
-          CONTEXT: ${{ inputs.context }}
-          # No token at all on a fork's pull request (#61): its Dockerfile
-          # could read the BuildKit secret, whatever the caller passes.
-          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
-        run: |
-          set -euo pipefail
-          dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
-          context="${WORKING_DIRECTORY%/}/${CONTEXT}"
-          # Install, build and test ran repo code since the input guard; check
-          # again that neither path now leads outside the workspace (#30).
-          # Inline on purpose: repo code could have rewritten the helper copy.
-          if ! python3 -I -c '
-          import os, sys
-          base = os.path.realpath(sys.argv[1])
-          for name, value in (("dockerfile", sys.argv[2]), ("context", sys.argv[3])):
-              path = os.path.realpath(os.path.join(base, value))
-              if not (path == base or path.startswith(base.rstrip(os.sep) + os.sep)):
-                  sys.exit(f"{name} resolves outside the workspace.")
-          ' "${GITHUB_WORKSPACE}" "$dockerfile" "$context"; then
-            echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
-            exit 1
-          fi
-          # The coolify-1 runners check out with umask 077 (files 0600), so a
-          # non-root image user could not read what COPY brings in. Give the
-          # context the modes a hosted checkout has (.github#70). chmod -R
-          # does not follow symlinks it meets.
-          # Files the runner user does not own (left by a container the tests
-          # ran) keep their modes: a warning, not a failure.
-          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] \
-            && ! chmod -R a+rX "$context" 2>/dev/null; then
-            echo "::warning::Some build-context files are not owned by the runner user; their modes were left as they are."
-          fi
-          # node_auth_token reaches the build only as a BuildKit secret
-          # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
-          # build arg, so it is not written to the image (#38).
-          secret_args=()
-          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
-            secret_args=(--secret "id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN")
-          fi
-          docker buildx build --platform linux/arm64 --load \
-            "${secret_args[@]}" \
-            -t app-verify-smoke:local \
-            -f "$dockerfile" \
-            "$context"
-          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
-            saved="${RUNNER_TEMP}/app-verify-smoke.tar"
-            # The tar may hold the token if the check fails: remove it on
-            # every exit.
-            trap 'rm -f "$saved"' EXIT
-            docker save -o "$saved" app-verify-smoke:local
-            # Inline on purpose (see above). The token value is read from the
-            # environment and never printed.
-            # BEGIN image-secret-check
-            if ! python3 -I -c '
-          import base64, gzip, os, shutil, subprocess, sys, tarfile, threading
-          raw = os.environ["NODE_AUTH_TOKEN"].encode()
-          # The raw and the whitespace-stripped value (a secret saved from a
-          # file often ends in a newline), plus the base64 of each at the three
-          # byte offsets (an .npmrc _auth is base64 of "user:token"); edge
-          # groups that depend on the neighbouring bytes are dropped.
-          needles = []
-          for token in {raw, raw.strip()}:
-              if token:
-                  needles.append(token)
-              for pad in range(3):
-                  enc = base64.b64encode(b"\0" * pad + token)
-                  core = enc[4 if pad else 0:-4]
-                  if len(core) >= 16:
-                      needles.append(core)
-          keep = max(len(n) for n in needles) - 1
-          def found(stream):
-              # Read in 1 MiB chunks, keeping an overlap so a match across a
-              # chunk boundary is still seen; never hold a whole layer.
-              tail = b""
-              while True:
-                  chunk = stream.read(1 << 20)
-                  if not chunk:
-                      return False
-                  window = tail + chunk
-                  if any(n in window for n in needles):
-                      return True
-                  tail = window[-keep:]
-          with tarfile.open(sys.argv[1]) as outer:
-              for member in outer:
-                  if not member.isfile():
-                      continue
-                  handle = outer.extractfile(member)
-                  head = handle.read(4)
-                  handle.seek(0)
-                  if head[:4] == b"\x28\xb5\x2f\xfd":
-                      # containerd image store: blobs stay as pulled, so stream
-                      # zstd through the zstd CLI (on ubuntu-latest).
-                      if not shutil.which("zstd"):
-                          sys.exit(f"cannot inspect zstd blob {member.name}: no zstd command")
-                      proc = subprocess.Popen(["zstd", "-dcq"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-                      def pump(src=handle, dst=proc.stdin):
-                          try:
-                              shutil.copyfileobj(src, dst, 1 << 20)
-                          except BrokenPipeError:
-                              pass
-                          finally:
-                              try:
-                                  dst.close()
-                              except BrokenPipeError:
-                                  pass
-                      feeder = threading.Thread(target=pump, daemon=True)
-                      feeder.start()
-                      if found(proc.stdout):
-                          proc.kill()
-                          sys.exit(f"node_auth_token value found in {member.name}")
-                      feeder.join()
-                      if proc.wait() != 0:
-                          sys.exit(f"cannot inspect zstd blob {member.name}: zstd failed")
-                      continue
-                  stream = gzip.GzipFile(fileobj=handle) if head[:2] == b"\x1f\x8b" else handle
-                  if found(stream):
-                      sys.exit(f"node_auth_token value found in {member.name}")
-          ' "$saved"; then
-              echo "::error::the image must not contain the node_auth_token value (see the line above)."
-              docker image rm -f app-verify-smoke:local >/dev/null 2>&1 || true
-              exit 1
-            fi
-            # END image-secret-check
-            echo "OK node_auth_token value is in no image layer or config"
-          fi
-          arch="$(docker image inspect app-verify-smoke:local --format '{{.Architecture}}')"
-          if [ "$arch" != arm64 ]; then
-            echo "::error::image architecture is ${arch}, expected arm64"
-            exit 1
-          fi
-          echo "OK linux/arm64 image architecture ${arch}"
-
-      # .github#457: opt-in. Inline on purpose, like the smoke step: repo code
-      # could have rewritten the helper copy.
-      - name: Image must refuse to start without configuration
-        if: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
-        env:
-          FAIL_TEXT: ${{ inputs.image_smoke_fail_text }}
-          FAIL_CODE: ${{ inputs.image_smoke_fail_code }}
-        run: |
-          set -euo pipefail
-          # Created, started and awaited in separate steps: a Docker error
-          # can't pass as the image's own exit code.
-          cid="$(docker create --pull never --platform linux/arm64 --network none \
-            --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
-          trap 'docker rm -fv "$cid" >/dev/null 2>&1 || true' EXIT
-          # The image's output must not run workflow commands or hide ours.
-          show_logs() {
-            local stop
-            stop="$(cat /proc/sys/kernel/random/uuid)"
-            echo "::stop-commands::${stop}"
-            docker logs --tail 50 "$cid" 2>&1 || true
-            printf '\n::%s::\n' "$stop"
-          }
-          docker start "$cid" >/dev/null
-          rc=0
-          code="$(timeout 120 docker wait "$cid")" || rc=$?
-          show_logs
-          if [ "$rc" -eq 124 ]; then
-            echo "::error::the image did not exit within 120 seconds without configuration."
-            exit 1
-          elif [ "$rc" -ne 0 ]; then
-            echo "::error::docker wait failed (exit ${rc})."
-            exit 1
-          fi
-          logs="$(docker logs "$cid" 2>&1 | tr -d '\000')"
-          if [ "$code" != "$FAIL_CODE" ]; then
-            echo "::error::without configuration the image exited with ${code}, expected image_smoke_fail_code ${FAIL_CODE}."
-            exit 1
-          fi
-          if [[ "$logs" != *"$FAIL_TEXT"* ]]; then
-            echo "::error::without configuration the image's output does not contain image_smoke_fail_text."
-            exit 1
-          fi
-          echo "OK the image refuses to start without configuration (exit ${code})"
-
       - name: Write job summary
         if: always()
         env:
@@ -666,8 +473,6 @@ jobs:
           AUDIT: ${{ inputs.audit }}
           REDIS: ${{ inputs.redis }}
           POSTGRES: ${{ inputs.postgres }}
-          IMAGE_SMOKE: ${{ inputs.image_smoke }}
-          IMAGE_FAIL_CHECK: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
           REDIS_SERVER: ${{ inputs.redis_server }}
         run: |
           set -euo pipefail
@@ -700,8 +505,6 @@ jobs:
             ran_or_skip audit "$AUDIT"
             ran_or_skip redis "$REDIS"
             ran_or_skip postgres "$POSTGRES"
-            ran_or_skip image_smoke "$IMAGE_SMOKE"
-            ran_or_skip image_fail_check "$IMAGE_FAIL_CHECK"
             ran_or_skip redis_server "$REDIS_SERVER"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -727,7 +530,7 @@ jobs:
     name: verify-redis
     needs: changes
     if: ${{ !cancelled() && inputs.redis && !inputs.postgres && needs.changes.outputs.docs_only != 'true' }}
-    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify-redis
@@ -913,201 +716,6 @@ jobs:
           cd "$WORKING_DIRECTORY"
           pnpm audit --prod
 
-      - name: Set up QEMU
-        # Native arm64 runners build linux/arm64 without emulation.
-        if: ${{ inputs.image_smoke && runner.arch != 'ARM64' }}
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-
-      - name: Set up Docker Buildx
-        if: ${{ inputs.image_smoke }}
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          # The self-hosted Docker runners refuse privileged containers, so the
-          # docker-container driver cannot start BuildKit there; the docker
-          # driver uses the engine's own BuildKit (.github#70).
-          driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
-
-      - name: Arm64 image smoke (no publish)
-        if: ${{ inputs.image_smoke }}
-        env:
-          WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          DOCKERFILE: ${{ inputs.dockerfile }}
-          CONTEXT: ${{ inputs.context }}
-          # No token at all on a fork's pull request (#61): its Dockerfile
-          # could read the BuildKit secret, whatever the caller passes.
-          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
-        run: |
-          set -euo pipefail
-          dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
-          context="${WORKING_DIRECTORY%/}/${CONTEXT}"
-          # Install, build and test ran repo code since the input guard; check
-          # again that neither path now leads outside the workspace (#30).
-          # Inline on purpose: repo code could have rewritten the helper copy.
-          if ! python3 -I -c '
-          import os, sys
-          base = os.path.realpath(sys.argv[1])
-          for name, value in (("dockerfile", sys.argv[2]), ("context", sys.argv[3])):
-              path = os.path.realpath(os.path.join(base, value))
-              if not (path == base or path.startswith(base.rstrip(os.sep) + os.sep)):
-                  sys.exit(f"{name} resolves outside the workspace.")
-          ' "${GITHUB_WORKSPACE}" "$dockerfile" "$context"; then
-            echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
-            exit 1
-          fi
-          # The coolify-1 runners check out with umask 077 (files 0600), so a
-          # non-root image user could not read what COPY brings in. Give the
-          # context the modes a hosted checkout has (.github#70). chmod -R
-          # does not follow symlinks it meets.
-          # Files the runner user does not own (left by a container the tests
-          # ran) keep their modes: a warning, not a failure.
-          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] \
-            && ! chmod -R a+rX "$context" 2>/dev/null; then
-            echo "::warning::Some build-context files are not owned by the runner user; their modes were left as they are."
-          fi
-          # node_auth_token reaches the build only as a BuildKit secret
-          # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
-          # build arg, so it is not written to the image (#38).
-          secret_args=()
-          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
-            secret_args=(--secret "id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN")
-          fi
-          docker buildx build --platform linux/arm64 --load \
-            "${secret_args[@]}" \
-            -t app-verify-smoke:local \
-            -f "$dockerfile" \
-            "$context"
-          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
-            saved="${RUNNER_TEMP}/app-verify-smoke.tar"
-            # The tar may hold the token if the check fails: remove it on
-            # every exit.
-            trap 'rm -f "$saved"' EXIT
-            docker save -o "$saved" app-verify-smoke:local
-            # Inline on purpose (see above). The token value is read from the
-            # environment and never printed.
-            # BEGIN image-secret-check
-            if ! python3 -I -c '
-          import base64, gzip, os, shutil, subprocess, sys, tarfile, threading
-          raw = os.environ["NODE_AUTH_TOKEN"].encode()
-          # The raw and the whitespace-stripped value (a secret saved from a
-          # file often ends in a newline), plus the base64 of each at the three
-          # byte offsets (an .npmrc _auth is base64 of "user:token"); edge
-          # groups that depend on the neighbouring bytes are dropped.
-          needles = []
-          for token in {raw, raw.strip()}:
-              if token:
-                  needles.append(token)
-              for pad in range(3):
-                  enc = base64.b64encode(b"\0" * pad + token)
-                  core = enc[4 if pad else 0:-4]
-                  if len(core) >= 16:
-                      needles.append(core)
-          keep = max(len(n) for n in needles) - 1
-          def found(stream):
-              # Read in 1 MiB chunks, keeping an overlap so a match across a
-              # chunk boundary is still seen; never hold a whole layer.
-              tail = b""
-              while True:
-                  chunk = stream.read(1 << 20)
-                  if not chunk:
-                      return False
-                  window = tail + chunk
-                  if any(n in window for n in needles):
-                      return True
-                  tail = window[-keep:]
-          with tarfile.open(sys.argv[1]) as outer:
-              for member in outer:
-                  if not member.isfile():
-                      continue
-                  handle = outer.extractfile(member)
-                  head = handle.read(4)
-                  handle.seek(0)
-                  if head[:4] == b"\x28\xb5\x2f\xfd":
-                      # containerd image store: blobs stay as pulled, so stream
-                      # zstd through the zstd CLI (on ubuntu-latest).
-                      if not shutil.which("zstd"):
-                          sys.exit(f"cannot inspect zstd blob {member.name}: no zstd command")
-                      proc = subprocess.Popen(["zstd", "-dcq"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-                      def pump(src=handle, dst=proc.stdin):
-                          try:
-                              shutil.copyfileobj(src, dst, 1 << 20)
-                          except BrokenPipeError:
-                              pass
-                          finally:
-                              try:
-                                  dst.close()
-                              except BrokenPipeError:
-                                  pass
-                      feeder = threading.Thread(target=pump, daemon=True)
-                      feeder.start()
-                      if found(proc.stdout):
-                          proc.kill()
-                          sys.exit(f"node_auth_token value found in {member.name}")
-                      feeder.join()
-                      if proc.wait() != 0:
-                          sys.exit(f"cannot inspect zstd blob {member.name}: zstd failed")
-                      continue
-                  stream = gzip.GzipFile(fileobj=handle) if head[:2] == b"\x1f\x8b" else handle
-                  if found(stream):
-                      sys.exit(f"node_auth_token value found in {member.name}")
-          ' "$saved"; then
-              echo "::error::the image must not contain the node_auth_token value (see the line above)."
-              docker image rm -f app-verify-smoke:local >/dev/null 2>&1 || true
-              exit 1
-            fi
-            # END image-secret-check
-            echo "OK node_auth_token value is in no image layer or config"
-          fi
-          arch="$(docker image inspect app-verify-smoke:local --format '{{.Architecture}}')"
-          if [ "$arch" != arm64 ]; then
-            echo "::error::image architecture is ${arch}, expected arm64"
-            exit 1
-          fi
-          echo "OK linux/arm64 image architecture ${arch}"
-
-      # .github#457: opt-in. Inline on purpose, like the smoke step: repo code
-      # could have rewritten the helper copy.
-      - name: Image must refuse to start without configuration
-        if: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
-        env:
-          FAIL_TEXT: ${{ inputs.image_smoke_fail_text }}
-          FAIL_CODE: ${{ inputs.image_smoke_fail_code }}
-        run: |
-          set -euo pipefail
-          # Created, started and awaited in separate steps: a Docker error
-          # can't pass as the image's own exit code.
-          cid="$(docker create --pull never --platform linux/arm64 --network none \
-            --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
-          trap 'docker rm -fv "$cid" >/dev/null 2>&1 || true' EXIT
-          # The image's output must not run workflow commands or hide ours.
-          show_logs() {
-            local stop
-            stop="$(cat /proc/sys/kernel/random/uuid)"
-            echo "::stop-commands::${stop}"
-            docker logs --tail 50 "$cid" 2>&1 || true
-            printf '\n::%s::\n' "$stop"
-          }
-          docker start "$cid" >/dev/null
-          rc=0
-          code="$(timeout 120 docker wait "$cid")" || rc=$?
-          show_logs
-          if [ "$rc" -eq 124 ]; then
-            echo "::error::the image did not exit within 120 seconds without configuration."
-            exit 1
-          elif [ "$rc" -ne 0 ]; then
-            echo "::error::docker wait failed (exit ${rc})."
-            exit 1
-          fi
-          logs="$(docker logs "$cid" 2>&1 | tr -d '\000')"
-          if [ "$code" != "$FAIL_CODE" ]; then
-            echo "::error::without configuration the image exited with ${code}, expected image_smoke_fail_code ${FAIL_CODE}."
-            exit 1
-          fi
-          if [[ "$logs" != *"$FAIL_TEXT"* ]]; then
-            echo "::error::without configuration the image's output does not contain image_smoke_fail_text."
-            exit 1
-          fi
-          echo "OK the image refuses to start without configuration (exit ${code})"
-
       - name: Write job summary
         if: always()
         env:
@@ -1126,8 +734,6 @@ jobs:
           AUDIT: ${{ inputs.audit }}
           REDIS: ${{ inputs.redis }}
           POSTGRES: ${{ inputs.postgres }}
-          IMAGE_SMOKE: ${{ inputs.image_smoke }}
-          IMAGE_FAIL_CHECK: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
           REDIS_SERVER: ${{ inputs.redis_server }}
         run: |
           set -euo pipefail
@@ -1160,8 +766,6 @@ jobs:
             ran_or_skip audit "$AUDIT"
             ran_or_skip redis "$REDIS"
             ran_or_skip postgres "$POSTGRES"
-            ran_or_skip image_smoke "$IMAGE_SMOKE"
-            ran_or_skip image_fail_check "$IMAGE_FAIL_CHECK"
             ran_or_skip redis_server "$REDIS_SERVER"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -1182,7 +786,7 @@ jobs:
     name: verify-postgres
     needs: changes
     if: ${{ !cancelled() && inputs.postgres && !inputs.redis && needs.changes.outputs.docs_only != 'true' }}
-    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify-postgres
@@ -1373,201 +977,6 @@ jobs:
           cd "$WORKING_DIRECTORY"
           pnpm audit --prod
 
-      - name: Set up QEMU
-        # Native arm64 runners build linux/arm64 without emulation.
-        if: ${{ inputs.image_smoke && runner.arch != 'ARM64' }}
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-
-      - name: Set up Docker Buildx
-        if: ${{ inputs.image_smoke }}
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          # The self-hosted Docker runners refuse privileged containers, so the
-          # docker-container driver cannot start BuildKit there; the docker
-          # driver uses the engine's own BuildKit (.github#70).
-          driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
-
-      - name: Arm64 image smoke (no publish)
-        if: ${{ inputs.image_smoke }}
-        env:
-          WORKING_DIRECTORY: ${{ inputs.working_directory }}
-          DOCKERFILE: ${{ inputs.dockerfile }}
-          CONTEXT: ${{ inputs.context }}
-          # No token at all on a fork's pull request (#61): its Dockerfile
-          # could read the BuildKit secret, whatever the caller passes.
-          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && (secrets.node_auth_token || github.token) || '' }}
-        run: |
-          set -euo pipefail
-          dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
-          context="${WORKING_DIRECTORY%/}/${CONTEXT}"
-          # Install, build and test ran repo code since the input guard; check
-          # again that neither path now leads outside the workspace (#30).
-          # Inline on purpose: repo code could have rewritten the helper copy.
-          if ! python3 -I -c '
-          import os, sys
-          base = os.path.realpath(sys.argv[1])
-          for name, value in (("dockerfile", sys.argv[2]), ("context", sys.argv[3])):
-              path = os.path.realpath(os.path.join(base, value))
-              if not (path == base or path.startswith(base.rstrip(os.sep) + os.sep)):
-                  sys.exit(f"{name} resolves outside the workspace.")
-          ' "${GITHUB_WORKSPACE}" "$dockerfile" "$context"; then
-            echo "::error::dockerfile and context must stay inside the workspace (see the line above)."
-            exit 1
-          fi
-          # The coolify-1 runners check out with umask 077 (files 0600), so a
-          # non-root image user could not read what COPY brings in. Give the
-          # context the modes a hosted checkout has (.github#70). chmod -R
-          # does not follow symlinks it meets.
-          # Files the runner user does not own (left by a container the tests
-          # ran) keep their modes: a warning, not a failure.
-          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] \
-            && ! chmod -R a+rX "$context" 2>/dev/null; then
-            echo "::warning::Some build-context files are not owned by the runner user; their modes were left as they are."
-          fi
-          # node_auth_token reaches the build only as a BuildKit secret
-          # (id NODE_AUTH_TOKEN), for RUN --mount=type=secret; never as a
-          # build arg, so it is not written to the image (#38).
-          secret_args=()
-          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
-            secret_args=(--secret "id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN")
-          fi
-          docker buildx build --platform linux/arm64 --load \
-            "${secret_args[@]}" \
-            -t app-verify-smoke:local \
-            -f "$dockerfile" \
-            "$context"
-          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
-            saved="${RUNNER_TEMP}/app-verify-smoke.tar"
-            # The tar may hold the token if the check fails: remove it on
-            # every exit.
-            trap 'rm -f "$saved"' EXIT
-            docker save -o "$saved" app-verify-smoke:local
-            # Inline on purpose (see above). The token value is read from the
-            # environment and never printed.
-            # BEGIN image-secret-check
-            if ! python3 -I -c '
-          import base64, gzip, os, shutil, subprocess, sys, tarfile, threading
-          raw = os.environ["NODE_AUTH_TOKEN"].encode()
-          # The raw and the whitespace-stripped value (a secret saved from a
-          # file often ends in a newline), plus the base64 of each at the three
-          # byte offsets (an .npmrc _auth is base64 of "user:token"); edge
-          # groups that depend on the neighbouring bytes are dropped.
-          needles = []
-          for token in {raw, raw.strip()}:
-              if token:
-                  needles.append(token)
-              for pad in range(3):
-                  enc = base64.b64encode(b"\0" * pad + token)
-                  core = enc[4 if pad else 0:-4]
-                  if len(core) >= 16:
-                      needles.append(core)
-          keep = max(len(n) for n in needles) - 1
-          def found(stream):
-              # Read in 1 MiB chunks, keeping an overlap so a match across a
-              # chunk boundary is still seen; never hold a whole layer.
-              tail = b""
-              while True:
-                  chunk = stream.read(1 << 20)
-                  if not chunk:
-                      return False
-                  window = tail + chunk
-                  if any(n in window for n in needles):
-                      return True
-                  tail = window[-keep:]
-          with tarfile.open(sys.argv[1]) as outer:
-              for member in outer:
-                  if not member.isfile():
-                      continue
-                  handle = outer.extractfile(member)
-                  head = handle.read(4)
-                  handle.seek(0)
-                  if head[:4] == b"\x28\xb5\x2f\xfd":
-                      # containerd image store: blobs stay as pulled, so stream
-                      # zstd through the zstd CLI (on ubuntu-latest).
-                      if not shutil.which("zstd"):
-                          sys.exit(f"cannot inspect zstd blob {member.name}: no zstd command")
-                      proc = subprocess.Popen(["zstd", "-dcq"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-                      def pump(src=handle, dst=proc.stdin):
-                          try:
-                              shutil.copyfileobj(src, dst, 1 << 20)
-                          except BrokenPipeError:
-                              pass
-                          finally:
-                              try:
-                                  dst.close()
-                              except BrokenPipeError:
-                                  pass
-                      feeder = threading.Thread(target=pump, daemon=True)
-                      feeder.start()
-                      if found(proc.stdout):
-                          proc.kill()
-                          sys.exit(f"node_auth_token value found in {member.name}")
-                      feeder.join()
-                      if proc.wait() != 0:
-                          sys.exit(f"cannot inspect zstd blob {member.name}: zstd failed")
-                      continue
-                  stream = gzip.GzipFile(fileobj=handle) if head[:2] == b"\x1f\x8b" else handle
-                  if found(stream):
-                      sys.exit(f"node_auth_token value found in {member.name}")
-          ' "$saved"; then
-              echo "::error::the image must not contain the node_auth_token value (see the line above)."
-              docker image rm -f app-verify-smoke:local >/dev/null 2>&1 || true
-              exit 1
-            fi
-            # END image-secret-check
-            echo "OK node_auth_token value is in no image layer or config"
-          fi
-          arch="$(docker image inspect app-verify-smoke:local --format '{{.Architecture}}')"
-          if [ "$arch" != arm64 ]; then
-            echo "::error::image architecture is ${arch}, expected arm64"
-            exit 1
-          fi
-          echo "OK linux/arm64 image architecture ${arch}"
-
-      # .github#457: opt-in. Inline on purpose, like the smoke step: repo code
-      # could have rewritten the helper copy.
-      - name: Image must refuse to start without configuration
-        if: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
-        env:
-          FAIL_TEXT: ${{ inputs.image_smoke_fail_text }}
-          FAIL_CODE: ${{ inputs.image_smoke_fail_code }}
-        run: |
-          set -euo pipefail
-          # Created, started and awaited in separate steps: a Docker error
-          # can't pass as the image's own exit code.
-          cid="$(docker create --pull never --platform linux/arm64 --network none \
-            --log-driver json-file --log-opt max-size=10m app-verify-smoke:local)"
-          trap 'docker rm -fv "$cid" >/dev/null 2>&1 || true' EXIT
-          # The image's output must not run workflow commands or hide ours.
-          show_logs() {
-            local stop
-            stop="$(cat /proc/sys/kernel/random/uuid)"
-            echo "::stop-commands::${stop}"
-            docker logs --tail 50 "$cid" 2>&1 || true
-            printf '\n::%s::\n' "$stop"
-          }
-          docker start "$cid" >/dev/null
-          rc=0
-          code="$(timeout 120 docker wait "$cid")" || rc=$?
-          show_logs
-          if [ "$rc" -eq 124 ]; then
-            echo "::error::the image did not exit within 120 seconds without configuration."
-            exit 1
-          elif [ "$rc" -ne 0 ]; then
-            echo "::error::docker wait failed (exit ${rc})."
-            exit 1
-          fi
-          logs="$(docker logs "$cid" 2>&1 | tr -d '\000')"
-          if [ "$code" != "$FAIL_CODE" ]; then
-            echo "::error::without configuration the image exited with ${code}, expected image_smoke_fail_code ${FAIL_CODE}."
-            exit 1
-          fi
-          if [[ "$logs" != *"$FAIL_TEXT"* ]]; then
-            echo "::error::without configuration the image's output does not contain image_smoke_fail_text."
-            exit 1
-          fi
-          echo "OK the image refuses to start without configuration (exit ${code})"
-
       - name: Write job summary
         if: always()
         env:
@@ -1586,8 +995,6 @@ jobs:
           AUDIT: ${{ inputs.audit }}
           REDIS: ${{ inputs.redis }}
           POSTGRES: ${{ inputs.postgres }}
-          IMAGE_SMOKE: ${{ inputs.image_smoke }}
-          IMAGE_FAIL_CHECK: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
           REDIS_SERVER: ${{ inputs.redis_server }}
         run: |
           set -euo pipefail
@@ -1620,8 +1027,6 @@ jobs:
             ran_or_skip audit "$AUDIT"
             ran_or_skip redis "$REDIS"
             ran_or_skip postgres "$POSTGRES"
-            ran_or_skip image_smoke "$IMAGE_SMOKE"
-            ran_or_skip image_fail_check "$IMAGE_FAIL_CHECK"
             ran_or_skip redis_server "$REDIS_SERVER"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -1642,7 +1047,7 @@ jobs:
     name: verify-postgres-redis
     needs: changes
     if: ${{ !cancelled() && inputs.postgres && inputs.redis && needs.changes.outputs.docs_only != 'true' }}
-    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && (inputs.image_smoke && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["self-hosted","linux","amd64","singleton-home-1"]') || '["ubuntu-latest"]'))) }}
+    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-verify-postgres-redis
@@ -1842,13 +1247,138 @@ jobs:
           cd "$WORKING_DIRECTORY"
           pnpm audit --prod
 
+      - name: Write job summary
+        if: always()
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          HEAD_SHA: ${{ github.sha }}
+          MERGE_SHA: ${{ steps.merge-ref.outputs.merge_sha }}
+          BASE_SHA: ${{ steps.merge-ref.outputs.base_sha }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          PNPM_VERSION: ${{ steps.setup.outputs.pnpm-version }}
+          NODE_VERSION: ${{ steps.setup.outputs.node-version }}
+          TYPECHECK: ${{ inputs.typecheck }}
+          LINT: ${{ inputs.lint }}
+          FORMAT_CHECK: ${{ inputs.format_check }}
+          BUILD: ${{ inputs.build }}
+          TEST: ${{ inputs.test }}
+          AUDIT: ${{ inputs.audit }}
+          REDIS: ${{ inputs.redis }}
+          POSTGRES: ${{ inputs.postgres }}
+          REDIS_SERVER: ${{ inputs.redis_server }}
+        run: |
+          set -euo pipefail
+          ran_or_skip() {
+            local name="$1"
+            local enabled="$2"
+            if [ "$enabled" = true ]; then
+              echo "- ${name}: ran"
+            else
+              echo "- ${name}: skipped"
+            fi
+          }
+          {
+            echo "## App verify"
+            echo "- workflow_ref: \`${WORKFLOW_REF}\`"
+            echo "- sha: \`${HEAD_SHA}\`"
+            if [ -n "${MERGE_SHA}" ]; then
+              echo "- verified merge result: \`${MERGE_SHA}\` (base \`${BASE_SHA}\` + this sha; .github#55)"
+            fi
+            echo "- workflow_sha: \`${WORKFLOW_SHA}\`"
+            echo "- pnpm: \`${PNPM_VERSION:-unknown}\`"
+            echo "- node: \`${NODE_VERSION:-unknown}\`"
+            echo
+            echo "### Checks"
+            ran_or_skip typecheck "$TYPECHECK"
+            ran_or_skip lint "$LINT"
+            ran_or_skip format_check "$FORMAT_CHECK"
+            ran_or_skip build "$BUILD"
+            ran_or_skip test "$TEST"
+            ran_or_skip audit "$AUDIT"
+            ran_or_skip redis "$REDIS"
+            ran_or_skip postgres "$POSTGRES"
+            ran_or_skip redis_server "$REDIS_SERVER"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore shared actions checkout
+        if: ${{ always() && steps.hide-helper.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          src="${RUNNER_TEMP}/github-workflows-src"
+          dest="${GITHUB_WORKSPACE}/.github-workflows-src"
+          if [ ! -d "$src" ]; then
+            echo "::error::hidden helper checkout missing; cannot restore for composite post-steps"
+            exit 1
+          fi
+          rm -rf "$dest"
+          mv "$src" "$dest"
+
+  # .github#511: a job of its own, so that only the linux/arm64 build waits for
+  # the one arm64 runner (singleton-ci-docker); the verify job runs beside it
+  # on the amd64 runners. It installs nothing and builds from a clean checkout,
+  # like app-image.yml. A failure here fails the caller's run.
+  image-smoke:
+    name: image-smoke
+    needs: changes
+    if: ${{ !cancelled() && inputs.image_smoke && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]'))) }}
+    timeout-minutes: 30
+    concurrency:
+      group: ${{ github.repository }}-${{ github.ref }}-${{ inputs.working_directory }}-${{ inputs.concurrency_group }}-app-verify-image-smoke-${{ inputs.redis }}-${{ inputs.postgres }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out shared actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      # .github#55: after an autofix push, verify the PR merge result, not
+      # only the branch. Runs before any caller code; contents: read only.
+      - name: Check out the pull request merge result
+        id: merge-ref
+        if: ${{ inputs.pr_number != '' }}
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          TOKEN: ${{ github.token }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-merge-ref.sh"
+
+      - name: Validate script names and paths
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          TYPECHECK_SCRIPT: ${{ inputs.typecheck_script }}
+          LINT_SCRIPT: ${{ inputs.lint_script }}
+          FORMAT_SCRIPT: ${{ inputs.format_script }}
+          BUILD_SCRIPT: ${{ inputs.build_script }}
+          TEST_SCRIPT: ${{ inputs.test_script }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          CONTEXT: ${{ inputs.context }}
+          IMAGE_SMOKE: ${{ inputs.image_smoke }}
+          IMAGE_SMOKE_FAIL_TEXT: ${{ inputs.image_smoke_fail_text }}
+          IMAGE_SMOKE_FAIL_CODE: ${{ inputs.image_smoke_fail_code }}
+        run: bash "${GITHUB_WORKSPACE}/.github-workflows-src/scripts/app-verify-guard.sh"
+
+      # The build context can be the whole workspace; keep the helper out of it.
+      - name: Remove shared actions checkout
+        run: rm -rf "${GITHUB_WORKSPACE}/.github-workflows-src"
+
       - name: Set up QEMU
         # Native arm64 runners build linux/arm64 without emulation.
-        if: ${{ inputs.image_smoke && runner.arch != 'ARM64' }}
+        if: ${{ runner.arch != 'ARM64' }}
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        if: ${{ inputs.image_smoke }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # The self-hosted Docker runners refuse privileged containers, so the
@@ -1857,7 +1387,7 @@ jobs:
           driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
 
       - name: Arm64 image smoke (no publish)
-        if: ${{ inputs.image_smoke }}
+        id: smoke
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           DOCKERFILE: ${{ inputs.dockerfile }}
@@ -1869,9 +1399,8 @@ jobs:
           set -euo pipefail
           dockerfile="${WORKING_DIRECTORY%/}/${DOCKERFILE}"
           context="${WORKING_DIRECTORY%/}/${CONTEXT}"
-          # Install, build and test ran repo code since the input guard; check
-          # again that neither path now leads outside the workspace (#30).
-          # Inline on purpose: repo code could have rewritten the helper copy.
+          # Right before the build, check again that neither path leads
+          # outside the workspace (#30).
           if ! python3 -I -c '
           import os, sys
           base = os.path.realpath(sys.argv[1])
@@ -1887,8 +1416,8 @@ jobs:
           # non-root image user could not read what COPY brings in. Give the
           # context the modes a hosted checkout has (.github#70). chmod -R
           # does not follow symlinks it meets.
-          # Files the runner user does not own (left by a container the tests
-          # ran) keep their modes: a warning, not a failure.
+          # Files the runner user does not own keep their modes: a warning,
+          # not a failure.
           if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] \
             && ! chmod -R a+rX "$context" 2>/dev/null; then
             echo "::warning::Some build-context files are not owned by the runner user; their modes were left as they are."
@@ -1911,8 +1440,7 @@ jobs:
             # every exit.
             trap 'rm -f "$saved"' EXIT
             docker save -o "$saved" app-verify-smoke:local
-            # Inline on purpose (see above). The token value is read from the
-            # environment and never printed.
+            # The token value is read from the environment and never printed.
             # BEGIN image-secret-check
             if ! python3 -I -c '
           import base64, gzip, os, shutil, subprocess, sys, tarfile, threading
@@ -1993,10 +1521,10 @@ jobs:
           fi
           echo "OK linux/arm64 image architecture ${arch}"
 
-      # .github#457: opt-in. Inline on purpose, like the smoke step: repo code
-      # could have rewritten the helper copy.
+      # .github#457: opt-in.
       - name: Image must refuse to start without configuration
-        if: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
+        id: fail-check
+        if: ${{ inputs.image_smoke_fail_text != '' }}
         env:
           FAIL_TEXT: ${{ inputs.image_smoke_fail_text }}
           FAIL_CODE: ${{ inputs.image_smoke_fail_code }}
@@ -2045,64 +1573,18 @@ jobs:
           MERGE_SHA: ${{ steps.merge-ref.outputs.merge_sha }}
           BASE_SHA: ${{ steps.merge-ref.outputs.base_sha }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
-          PNPM_VERSION: ${{ steps.setup.outputs.pnpm-version }}
-          NODE_VERSION: ${{ steps.setup.outputs.node-version }}
-          TYPECHECK: ${{ inputs.typecheck }}
-          LINT: ${{ inputs.lint }}
-          FORMAT_CHECK: ${{ inputs.format_check }}
-          BUILD: ${{ inputs.build }}
-          TEST: ${{ inputs.test }}
-          AUDIT: ${{ inputs.audit }}
-          REDIS: ${{ inputs.redis }}
-          POSTGRES: ${{ inputs.postgres }}
-          IMAGE_SMOKE: ${{ inputs.image_smoke }}
-          IMAGE_FAIL_CHECK: ${{ inputs.image_smoke && inputs.image_smoke_fail_text != '' }}
-          REDIS_SERVER: ${{ inputs.redis_server }}
+          SMOKE: ${{ steps.smoke.outcome }}
+          FAIL_CHECK: ${{ steps.fail-check.outcome }}
         run: |
           set -euo pipefail
-          ran_or_skip() {
-            local name="$1"
-            local enabled="$2"
-            if [ "$enabled" = true ]; then
-              echo "- ${name}: ran"
-            else
-              echo "- ${name}: skipped"
-            fi
-          }
           {
-            echo "## App verify"
+            echo "## App verify: image smoke"
             echo "- workflow_ref: \`${WORKFLOW_REF}\`"
             echo "- sha: \`${HEAD_SHA}\`"
             if [ -n "${MERGE_SHA}" ]; then
               echo "- verified merge result: \`${MERGE_SHA}\` (base \`${BASE_SHA}\` + this sha; .github#55)"
             fi
             echo "- workflow_sha: \`${WORKFLOW_SHA}\`"
-            echo "- pnpm: \`${PNPM_VERSION:-unknown}\`"
-            echo "- node: \`${NODE_VERSION:-unknown}\`"
-            echo
-            echo "### Checks"
-            ran_or_skip typecheck "$TYPECHECK"
-            ran_or_skip lint "$LINT"
-            ran_or_skip format_check "$FORMAT_CHECK"
-            ran_or_skip build "$BUILD"
-            ran_or_skip test "$TEST"
-            ran_or_skip audit "$AUDIT"
-            ran_or_skip redis "$REDIS"
-            ran_or_skip postgres "$POSTGRES"
-            ran_or_skip image_smoke "$IMAGE_SMOKE"
-            ran_or_skip image_fail_check "$IMAGE_FAIL_CHECK"
-            ran_or_skip redis_server "$REDIS_SERVER"
+            echo "- image_smoke: ${SMOKE}"
+            echo "- image_fail_check: ${FAIL_CHECK}"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Restore shared actions checkout
-        if: ${{ always() && steps.hide-helper.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          src="${RUNNER_TEMP}/github-workflows-src"
-          dest="${GITHUB_WORKSPACE}/.github-workflows-src"
-          if [ ! -d "$src" ]; then
-            echo "::error::hidden helper checkout missing; cannot restore for composite post-steps"
-            exit 1
-          fi
-          rm -rf "$dest"
-          mv "$src" "$dest"
