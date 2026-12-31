@@ -728,9 +728,12 @@ Set both inputs to keep the Playwright report and screenshots of a run
   record what the page loaded.
 - `e2e_report_paths` is a space-separated list of folders inside
   `working_directory`. A folder that e2e did not write gives a warning; if
-  none exists, there is no artifact.
+  none exists, or they hold only hidden files, there is no artifact.
 - A symlink or special file in a folder fails the job, and nothing is
   uploaded. Hidden folders are refused, and hidden files are left out.
+- `" : < > | * ?` and line breaks in a file or folder name become `_`,
+  because an artifact can't hold them.
+- If the upload itself fails, the job fails, also after a passed e2e.
 - It needs an `e2e_script`. A run that is cancelled or reaches the job's
   30-minute limit keeps no report.
 - `e2e_report_name` must differ from `artifact_name`, and from every other

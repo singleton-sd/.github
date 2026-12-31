@@ -396,7 +396,7 @@ jobs:
           set -euo pipefail
           # BEGIN e2e-report-collect
           python3 -I -c '
-          import os, shutil, stat, sys
+          import os, re, shutil, stat, sys
           workspace, wd, paths, out = os.path.realpath(sys.argv[1]), sys.argv[2], sys.argv[3].split(), sys.argv[4]
           base = os.path.realpath(os.path.join(workspace, wd))
           if base != workspace and not base.startswith(workspace.rstrip(os.sep) + os.sep):
@@ -426,6 +426,8 @@ jobs:
                       mode = os.lstat(entry).st_mode
                       if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
                           sys.exit(f"{entry!r} is a symlink or a special file; the report may hold only files and folders.")
+                      if not os.access(entry, os.R_OK):
+                          sys.exit(f"cannot read {entry!r}.")
               found.append((folder, rel))
           if not found:
               sys.exit()
@@ -433,6 +435,17 @@ jobs:
           for folder, rel in found:
               shutil.copytree(folder, os.path.join(out, rel), symlinks=True, dirs_exist_ok=True)
               print(f"OK {rel}")
+          # upload-artifact fails on these characters in a name.
+          for root, dirs, files in os.walk(out, topdown=False, onerror=unreadable):
+              for name in dirs + files:
+                  safe = plain = re.sub(r"[\":<>|*?\r\n]", "_", name)
+                  count = 1
+                  while safe != name and os.path.lexists(os.path.join(root, safe)):
+                      count += 1
+                      safe = f"{count}-{plain}"
+                  if safe != name:
+                      os.rename(os.path.join(root, name), os.path.join(root, safe))
+                      print(f"Renamed {name!r} to {safe!r}: an artifact can not hold that name.")
           ' "${GITHUB_WORKSPACE}" "${WORKING_DIRECTORY}" "${E2E_REPORT_PATHS}" "${RUNNER_TEMP}/pages-e2e-report"
           if [ -d "${RUNNER_TEMP}/pages-e2e-report" ]; then
             echo "collected=true" >> "$GITHUB_OUTPUT"

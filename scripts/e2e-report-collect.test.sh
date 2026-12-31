@@ -67,6 +67,29 @@ reset
 collect "playwright-report playwright-report/data" >/dev/null || fail "overlapping folders should pass"
 [ -f "$out/playwright-report/data/a.png" ] || fail "overlapping folders lost a file"
 
+# Names that upload-artifact refuses are changed, in folders too, and two
+# names that become the same keep both files.
+reset
+mkdir "$app/test-results/a: b"
+echo 1 > "$app/test-results/a: b/home: \"x\".png"
+echo 2 > "$app/test-results/a: b/home? \"x\".png"
+echo 3 > "$app/test-results/a: b/"$'line\nbreak.png'
+collect "test-results" >/dev/null || fail "odd file names should pass"
+[ "$(cd "$out/test-results/a_ b" && find . -type f | LC_ALL=C sort | tr '\n' '|')" = "./2-home_ _x_.png|./home_ _x_.png|./line_break.png|" ] ||
+  fail "wrong names: $(find "$out")"
+[ "$(cat "$out/test-results/a_ b/"*home* | sort | tr -d '\n')" = "12" ] || fail "a renamed file was lost"
+
+# Unreadable content is refused by name (root can read everything).
+if [ "$(id -u)" -ne 0 ]; then
+  reset
+  chmod 000 "$app/test-results/one/trace.zip"
+  expect_fail "cannot read" "test-results"
+  reset
+  mkdir "$app/test-results/locked" && chmod 000 "$app/test-results/locked"
+  expect_fail "cannot read" "test-results"
+  chmod 700 "$app/test-results/locked"
+fi
+
 # A folder e2e did not write is a warning. With none at all there is nothing
 # to upload, not even an earlier job's report, and the job goes on: some
 # folders are written only when a test fails.
