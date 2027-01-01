@@ -2048,7 +2048,7 @@ class State:
         """REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)" in a local action under actions/<name>."""
         vals = self.assigned.get(name) or []
         pat = re.compile(r'^"\$\(cd "\$\{?GITHUB_ACTION_PATH\}?/\.\./\.\." && pwd\)"$')
-        return bool(vals) and all(v is not None and pat.match(v) for v in vals)
+        return self.ctx.in_action and bool(vals) and all(v is not None and pat.match(v) for v in vals)
 
     def resolve(self, word, cwd=None, must_exist=True):
         """The absolute path of a repo file a word names, or None."""
@@ -2056,6 +2056,8 @@ class State:
             return None
         path, base = self.strip_prefix(word.raw)
         if word.lit is not None:
+            if "$" in word.lit.replace("${{ github.workspace }}", ""):
+                return None  # quoted or escaped: the shell looks for a name with a $ in it
             path, base = self.strip_prefix(word.lit)
         if re.search(r"[$`\"'\\*?\[]", path) or path.startswith(("/", "~")) or not path:
             return None
@@ -3657,7 +3659,7 @@ def scan_file(ctx, path, where, cwd, env, runner, parse_=None, unreadable_=None,
             ctx.fail(rel, f"its #! line ({first!r}) names sh, which runs dash on ubuntu runners: dash reads shell text differently from bash (the check reads bash), so use bash")
             return {}, False
     key = (path, lang, cwd if lang in ("shell", "python") else None, tuple(sorted((str(k), str(v)) for k, v in env.items())) if lang == "shell" else (),
-           argv_key if lang == "python" else ())
+           argv_key if lang == "python" else (), ctx.in_action)  # in_action: $GITHUB_ACTION_PATH is a root only there
     if key in ctx.seen and lang != "python":  # python: each run's arguments place its writes
         return ctx.seen[key]
     ctx.seen[key] = ({}, False)
@@ -3840,6 +3842,10 @@ def scan_steps(ctx, steps, env, where, cwd, depth=0, job_shell=""):
                         action = os.path.join(ctx.root, m.group(1), name)
             if action is None:
                 ctx.fail(swhere, f"local action {uses} cannot be resolved")
+                continue
+            if os.path.realpath(os.path.dirname(action)) != os.path.join(os.path.realpath(ctx.root), m.group(1)):
+                # the kernel follows a symlink before it applies .., so $GITHUB_ACTION_PATH/../.. is another folder
+                ctx.fail(swhere, f"local action {uses} is a symlink, so the check cannot tell which files it runs")
                 continue
             if depth >= 5:
                 ctx.fail(swhere, f"local action {uses} is nested deeper than the check follows")

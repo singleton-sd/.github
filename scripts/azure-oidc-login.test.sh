@@ -14,7 +14,7 @@ step() {
   local name="$1" line
   shift
   line="$(python3 -I - "$ACTION/action.yml" "$name" "$@" <<'PY'
-import re, sys, yaml
+import sys, yaml
 path, name, *given = sys.argv[1:]
 step = next(s for s in yaml.safe_load(open(path))["runs"]["steps"] if s["name"] == name)
 assert step["shell"] == "bash", name

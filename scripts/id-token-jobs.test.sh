@@ -260,8 +260,19 @@ path_action direct-plain 'bash --noprofile --norc "$GITHUB_ACTION_PATH/../../scr
 path_action direct-bad 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/fetch.sh"'
 path_action direct-missing 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/none.sh"'
 path_action direct-up 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../../scripts/build.sh"'
+path_action direct-quoted "|
+        bash '\${GITHUB_ACTION_PATH}/../../scripts/build.sh'"
+path_action direct-inner 'bash scripts/inner.sh'
+path_action direct-inner-cd 'bash scripts/inner-cd.sh'
+# shellcheck disable=SC2016 # the scripts' own variables
+printf '#!/usr/bin/env bash\nbash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"\n' >"$T/scripts/inner.sh"
+# shellcheck disable=SC2016
+printf '#!/usr/bin/env bash\nR="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"\nbash "${R}/scripts/build.sh"\n' >"$T/scripts/inner-cd.sh"
+mkdir -p "$T/tools/deep"
+cp -r "$T/actions/direct" "$T/tools/deep/linked"
+ln -s ../tools/deep/linked "$T/actions/direct-linked"
 path_action direct-one 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../scripts/build.sh"'
-for name in direct direct-plain; do
+for name in direct direct-plain direct-inner direct-inner-cd; do
   uses_job "      - uses: ./actions/$name"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: $name: $(cat "$T/out")"
   echo "OK accepted: actions/$name"
@@ -271,6 +282,13 @@ for steps in \
   '      - uses: ./actions/direct-missing' \
   '      - uses: ./actions/direct-up' \
   '      - uses: ./actions/direct-one' \
+  '      - uses: ./actions/direct-quoted' \
+  '      - uses: ./actions/direct-linked' \
+  '      - run: bash scripts/inner.sh' \
+  '      - run: bash scripts/inner-cd.sh' \
+  $'      - uses: ./actions/direct-inner\n      - run: bash scripts/inner.sh' \
+  $'      - uses: ./actions/direct-inner-cd\n      - run: bash scripts/inner-cd.sh' \
+  "      - run: bash '\${GITHUB_WORKSPACE}/scripts/build.sh'" \
   '      - run: bash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
   $'      - uses: ./actions/direct\n      - run: bash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
   $'      - run: echo x > scripts/build.sh\n      - uses: ./actions/direct'; do
