@@ -67,6 +67,7 @@ Releases are cut by [`.github/workflows/self-release.yml`](.github/workflows/sel
 | app | [`autofix.yml`](.github/workflows/autofix.yml) | Same-repo PRs: run the caller's lint/format fixers in a read-only job, then apply the checked patch, commit `style: autofix lint and format` and push in a separate job with no caller code; push as the `singleton-autofix` App, which starts the caller's CI, or without its key start that CI with `workflow_dispatch` ([docs](docs/app.md#autofixyml)) | `contents: write`, `actions: write`, `packages: read` (write only in the push job; fix job `contents: read`, `packages: read`) | optional `autofix_app_private_key`, with the variable `AUTOFIX_APP_ID` (a passed `node_auth_token` fails, #56) | active (`dry_run` self-test) | nest-service-template |
 | app | [`app-image.yml`](.github/workflows/app-image.yml) | Build one linux/arm64 image to an OCI archive (read tokens only), check arch, revision label and that the read token is in no layer, then push to GHCR by digest in a separate job ([docs](docs/app.md#app-imageyml)) | `contents: read`, `packages: write` | optional `node_auth_token` (BuildKit secret) | active (pending CTO approval, #27) | none yet (nest-service-template planned) |
 | deploy | [`actions/deploy-spool`](actions/deploy-spool/README.md) | Deploy by digest through the coolify-1 spool hook: one schema-2 request lists every service (or `kind: db-migrate`), then wait for `deployed` / `migrated` | none (runs on the repo-scoped runner) | none | active, real deploys blocked by engineering#26 (pending CTO approval, #27) | none yet (nest-service-template planned) |
+| deploy | [`deploy-services.yml`](.github/workflows/deploy-services.yml) | One shared check of what a repo may deploy: refuse a public repo, check the spool app name, read `deploy/services.json`, return `app` and `services` for `actions/deploy-spool` ([docs](docs/deploy.md#deploy-servicesyml)) | `contents: read` | none | active; callers not moved yet (#529) | none yet (nest-service-template, tenancy-app, backoffice-app, seeder-template planned) |
 | db | [`db-migrate.yml`](.github/workflows/db-migrate.yml) | Send a `<p>-db` migrate image (built by `app-image.yml`, by digest) through the spool hook with `kind: db-migrate` on the repo's own runner; only `migrated` passes; no database credential on the runner ([docs](docs/db.md)) | `contents: read` | none | active in dry run; the hook is installed (engineering#63), the first live run waits for the first `<p>-db` repo (engineering#50) (`db` area opened 18 Dec 2026, #28) | none yet (`leasemate-db`, `tenancy-db`, `db-template` planned) |
 | db | [`db-template-sync.yml`](.github/workflows/db-template-sync.yml) | `<p>-db` copies: open a PR that merges the newest `singleton-sd/db-template` release through the pinned `AndreasAugustin/actions-template-sync`, with a read App token on db-template and a write App token on the copy; skips in db-template and without the credentials ([docs](docs/db.md#db-template-syncyml)) | `contents: read` (no `id-token`) | `source_app_private_key`, `target_app_private_key` (repo secrets copied from Key Vault) | active in dry run; live runs wait for the two Apps (engineering#157) and the direct-push audit (db-template#51) | none yet (`<p>-db` copies via db-template#52) |
 | infra | — | Shared infra workflows | — | — | not built until two callers exist | — |
@@ -225,6 +226,32 @@ jobs:
 
 Same-job env export (so later steps see `PUBLIC_*`) uses
 [`actions/app-config-read`](actions/app-config-read/README.md) directly.
+
+### `deploy-services.yml`
+
+No secrets. Callers pin `@v1` and grant `contents: read`. See
+[`docs/deploy.md`](docs/deploy.md#deploy-servicesyml). Refuses a public
+repository, checks the repository name against the deploy-spool app name
+rule, reads `deploy/services.json`, and returns `app` and `services` for
+[`actions/deploy-spool`](actions/deploy-spool/README.md). The deploy job
+stays in the caller.
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `runs_on` | `""` | JSON list of runner labels. Empty: `singleton-home-1` when private, `ubuntu-latest` when public (fails quickly) |
+| `working_directory` | `.` | App directory relative to the repository root |
+| `services_file` | `deploy/services.json` | Path relative to `working_directory` |
+| `dry_run` | `false` | Accepted for the deploy-workflow contract; does not skip the public-repo refusal |
+
+Outputs: `app` (repository name) and `services` (comma-separated).
+
+```yaml
+jobs:
+  services:
+    uses: singleton-sd/.github/.github/workflows/deploy-services.yml@v1
+    permissions:
+      contents: read
+```
 
 ### `app-verify.yml`
 

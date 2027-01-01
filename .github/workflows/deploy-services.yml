@@ -1,0 +1,109 @@
+# Reusable check of what a repo may deploy (area deploy; #529). Callers pin
+# @v1, never @main. Refuses a public repo, checks the repository name against
+# the deploy-spool app name rule, reads the services file and returns app and
+# services in the format actions/deploy-spool takes. The deploy job stays in
+# the caller (environment, runner, concurrency).
+name: Deploy services
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: >-
+          JSON list of runner labels, for example '["ubuntu-latest"]'. Empty
+          (the default) picks the singleton-home-1 amd64 runners
+          ([self-hosted, linux, amd64, singleton-home-1]) when the event says
+          the repo is private, and ubuntu-latest otherwise, so a public repo
+          fails in seconds instead of queueing for a self-hosted runner
+          (.github#70, #120).
+        type: string
+        default: ""
+      working_directory:
+        description: App directory relative to the repository root
+        type: string
+        default: "."
+      services_file:
+        description: >-
+          Services JSON path relative to working_directory. Default
+          deploy/services.json, the file nest-service-template and its copies
+          already keep.
+        type: string
+        default: deploy/services.json
+      dry_run:
+        description: >-
+          Accepted so this deploy-area workflow matches the shared contract.
+          The workflow never deploys; every check still runs, including the
+          public-repo refusal.
+        type: boolean
+        default: false
+    outputs:
+      app:
+        description: Repository name (spool app); [a-z0-9-]
+        value: ${{ jobs.services.outputs.app }}
+      services:
+        description: >-
+          Coolify services to restart, comma-separated, for
+          actions/deploy-spool (for example api,worker)
+        value: ${{ jobs.services.outputs.services }}
+
+permissions: {}
+
+# npm and pnpm load no compiled code that an earlier job left in /tmp (#453).
+env:
+  NODE_DISABLE_COMPILE_CACHE: "1"
+
+jobs:
+  services:
+    name: services
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      app: ${{ steps.list.outputs.app }}
+      services: ${{ steps.list.outputs.services }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Read the services file
+        id: list
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SERVICES_FILE: ${{ inputs.services_file }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          python3 -I .github-workflows-src/scripts/deploy-services.py
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          HEAD_SHA: ${{ github.sha }}
+          APP: ${{ steps.list.outputs.app }}
+          SERVICES: ${{ steps.list.outputs.services }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## deploy-services"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\` (caller \`${HEAD_SHA}\`)"
+            echo "- App: \`${APP:-not resolved}\`"
+            echo "- Services: \`${SERVICES:-not resolved}\`"
+            echo "- dry_run: \`${DRY_RUN}\` (never skips the public-repo refusal)"
+          } >> "${GITHUB_STEP_SUMMARY}"
