@@ -368,6 +368,9 @@ jobs:
       - name: Test setup-pnpm-node version source step
         run: bash scripts/setup-pnpm-node-resolve.test.sh
 
+      - name: setup-pnpm-node steps
+        run: bash scripts/setup-pnpm-node-action.test.sh
+
       - name: Test self-release planning (fake gh)
         run: bash scripts/release-plan.test.sh
 

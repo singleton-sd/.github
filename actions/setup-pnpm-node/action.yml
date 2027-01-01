@@ -45,6 +45,8 @@ outputs:
       otherwise default
     value: ${{ steps.resolve.outputs.node-source }}
 
+# Every run: is one call of a reviewed script, with values only in env:
+# (.github#440 step 3). scripts/setup-pnpm-node-action.test.sh runs them.
 runs:
   using: composite
   steps:
@@ -54,12 +56,7 @@ runs:
         NODE_DISABLE_COMPILE_CACHE: "1"
         DISABLE_V8_COMPILE_CACHE: "1"
         FORBIDDEN_VERSION: ${{ inputs.version }}
-      run: |
-        set -euo pipefail
-        if [ -n "${FORBIDDEN_VERSION}" ]; then
-          echo "::error::Do not pass a version input. pnpm comes from package.json#packageManager and Node comes from the version file (or the docs/versions.md default)."
-          exit 1
-        fi
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/setup-pnpm-node-reject.sh"
 
     - name: Guard packageManager
       id: guard
@@ -68,10 +65,7 @@ runs:
         NODE_DISABLE_COMPILE_CACHE: "1"
         DISABLE_V8_COMPILE_CACHE: "1"
         WORKING_DIRECTORY: ${{ inputs.working_directory }}
-      run: |
-        set -euo pipefail
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        bash "${REPO_ROOT}/scripts/setup-pnpm-node-guard.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/setup-pnpm-node-guard.sh"
 
     - name: Resolve Node version source
       id: resolve
@@ -82,18 +76,14 @@ runs:
         WORKING_DIRECTORY: ${{ inputs.working_directory }}
         NODE_VERSION_FILE: ${{ inputs.node_version_file }}
         CACHE: ${{ inputs.cache }}
-      run: |
-        set -euo pipefail
-        bash "$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)/scripts/setup-pnpm-node-resolve.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/setup-pnpm-node-resolve.sh"
 
     - name: Prepare pnpm temp folder
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
         DISABLE_V8_COMPILE_CACHE: "1"
-      run: |
-        set -euo pipefail
-        bash "$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)/scripts/pnpm-setup-tmp.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/pnpm-setup-tmp.sh"
 
     - name: Set up pnpm
       env:
@@ -157,10 +147,7 @@ runs:
         NODE_DISABLE_COMPILE_CACHE: "1"
         DISABLE_V8_COMPILE_CACHE: "1"
       shell: bash
-      run: |
-        set -euo pipefail
-        store="$(pnpm store path --silent)"
-        mkdir -p "$store"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/setup-pnpm-node-store.sh"
 
     - name: Record resolved Node version
       id: record-node
@@ -168,13 +155,7 @@ runs:
         NODE_DISABLE_COMPILE_CACHE: "1"
         DISABLE_V8_COMPILE_CACHE: "1"
       shell: bash
-      run: |
-        set -euo pipefail
-        ver="$(node -v)"
-        ver="${ver#v}"
-        echo "node-version=${ver}" >> "$GITHUB_OUTPUT"
-        echo "Resolved Node version: ${ver}"
-        echo "Resolved pnpm version (runtime): $(pnpm --version)"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/setup-pnpm-node-record.sh"
 
     - name: Write job summary
       shell: bash
@@ -189,31 +170,4 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         WORKFLOW_REF: ${{ github.workflow_ref }}
         HEAD_SHA: ${{ github.sha }}
-      run: |
-        set -euo pipefail
-        if [ -z "${GITHUB_STEP_SUMMARY:-}" ]; then
-          echo "::error::GITHUB_STEP_SUMMARY is not set."
-          exit 1
-        fi
-        if [ "${NODE_SOURCE}" = "default" ]; then
-          source_label="default (docs/versions.md)"
-        else
-          source_label="${NODE_VERSION_FILE}"
-        fi
-        action_ref="${ACTION_REF:-}"
-        if [ -z "$action_ref" ]; then
-          action_ref_display="(empty; local path, see action_path)"
-        else
-          action_ref_display="$action_ref"
-        fi
-        {
-          echo "## setup-pnpm-node"
-          echo
-          echo "- pnpm: \`${PNPM_VERSION}\`"
-          echo "- node: \`${NODE_VERSION}\` (source: \`${source_label}\`)"
-          echo "- action_ref: \`${action_ref_display}\`"
-          echo "- action_path: \`${ACTION_PATH}\`"
-          echo "- workflow_ref: \`${WORKFLOW_REF}\`"
-          echo "- sha: \`${HEAD_SHA}\`"
-          echo
-        } >> "$GITHUB_STEP_SUMMARY"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/setup-pnpm-node-summary.sh"
