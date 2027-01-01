@@ -26,7 +26,7 @@ print(step["run"])
 PY
 )"
   printf '%s\n' "$line" > "$T/step.sh"
-  : > "$T/summary"
+  echo "written earlier" > "$T/summary"
   # A clean environment: what the step does not name must not matter.
   env -i PATH="$PATH" HOME="$T" GITHUB_ACTION_PATH="$ACTION" GITHUB_STEP_SUMMARY="$T/summary" "$@" \
     bash --noprofile --norc -eo pipefail "$T/step.sh" > "$T/out" 2>&1
@@ -88,6 +88,7 @@ W="Write OIDC job summary"
 facts=(WORKFLOW_REF=o/r/.github/workflows/x.yml@refs/heads/main HEAD_SHA=abc RUN_ID=7)
 step "$W" AZURE_OIDC_SECRETS= "${facts[@]}" || fail "summary"
 diff <(sed 's/^- utc: `[0-9TZ:-]*`$/- utc: `T`/' "$T/summary") - <<'MD' || fail "summary without secrets"
+written earlier
 ## Azure OIDC login
 
 No Key Vault secrets were requested.
@@ -99,7 +100,8 @@ No Key Vault secrets were requested.
 
 MD
 step "$W" AZURE_OIDC_SECRETS=A=b "${facts[@]}" || fail "summary"
-if [ "$(head -n 1 "$T/summary")" != '- workflow_ref: `o/r/.github/workflows/x.yml@refs/heads/main`' ]; then fail "summary with secrets"; fi
+if [ "$(sed -n 2p "$T/summary")" != '- workflow_ref: `o/r/.github/workflows/x.yml@refs/heads/main`' ]; then fail "summary with secrets"; fi
+if step "$W" AZURE_OIDC_SECRETS= "${facts[@]:0:2}"; then fail "summary without RUN_ID must stop"; fi
 if step "$W" AZURE_OIDC_SECRETS= "${facts[@]}" GITHUB_STEP_SUMMARY=; then fail "summary without a file must stop"; fi
 [ "$(cat "$T/out")" = "::error::GITHUB_STEP_SUMMARY is not set." ] || fail "message without a summary file"
 echo "azure-oidc-login: every step calls its script, with the same checks, messages and summary"

@@ -262,6 +262,15 @@ path_action direct-missing 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../..
 path_action direct-up 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../../scripts/build.sh"'
 path_action direct-quoted "|
         bash '\${GITHUB_ACTION_PATH}/../../scripts/build.sh'"
+path_action direct-quoted-cd "|
+        cd '\${GITHUB_ACTION_PATH}/../../scripts' || true
+        bash build.sh"
+path_action direct-unset '|
+        unset GITHUB_ACTION_PATH
+        bash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"'
+path_action direct-local '|
+        f() { local GITHUB_ACTION_PATH; bash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"; }
+        f'
 path_action direct-inner 'bash scripts/inner.sh'
 path_action direct-inner-cd 'bash scripts/inner-cd.sh'
 # shellcheck disable=SC2016 # the scripts' own variables
@@ -284,6 +293,11 @@ for steps in \
   '      - uses: ./actions/direct-one' \
   '      - uses: ./actions/direct-quoted' \
   '      - uses: ./actions/direct-linked' \
+  '      - uses: ./actions/direct-quoted-cd' \
+  '      - uses: ./actions/direct-unset' \
+  '      - uses: ./actions/direct-local' \
+  $'      - run: |\n          cd \'${GITHUB_WORKSPACE}/scripts\' || true\n          bash build.sh' \
+  $'      - run: |\n          unset GITHUB_WORKSPACE\n          bash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
   '      - run: bash scripts/inner.sh' \
   '      - run: bash scripts/inner-cd.sh' \
   $'      - uses: ./actions/direct-inner\n      - run: bash scripts/inner.sh' \

@@ -2039,6 +2039,15 @@ class State:
             path = path[2:]
         return path, base
 
+    def word_path(self, word):
+        """strip_prefix of a word. A $ in its literal text is quoted or escaped: the shell looks for a name with
+        a $ in it, so the prefix stays and the callers refuse the path."""
+        if word.lit is None:
+            return self.strip_prefix(word.raw)
+        if "$" in word.lit.replace("${{ github.workspace }}", ""):
+            return word.lit, "cwd"
+        return self.strip_prefix(word.lit)
+
     def is_script_dir(self, name):
         vals = self.assigned.get(name) or []
         pat = re.compile(r'^"\$\(cd "\$\(dirname "(?:\$0|\$\{BASH_SOURCE\[0\]\})"\)" && pwd\)"$')
@@ -2054,11 +2063,7 @@ class State:
         """The absolute path of a repo file a word names, or None."""
         if word.subs and not re.search(r'\$\(dirname "(?:\$0|\$\{BASH_SOURCE\[0\]\})"\)', word.raw):
             return None
-        path, base = self.strip_prefix(word.raw)
-        if word.lit is not None:
-            if "$" in word.lit.replace("${{ github.workspace }}", ""):
-                return None  # quoted or escaped: the shell looks for a name with a $ in it
-            path, base = self.strip_prefix(word.lit)
+        path, base = self.word_path(word)
         if re.search(r"[$`\"'\\*?\[]", path) or path.startswith(("/", "~")) or not path:
             return None
         start = {"root": self.ctx.root, "script": self.script_dir, "cwd": cwd}[base]
@@ -2079,7 +2084,7 @@ class State:
     def dir_of(self, word, here):
         if word.lit is not None and word.lit in ("-", "~"):
             return None
-        path, base = self.strip_prefix(word.lit if word.lit is not None else word.raw)
+        path, base = self.word_path(word)
         if re.search(r"[$`\"'\\*?\[]", path) or path.startswith(("/", "~")):
             return None
         start = {"root": self.ctx.root, "script": self.script_dir, "cwd": here}[base]
@@ -2320,14 +2325,15 @@ class State:
                 self.fail(f"gives {head} the name {w.raw}, which the check cannot read (a subscript in it is arithmetic)")
                 return
         # unsetting PATH changes lookup as setting it does: with PATH unset or empty, bash runs a bare command
-        # from the current folder (HOME likewise turns ~/… paths into /…). So do local/declare NAME with no
+        # from the current folder (HOME likewise turns ~/… paths into /…, and the two folder names the check
+        # reads as this repository, $NAME/… into /…). So do local/declare NAME with no
         # value, export -n and declare +x. Unsetting other names (GIT_ASKPASS, the OIDC names) only removes.
         flags = "".join((w.lit or "") for w in c.words[1:] if (w.lit or "").startswith(("-", "+")))
         if head == "unset" or (head == "export" and "n" in flags) or \
                 head in ("declare", "typeset", "local"):
             for w in c.words[1:]:
                 name = (w.lit or "").split("=", 1)[0]
-                if (w.lit or "").startswith(("-", "+")) or name not in ("PATH", "HOME"):
+                if (w.lit or "").startswith(("-", "+")) or name not in ("PATH", "HOME", "GITHUB_ACTION_PATH", "GITHUB_WORKSPACE"):
                     continue
                 if head in ("declare", "typeset", "local") and "=" in (w.lit or w.raw) and "+x" not in flags:
                     continue  # NAME=value: check_assign reads it
