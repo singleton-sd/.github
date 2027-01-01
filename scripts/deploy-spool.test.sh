@@ -191,8 +191,8 @@ assert not os.path.exists(final)
 os.unlink(c.own_path(spool, "mine"))
 assert not [n for n in os.listdir(spool) if n.startswith(".")], os.listdir(spool)
 PY
-exec_line="        exec python3 -I \"\${REPO_ROOT}/scripts/deploy-spool.py\""
-grep -qxF -- "$exec_line" "$ROOT/actions/deploy-spool/action.yml" || fail "action.yml must exec python so a cancel reaches it"
+exec_line='exec python3 -I "${REPO_ROOT}/scripts/deploy-spool.py"'
+grep -qxF -- "$exec_line" "$ROOT/scripts/deploy-spool.sh" || fail "deploy-spool.sh must exec python so a cancel reaches it"
 echo "OK withdraw leaves claimed and other requests alone"
 
 # A request from someone else still waiting blocks this one, untouched.
