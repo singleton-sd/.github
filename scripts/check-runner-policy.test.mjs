@@ -314,6 +314,19 @@ test("#484: sync_runs_on counts like runs_on", () => {
   assert.deepEqual([ok.errors, ok.warnings], [[], []]);
 });
 
+test("#484: a runner input that cannot be read does not hide a hosted one", () => {
+  for (const [hosted, unread] of [["runs_on", "sync_runs_on"], ["docker_runs_on", "runs_on"], ["sync_runs_on", "docker_runs_on"]]) {
+    const root = repo();
+    const base = commit(root);
+    write(root, ".github/workflows/ci.yml", wf(
+      "  a:\n    uses: singleton-sd/.github/.github/workflows/db-template-sync.yml@v1\n" +
+      `    with:\n      ${hosted}: '["ubuntu-latest"]'\n      ${unread}: \${{ vars.X }}\n`));
+    commit(root);
+    const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", baseSha: base, allowlist: ALLOW });
+    assert.match(result.errors[0] ?? "", /job a runs on GitHub-hosted ubuntu-latest/, hosted);
+  }
+});
+
 test("#484: every runner input of the shared workflows is checked", () => {
   const dir = new URL("../.github/workflows/", import.meta.url);
   const found = new Set();

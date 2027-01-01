@@ -102,7 +102,7 @@ jobs:
           subscription-id: 00000000-0000-0000-0000-000000000000
       # END generated-nested-pins
 
-      # actions/app-config-read runs node; the singleton-home-1 runners have
+      # actions/app-config-read runs node; the self-hosted runners have
       # it in the tool cache only (.github#133).
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
