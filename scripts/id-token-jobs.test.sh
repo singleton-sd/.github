@@ -2174,4 +2174,30 @@ for steps in \
   grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
   echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+# .github#416: an unknown remote action writes the whole workspace; a reviewed one does not.
+# AZURE_CONFIG_DIR=$RUNNER_TEMP/NAME fails when another write targets that folder.
+SHA000='0000000000000000000000000000000000000000'
+for steps in \
+  $'      - uses: dawidd6/action-download-artifact@'"$SHA000"$'\n      - run: ./r12/ok.sh' \
+  $'      - run: mkdir -p "$RUNNER_TEMP/az/cliextensions/x"\n      - run: AZURE_CONFIG_DIR="$RUNNER_TEMP/az" az account show' \
+  $'      - run: |\n          mkdir -p "$RUNNER_TEMP/az/cliextensions/x"\n          AZURE_CONFIG_DIR="$RUNNER_TEMP/az" az account show' \
+  $'      - env:\n          AZURE_CONFIG_DIR: ${{ runner.temp }}/az\n        run: mkdir -p "$RUNNER_TEMP/az/cliextensions/x"' \
+  $'      - run: echo x > "$RUNNER_TEMP/az/config"\n      - env:\n          AZURE_CONFIG_DIR: ${{ runner.temp }}/az\n        run: az account show'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - uses: azure/login@'"$SHA000"$'\n      - run: ./r12/ok.sh' \
+  $'      - uses: actions/setup-node@'"$SHA000"$'\n      - run: ./r12/ok.sh' \
+  $'      - uses: actions/upload-artifact@'"$SHA000"$'\n      - run: ./r12/ok.sh' \
+  $'      - uses: pnpm/action-setup@'"$SHA000"$'\n      - run: ./r12/ok.sh' \
+  $'      - uses: actions/create-github-app-token@'"$SHA000"$'\n      - run: ./r12/ok.sh' \
+  $'      - env:\n          AZURE_CONFIG_DIR: ${{ runner.temp }}/azure\n        run: az account show' \
+  $'      - run: mkdir -p "$RUNNER_TEMP/other/x"\n      - env:\n          AZURE_CONFIG_DIR: ${{ runner.temp }}/azure\n        run: az account show'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
 echo "id-token-jobs: all cases passed"

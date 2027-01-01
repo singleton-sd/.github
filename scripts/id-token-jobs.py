@@ -56,11 +56,15 @@ and python files and local composite actions it runs) with a strict bash reader,
    <dir>/node_modules/.bin/<name> runs only after npm ci --ignore-scripts --prefix <dir> in the job, with
    <dir>/package-lock.json committed.
 4. Writes, with no ordering. A write (>, >>, tee, cp/mv/install/ln, sed -i, curl -o/-O, wget, tar x,
-   unzip, git checkout/reset/pull/… or clone, gh … download, az … download; download-artifact, cache and a
-   checkout of another repository or ref) lands outside (the runner's temp dir, /tmp, $GITHUB_OUTPUT,
+   unzip, git checkout/reset/pull/… or clone, gh … download, az … download; download-artifact, cache, an
+   unknown remote action, and a checkout of another repository or ref) lands outside (the runner's temp
+   dir, /tmp, $GITHUB_OUTPUT,
    $GITHUB_STEP_SUMMARY, a variable set only to one of those or to $(mktemp …)), or in the workspace.
    Any repo file the job runs or reads as code fails when any step of the job may write it, its
    directory, or the whole workspace (a write the check cannot place counts as the whole workspace).
+   A SHA-pinned remote action not on ACTIONS_NO_WORKSPACE_WRITE (and not download-artifact, cache, or
+   checkout, which name their path) counts as a write of the whole workspace (.github#416). When
+   AZURE_CONFIG_DIR names $RUNNER_TEMP/NAME, a write whose literal target is under that folder fails.
    Paths are compared after symlinks are resolved; a node file also reads node_modules and package.json
    in every folder above it.
    Writes into .git, PATH directories, ~/.local/bin, shell rc files, ~/.gitconfig, ~/.npmrc or any other
@@ -1819,6 +1823,9 @@ class Ctx:
         self.token = []  # where a step reads the OIDC request token or dumps the environment
         self.npm_ci = set()
         self.seen = {}
+        # .github#416: folder names under $RUNNER_TEMP used as AZURE_CONFIG_DIR, and writes there
+        self.azure_dirs = set()
+        self.temp_writes = []  # (raw path, where, what)
 
     def fail(self, where, msg):
         self.findings.append(f"{where}: {msg}")
@@ -2188,6 +2195,8 @@ class State:
                 return
             if risk == "unknown":
                 folder = True  # its path past the temp dir expands: it could name a clone's .git/config
+        if cls == "outside":
+            self.ctx.temp_writes.append((word.raw, self.where, what))
         if cls == "outside" and folder and self.where not in FOLDER_WRITE_REVIEWED:
             # a folder in the runner's temp dir: it could be a clone git -C runs in (.github#418 round 3)
             self.ctx.writes.append(("@outside", f"{self.where} ({what})", kind))
@@ -2465,9 +2474,11 @@ class State:
                 w.raw == f'{name}="$(cd -P "${{{name}}}" && pwd)"':
             return  # the same folder with its symlinks resolved
         if name == "AZURE_CONFIG_DIR" and AZ_DIR.fullmatch(w.raw.split("=", 1)[1]) and ".." not in re.split(r'[/"]', w.raw):
+            note_azure_dir(self.ctx, w.raw.split("=", 1)[1])
             return
         ref = re.fullmatch(r'AZURE_CONFIG_DIR="\$\{?(\w+)\}?"', w.raw)
         if ref and ref.group(1) not in self.assigned and AZ_DIR.fullmatch(str(self.env.get(ref.group(1), ""))):
+            note_azure_dir(self.ctx, self.env.get(ref.group(1), ""))
             return  # the job's own Azure CLI folder in the runner's temp dir (env: set it from runner.temp)
         if DANGER.match(name) and (name, value) not in ENV_NEUTRAL:
             self.fail(f"sets {name}, which changes what commands load or run")
@@ -2512,6 +2523,8 @@ class State:
             return True
         if DANGER.match(m.group(1)) and not (m.group(1) == "AZURE_CONFIG_DIR" and AZ_DIR.fullmatch(m.group(2)) and ".." not in m.group(2).split("/")):
             self.fail(f"sets {m.group(1)} for later steps, which changes what they load or run")
+        elif m.group(1) == "AZURE_CONFIG_DIR":
+            note_azure_dir(self.ctx, m.group(2))
         return True
 
     def expand(self, text):
@@ -3377,7 +3390,10 @@ class State:
         args = words[1:]
         lits = [w.lit for w in args]
         pos = [w for w in args if w.lit is None or not w.lit.startswith("-") or w.lit == "-"]
-        if name == "tee":
+        if name in ("mkdir", "touch") and pos:
+            for w in pos:
+                self.ctx.temp_writes.append((w.raw, self.where, name))
+        elif name == "tee":
             for w in pos:
                 self.record_write(w, cwd, "tee")
         elif name in ("cp", "mv", "ln") and pos:
@@ -3722,6 +3738,47 @@ FOLDER_WRITE_REVIEWED = {
 # step that writes that file. self-test's npm-publish-ok writes it once, from fixed text (python3 -I - >"$NPMRC").
 USERCONFIG_REVIEWED = {(".github/workflows/self-test.yml: job 'npm-publish-ok'", "${{ runner.temp }}/npm-publish.npmrc")}
 
+# Remote actions that write nothing into the workspace (docs checked; .github#416). Unknown SHA-pinned
+# remote actions count as a write of the whole workspace: the check does not read their code.
+# azure/login writes Azure CLI state under AZURE_CONFIG_DIR (default ~/.azure), not the checkout.
+# actions/setup-node and pnpm/action-setup install under the tool cache / runner temp.
+# actions/upload-artifact reads the checkout and uploads; it does not write files there.
+# actions/create-github-app-token only sets step outputs. actions/github-script is scanned as node.
+ACTIONS_NO_WORKSPACE_WRITE = {
+    "azure/login",
+    "actions/setup-node",
+    "actions/upload-artifact",
+    "pnpm/action-setup",
+    "actions/create-github-app-token",
+    "actions/github-script",
+}
+
+
+def azure_folder_names(value):
+    """The NAME in $RUNNER_TEMP/NAME (and the runner.temp / format equivalents) from an AZURE_CONFIG_DIR value."""
+    names = set()
+    s = str(value)
+    for m in re.finditer(r"(?:\$\{\{\s*runner\.temp\s*\}\}|\$\{?RUNNER_TEMP\}?)/([\w.-]+)", s):
+        names.add(m.group(1))
+    for m in re.finditer(r"format\('\{0\}/([\w.-]+)',\s*runner\.temp\)", s):
+        names.add(m.group(1))
+    return names
+
+
+def under_azure_folder(raw, names):
+    """True when a write's literal path is the Azure CLI folder or a file under it."""
+    if not names or not raw:
+        return False
+    alt = "|".join(re.escape(n) for n in sorted(names))
+    return bool(re.search(
+        rf"(?:\$\{{\{{\s*runner\.temp\s*\}}\}}|\$\{{?RUNNER_TEMP\}}?)/({alt})(?:/|$|\"|'|\}})",
+        raw,
+    ))
+
+
+def note_azure_dir(ctx, value):
+    ctx.azure_dirs |= azure_folder_names(value)
+
 
 def env_checks(ctx, env, where):
     for k, v in env.items():
@@ -3733,6 +3790,7 @@ def env_checks(ctx, env, where):
         if str(k) == "GITHUB_ENV" and env_in_temp({k: v}):
             continue
         if str(k) == "AZURE_CONFIG_DIR" and AZ_DIR.fullmatch(str(v)) and ".." not in str(v).split("/"):
+            note_azure_dir(ctx, v)
             continue
         if DANGER.match(str(k)) and (str(k), "" if v is None else str(v)) not in ENV_NEUTRAL:
             ctx.fail(where, f"env sets {k}, which changes what commands load or run")
@@ -3743,7 +3801,8 @@ def env_checks(ctx, env, where):
 
 
 def action_writes(ctx, uses, given, where):
-    """Files a remote action may write into the workspace: download-artifact, cache, a checkout of another ref."""
+    """Files a remote action may write into the workspace: download-artifact, cache, a checkout of another
+    ref, or the whole workspace for an unknown remote action (.github#416)."""
     given = given if isinstance(given, dict) else {}
     name = uses.split("@", 1)[0].lower()
 
@@ -3788,6 +3847,14 @@ def action_writes(ctx, uses, given, where):
         if not (same and pinned):
             # git writes it (kind git): its own .git/config is not one a step wrote
             mark(given.get("path", "."), f"checkout of {repo or 'this repository'}@{ref or 'default'}", "git")
+    elif name in ACTIONS_NO_WORKSPACE_WRITE:
+        return
+    elif name.startswith("singleton-sd/.github/actions/"):
+        # OWN_ACTIONS_AT_TAG: scanned in this repo's tests before the tag moves
+        return
+    else:
+        # unknown remote action: the check does not read its code (.github#416)
+        ctx.writes.append((".", f"{where} (unknown remote action {name})", "write"))
 
 
 def scan_steps(ctx, steps, env, where, cwd, depth=0, job_shell=""):
@@ -3912,6 +3979,9 @@ def scan_job(root, path, doc, name, job, findings):
             cwd = None if "$" in wd else os.path.join(root, wd)
     shells = [str(((d or {}).get("run") or {}).get("shell") or "") for d in (doc.get("defaults"), job.get("defaults"))]
     scan_steps(ctx, job.get("steps"), env, where, cwd, job_shell=shells[1] or shells[0])
+    for raw, wwhere, what in ctx.temp_writes:
+        if under_azure_folder(raw, ctx.azure_dirs):
+            ctx.fail(wwhere, f"writes {raw} ({what}) under AZURE_CONFIG_DIR in the runner's temp dir, which azure/login and az then load")
     for run, rwhere in dict.fromkeys(ctx.runs):
         for mark, wwhere, kind in ctx.writes:
             if kind == "git" and run.endswith(".git/config"):
