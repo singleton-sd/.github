@@ -191,8 +191,10 @@ assert not os.path.exists(final)
 os.unlink(c.own_path(spool, "mine"))
 assert not [n for n in os.listdir(spool) if n.startswith(".")], os.listdir(spool)
 PY
+# shellcheck disable=SC2016 # literal ${REPO_ROOT} in the script, not an expansion
 exec_line='exec python3 -I "${REPO_ROOT}/scripts/deploy-spool.py"'
 grep -qxF -- "$exec_line" "$ROOT/scripts/deploy-spool.sh" || fail "deploy-spool.sh must exec python so a cancel reaches it"
+# shellcheck disable=SC2016 # literal ${GITHUB_ACTION_PATH} in action.yml, not an expansion
 grep -qxF -- '      run: exec bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/deploy-spool.sh"' \
   "$ROOT/actions/deploy-spool/action.yml" || fail "action.yml must exec bash so a cancel reaches the script"
 echo "OK withdraw leaves claimed and other requests alone"
