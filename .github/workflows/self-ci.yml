@@ -374,6 +374,9 @@ jobs:
       - name: setup-pnpm-node steps
         run: bash scripts/setup-pnpm-node-action.test.sh
 
+      - name: assets-build steps
+        run: bash scripts/assets-build-action.test.sh
+
       - name: Test self-release planning (fake gh)
         run: bash scripts/release-plan.test.sh
 
