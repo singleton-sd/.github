@@ -2021,9 +2021,9 @@ class State:
             if path.startswith(prefix):
                 path, base = path[len(prefix):], "root"
         # in a local action's step, and the scripts it runs: the action is actions/<name> in the checkout
-        # (scan_steps), so this is the root. Anywhere else the variable is not set.
+        # (scan_steps), so this is the root. Anywhere else the variable is not set. Only at the start of the path.
         for prefix in ("${GITHUB_ACTION_PATH}/../../", "$GITHUB_ACTION_PATH/../../"):
-            if self.ctx.in_action and path.startswith(prefix):
+            if base == "cwd" and self.ctx.in_action and path.startswith(prefix):
                 path, base = path[len(prefix):], "root"
         for prefix in ('$(dirname "$0")/', '$(dirname "${BASH_SOURCE[0]}")/', '"$(dirname "$0")"/', '"$(dirname "${BASH_SOURCE[0]}")"/'):
             if path.startswith(prefix):
