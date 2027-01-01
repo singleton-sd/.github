@@ -55,6 +55,7 @@ runs:
     - name: Set up Node for shared scripts
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: 24
@@ -65,6 +66,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         DRY_RUN: ${{ inputs.dry_run }}
         TAG: ${{ inputs.tag }}
         WORKING_DIRECTORY: ${{ inputs.working_directory }}
@@ -74,6 +76,7 @@ runs:
     - name: Set up pnpm and Node
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       uses: ./.github-workflows-src/actions/setup-pnpm-node # zizmor: ignore[self-repository]
       with:
         working_directory: ${{ inputs.working_directory }}
@@ -81,6 +84,7 @@ runs:
     - name: Install
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       shell: bash
       working-directory: ${{ inputs.working_directory }}
       run: pnpm install --frozen-lockfile
@@ -90,6 +94,7 @@ runs:
       working-directory: ${{ inputs.working_directory }}
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         CI: "true"
       run: |
         set -euo pipefail
@@ -102,6 +107,7 @@ runs:
       working-directory: ${{ inputs.working_directory }}
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         DIST_PATH: ${{ inputs.dist_path }}
         TARBALL: ${{ steps.plan.outputs.tarball }}
         ARCHIVE: ${{ steps.plan.outputs.archive }}
@@ -132,6 +138,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         ARTIFACT_DIR: ${{ runner.temp }}/assets-publish
         NAME: ${{ steps.plan.outputs.name }}
         VERSION: ${{ steps.plan.outputs.version }}
@@ -142,6 +149,7 @@ runs:
     - name: Upload the artifact
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.artifact }}
@@ -155,6 +163,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         NAME: ${{ steps.plan.outputs.name }}
         VERSION: ${{ steps.plan.outputs.version }}
         WORKFLOW_REF: ${{ github.workflow_ref }}

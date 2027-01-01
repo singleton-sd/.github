@@ -328,8 +328,9 @@ inputs differ from a marketing site:
     - In the fetch, git uses `https` only. ssh reads the runner user's
       `~/.ssh/config` whatever `HOME` says, and a `ProxyCommand` there would
       run with the token. So a git dependency over ssh fails here.
-    - The whole job runs with `NODE_DISABLE_COMPILE_CACHE=1`, because npm and
-      pnpm load compiled code from `/tmp/node-compile-cache`.
+    - The whole job runs with `NODE_DISABLE_COMPILE_CACHE=1` and
+      `DISABLE_V8_COMPILE_CACHE=1`, because npm, pnpm and Yarn 1 load compiled
+      code from folders under `/tmp`.
     - pnpm is set up in `RUNNER_TEMP`, and the job fails if any parent folder
       holds a `package.json`, `package.json5`, `package.yaml`,
       `pnpm-workspace.yaml` or `node_modules`. npm would install from a parent

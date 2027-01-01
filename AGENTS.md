@@ -61,8 +61,9 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
 - Add a PR's CHANGELOG entry as `changelog.d/<issue>-<slug>.md`
   ([`changelog.d/README.md`](changelog.d/README.md), .github#309), never in
   `CHANGELOG.md`: self-ci fails that unless the PR is a fold.
-- Every workflow sets `NODE_DISABLE_COMPILE_CACHE: "1"` in its top-level `env`,
-  and every step of a composite action in its own `env` (.github#453):
+- Every workflow sets `NODE_DISABLE_COMPILE_CACHE: "1"` and
+  `DISABLE_V8_COMPILE_CACHE: "1"` in its top-level `env`, and every step of a
+  composite action in its own `env` (.github#453, .github#481):
   `node scripts/check-compile-cache.mjs`.
 - Do not add community health files or `profile/` without the owner's
   approval; they become org-wide defaults.

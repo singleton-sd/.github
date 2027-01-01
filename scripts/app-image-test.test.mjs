@@ -22,7 +22,10 @@ test("app-image-test.yml skips a fork's pull request before any step", () => {
   const raw = readFileSync(workflowPath, "utf8");
   const wf = loadYaml(raw);
   assert.deepEqual(wf.permissions, {});
-  assert.deepEqual(wf.env, { NODE_DISABLE_COMPILE_CACHE: "1" });
+  assert.deepEqual(wf.env, {
+    NODE_DISABLE_COMPILE_CACHE: "1",
+    DISABLE_V8_COMPILE_CACHE: "1",
+  });
   assert.deepEqual(Object.keys(wf.jobs), ["image-test"]);
   const job = wf.jobs["image-test"];
   assert.equal(job.if, FORK_IF);

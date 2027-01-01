@@ -64,6 +64,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         GH_TOKEN: ${{ github.token }}
         REPOSITORY: ${{ github.repository }}
         DRY_RUN: ${{ inputs.dry_run }}
@@ -77,6 +78,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         WORKING_DIRECTORY: ${{ inputs.working_directory }}
         PACKAGE_DIR: ${{ inputs.package_dir }}
       run: |
@@ -89,6 +91,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         ACCESS: ${{ inputs.access }}
         TAG: ${{ inputs.tag }}
         DRY_RUN: ${{ inputs.dry_run }}
@@ -105,6 +108,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         PKG_NAME: ${{ steps.guard.outputs.name }}
         PKG_VERSION: ${{ steps.publish.outputs.version }}
         TARBALL: ${{ steps.publish.outputs.tarball }}

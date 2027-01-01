@@ -58,7 +58,7 @@ rest = [
 ]
 for step, expected in zip(steps, rest):
     got = {k: v for k, v in step.items() if k not in ("name", "run", "uses")}
-    if got != {**expected, "env": {"NODE_DISABLE_COMPILE_CACHE": "1", **expected["env"]}}:
+    if got != {**expected, "env": {"NODE_DISABLE_COMPILE_CACHE": "1", "DISABLE_V8_COMPILE_CACHE": "1", **expected["env"]}}:
         sys.exit(f"FAIL {step['name']}: {got}")
 PY
 
