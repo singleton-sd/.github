@@ -336,6 +336,12 @@ jobs:
       - name: Test db-migrate guard
         run: bash scripts/db-migrate-guard.test.sh
 
+      - name: Test db-deploy-gate check
+        run: bash scripts/db-deploy-gate-check.test.sh
+
+      - name: Test db-deploy-gate CI wait (fake gh)
+        run: bash scripts/db-deploy-gate-wait.test.sh
+
       - name: Test workspace path confinement
         run: bash scripts/workspace-path.test.sh
 

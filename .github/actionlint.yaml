@@ -49,6 +49,10 @@ paths:
     ignore:
       - 'property "workflow_repository" is not defined'
       - 'property "workflow_sha" is not defined'
+  .github/workflows/db-deploy-gate.yml:
+    ignore:
+      - 'property "workflow_repository" is not defined'
+      - 'property "workflow_sha" is not defined'
   .github/workflows/pages-deploy-app.yml:
     ignore:
       - 'property "workflow_repository" is not defined'

@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  NOT_RUNNER_INPUTS,
   SHARED_RUNNER_INPUTS,
   checkRunnerPolicy,
   expandMatrix,
@@ -336,10 +337,22 @@ test("#484: every runner input of the shared workflows is checked", () => {
   const found = new Set();
   for (const file of readdirSync(dir)) {
     for (const [, key] of readFileSync(new URL(file, dir), "utf8").matchAll(/^      (\w*runs_on):$/gm)) {
-      found.add(key);
+      if (!NOT_RUNNER_INPUTS.has(key)) found.add(key);
     }
   }
   assert.deepEqual([...found].sort(), [...SHARED_RUNNER_INPUTS].sort());
+});
+
+test("#530: migrate_runs_on is not a runner of the gate jobs", () => {
+  assert.ok(NOT_RUNNER_INPUTS.has("migrate_runs_on"));
+  const root = repo();
+  const base = commit(root);
+  write(root, ".github/workflows/ci.yml", wf(
+    "  gate:\n    uses: singleton-sd/.github/.github/workflows/db-deploy-gate.yml@v1\n" +
+    "    with:\n      migrate_runs_on: '[\"self-hosted\",\"linux\",\"arm64\",\"singleton-oracle\",\"tenancy-db\"]'\n"));
+  commit(root);
+  const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", baseSha: base, allowlist: ALLOW });
+  assert.deepEqual([result.errors, result.warnings], [[], []]);
 });
 
 test("#183: the label is caught in every form a caller can write", () => {
