@@ -181,7 +181,7 @@ if read >= 0:
     if steps[read].get("if") != "${{ steps.source.outputs.source == 'oidc' }}":
         errors.append("the App Configuration read runs on the oidc path only")
     # Only the compile cache switch every step sets (.github#453).
-    if steps[read].get("env") != {"NODE_DISABLE_COMPILE_CACHE": "1"}:
+    if steps[read].get("env") != {"NODE_DISABLE_COMPILE_CACHE": "1", "DISABLE_V8_COMPILE_CACHE": "1"}:
         errors.append("the App Configuration read takes no input (fixed store, fixed keys)")
 if kv >= 0 and steps[kv].get("env", {}).get("KEY_VAULT_NAME") != "${{ steps.appconfig.outputs.key_vault_name }}":
     errors.append("the Key Vault read takes the vault from App Configuration")

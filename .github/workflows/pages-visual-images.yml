@@ -58,6 +58,7 @@ permissions: {}
 # npm and pnpm load no compiled code that an earlier job left in /tmp (#453).
 env:
   NODE_DISABLE_COMPILE_CACHE: "1"
+  DISABLE_V8_COMPILE_CACHE: "1"
 
 jobs:
   post:
