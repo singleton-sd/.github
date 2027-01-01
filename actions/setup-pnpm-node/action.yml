@@ -95,13 +95,12 @@ runs:
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
         # Not /tmp, where pnpm self-update would read a leftover project or
-        # workspace (.github#474).
+        # workspace (.github#474). dest stays the default ~/setup-pnpm so
+        # setup-node cache keeps using ~/.local/share/pnpm/store, not a
+        # path under dest that a second call in the same job would wipe.
         TMPDIR: ${{ runner.temp }}/pnpm-setup-tmp
       uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       with:
-        # Not the default ~/setup-pnpm: concurrent jobs on a reused runner
-        # share that folder (.github#474).
-        dest: ${{ runner.temp }}/pnpm-setup
         package_json_file: ${{ steps.resolve.outputs.package-json }}
         run_install: false
 

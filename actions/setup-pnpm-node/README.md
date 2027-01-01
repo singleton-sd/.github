@@ -36,8 +36,8 @@ On a reused self-hosted runner, also set `NODE_DISABLE_COMPILE_CACHE: "1"` in
 the workflow's `env`: this action turns Node's compile cache off for its own
 steps only (#453). `Set up pnpm` runs with `TMPDIR` at an empty folder in
 `RUNNER_TEMP` (stop files so `pnpm self-update` does not read a leftover
-`/tmp/.pnpmfile.cjs`, #474) and installs pnpm into `RUNNER_TEMP` rather than
-`~/setup-pnpm`.
+`/tmp/.pnpmfile.cjs`, #474). `dest` stays the default `~/setup-pnpm` so
+setup-node cache keeps using `~/.local/share/pnpm/store`.
 
 Pin `@v1` (or an immutable `@v1.x.y`). Only this repository's `self-test.yml`
 uses the local `./actions/setup-pnpm-node` path.
