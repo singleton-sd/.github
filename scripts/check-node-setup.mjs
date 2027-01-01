@@ -30,7 +30,9 @@
  * &&, ||, |, then, do or else, outside quotes, $( ), backticks and ( )
  * (other than a subshell, whose own lines are read).
  * There a script is followed only for exactly bash PATH, sh PATH,
- * source PATH, . PATH or ./PATH. In a workflow step PATH is a literal path
+ * source PATH, . PATH or ./PATH, or bash/sh with only `--noprofile` and
+ * `--norc` before PATH (the pinned composite form, .github#440). Other
+ * options (bash -e PATH) are not followed. In a workflow step PATH is a literal path
  * into the .github-workflows-src checkout's scripts/ (also under
  * ${GITHUB_WORKSPACE} or ${RUNNER_TEMP}), such as
  * bash .github-workflows-src/scripts/npm-publish.sh. In a composite step
@@ -58,7 +60,7 @@
  *
  * What it cannot see: third-party actions that need Node on PATH; a
  * script run through an absolute-path interpreter (/bin/bash x.sh), with
- * shell options (bash -e x.sh), after a wrapper command (timeout, sudo,
+ * shell options other than `--noprofile`/`--norc` (bash -e x.sh), after a wrapper command (timeout, sudo,
  * env, exec, if, !) or a VAR=value prefix, through a ../ path relative to
  * working-directory, a bare scripts/x.sh (read as the caller's), a copy in
  * another directory, or a path or command built from variables (a
@@ -507,8 +509,10 @@ function readCommands(text) {
     if (unknown || cleared) depth = -1;
     else if (skip && depthBefore >= 0) depth = depthBefore;
     // A line with [[ or ]], or inside a test that spans lines, is not read.
-    const testOpen = cur.lastIndexOf("[[");
-    const testClose = cur.lastIndexOf("]]");
+    // POSIX [[:class:]] is not a test: app-config-read-keys.sh uses
+    // ${var//[[:space:],]/} on the line before node (.github#133, #440).
+    const testOpen = lastNonClass(cur, "[[");
+    const testClose = lastNonClass(cur, "]]");
     const inTestLine = inTest || testOpen >= 0 || testClose >= 0;
     if (inTest) inTest = !(testClose >= 0 && testOpen < testClose);
     else inTest = testOpen > testClose;
@@ -535,8 +539,29 @@ function readCommands(text) {
 // A command that is a Node tool, followed by a space, ; or the end (not a
 // function definition such as npm () {).
 const NODE_START = /^(node|npm|npx|pnpm|corepack)(?=[ \t;]|$)(?![ \t]*\()/;
+/** Last `[[` / `]]` that is not a POSIX `[[:class:]]` (open `[[:` or close `:]]`). */
+function lastNonClass(text, token) {
+  let from = text.length;
+  while (from > 0) {
+    const i = text.lastIndexOf(token, from - 1);
+    if (i < 0) return -1;
+    if (token === "[[" && text[i + 2] === ":") {
+      from = i;
+      continue;
+    }
+    if (token === "]]" && i > 0 && text[i - 1] === ":") {
+      from = i;
+      continue;
+    }
+    return i;
+  }
+  return -1;
+}
+
 // bash, sh, source or . and a space, then the script path.
 const RUNNER_START = /^(?:bash|sh|source|\.)[ \t]+/;
+// --noprofile/--norc do not change which file runs (.github#440).
+const BASH_SKIP_FLAGS = /^(?:--(?:noprofile|norc)[ \t]+)+/;
 
 /**
  * The shell word at the start of text (quotes, $( ) and ${ } in it kept),
@@ -689,7 +714,9 @@ function scriptName(path, mode, vars, at) {
 /**
  * The scripts/NAME.sh files a shell text runs: a command that is exactly
  * bash, sh, source or . and the script's path (no options, wrapper or
- * leading path), or ./ and the path. mode says where the text is:
+ * leading path), or ./ and the path. bash/sh may have `--noprofile` and
+ * `--norc` before the path (.github#440); any other option is not
+ * followed. mode says where the text is:
  * - "workflow": a workflow step; the path must be a literal one into the
  *   .github-workflows-src checkout of this repo (./PATH too);
  * - "composite": a composite step; the path must go through
@@ -758,7 +785,9 @@ function scriptRuns(text, mode = "workflow", entry = BASH, workingDir = false) {
       const starts = how === "bash" || how === "sh";
       // sh (dash) has no source.
       if (how === "source" && entry.shell === "sh") continue;
-      const word = firstWord(command.slice(runner[0].length));
+      let rest = command.slice(runner[0].length);
+      if (starts) rest = rest.replace(BASH_SKIP_FLAGS, "");
+      const word = firstWord(rest);
       if (word) name = scriptName(word.replace(/["']/g, ""), mode, vars, at);
       // A step's or composite's $0 is the runner's script; a script's $0
       // stays its own path until it changes directory.
