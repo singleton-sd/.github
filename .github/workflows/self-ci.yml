@@ -15,9 +15,11 @@ concurrency:
 
 permissions: {}
 
-# npm and pnpm load no compiled code that an earlier job left in /tmp (#453).
+# npm, pnpm and Yarn 1 load no compiled code that an earlier job left in
+# /tmp (#453, #481).
 env:
   NODE_DISABLE_COMPILE_CACHE: "1"
+  DISABLE_V8_COMPILE_CACHE: "1"
 
 jobs:
   self-ci:
@@ -89,7 +91,7 @@ jobs:
         run: node scripts/changelog-fold.mjs --check-pr HEAD^1
 
       - name: Run Node tests
-        run: node --test scripts/changelog-fold.test.mjs scripts/smoke-live.test.mjs scripts/lint-contract.test.mjs scripts/check-caller-contract.test.mjs scripts/gitleaks-log-opts.test.mjs scripts/summarize-gitleaks.test.mjs scripts/summarize-actionlint.test.mjs scripts/npm-optional-missing.test.mjs scripts/app-config-apply.test.mjs scripts/assert-helper-gone.test.mjs scripts/lib-release.test.mjs scripts/lib-release-record.test.mjs scripts/lib-publish-jobs.test.mjs scripts/lib-publish-storybook-latest.test.mjs scripts/fork-token-guard.test.mjs scripts/lib-publish-verify.test.mjs scripts/pages-env-apply.test.mjs scripts/pages-build-app-pr-login.test.mjs scripts/pages-deploy-app-plan.test.mjs scripts/autofix-plan.test.mjs scripts/autofix-patch-check.test.mjs scripts/check-runner-policy.test.mjs scripts/assets-publish.test.mjs scripts/release-docs.test.mjs scripts/check-node-setup.test.mjs scripts/pages-visual.test.mjs scripts/pages-visual-images.test.mjs scripts/workflow-command.test.mjs scripts/release-version-push.test.mjs scripts/python-isolation.test.mjs scripts/token-jobs-replay.test.mjs scripts/run-directly.test.mjs scripts/commands-stopped.test.mjs scripts/verify-artifacts.test.mjs scripts/git-data.test.mjs scripts/npm-publish-script.test.mjs scripts/check-compile-cache.test.mjs scripts/report-output.test.mjs
+        run: node --test scripts/changelog-fold.test.mjs scripts/smoke-live.test.mjs scripts/lint-contract.test.mjs scripts/check-caller-contract.test.mjs scripts/gitleaks-log-opts.test.mjs scripts/summarize-gitleaks.test.mjs scripts/summarize-actionlint.test.mjs scripts/npm-optional-missing.test.mjs scripts/app-config-apply.test.mjs scripts/assert-helper-gone.test.mjs scripts/lib-release.test.mjs scripts/lib-release-record.test.mjs scripts/lib-publish-jobs.test.mjs scripts/lib-publish-storybook-latest.test.mjs scripts/fork-token-guard.test.mjs scripts/app-image-test.test.mjs scripts/lib-publish-verify.test.mjs scripts/pages-env-apply.test.mjs scripts/pages-build-app-pr-login.test.mjs scripts/pages-deploy-app-plan.test.mjs scripts/autofix-plan.test.mjs scripts/autofix-patch-check.test.mjs scripts/check-runner-policy.test.mjs scripts/assets-publish.test.mjs scripts/release-docs.test.mjs scripts/check-node-setup.test.mjs scripts/pages-visual.test.mjs scripts/pages-visual-images.test.mjs scripts/workflow-command.test.mjs scripts/release-version-push.test.mjs scripts/python-isolation.test.mjs scripts/token-jobs-replay.test.mjs scripts/run-directly.test.mjs scripts/commands-stopped.test.mjs scripts/verify-artifacts.test.mjs scripts/git-data.test.mjs scripts/npm-publish-script.test.mjs scripts/check-compile-cache.test.mjs scripts/report-output.test.mjs
 
       - name: Verify actions.lock
         env:
@@ -104,7 +106,7 @@ jobs:
       - name: Lint reusable workflow contract
         run: node scripts/lint-contract.mjs
 
-      - name: Check that every job turns Node's compile cache off
+      - name: Check that every job turns Node's and Yarn 1's compile caches off
         run: node scripts/check-compile-cache.mjs
 
       - name: Dependabot-style composite pin drop must pass
@@ -310,11 +312,17 @@ jobs:
       - name: Test app-image input guard
         run: bash scripts/app-image-guard.test.sh
 
+      - name: Test app-image-test input guard
+        run: bash scripts/app-image-test-guard.test.sh
+
       - name: Test OCI archive check
         run: bash scripts/oci-archive-check.test.sh
 
       - name: Test deploy-spool client (fake hook)
         run: bash scripts/deploy-spool.test.sh
+
+      - name: Test deploy-services script
+        run: bash scripts/deploy-services.test.sh
 
       - name: Test app-verify image secret check
         run: bash scripts/image-secret-check.test.sh
@@ -367,6 +375,8 @@ jobs:
             .github/workflows/lib-publish.yml
             .github/workflows/pages-build-app.yml
             .github/workflows/app-image.yml
+            .github/workflows/app-image-test.yml
+            .github/workflows/deploy-services.yml
             .github/workflows/assets-build.yml
             .github/workflows/assets-publish.yml
             .github/workflows/assets-publish-github-packages.yml

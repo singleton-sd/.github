@@ -89,9 +89,9 @@ uses the local `./.github/workflows/<file>.yml` path.
   `false`); `self-test` calls them with `dry_run: true`.
 - **`run:` steps.** Pass inputs and secrets through `env:`. Never interpolate
   `${{ inputs.* }}` or `${{ secrets.* }}` into a `run:` script.
-- **Compile cache.** Every workflow sets `NODE_DISABLE_COMPILE_CACHE: "1"` in its
-  top-level `env`, and every step of a composite action in its own `env`
-  (.github#453).
+- **Compile cache.** Every workflow sets `NODE_DISABLE_COMPILE_CACHE: "1"` and
+  `DISABLE_V8_COMPILE_CACHE: "1"` in its top-level `env`, and every step of a
+  composite action in its own `env` (.github#453, .github#481).
 - **Concurrency.** Groups never include `github.workflow`.
 
 `self-ci`, `self-test`, and `self-release` follow the same pin, permissions,

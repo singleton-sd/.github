@@ -138,6 +138,7 @@ inputs = call["inputs"]
 outputs = call["outputs"]
 assert wf["permissions"] == {}
 assert wf["env"]["NODE_DISABLE_COMPILE_CACHE"] == "1"
+assert wf["env"]["DISABLE_V8_COMPILE_CACHE"] == "1"
 assert "secrets" not in call
 assert inputs["migrate_runs_on"]["default"] == ""
 assert inputs["ci_workflow"]["default"] == "ci.yml"

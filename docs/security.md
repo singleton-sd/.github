@@ -122,10 +122,19 @@ write permission or a GitHub App token that is in neither; it does not see a
 token passed only as a secret.
 
 If the pool is down, these jobs wait, those of pull requests included, and later
-releases and deploys wait behind them. They go on when it is back. GitHub cancels a job that has waited 24 hours: once the
-pool is back, use **Re-run failed jobs** on that run. If its build artifact has
-expired by then, see the recovery steps in [lib.md](lib.md) or
-[assets.md](assets.md#recovering-a-partial-release).
+releases and deploys wait behind them. They go on when it is back. GitHub
+cancels a job that has waited 24 hours. Once the pool is back, use **Re-run
+failed jobs** on that run. For a release or publish run, re-run only when no
+other release run waits or runs. A re-run joins the caller's release queue,
+where GitHub keeps only the newest waiting run, so it can replace a newer run
+and then fail itself because `main` moved. If the old run stopped before its
+tag was pushed and a newer run exists, leave the old one: the newer run
+releases its commits. After 7 days `release-version.yml`'s bundle is gone
+too: no tag was pushed, so start a new run ([release.md](release.md)). If a
+later job's build artifact has expired, see the recovery steps in
+[lib.md](lib.md) (`tag`, `record` and `publish`) or
+[assets.md](assets.md#recovering-a-partial-release) (`pages` and
+[GitHub Packages](assets.md#github-packages)).
 
 A caller's `runs_on` still wins, except in `pages-deploy-app.yml`, but only for
 runs that start after it is merged. Don't use it to move a release that already

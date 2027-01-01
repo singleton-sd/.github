@@ -61,9 +61,11 @@ on:
 
 permissions: {}
 
-# npm and pnpm load no compiled code that an earlier job left in /tmp (#453).
+# npm, pnpm and Yarn 1 load no compiled code that an earlier job left in
+# /tmp (#453, #481).
 env:
   NODE_DISABLE_COMPILE_CACHE: "1"
+  DISABLE_V8_COMPILE_CACHE: "1"
 
 jobs:
   check:

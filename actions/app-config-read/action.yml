@@ -83,6 +83,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         KEY_PREFIXES: ${{ inputs.key_prefixes }}
       run: |
         set -euo pipefail
@@ -113,6 +114,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         STORE_ENDPOINT: ${{ inputs.endpoint }}
         APP_PREFIX: ${{ inputs.app_prefix }}
       run: |
@@ -140,6 +142,7 @@ runs:
       if: ${{ inputs.login == 'true' }}
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       shell: bash
       run: |
         set -euo pipefail
@@ -154,6 +157,7 @@ runs:
       if: ${{ inputs.login == 'true' }}
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         AZURE_CONFIG_DIR: ${{ runner.temp }}/app-config-read-azure
       uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
       with:
@@ -166,6 +170,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         APP_CONFIG_ENDPOINT: ${{ inputs.endpoint }}
         APP_CONFIG_LABEL_INPUT: ${{ inputs.label }}
         APP_CONFIG_REPO_NAME: ${{ github.event.repository.name }}
@@ -224,6 +229,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         AZURE_CONFIG_DIR: ${{ runner.temp }}/app-config-read-azure
       run: |
         set -euo pipefail
@@ -251,6 +257,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         STORE_ENDPOINT: ${{ inputs.endpoint }}
         # Only for the prod store: one env value is limited to 128 KiB, and a
         # build store read must not get a new limit.
@@ -274,6 +281,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         WORKFLOW_REF: ${{ github.workflow_ref }}
         HEAD_SHA: ${{ github.sha }}
         ACTION_REF: ${{ github.action_ref }}
