@@ -101,13 +101,14 @@ See the README for inputs, secrets, and caller shape.
   fixed one such as 4321) and must not reuse a server that is already
   running (`reuseExistingServer: false`): another job's server could
   otherwise answer its tests.
-- **Regular files only** (.github#341): before "Upload dist", any symlink in
-  `dist_path`, even one that stays inside the workspace, fails the job, and
-  so does a `dist_path` that resolves to the workspace root (for example a
-  symlink to `..`). upload-artifact would upload the symlink's target, such
-  as the caller's source or `.git`. Copy files into the output instead of
-  linking them. `dist_path` may otherwise be a symlink inside the
-  workspace.
+- **Regular files only** (.github#341): before "Upload dist" (or
+  pages-build-app's "Upload build output"), any symlink in `dist_path`, even
+  one that stays inside the workspace, fails the job, and so does a
+  `dist_path` that resolves to the workspace root or to `.git` (for example
+  a symlink to `..` or to `.git`). upload-artifact would upload the
+  symlink's target, such as the caller's source or `.git`. Copy files into
+  the output instead of linking them. `dist_path` may otherwise be a
+  symlink inside the workspace.
 - **Outputs `site_url` and `site_title`**, read from the built
   `index.html`. `site_url` is the `<link rel="canonical">` href; a missing
   link gives an empty output, and an href that is not an absolute `http(s)`
@@ -901,8 +902,9 @@ an opt-in `functions` input that is off by default:
   if `functions/` is missing, or if the caller's build already wrote
   `_worker.js` or `_routes.json`. It also fails if the build output contains
   a symlink, even one that points inside it (.github#323). With
-  `functions: false`, that check isn't run yet (.github#341);
-  pages-build.yml and pages-build-app-config.yml run their own.
+  `functions: false`, "Refuse symlinks in dist" still runs before the
+  upload (.github#341), the same as pages-build.yml and
+  pages-build-app-config.yml.
 - **`pages-deploy-app.yml` with `functions: true`.** It accepts a
   `_worker.js` directory (with `index.js`) only together with that
   `_routes.json`. Anything else is refused: a single-file `_worker.js`, a
