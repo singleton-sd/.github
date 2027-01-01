@@ -169,7 +169,7 @@ def find(pred, what):
 login = find(lambda s: str(s.get("uses", "")).startswith("azure/login@"), "azure/login")
 read = find(lambda s: "release-app-config-read.sh" in str(s.get("run", "")), "App Configuration read")
 kv = find(lambda s: "azure-kv-read.sh" in str(s.get("run", "")), "Key Vault read")
-logout = find(lambda s: "az logout" in str(s.get("run", "")), "logout")
+logout = find(lambda s: "release-app-token-logout.sh" in str(s.get("run", "")), "logout")
 mint = find(lambda s: str(s.get("uses", "")).startswith("actions/create-github-app-token@"), "mint")
 if logout >= 0 and steps[logout].get("if") != "${{ always() && steps.source.outputs.source == 'oidc' }}":
     errors.append("the logout step keeps if: always() && source == 'oidc', so a failed read or Key Vault step still logs out")

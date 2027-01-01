@@ -69,6 +69,8 @@ outputs:
     description: Where the key came from, oidc or repo-secret.
     value: ${{ steps.source.outputs.source }}
 
+# Every run: is one call of a reviewed script, with values only in env:
+# (.github#440 step 3). scripts/release-app-token.test.sh runs them.
 runs:
   using: composite
   steps:
@@ -81,10 +83,7 @@ runs:
         NODE_DISABLE_COMPILE_CACHE: "1"
         DISABLE_V8_COMPILE_CACHE: "1"
         REPOSITORIES_IN: ${{ inputs.repositories }}
-      run: |
-        set -euo pipefail
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        bash "${REPO_ROOT}/scripts/release-app-token-repo.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/release-app-token-repo.sh"
 
     - name: Choose key source
       id: source
@@ -97,10 +96,7 @@ runs:
         AZURE_TENANT_ID_IN: ${{ inputs.azure-tenant-id }}
         KEY_VAULT_NAME_IN: ${{ inputs.key-vault-name }}
         HAS_PRIVATE_KEY: ${{ inputs.private-key != '' }}
-      run: |
-        set -euo pipefail
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        bash "${REPO_ROOT}/scripts/release-app-token-source.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/release-app-token-source.sh"
 
     - name: Guard OIDC-only login
       if: ${{ steps.source.outputs.source == 'oidc' }}
@@ -108,10 +104,7 @@ runs:
         NODE_DISABLE_COMPILE_CACHE: "1"
         DISABLE_V8_COMPILE_CACHE: "1"
       shell: bash
-      run: |
-        set -euo pipefail
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        bash "${REPO_ROOT}/scripts/azure-oidc-guard.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/azure-oidc-guard.sh"
 
     - name: Log in to Azure with OIDC
       if: ${{ steps.source.outputs.source == 'oidc' }}
@@ -133,10 +126,7 @@ runs:
         NODE_DISABLE_COMPILE_CACHE: "1"
         DISABLE_V8_COMPILE_CACHE: "1"
       shell: bash
-      run: |
-        set -euo pipefail
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        bash "${REPO_ROOT}/scripts/release-app-config-read.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/release-app-config-read.sh"
 
     - name: Read the App key from Key Vault
       id: kv
@@ -148,10 +138,7 @@ runs:
         KEY_VAULT_NAME: ${{ steps.appconfig.outputs.key_vault_name }}
         AZURE_OIDC_SECRETS: RELEASE_APP_PRIVATE_KEY=${{ inputs.key-vault-secret-name }}
         AZURE_KV_WRITE_TO: output
-      run: |
-        set -euo pipefail
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        bash "${REPO_ROOT}/scripts/azure-kv-read.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/azure-kv-read.sh"
 
     # Later steps in the caller's job must not reuse this az session to read
     # the key again.
@@ -161,10 +148,7 @@ runs:
         NODE_DISABLE_COMPILE_CACHE: "1"
         DISABLE_V8_COMPILE_CACHE: "1"
       shell: bash
-      run: |
-        az logout >/dev/null 2>&1 || true
-        az account clear >/dev/null 2>&1 || true
-        echo "Logged out of Azure."
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/release-app-token-logout.sh"
 
     - name: Mint the App token
       id: app-token
@@ -191,18 +175,4 @@ runs:
         TOKEN_REPO: ${{ steps.repo.outputs.name }}
         WORKFLOW_REF: ${{ github.workflow_ref }}
         HEAD_SHA: ${{ github.sha }}
-      run: |
-        set -euo pipefail
-        {
-          echo "## singleton-release App token"
-          echo
-          echo "- key source: \`${KEY_SOURCE}\`"
-          if [ "${KEY_SOURCE}" = oidc ]; then
-            echo "- config source: \`app-config\` (platform:GHA_RELEASE_APP_ID, platform:GHA_RELEASE_KEY_VAULT_NAME), read: \`${CONFIG_READ}\`"
-          fi
-          echo "- token minted: \`${MINTED}\`"
-          echo "- repository: \`${TOKEN_REPO}\`"
-          echo "- workflow_ref: \`${WORKFLOW_REF}\`"
-          echo "- sha: \`${HEAD_SHA}\`"
-          echo
-        } >> "$GITHUB_STEP_SUMMARY"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/release-app-token-summary.sh"
