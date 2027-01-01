@@ -10,8 +10,8 @@ on:
       runs_on:
         description: >-
           JSON list of runner labels for every job, for example
-          '["ubuntu-latest"]'. Empty (the default) picks the singleton-home-1 amd64 runners
-          ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
+          '["ubuntu-latest"]'. Empty (the default) picks the singleton-token runners
+          ([singleton-token], no Docker, .github#484) when the event says the
           repo is private, and ubuntu-latest otherwise (public repos, and
           schedule runs, whose event has no repository) (.github#70, #120).
         type: string
@@ -70,7 +70,7 @@ env:
 
 jobs:
   read:
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 10
     permissions:
       id-token: write
@@ -102,7 +102,7 @@ jobs:
           subscription-id: 00000000-0000-0000-0000-000000000000
       # END generated-nested-pins
 
-      # actions/app-config-read runs node; the singleton-home-1 runners have
+      # actions/app-config-read runs node; the self-hosted runners have
       # it in the tool cache only (.github#133).
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

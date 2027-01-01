@@ -787,8 +787,9 @@ so a missing line shows only on the first real deploy. After adding it, start
 a new run once `v1` has the line: re-running the failed jobs uses the workflow
 version of the first attempt, with the old list.
 
-**Runner.** The workflow chooses it, dry runs included: `singleton-home-1` for
-a private repository, `ubuntu-latest` for a public one. The `runs_on` input
+**Runner.** The workflow chooses it, dry runs included. For a private repository
+that is `singleton-home-1` for `plan` and `singleton-token` for `deploy`
+(.github#484), `ubuntu-latest` for a public one. The `runs_on` input
 has no effect (#463).
 
 Two jobs, neither runs caller code:

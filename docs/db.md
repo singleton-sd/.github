@@ -136,6 +136,8 @@ Never `secrets: inherit`. Before the first sync, the copy needs:
 | `source_app_id` | string | `""` | Read App ID. Empty skips. |
 | `target_app_id` | string | `""` | Write App ID. Empty skips. |
 | `dry_run` | boolean | `false` | Check only: no token, no action. |
+| `runs_on` | string | `""` | Runner labels as JSON, for both jobs. A private caller on a schedule must pass it, because that event has no repository. |
+| `sync_runs_on` | string | `""` | The same for the `sync` job alone, which holds the write token: pass `'["singleton-token"]'` (.github#484). Empty follows `runs_on`; if that is empty too, a private repo gets `singleton-token`, and a schedule `ubuntu-latest`. |
 
 Secrets (both optional; a missing one skips): `source_app_private_key`,
 `target_app_private_key`. Outputs: `state` (`sync`, `dry_run` or

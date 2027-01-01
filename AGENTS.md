@@ -44,10 +44,11 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   Docker, and jobs that use Docker only for `services:` or `docker run`
   (Redis, Postgres, Testcontainers) default to the `singleton-home-1` amd64
   runners, `["self-hosted","linux","amd64","singleton-home-1"]` (`runs_on` /
-  `docker_runs_on` override). The release and publish jobs in `TOKEN_JOBS`
+  `docker_runs_on` override). The jobs that hold a token, `TOKEN_JOBS`
   of `scripts/runner-routing.test.sh` default to `["singleton-token"]`, that
-  label alone (.github#441): never add a step that needs Docker to them.
-  Other jobs with a token stay on `singleton-home-1` until .github#484.
+  label alone (.github#441, .github#484): never add a step that needs Docker
+  to them. A token job that stays elsewhere is in `TOKEN_STAY` there, with
+  the reason.
   `linux/arm64` image builds (`app-image.yml`, and the `image-smoke` job of
   `app-verify.yml`, .github#511) stay on `singleton-ci-docker` on
   `coolify-1`: an amd64 runner would need a privileged QEMU container, which

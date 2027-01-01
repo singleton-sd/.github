@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Every job in a shared (caller-facing) workflow routes by inputs.runs_on or
 # inputs.docker_runs_on, so private callers land on the self-hosted org
-# runners (.github#70): the singleton-home-1 amd64 runners by default, and
+# runners (.github#70): the singleton-home-1 amd64 runners by default,
+# singleton-token for jobs that hold a token (.github#441, .github#484), and
 # singleton-ci-docker (coolify-1, arm64) only for linux/arm64 image builds
 # (.github#120). self-* workflows run in this public repo and stay hosted.
 # Two exceptions, below: assets-publish.yml's npm job, and pages-deploy-app.yml.
@@ -21,17 +22,20 @@ hosted_ok() { # <file> <job>
     grep -qF -- "&& ${PUBLIC_GATE} }}"
 }
 # Second exception: pages-deploy-app.yml reads a token that can edit every
-# Pages project, so its caller must not choose the runner (.github#463). Every
-# job there has exactly this line.
+# Pages project, so its caller must not choose the runner (.github#463). Its
+# jobs have exactly this line, the deploy job with the token runners in it.
 # shellcheck disable=SC2016 # literal GitHub expression text, not a shell expansion
 FIXED_RUNNER='    runs-on: ${{ fromJSON(format('"'{0}'"', github.event.repository.private) == '"'true'"' && '"'"'["self-hosted","linux","amd64","singleton-home-1"]'"'"' || '"'"'["ubuntu-latest"]'"'"') }}'
+FIXED_TOKEN_RUNNER="${FIXED_RUNNER/'["self-hosted","linux","amd64","singleton-home-1"]'/'["singleton-token"]'}"
 for f in .github/workflows/*.yml; do
   if [[ "$f" =~ $SKIP_RE ]]; then continue; fi
   grep -q '^  workflow_call:' "$f" || continue
   while IFS=$'\t' read -r job line; do
     checked=$((checked + 1))
     if [ "$f" = .github/workflows/pages-deploy-app.yml ]; then
-      if [ "$line" = "$FIXED_RUNNER" ]; then echo "OK $f / $job: the caller cannot choose the runner (.github#463)"
+      want="$FIXED_RUNNER"
+      if [ "$job" = deploy ]; then want="$FIXED_TOKEN_RUNNER"; fi
+      if [ "$line" = "$want" ]; then echo "OK $f / $job: the caller cannot choose the runner (.github#463)"
       else echo "FAIL $f / $job must use the fixed runner (.github#463): $line"; bad=1; fi
       continue
     fi
@@ -95,12 +99,14 @@ echo "runner-routing: setup-buildx steps use the docker driver on self-hosted ru
 HOME_LABELS="'[\"self-hosted\",\"linux\",\"amd64\",\"singleton-home-1\"]'"
 CI_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci\"]'"
 DOCKER_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci-docker\"]'"
-# .github#441: jobs that release or publish with a token run on the pool
-# without Docker. Exactly these. This does not find a token job that still
-# uses another pool (.github#484).
+# .github#441, .github#484: jobs that hold a token run on the pool without
+# Docker. Exactly these; the check at the end finds a token job in no list.
 TOKEN_LABELS="'[\"singleton-token\"]'"
-TOKEN_JOBS=" release-version.yml:push lib-publish.yml:tag lib-publish.yml:record lib-publish.yml:publish assets-publish.yml:pages assets-publish-github-packages.yml:github-packages "
+TOKEN_JOBS=" release-version.yml:push lib-publish.yml:tag lib-publish.yml:record lib-publish.yml:publish assets-publish.yml:pages assets-publish-github-packages.yml:github-packages autofix.yml:push config-read.yml:read pages-build-app.yml:config pages-build-app-config.yml:config pages-visual-images.yml:post pages-visual-images.yml:cleanup pages-deploy-app.yml:deploy pages-deploy-production.yml:deploy db-template-sync.yml:sync "
 TOKEN_EXPR="inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && ${TOKEN_LABELS} || '[\"ubuntu-latest\"]')"
+# A caller on a schedule has no repository in its event, so it names the sync
+# job's runner itself.
+SYNC_EXPR="inputs.sync_runs_on != '' && inputs.sync_runs_on || ${TOKEN_EXPR}"
 token_jobs=0
 bad=0
 smoke_jobs=0
@@ -120,10 +126,13 @@ for f in .github/workflows/*.yml; do
     if [ "$line" = "    runs-on: ubuntu-latest" ] && hosted_ok "$f" "$job"; then continue; fi
     if [[ "$TOKEN_JOBS" == *" $base:$job "* ]]; then
       token_jobs=$((token_jobs + 1))
+      want="$TOKEN_EXPR"
+      if [ "$base" = db-template-sync.yml ]; then want="$SYNC_EXPR"; fi
       case "$line" in
         *singleton-home-1*|*singleton-ci*|*docker_runs_on*) echo "FAIL $f $job must not fall back to a pool with Docker: $line"; bad=1 ;;
         # The whole line: nothing in front of it can pick another runner.
-        "    runs-on: \${{ fromJSON(${TOKEN_EXPR}) }}"|"    runs-on: \${{ fromJSON((${TOKEN_EXPR})) }}") ;;
+        "    runs-on: \${{ fromJSON(${want}) }}"|"    runs-on: \${{ fromJSON((${want})) }}") ;;
+        "$FIXED_TOKEN_RUNNER") [ "$base" = pages-deploy-app.yml ] || { echo "FAIL $f $job must let runs_on choose: $line"; bad=1; } ;;
         *) echo "FAIL $f $job must default private callers to singleton-token: $line"; bad=1 ;;
       esac
       continue
@@ -173,6 +182,42 @@ if [ "$token_jobs" -ne "$(wc -w <<<"$TOKEN_JOBS")" ]; then
   bad=1
 fi
 if [ "$bad" -ne 0 ]; then exit 1; fi
+# .github#484: a job with a write permission, or that mints a GitHub App token,
+# is in TOKEN_JOBS or here with the reason it stays.
+TOKEN_STAY=" app-image.yml:push assets-publish.yml:npm pages-deploy.yml:deploy pages-visual.yml:comment pages-visual.yml:cleanup "
+# app-image push: builds with Docker on arm64.
+# assets-publish npm: npm Trusted Publishing needs a GitHub-hosted runner.
+# pages-deploy: deprecated (.github#360).
+# pages-visual: only pull-requests: write. The pool is for id-token, App,
+# packages and contents tokens (handbook rules/ci.md).
+# Not seen: a token that reaches a job only as a secret, and jobs that call
+# another workflow.
+python3 -I - "$TOKEN_JOBS" "$TOKEN_STAY" .github/workflows/*.yml <<'PY'
+import re, sys, yaml
+moved, stay = (set(a.split()) for a in sys.argv[1:3])
+errors = [f"{job} is in both lists" for job in sorted(moved & stay)]
+found = set()
+for path in sys.argv[3:]:
+    base = path.rsplit("/", 1)[-1]
+    doc = yaml.safe_load(open(path))
+    # YAML 1.1 reads the key `on` as true.
+    if base.startswith("self-") or "workflow_call" not in (doc.get("on") or doc.get(True) or {}):
+        continue
+    for name, job in doc["jobs"].items():
+        if "steps" not in job:
+            continue
+        # No permissions block at all means whatever the caller grants.
+        perms = job.get("permissions", doc.get("permissions", "write-all"))
+        writes = "write" in perms.values() if isinstance(perms, dict) else perms != "read-all"
+        # A step that only locks an action's pin never runs.
+        live = [s for s in job["steps"] if str(s.get("if", "")) != "${{ github.run_attempt == 0 }}"]
+        mints = any(re.search(r"app-token(@|$)", str(s.get("uses", ""))) for s in live)
+        if writes or mints:
+            found.add(f"{base}:{name}")
+errors += [f"{job} holds a token: add it to TOKEN_JOBS, or to TOKEN_STAY with a reason" for job in sorted(found - moved - stay)]
+errors += [f"{job} is listed but holds no token" for job in sorted((moved | stay) - found)]
+sys.exit("\n".join(f"FAIL {e}" for e in errors) if errors else 0)
+PY
 # The scan's actionlint accepts the org CI runner labels, not
 # singleton-release or a near miss.
 python3 -I - .github/workflows/security-scan.yml <<'PY'

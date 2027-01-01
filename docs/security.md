@@ -4,8 +4,8 @@
 to Azure with GitHub OIDC (`azure/login`) and optionally reads Key Vault
 secrets. OIDC only: no client secret, log secret names never values.
 Ordinary CI runs on the self-hosted org runners in private repos (the
-`singleton-home-1` amd64 runners, `singleton-token` for release and publish
-jobs, and `singleton-ci-docker` on coolify-1 for `linux/arm64` image builds)
+`singleton-home-1` amd64 runners, `singleton-token` for jobs that hold a
+token, and `singleton-ci-docker` on coolify-1 for `linux/arm64` image builds)
 and on `ubuntu-latest` in public ones, never on the `singleton-oracle`
 deploy runners (.github#70, .github#120).
 
@@ -55,7 +55,7 @@ verified (actionlint 1.7.12, zizmor 1.33.1, gitleaks 8.30.1). It does not use
 | **gitleaks** | PR diff (`base..head`) or push range of the **caller** repo | Any finding | — |
 | **dependency review** | Public `pull_request` only (`actions/dependency-review-action`) | High or worse, when the step runs | Skip line `skipped: private repo` on private callers |
 | **caller contract** | Caller workflow files via `scripts/check-caller-contract.mjs` | Tag/branch-pinned third-party actions, `secrets: inherit`, a job that calls a reusable workflow or runs steps without a `permissions:` block of its own (`job-permissions`, .github#124; a top-level block does not count, `permissions: {}` does), or `read-all`/`write-all` anywhere, banned steps with `enforce: true` | Banned steps with `enforce: false`; a `docker://` step not pinned by `@sha256:<digest>` (`docker-digest`, .github#412; an error from the next `v1` release). Any finding in the caller's own composite or container actions (`action.yml` or `action.yaml` under `actions/` or `.github/actions/` of the scanned directory, and every local `uses: ./path` a workflow or composite step names, resolved from the checkout root: `--repo-root`, which security-scan sets to `GITHUB_WORKSPACE`; symbolic links followed inside the checkout; security-scan's own `.github-workflows-src` checkout excluded with `--exclude`, .github#428): `unpinned-uses`, `docker-digest` (including `runs.image`), banned steps, parse errors, and `action-unread` for a link out of the repository, an unreadable entry, an `actions/` or `.github/actions/` that links to the scanned directory or a parent of it, or a path in a directory the scan excludes (the shared checkout), all errors from the next `v1` release with .github#412 step 2 (.github#426) |
-| **runner policy** | Private callers only, via `scripts/check-runner-policy.mjs` (.github#70) | A `pull_request` that adds a job on `ubuntu-*`, `macos-*` or `windows-*`, or switches one to it, unless [`scripts/runner-allowlist.json`](../scripts/runner-allowlist.json) lists it. Any job, on any event and whatever the allow-list says, that names the `singleton-release` label in `runs-on` or passes it in `runs_on`/`docker_runs_on` (also when written literally inside an expression, in a reusable-workflow input whose name has `run` or `label` in it, or in the matrix key a runner reads as `${{ matrix.<key> }}`), or asks, in a literal `runs-on` or a shared workflow's JSON `runs_on`, for a runner with no pool label (`[self-hosted, linux, arm64]`, `[linux]`; a runner group counts as a pool, and one named `singleton-release` (also from a matrix) as naming it; the release runner group's own name is matched once engineering#506 records it, #201. The same request built from the matrix, in a file GitHub does not run (`workflow-templates/`, a nested `.github/workflows`), or in another called workflow's input such as `runner` is a warning), which GitHub may give the release runner (.github#183). The repository root's workflows are checked for this whatever `working_directory` says, anything it cannot resolve exactly (an expression from inputs, `needs` or `fromJSON`, a dynamic matrix, a matrix key some combination leaves undefined, a shared `runs_on` that `fromJSON` cannot read, a file it cannot parse, though the existing YAML parse error still applies under the scan root) is a warning unless the value literally contains the label, and these errors fail the scan even with `fail_on_findings: false`. Known gap: that runner's group admits repositories, not workflows (singleton-sd/engineering#506), so any workflow of an allowed repo, including one a pull request changes, can still ask for it. This check reports such a request; it cannot stop the job from running in the same event, so the gap stays open until the runner group or the runner's labels close it. Only this repo's shared workflows route jobs there | Hosted jobs that were already there (an image bump included); every hosted job on a push; a runner set by an expression (any label not written literally in the workflow, such as one from `vars`, inputs, `needs` outputs or `format()`, is not seen) |
+| **runner policy** | Private callers only, via `scripts/check-runner-policy.mjs` (.github#70) | A `pull_request` that adds a job on `ubuntu-*`, `macos-*` or `windows-*`, or switches one to it, unless [`scripts/runner-allowlist.json`](../scripts/runner-allowlist.json) lists it. Any job, on any event and whatever the allow-list says, that names the `singleton-release` label in `runs-on` or passes it in `runs_on`, `docker_runs_on` or `sync_runs_on` (also when written literally inside an expression, in a reusable-workflow input whose name has `run` or `label` in it, or in the matrix key a runner reads as `${{ matrix.<key> }}`), or asks, in a literal `runs-on` or a shared workflow's JSON `runs_on`, for a runner with no pool label (`[self-hosted, linux, arm64]`, `[linux]`; a runner group counts as a pool, and one named `singleton-release` (also from a matrix) as naming it; the release runner group's own name is matched once engineering#506 records it, #201. The same request built from the matrix, in a file GitHub does not run (`workflow-templates/`, a nested `.github/workflows`), or in another called workflow's input such as `runner` is a warning), which GitHub may give the release runner (.github#183). The repository root's workflows are checked for this whatever `working_directory` says, anything it cannot resolve exactly (an expression from inputs, `needs` or `fromJSON`, a dynamic matrix, a matrix key some combination leaves undefined, a shared `runs_on` that `fromJSON` cannot read, a file it cannot parse, though the existing YAML parse error still applies under the scan root) is a warning unless the value literally contains the label, and these errors fail the scan even with `fail_on_findings: false`. Known gap: that runner's group admits repositories, not workflows (singleton-sd/engineering#506), so any workflow of an allowed repo, including one a pull request changes, can still ask for it. This check reports such a request; it cannot stop the job from running in the same event, so the gap stays open until the runner group or the runner's labels close it. Only this repo's shared workflows route jobs there | Hosted jobs that were already there (an image bump included); every hosted job on a push; a runner set by an expression (any label not written literally in the workflow, such as one from `vars`, inputs, `needs` outputs or `format()`, is not seen) |
 
 Gitleaks runs with `--redact`. The job never uploads a findings report and
 never writes secret values or matched content to the summary or logs. The
@@ -89,22 +89,47 @@ the shared workflows default to `[self-hosted, linux, amd64, singleton-home-1]`
 Docker engines refuse privileged containers. Every `singleton-home-1` job gets
 a fresh container.
 
-These release and publish jobs hold a token and go to `singleton-token` instead,
-a small pool without Docker, apart from the jobs that run caller test code
-(.github#441): `push` of `release-version.yml`, `tag`, `record` and `publish`
-of `lib-publish.yml`, `pages` of `assets-publish.yml` and `github-packages` of
-`assets-publish-github-packages.yml`. The other jobs with a token stay on the
-runners above until .github#484 decides on each. `app-image.yml` `push` stays
-because it needs Docker on arm64.
+The jobs that hold a token go to `singleton-token` instead, a small pool
+without Docker, apart from the jobs that run caller test code (.github#441,
+.github#484):
 
-If the pool is down, these jobs wait, and later releases wait behind them. They
-go on when it is back. GitHub cancels a job that has waited 24 hours: once the
+| Workflow | Jobs |
+|---|---|
+| `release-version.yml` | `push` |
+| `lib-publish.yml` | `tag`, `record`, `publish` |
+| `assets-publish.yml` | `pages` |
+| `assets-publish-github-packages.yml` | `github-packages` |
+| `autofix.yml` | `push` |
+| `config-read.yml` | `read` |
+| `pages-build-app.yml`, `pages-build-app-config.yml` | `config` |
+| `pages-visual-images.yml` | `post`, `cleanup` |
+| `pages-deploy-app.yml` | `deploy`, also for the Storybook of `lib-publish.yml` |
+| `pages-deploy-production.yml` | `deploy` |
+| `db-template-sync.yml` | `sync`; a caller on a schedule passes `sync_runs_on` |
+
+These stay where they are:
+
+- `app-image.yml` `push` builds with Docker on arm64.
+- `assets-publish.yml` `npm` needs a GitHub-hosted runner for npm Trusted
+  Publishing.
+- `pages-deploy.yml` is deprecated (.github#360).
+- `pages-visual.yml` `comment` and `cleanup` can only write to pull requests. The
+  pool is for `id-token: write`, GitHub App tokens, and `packages` or `contents`
+  write (handbook, `rules/ci.md`).
+
+`scripts/runner-routing.test.sh` holds both lists. It fails for a job with a
+write permission or a GitHub App token that is in neither; it does not see a
+token passed only as a secret.
+
+If the pool is down, these jobs wait, those of pull requests included, and later
+releases and deploys wait behind them. They go on when it is back. GitHub cancels a job that has waited 24 hours: once the
 pool is back, use **Re-run failed jobs** on that run. If its build artifact has
 expired by then, see the recovery steps in [lib.md](lib.md) or
 [assets.md](assets.md#recovering-a-partial-release).
 
-A caller's `runs_on` still wins, but only for runs that start after it is
-merged. Don't use it to move a release that already waits.
+A caller's `runs_on` still wins, except in `pages-deploy-app.yml`, but only for
+runs that start after it is merged. Don't use it to move a release that already
+waits.
 
 Ask for the label alone, `runs-on: [singleton-token]`: with `self-hosted`
 beside it the job never gets a runner. When a repo-local job may use it is in
@@ -115,7 +140,8 @@ A job that still needs a GitHub-hosted runner goes in
 `reason`, in a PR to this repo. `repo: "*"` is only for jobs that a template
 copies into every derived repo. Public repos, and runs whose event has no
 repository (schedule), are skipped. A `runs-on` written as an expression
-only warns. A `runs_on` passed to a shared workflow counts like `runs-on`;
+only warns. A `runs_on`, `docker_runs_on` or
+`sync_runs_on` passed to a shared workflow counts like `runs-on`;
 `[self-hosted, …, ubuntu-…]` is not GitHub-hosted. A job that can run only
 in a public repo is skipped: its `if:` is an `&&` chain with
 `github.event.repository.visibility == 'public'` or `format('{0}',

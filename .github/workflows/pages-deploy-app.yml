@@ -62,7 +62,7 @@ on:
         description: >-
           Deprecated, no effect (.github#463). A job that can read the
           Cloudflare token runs where this workflow says: on the
-          singleton-home-1 amd64 runners when the repo is private, on
+          singleton-token runners when the repo is private (.github#484), on
           ubuntu-latest otherwise. Goes in the next major.
         type: string
         default: ""
@@ -173,7 +173,7 @@ jobs:
           persist-credentials: false
           path: .github-workflows-src
 
-      # Node is not on PATH on singleton-home-1 until setup-node runs (.github#134).
+      # Node is not on PATH on the self-hosted runners until setup-node runs (.github#134).
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -199,7 +199,7 @@ jobs:
       ${{ needs.plan.outputs.mode != 'skip' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && inputs.dry_run)) }}
-    runs-on: ${{ fromJSON(format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 20
     permissions:
       contents: read

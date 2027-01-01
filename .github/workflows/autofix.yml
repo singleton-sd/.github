@@ -43,7 +43,8 @@ on:
           picks the singleton-home-1 amd64 runners ([self-hosted, linux, amd64, singleton-home-1]) when
           the event says the repo is private, and ubuntu-latest otherwise
           (public repos, and schedule runs, whose event has no repository)
-          (.github#70).
+          (.github#70). In a private repo, empty sends the push job to the
+          singleton-token runners instead (.github#484).
         type: string
         default: ""
       working_directory:
@@ -368,11 +369,9 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.head.ref != github.event.repository.default_branch }}
-    # Holds a write token. Pato, 19 Dec 2026 AEDT (.github#70): private repos
-    # run it on the self-hosted runners too (since .github#120 the
-    # singleton-home-1 amd64 ones; the runner wipes HOME, tokens and _work
-    # after every job).
-    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]'))) }}
+    # Holds a write token, so private repos run it on the runners without
+    # Docker (.github#484).
+    runs-on: ${{ fromJSON((inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]'))) }}
     timeout-minutes: 10
     permissions:
       contents: write

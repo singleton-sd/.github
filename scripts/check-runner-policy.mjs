@@ -14,8 +14,8 @@
  *   while they move.
  * - Without --base-sha (pushes): every hosted job that isn't allow-listed is
  *   a warning.
- * - A runs_on or docker_runs_on passed to a shared workflow counts like
- *   runs-on. An expression (${{ ... }}) cannot be read and is a warning.
+ * - A runs_on, docker_runs_on or sync_runs_on passed to a shared workflow
+ *   counts like runs-on. An expression (${{ ... }}) cannot be read and is a warning.
  * - A job whose if: runs it only in public repositories
  *   (github.event.repository.visibility == 'public', or
  *   format('{0}', github.event.repository.private) == 'false', in an &&
@@ -23,8 +23,8 @@
  * - The singleton-release label (.github#183, singleton-sd/engineering#506)
  *   is only for the credential jobs of singleton-sd/.github's own shared
  *   workflows, which route them there themselves. Any job in the caller's
- *   own workflows that names it in runs-on, or passes it in runs_on or
- *   docker_runs_on to a shared workflow, fails: on pull requests and pushes,
+ *   own workflows that names it in runs-on, or passes it in a runner
+ *   input of a shared workflow, fails: on pull requests and pushes,
  *   new or existing, allow-list or not, and whatever its if: says. The label
  *   is also caught when written literally inside an expression, in a
  *   reusable-workflow input named like runs_on, runner or labels, or in
@@ -116,6 +116,11 @@ export function isHosted(labels) {
   return !clean.includes("self-hosted") && clean.some((label) => HOSTED.test(label));
 }
 
+// The inputs by which a caller picks a runner of singleton-sd/.github's shared
+// workflows. Add a new one here; scripts/check-runner-policy.test.mjs fails
+// for a *runs_on input that is missing.
+export const SHARED_RUNNER_INPUTS = ["runs_on", "docker_runs_on", "sync_runs_on"];
+
 /** runs_on passed to a reusable workflow: a JSON label list or one label. */
 function withRunsOnLabels(value) {
   if (typeof value !== "string" || value.trim() === "") {
@@ -175,13 +180,12 @@ function scanJobs(loaded) {
     if ("runs-on" in job) {
       labels = runnerLabels(job["runs-on"]);
     } else if (typeof job.uses === "string" && job.with && typeof job.with === "object") {
-      // A shared workflow called with a hosted runs_on or docker_runs_on.
-      const plain = withRunsOnLabels(job.with.runs_on);
-      const docker = withRunsOnLabels(job.with.docker_runs_on);
-      if (plain === null || docker === null) {
-        labels = null;
-      } else {
-        labels = isHosted(plain) ? plain : docker;
+      // A shared workflow called with a hosted runner input. One that cannot be
+      // read never hides a hosted one, and is reported beside it.
+      const each = SHARED_RUNNER_INPUTS.map((key) => withRunsOnLabels(job.with[key]));
+      labels = each.find((value) => value !== null && isHosted(value)) ?? [];
+      if (each.includes(null)) {
+        unreadable.push(id);
       }
     }
     if (labels === null) {
@@ -440,11 +444,11 @@ function matrixKeyValues(value, strategy) {
 
 /**
  * Jobs that could reach the singleton-release runner (.github#183), each with
- * where and why: they name its label (in runs-on, runs_on, docker_runs_on, a
+ * where and why: they name its label (in runs-on, a SHARED_RUNNER_INPUTS input, a
  * reusable-workflow input named like a runner input, or the matrix key a
  * runner reads), or they ask for a runner with no pool label at all
  * ([self-hosted, linux, arm64], [linux], also from the matrix
- * keys a runner reads, a JSON runs_on/docker_runs_on, or a reusable-workflow
+ * keys a runner reads, a JSON SHARED_RUNNER_INPUTS input, or a reusable-workflow
  * input named like runs_on, runner or labels), which GitHub may give any
  * runner the repository is admitted to.
  */
@@ -460,14 +464,11 @@ export function releaseJobs(loaded) {
       continue;
     }
     const withs = job.with && typeof job.with === "object" ? job.with : {};
-    // runs_on/docker_runs_on mean a runner only for singleton-sd/.github's
+    // SHARED_RUNNER_INPUTS mean a runner only for singleton-sd/.github's
     // shared workflows; for any other called workflow they are its own inputs.
     const shared = typeof job.uses === "string" && /^singleton-sd\/\.github\/\.github\/workflows\//i.test(job.uses);
     const present = ([, value]) => value !== undefined && value !== null && value !== "";
-    const withRunsOn = [
-      ["with.runs_on", withs.runs_on],
-      ["with.docker_runs_on", withs.docker_runs_on],
-    ].filter(present);
+    const withRunsOn = SHARED_RUNNER_INPUTS.map((key) => [`with.${key}`, withs[key]]).filter(present);
     const fields = [["runs-on", job["runs-on"]], ...(shared ? withRunsOn : [])].filter(present);
     // A plain runs-on string is one label; the shared inputs are JSON that
     // the shared workflow passes to fromJSON(), so anything else fails there.
@@ -477,8 +478,8 @@ export function releaseJobs(loaded) {
     // App slug elsewhere does not count); the no-pool test reads only inputs
     // named like a runner request (runs_on, runner, runner_labels...).
     const norm = (key) => key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/-/g, "_").toLowerCase();
-    const RUNNER_INPUTS = new Set(["runs_on", "docker_runs_on", "runner", "runners", "runner_label", "runner_labels", "runs_on_labels"]);
-    const inputs = typeof job.uses === "string" ? Object.entries(withs).filter(([key]) => key !== "runs_on" && key !== "docker_runs_on") : [];
+    const RUNNER_INPUTS = new Set([...SHARED_RUNNER_INPUTS, "runner", "runners", "runner_label", "runner_labels", "runs_on_labels"]);
+    const inputs = typeof job.uses === "string" ? Object.entries(withs).filter(([key]) => !SHARED_RUNNER_INPUTS.includes(key)) : [];
     const RUN_TOKENS = new Set(["run", "runs", "runner", "runners", "label", "labels"]);
     const runToken = (key) => norm(key).split("_").some((part) => RUN_TOKENS.has(part));
     const labelFields = [...fields, ...(shared ? [] : withRunsOn), ...inputs.filter(([key]) => runToken(key)).map(([key, value]) => [`with.${key}`, value])];
@@ -512,7 +513,7 @@ export function releaseJobs(loaded) {
     // no pool only when it asks for self-hosted itself.
     const selfHosted = (req) => Boolean(req) && req.labels.some((label) => label.trim().toLowerCase() === "self-hosted");
     // The no-pool test reads only runs-on and the shared workflows'
-    // runs_on/docker_runs_on: what a called workflow does with another input
+    // SHARED_RUNNER_INPUTS: what a called workflow does with another input
     // is unknown, so a generic one is a warning below, never an error.
     // The no-pool error reads only literal values. A request built from the
     // matrix is a warning (below): the expansion is a model of GitHub's, and
@@ -543,11 +544,11 @@ export function releaseJobs(loaded) {
     ];
     if (unread.length) {
       // scanJobs warns for a runs-on whose labels are an expression, and a
-      // runs_on/docker_runs_on string with one, unless the job is public-only.
+      // SHARED_RUNNER_INPUTS string with one, unless the job is public-only.
       const scanned = ([name, value]) =>
         !publicOnly(job.if) &&
         ((name === "runs-on" && runnerLabels(value) === null) ||
-          ((name === "with.runs_on" || name === "with.docker_runs_on") && withRunsOnLabels(value) === null));
+          (SHARED_RUNNER_INPUTS.some((key) => name === `with.${key}`) && withRunsOnLabels(value) === null));
       const covered = unread.every(scanned);
       found.push({ id, where: unread.map(([name]) => name).join(", "), why: "unreadable", covered });
     }

@@ -17,6 +17,8 @@ on:
           ([self-hosted, linux, amd64, singleton-home-1]) when the event says the
           repo is private, and ubuntu-latest otherwise (public repos, and
           schedule runs, whose event has no repository) (.github#70, #120).
+          In a private repo, empty sends the config job to the singleton-token
+          runners instead (.github#484).
         type: string
         default: ""
       node_version:
@@ -128,7 +130,7 @@ env:
 jobs:
   config:
     name: config
-    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -189,7 +191,7 @@ jobs:
           subscription-id: 00000000-0000-0000-0000-000000000000
       # END generated-nested-pins
 
-      # Node is not on PATH on singleton-home-1 until setup-node runs (.github#134).
+      # Node is not on PATH on the self-hosted runners until setup-node runs (.github#134).
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
