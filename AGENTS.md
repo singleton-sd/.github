@@ -67,5 +67,7 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   `DISABLE_V8_COMPILE_CACHE: "1"` in its top-level `env`, and every step of a
   composite action in its own `env` (.github#453, .github#481):
   `node scripts/check-compile-cache.mjs`.
+- Every `pnpm/action-setup` step sets `TMPDIR` to an empty folder in
+  `RUNNER_TEMP` (.github#474): `node scripts/check-pnpm-tmpdir.mjs`.
 - Do not add community health files or `profile/` without the owner's
   approval; they become org-wide defaults.

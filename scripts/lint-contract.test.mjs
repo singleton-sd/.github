@@ -11,6 +11,7 @@ import {
   LOCK_HEADER,
   buildLock,
   compositePinMismatchMessage,
+  formatGeneratedNestedPinBlock,
   formatLock,
   lintRepo,
   parseLock,
@@ -1503,6 +1504,13 @@ jobs:
   assert.match(raw, /^          uses: azure\/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3\.1\.0$/m);
   const verified = lintRepo(root);
   assert.equal(verified.errors.join("\n"), "");
+});
+
+test("generated pnpm/action-setup nested pin sets TMPDIR (.github#474)", () => {
+  const block = formatGeneratedNestedPinBlock([
+    { uses: "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115", version: "v6.1.1" },
+  ]);
+  assert.ok(block.includes("TMPDIR: ${{ runner.temp }}/pnpm-setup-tmp"), block);
 });
 
 test("missing workflow pin still fails after composite-only tolerance", () => {

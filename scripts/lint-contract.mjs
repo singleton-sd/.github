@@ -746,6 +746,11 @@ export function formatGeneratedNestedPinBlock(pins, indent = "      ") {
     lines.push(`${indent}- name: Lock nested pin ${action}`);
     lines.push(`${inner}if: \${{ github.run_attempt == 0 }}`);
     lines.push(`${inner}uses: ${pin.uses}${comment}`);
+    if (action === "pnpm/action-setup") {
+      // Never-run pin, but the TMPDIR check still reads the step (.github#474).
+      lines.push(`${inner}env:`);
+      lines.push(`${inner}  TMPDIR: \${{ runner.temp }}/pnpm-setup-tmp`);
+    }
     const withKeys = NESTED_PIN_WITH_KEYS[action];
     if (withKeys) {
       lines.push(`${inner}with:`);

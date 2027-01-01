@@ -91,7 +91,7 @@ jobs:
         run: node scripts/changelog-fold.mjs --check-pr HEAD^1
 
       - name: Run Node tests
-        run: node --test scripts/changelog-fold.test.mjs scripts/smoke-live.test.mjs scripts/lint-contract.test.mjs scripts/check-caller-contract.test.mjs scripts/gitleaks-log-opts.test.mjs scripts/summarize-gitleaks.test.mjs scripts/summarize-actionlint.test.mjs scripts/npm-optional-missing.test.mjs scripts/app-config-apply.test.mjs scripts/assert-helper-gone.test.mjs scripts/lib-release.test.mjs scripts/lib-release-record.test.mjs scripts/lib-publish-jobs.test.mjs scripts/lib-publish-storybook-latest.test.mjs scripts/fork-token-guard.test.mjs scripts/app-image-test.test.mjs scripts/lib-publish-verify.test.mjs scripts/pages-env-apply.test.mjs scripts/pages-build-app-pr-login.test.mjs scripts/pages-deploy-app-plan.test.mjs scripts/autofix-plan.test.mjs scripts/autofix-patch-check.test.mjs scripts/check-runner-policy.test.mjs scripts/assets-publish.test.mjs scripts/release-docs.test.mjs scripts/check-node-setup.test.mjs scripts/pages-visual.test.mjs scripts/pages-visual-images.test.mjs scripts/workflow-command.test.mjs scripts/release-version-push.test.mjs scripts/python-isolation.test.mjs scripts/token-jobs-replay.test.mjs scripts/run-directly.test.mjs scripts/commands-stopped.test.mjs scripts/verify-artifacts.test.mjs scripts/git-data.test.mjs scripts/npm-publish-script.test.mjs scripts/check-compile-cache.test.mjs scripts/report-output.test.mjs
+        run: node --test scripts/changelog-fold.test.mjs scripts/smoke-live.test.mjs scripts/lint-contract.test.mjs scripts/check-caller-contract.test.mjs scripts/gitleaks-log-opts.test.mjs scripts/summarize-gitleaks.test.mjs scripts/summarize-actionlint.test.mjs scripts/npm-optional-missing.test.mjs scripts/app-config-apply.test.mjs scripts/assert-helper-gone.test.mjs scripts/lib-release.test.mjs scripts/lib-release-record.test.mjs scripts/lib-publish-jobs.test.mjs scripts/lib-publish-storybook-latest.test.mjs scripts/fork-token-guard.test.mjs scripts/app-image-test.test.mjs scripts/lib-publish-verify.test.mjs scripts/pages-env-apply.test.mjs scripts/pages-build-app-pr-login.test.mjs scripts/pages-deploy-app-plan.test.mjs scripts/autofix-plan.test.mjs scripts/autofix-patch-check.test.mjs scripts/check-runner-policy.test.mjs scripts/assets-publish.test.mjs scripts/release-docs.test.mjs scripts/check-node-setup.test.mjs scripts/pages-visual.test.mjs scripts/pages-visual-images.test.mjs scripts/workflow-command.test.mjs scripts/release-version-push.test.mjs scripts/python-isolation.test.mjs scripts/token-jobs-replay.test.mjs scripts/run-directly.test.mjs scripts/commands-stopped.test.mjs scripts/verify-artifacts.test.mjs scripts/git-data.test.mjs scripts/npm-publish-script.test.mjs scripts/check-compile-cache.test.mjs scripts/check-pnpm-tmpdir.test.mjs scripts/report-output.test.mjs
 
       - name: Verify actions.lock
         env:
@@ -108,6 +108,9 @@ jobs:
 
       - name: Check that every job turns Node's and Yarn 1's compile caches off
         run: node scripts/check-compile-cache.mjs
+
+      - name: Check that pnpm setup has its own temp folder
+        run: node scripts/check-pnpm-tmpdir.mjs
 
       - name: Dependabot-style composite pin drop must pass
         env:
@@ -227,6 +230,9 @@ jobs:
 
       - name: Test setup-pnpm-node guard
         run: bash scripts/setup-pnpm-node-guard.test.sh
+
+      - name: Test pnpm setup temp folder
+        run: bash scripts/pnpm-setup-tmp.test.sh
 
       - name: Test npm network retry
         run: bash scripts/npm-network-retry.test.sh

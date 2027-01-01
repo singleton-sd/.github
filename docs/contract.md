@@ -92,6 +92,10 @@ uses the local `./.github/workflows/<file>.yml` path.
 - **Compile cache.** Every workflow sets `NODE_DISABLE_COMPILE_CACHE: "1"` and
   `DISABLE_V8_COMPILE_CACHE: "1"` in its top-level `env`, and every step of a
   composite action in its own `env` (.github#453, .github#481).
+- **pnpm setup temp folder.** Every `pnpm/action-setup` step sets `TMPDIR` to
+  `${{ runner.temp }}/pnpm-setup-tmp` (or the `pages-visual-deps.yml` folder
+  `${{ runner.temp }}/visual-deps-tmp`) so `pnpm self-update` does not read a
+  leftover `/tmp/.pnpmfile.cjs` (.github#474). `node scripts/check-pnpm-tmpdir.mjs`.
 - **Concurrency.** Groups never include `github.workflow`.
 
 `self-ci`, `self-test`, and `self-release` follow the same pin, permissions,
