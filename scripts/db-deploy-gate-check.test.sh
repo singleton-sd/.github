@@ -125,9 +125,13 @@ ln -s "$(command -v tr)" "$TMP/nopy/bin/tr"
 code="$(run no-python PATH="$TMP/nopy/bin" "${ON_MAIN[@]}")"
 expect_fail no-python "python3 is missing on this runner" "$code"
 
-if python3 -I - "${ROOT}/.github/workflows/db-deploy-gate.yml" <<'PY'
+if python3 -I - "${ROOT}/.github/workflows/db-deploy-gate.yml" "${ROOT}/.github/actionlint.yaml" <<'PY'
 import sys, yaml
 wf = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+actionlint = yaml.safe_load(open(sys.argv[2], encoding="utf-8"))
+ignore = (actionlint.get("paths") or {}).get(".github/workflows/db-deploy-gate.yml", {}).get("ignore") or []
+assert 'property "workflow_repository" is not defined' in ignore
+assert 'property "workflow_sha" is not defined' in ignore
 on = wf.get("on") or wf.get(True)
 call = on["workflow_call"]
 inputs = call["inputs"]
