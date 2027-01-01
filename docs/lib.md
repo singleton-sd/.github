@@ -173,6 +173,10 @@ on:
         description: Release the next major (Pato-approved ticket only)
         type: boolean
         default: false
+      resume_tag:
+        description: Finish a recorded release (vX.Y.Z)
+        type: string
+        default: ""
 
 concurrency:
   group: release-main
@@ -193,6 +197,7 @@ jobs:
         packages/core
         packages/testing
       major: ${{ github.event_name == 'workflow_dispatch' && inputs.major }}
+      resume_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.resume_tag || '' }}
 ```
 
 The caller grants the union of the job permissions (`contents: write` is
@@ -235,12 +240,14 @@ is singleton-sd/kit-ui#130.
   already published and are not affected; fix the cause and re-run the
   failed jobs (the release jobs are not re-run). One exception: when the
   project is missing from `scripts/pages-deploy-app-projects.txt` (#463), a
-  re-run reads the old list, so once `v1` has the line, dispatch the caller
-  with `resume_tag: vX.Y.Z`. The built Storybook is kept
-  for 7 days; after that, dispatch the caller with `resume_tag: vX.Y.Z`: with
+  re-run reads the old list, so once `v1` has the line, start a new run. The
+  built Storybook is kept for 7 days; after that, start a new run too: with
   every package already on the registry, a dispatched run still builds the
   Storybook for that release commit. The `chore(release)` push the `tag` job
-  makes does not (it would deploy the same Storybook twice).
+  makes does not (it would deploy the same Storybook twice). The caller must
+  have a `resume_tag` dispatch input (the example caller has one); dispatch
+  with `resume_tag: vX.Y.Z`. Without that input, a plain dispatch still
+  works while the default branch is at the `chore(release)` commit.
 - **Push or dispatch on the default branch only.** A non-dry run whose event
   names no default branch (`schedule`), or that releases from a branch other
   than the default one, fails in `storybook-build` instead of skipping the

@@ -530,6 +530,41 @@ jobs:
           ' "${GITHUB_WORKSPACE}" "${GITHUB_WORKSPACE}/${WORKING_DIRECTORY}/${DIST_PATH}"
           # END dist-inside-check
 
+      # Regular files only (.github#341). upload-artifact follows a symlink
+      # and uploads its target, so a build output holding dist/src -> ../src
+      # or dist/g -> ../.git would publish the caller's source or .git. A
+      # dist_path that resolves to the workspace root or .git, through a
+      # symlink such as dist -> .., would upload .git itself (upload-artifact
+      # already refuses . or .. segments). Inline: caller code ran in this
+      # job, so the helper checkout is gone. Same rule as
+      # scripts/pages-app-output-check.sh. The dist folder may otherwise be
+      # a symlink.
+      - name: Refuse symlinks in dist
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          DIST_PATH: ${{ inputs.dist_path }}
+        run: |
+          set -euo pipefail
+          # BEGIN dist-symlink-check
+          dist="${GITHUB_WORKSPACE}/${WORKING_DIRECTORY}/${DIST_PATH}"
+          if [ "$(realpath "$dist")" = "$(realpath "${GITHUB_WORKSPACE}")" ]; then
+            echo "::error::dist_path resolves to the workspace root, so .git would be uploaded. Build into a folder."
+            exit 1
+          fi
+          if [ "$(realpath "$dist")" = "$(realpath "${GITHUB_WORKSPACE}/.git")" ]; then
+            echo "::error::dist_path resolves to .git, so the repository history would be uploaded. Build into a folder."
+            exit 1
+          fi
+          link="$(find "${dist}/" -mindepth 1 -type l -print -quit)"
+          if [ -n "${link}" ]; then
+            # Encode %, CR and LF for the workflow command (.github#197).
+            shown="${link#"${dist}"/}"
+            shown="${shown//'%'/%25}"; shown="${shown//$'\r'/%0D}"; shown="${shown//$'\n'/%0A}"
+            echo "::error::dist contains a symlink (${shown}). Pages deploys regular files only: copy the file into dist instead."
+            exit 1
+          fi
+          # END dist-symlink-check
+
       - name: Upload build output
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

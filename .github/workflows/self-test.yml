@@ -1893,6 +1893,15 @@ jobs:
             *) echo "::error::refusal did not name the ref"; exit 1 ;;
           esac
 
+  app-image-test:
+    name: app-image-test
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/app-image-test.yml # zizmor: ignore[self-repository]
+    with:
+      working_directory: tests/fixtures/app-image-test
+
   lib-publish-dry-run:
     name: lib-publish-dry-run
     # GitHub checks nested job permissions at parse time, so the caller
@@ -3118,6 +3127,7 @@ jobs:
         pages-deploy-app-functions-dry-run,
         app-image-dry-run,
         app-image-fail,
+        app-image-test,
         deploy-spool-dry-run,
         app-verify-secret,
         lib-publish-redis,
@@ -3179,6 +3189,7 @@ jobs:
           PAGES_APP_FAIL: ${{ needs.pages-build-app-fail.result }}
           APP_IMAGE_DRY: ${{ needs.app-image-dry-run.result }}
           APP_IMAGE_FAIL: ${{ needs.app-image-fail.result }}
+          APP_IMAGE_TEST: ${{ needs.app-image-test.result }}
           DEPLOY_SPOOL_DRY: ${{ needs.deploy-spool-dry-run.result }}
           APP_VERIFY_SECRET: ${{ needs.app-verify-secret.result }}
           LIB_REDIS: ${{ needs.lib-publish-redis.result }}
@@ -3245,6 +3256,13 @@ jobs:
             echo "OK pages-visual-app-deps ${VISUAL_APP_DEPS}"
           else
             echo "::error::pages-visual-app-deps result is ${VISUAL_APP_DEPS}"
+            failed=1
+          fi
+          # app-image-test.yml skips a fork's pull request (#61, #528).
+          if [ "${APP_IMAGE_TEST}" = success ] || { [ "${APP_IMAGE_TEST}" = skipped ] && [ "${IS_FORK_PR}" = true ]; }; then
+            echo "OK app-image-test ${APP_IMAGE_TEST}"
+          else
+            echo "::error::app-image-test result is ${APP_IMAGE_TEST}"
             failed=1
           fi
           if [ "$failed" -ne 0 ]; then

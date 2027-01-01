@@ -514,6 +514,10 @@ jobs:
             echo "::error::dist_path resolves to the workspace root, so .git would be uploaded. Build into a folder."
             exit 1
           fi
+          if [ "$(realpath "${DIST_PATH}")" = "$(realpath "${GITHUB_WORKSPACE}/.git")" ]; then
+            echo "::error::dist_path resolves to .git, so the repository history would be uploaded. Build into a folder."
+            exit 1
+          fi
           link="$(find "${DIST_PATH}/" -mindepth 1 -type l -print -quit)"
           if [ -n "${link}" ]; then
             # Encode %, CR and LF for the workflow command (.github#197).
