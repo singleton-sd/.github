@@ -7,6 +7,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ACTION="$ROOT/actions/app-config-read"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
+# ubuntu-latest ships az. HOME is this temp dir; a real az writes caches
+# there and the logout trap then races (`Directory not empty`). Logout
+# with a stub az is pages-build-site-meta.test.sh.
+mkdir -p "$T/bin"
+printf '%s\n' '#!/bin/sh' 'exit 1' >"$T/bin/az"
+chmod +x "$T/bin/az"
 
 # step <name> KEY=value...: runs that step's line; each KEY replaces the
 # value of a name the step has in its env:, or sets what the runner sets.
@@ -27,7 +33,7 @@ PY
 )"
   printf '%s\n' "$line" > "$T/step.sh"
   echo "written earlier" > "$T/summary"
-  env -i PATH="$PATH" HOME="$T" GITHUB_ACTION_PATH="$ACTION" GITHUB_STEP_SUMMARY="$T/summary" "$@" \
+  env -i PATH="$T/bin:$PATH" HOME="$T" GITHUB_ACTION_PATH="$ACTION" GITHUB_STEP_SUMMARY="$T/summary" "$@" \
     bash --noprofile --norc -eo pipefail "$T/step.sh" > "$T/out" 2>&1
 }
 fail() { echo "FAIL $1"; cat "$T/out" "$T/summary"; exit 1; }
