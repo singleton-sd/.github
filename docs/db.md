@@ -1,8 +1,87 @@
 # Db
 
-The `db` area holds `db-migrate.yml` (#28). Pato opened it as CTO on
-18 Dec 2026 (engineering ADR-011 amendment, ADR-025 Amendment 7). Callers:
-`leasemate-db`, `tenancy-db`, and `db-template` as the fixture.
+The `db` area holds `db-deploy-gate.yml` (#530) and `db-migrate.yml` (#28).
+Pato opened it as CTO on 18 Dec 2026 (engineering ADR-011 amendment,
+ADR-025 Amendment 7). Callers: `leasemate-db`, `tenancy-db`,
+`tenancy-control-plane-db`, and `db-template` as the fixture.
+
+## db-deploy-gate.yml
+
+One shared gate before a database migration (#530). Every `<p>-db`
+`deploy.yml` used to start with two long local jobs (`check` and
+`ci passed`, about 130 lines of inline shell). They decide whether a
+forward-only migration may reach a production database. This workflow is
+those two jobs: the inline shell lives in tested scripts here.
+
+`check` needs no token and no checkout of the caller. It skips with a
+step summary in `db-template` itself (the template has no target
+database), off `main`, and while `migrate_runs_on` is empty (the caller
+passes `vars.DB_MIGRATE_RUNS_ON`; empty means the deploy is off). It
+fails a public repo and a label list without `self-hosted` and the repo
+name (`rules/deploys.md`: private `<p>-db` repos only, on their own
+repo-scoped runner).
+
+`ci passed` (`actions: read` and `contents: read`) waits for `ci.yml` on
+this commit, up to 85 minutes, and fails unless it passed. A CI run
+cancelled because a newer push replaced it skips this deploy (green):
+that push's deploy migrates both. A rate limit or 5xx from the GitHub
+API is retried until the time limit; any other 4xx fails at once.
+
+No secret. The jobs check out this repository's scripts
+(`job.workflow_repository` at `job.workflow_sha`), never the caller.
+Live callers still hold the inline copy until the engineering rollout
+that this issue blocks.
+
+### Caller (`<p>-db/.github/workflows/deploy.yml`)
+
+```yaml
+jobs:
+  gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: singleton-sd/.github/.github/workflows/db-deploy-gate.yml@v1
+    with:
+      migrate_runs_on: ${{ vars.DB_MIGRATE_RUNS_ON }}
+  image:
+    needs: gate
+    if: ${{ needs.gate.outputs.passed == 'true' && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: singleton-sd/.github/.github/workflows/app-image.yml@v1
+  migrate:
+    needs: [gate, image]
+    if: ${{ needs.gate.outputs.passed == 'true' && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+    uses: singleton-sd/.github/.github/workflows/db-migrate.yml@v1
+    with:
+      runs_on: ${{ needs.gate.outputs.runs_on }}
+      digest: ${{ needs.image.outputs.digest }}
+```
+
+Never `secrets: inherit`. Moving the callers is out of scope here.
+
+### Inputs
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `migrate_runs_on` | `""` | The caller's `DB_MIGRATE_RUNS_ON` variable. Empty: deploy is off, `ready` is `false`, CI is not waited for |
+| `ci_workflow` | `ci.yml` | Workflow filename to wait for on this commit (push to `main`) |
+| `runs_on` | `""` | Runner labels as JSON for both jobs. Empty: `[self-hosted, linux, amd64, singleton-home-1]` in a private repo, `ubuntu-latest` otherwise (.github#70) |
+| `dry_run` | `false` | The gate never writes. Declared because every deploy-named workflow has `dry_run`; true and false run the same checks |
+
+Outputs: `ready` (`true` when the deploy is on and the settings are
+valid), `runs_on` (the checked JSON labels; empty when not ready) and
+`passed` (`true` when CI passed on this commit). Caller permissions:
+`actions: read`, `contents: read`.
+
+`self-test.yml` covers the empty-`migrate_runs_on` path (`ready` is
+`false`). `scripts/db-deploy-gate-check.test.sh` and
+`scripts/db-deploy-gate-wait.test.sh` cover a bad repo or labels, a
+failed CI run, a cancelled run with and without a newer push, and GitHub
+API 403 rate limit, 429, 500 and 404.
 
 ## db-migrate.yml
 

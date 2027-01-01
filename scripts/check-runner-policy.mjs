@@ -120,6 +120,10 @@ export function isHosted(labels) {
 // workflows. Add a new one here; scripts/check-runner-policy.test.mjs fails
 // for a *runs_on input that is missing.
 export const SHARED_RUNNER_INPUTS = ["runs_on", "docker_runs_on", "sync_runs_on"];
+// *runs_on inputs that are not this job's runner. db-deploy-gate.yml's
+// migrate_runs_on is the caller's DB_MIGRATE_RUNS_ON (labels for db-migrate
+// later), not where the gate jobs run (.github#530).
+export const NOT_RUNNER_INPUTS = new Set(["migrate_runs_on"]);
 
 /** runs_on passed to a reusable workflow: a JSON label list or one label. */
 function withRunsOnLabels(value) {
@@ -481,7 +485,9 @@ export function releaseJobs(loaded) {
     const RUNNER_INPUTS = new Set([...SHARED_RUNNER_INPUTS, "runner", "runners", "runner_label", "runner_labels", "runs_on_labels"]);
     const inputs = typeof job.uses === "string" ? Object.entries(withs).filter(([key]) => !SHARED_RUNNER_INPUTS.includes(key)) : [];
     const RUN_TOKENS = new Set(["run", "runs", "runner", "runners", "label", "labels"]);
-    const runToken = (key) => norm(key).split("_").some((part) => RUN_TOKENS.has(part));
+    const runToken = (key) =>
+      !NOT_RUNNER_INPUTS.has(norm(key)) &&
+      norm(key).split("_").some((part) => RUN_TOKENS.has(part));
     const labelFields = [...fields, ...(shared ? [] : withRunsOn), ...inputs.filter(([key]) => runToken(key)).map(([key, value]) => [`with.${key}`, value])];
     const runnerInputs = [
       ...(shared ? [] : withRunsOn),
@@ -493,7 +499,10 @@ export function releaseJobs(loaded) {
     // for a runner (runner, ci_runner, build_runs_on), not labels or others.
     const runnerNamed = inputs.filter(([key]) => {
       const parts = norm(key).split("_");
-      return parts.includes("runner") || parts.includes("runners") || /(^|_)runs_on$/.test(norm(key));
+      return (
+        !NOT_RUNNER_INPUTS.has(norm(key)) &&
+        (parts.includes("runner") || parts.includes("runners") || /(^|_)runs_on$/.test(norm(key)))
+      );
     }).map(([key, value]) => [`with.${key}`, value]);
     const matrixFields = [...fields, ...(shared ? [] : withRunsOn), ...runnerNamed];
     const fromMatrix = matrixFields.flatMap(([name, value]) => matrixRequests(value, job.strategy, name !== "runs-on") ?? []);

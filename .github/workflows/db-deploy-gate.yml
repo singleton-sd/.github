@@ -1,0 +1,160 @@
+# Reusable gate before a <p>-db migration (area db, .github#530). Callers
+# pin @v1. Thin replacement for the check and ci-passed jobs that were
+# inline in db-template / tenancy-db deploy.yml.
+#
+# check  no token, no caller checkout: skips with a step summary in
+#        db-template itself, off main, and while migrate_runs_on (the
+#        caller's DB_MIGRATE_RUNS_ON) is empty. Fails a public repo and a
+#        label list without self-hosted and the repo name.
+# ci     actions: read and contents: read: waits for ci.yml's run on this
+#        commit and fails unless it passed. A CI run cancelled because a
+#        newer push replaced it skips this deploy (green): the newer
+#        push's deploy migrates both. It waits up to 85 minutes.
+#
+# No secret. Moving the callers is a follow-up (engineering rollout).
+name: DB deploy gate
+
+on:
+  workflow_call:
+    inputs:
+      migrate_runs_on:
+        description: >-
+          The caller's DB_MIGRATE_RUNS_ON variable: JSON list of the
+          repo-scoped migrate runner's labels, for example
+          '["self-hosted","linux","arm64","singleton-oracle","tenancy-db"]'.
+          Empty (the default) means the deploy is off: the gate succeeds
+          with ready=false and does not wait for CI.
+        type: string
+        default: ""
+      ci_workflow:
+        description: >-
+          Workflow filename to wait for on this commit (a push to main).
+          Default ci.yml, as in each <p>-db repo.
+        type: string
+        default: ci.yml
+      runs_on:
+        description: >-
+          JSON list of runner labels for both jobs, for example
+          '["ubuntu-latest"]'. Empty (the default) picks the
+          singleton-home-1 amd64 runners ([self-hosted, linux, amd64,
+          singleton-home-1]) when the event says the repo is private, and
+          ubuntu-latest otherwise (.github#70).
+        type: string
+        default: ""
+      dry_run:
+        description: >-
+          The gate never writes (no caller checkout, no secret). dry_run is
+          accepted because every deploy-named workflow declares it; true and
+          false both run the same checks.
+        type: boolean
+        default: false
+    outputs:
+      ready:
+        description: true when the deploy is on and the repo and runner labels are valid
+        value: ${{ jobs.check.outputs.ready }}
+      runs_on:
+        description: The checked JSON list of migrate runner labels (empty when not ready)
+        value: ${{ jobs.check.outputs.runs_on }}
+      passed:
+        description: true when the CI workflow passed on this commit
+        value: ${{ jobs.ci.outputs.passed }}
+
+permissions: {}
+
+# npm and pnpm load no compiled code that an earlier job left in /tmp (#453).
+env:
+  NODE_DISABLE_COMPILE_CACHE: "1"
+
+jobs:
+  check:
+    name: check
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+      runs_on: ${{ steps.check.outputs.runs_on }}
+    steps:
+      - name: Check out shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Copy of the template? Deploy turned on?
+        id: check
+        env:
+          REPOSITORY: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+          RUNS_ON: ${{ inputs.migrate_runs_on }}
+        run: |
+          set -euo pipefail
+          bash .github-workflows-src/scripts/db-deploy-gate-check.sh
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          READY: ${{ steps.check.outputs.ready }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          {
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\` (caller \`${GITHUB_SHA}\`)"
+            echo "- ready: \`${READY:-}\`"
+            echo "- dry_run: \`${DRY_RUN}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  ci:
+    name: ci passed
+    needs: check
+    if: ${{ needs.check.outputs.ready == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 100
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      passed: ${{ steps.wait.outputs.passed }}
+    steps:
+      - name: Check out shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Wait for ci.yml on this commit
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          CI_WORKFLOW: ${{ inputs.ci_workflow }}
+        run: |
+          set -euo pipefail
+          bash .github-workflows-src/scripts/db-deploy-gate-wait.sh
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          PASSED: ${{ steps.wait.outputs.passed }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          {
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\` (caller \`${GITHUB_SHA}\`)"
+            echo "- passed: \`${PASSED:-}\`"
+            echo "- dry_run: \`${DRY_RUN}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
