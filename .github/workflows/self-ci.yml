@@ -167,6 +167,9 @@ jobs:
       - name: Test Azure OIDC guard
         run: bash scripts/azure-oidc-guard.test.sh
 
+      - name: Azure OIDC login steps
+        run: bash scripts/azure-oidc-login.test.sh
+
       - name: Test Azure Key Vault read
         run: bash scripts/azure-kv-read.test.sh
 

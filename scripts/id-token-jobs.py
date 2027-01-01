@@ -14,7 +14,8 @@ and python files and local composite actions it runs) with a strict bash reader,
    variable, $( ), glob or partly expanded word in command position fails; so does "$@" outside a
    function or script (a function or script that runs its arguments has each call's arguments read as a
    command). Paths may start with $GITHUB_WORKSPACE/, ${{ github.workspace }}/, .github-workflows-src/
-   or the script's own directory ($(dirname "$0")/, SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)").
+   or the script's own directory ($(dirname "$0")/, SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"), and in
+   a local action's step with $GITHUB_ACTION_PATH/../../, which is this repository's root.
 3. The allowlist. Builtins that run nothing (echo, printf, test, read, set, export, local, …) and tools
    that only read or write data, each with the options TOOL_OPTS lists for it (any other option fails,
    so sort --compress-program, tar --to-command or cp -tDIR cannot pass); a non-literal word passed to a
@@ -1811,6 +1812,7 @@ class Ctx:
     mount flags, the npm ci --prefix dirs, and files already read."""
 
     def __init__(self, root, findings):
+        self.in_action = False  # reading a local action's step (scan_steps)
         self.root, self.findings = root, findings
         self.runs, self.writes = [], []
         self.symlink = self.mount = False
@@ -2010,12 +2012,18 @@ class State:
     # --- paths ---------------------------------------------------------------------------------------------
     def strip_prefix(self, raw):
         """(path text, base) for a word naming a repo path: a literal relative path, or one after
-        $GITHUB_WORKSPACE, ${{ github.workspace }}, .github-workflows-src/ or the script's own directory."""
+        $GITHUB_WORKSPACE, ${{ github.workspace }}, .github-workflows-src/, the script's own directory or, in
+        a local action, $GITHUB_ACTION_PATH/../../."""
         path, base = raw, "cwd"
         if len(path) >= 2 and path[0] == path[-1] and path[0] in "\"'":
             path = path[1:-1]
         for prefix in ("${GITHUB_WORKSPACE}/", "$GITHUB_WORKSPACE/", "${{ github.workspace }}/"):
             if path.startswith(prefix):
+                path, base = path[len(prefix):], "root"
+        # in a local action's step, and the scripts it runs: the action is actions/<name> in the checkout
+        # (scan_steps), so this is the root. Anywhere else the variable is not set.
+        for prefix in ("${GITHUB_ACTION_PATH}/../../", "$GITHUB_ACTION_PATH/../../"):
+            if self.ctx.in_action and path.startswith(prefix):
                 path, base = path[len(prefix):], "root"
         for prefix in ('$(dirname "$0")/', '$(dirname "${BASH_SOURCE[0]}")/', '"$(dirname "$0")"/', '"$(dirname "${BASH_SOURCE[0]}")"/'):
             if path.startswith(prefix):
@@ -3821,6 +3829,7 @@ def scan_steps(ctx, steps, env, where, cwd, depth=0, job_shell=""):
             for expr in re.findall(r"\$\{\{\s*(.*?)\s*\}\}", str(step["run"]), re.S):
                 if expr not in ("github.workspace", "runner.temp"):
                     ctx.fail(swhere, f"pastes ${{{{ {expr} }}}} into its run: text; pass it in env: and use \"$NAME\"")
+            ctx.in_action = depth > 0
             check_text(ctx, str(step["run"]), f"{swhere} (run)", scwd, None, senv)
         if uses.startswith("./"):
             m = re.match(r"^\./(?:\.github-workflows-src/)?(actions/[A-Za-z0-9_-]+)/?$", uses)

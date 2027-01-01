@@ -249,6 +249,36 @@ for steps in \
   echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
 
+# .github#440 step 3: an action's step calls a script by the action's own path. The script is read like any other.
+# path_action <name> <run line>
+path_action() {
+  mkdir -p "$T/actions/$1"
+  printf 'name: %s\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: %s\n' "$1" "$2" >"$T/actions/$1/action.yml"
+}
+path_action direct 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/build.sh"'
+path_action direct-plain 'bash --noprofile --norc "$GITHUB_ACTION_PATH/../../scripts/build.sh"'
+path_action direct-bad 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/fetch.sh"'
+path_action direct-missing 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/none.sh"'
+path_action direct-up 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../../scripts/build.sh"'
+path_action direct-one 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../scripts/build.sh"'
+for name in direct direct-plain; do
+  uses_job "      - uses: ./actions/$name"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: $name: $(cat "$T/out")"
+  echo "OK accepted: actions/$name"
+done
+for steps in \
+  '      - uses: ./actions/direct-bad' \
+  '      - uses: ./actions/direct-missing' \
+  '      - uses: ./actions/direct-up' \
+  '      - uses: ./actions/direct-one' \
+  '      - run: bash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
+  $'      - uses: ./actions/direct\n      - run: bash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
+  $'      - run: echo x > scripts/build.sh\n      - uses: ./actions/direct'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >/dev/null 2>&1; then fail "accepted: ${steps}"; fi
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+
 # Fixture workflows for shell:, defaults, composites, docker:// and inheritance.
 cat >"$T/shell.yml" <<'YAML'
 on: push
