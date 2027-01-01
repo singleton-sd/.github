@@ -276,6 +276,7 @@ test("scriptCalls follows only bash, sh, source, . or ./ and a literal repo path
   assert.deepEqual(scriptCalls('bash "${GITHUB_ACTION_PATH}/../../scripts/a.sh"', "composite"), ["a.sh"]);
   assert.deepEqual(scriptCalls('bash "${{ github.action_path }}/../../scripts/a.sh"', "composite"), ["a.sh"]);
   assert.deepEqual(scriptCalls('bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/a.sh"', "composite"), ["a.sh"]);
+  assert.deepEqual(scriptCalls('exec bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/a.sh"', "composite"), ["a.sh"]);
   assert.deepEqual(scriptCalls('bash --norc --noprofile "${GITHUB_ACTION_PATH}/../../scripts/a.sh"', "composite"), ["a.sh"]);
   assert.deepEqual(scriptCalls('bash --noprofile "${GITHUB_ACTION_PATH}/../../scripts/a.sh"', "composite"), ["a.sh"]);
   assert.deepEqual(scriptCalls('bash --noprofile --norc -e "${GITHUB_ACTION_PATH}/../../scripts/a.sh"', "composite"), []);

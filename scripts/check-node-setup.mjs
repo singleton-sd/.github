@@ -31,7 +31,8 @@
  * (other than a subshell, whose own lines are read).
  * There a script is followed only for exactly bash PATH, sh PATH,
  * source PATH, . PATH or ./PATH, or bash/sh with only `--noprofile` and
- * `--norc` before PATH (the pinned composite form, .github#440). Other
+ * `--norc` before PATH (the pinned composite form, .github#440), optionally
+ * prefixed with `exec ` so a cancel reaches that process. Other
  * options (bash -e PATH) are not followed. In a workflow step PATH is a literal path
  * into the .github-workflows-src checkout's scripts/ (also under
  * ${GITHUB_WORKSPACE} or ${RUNNER_TEMP}), such as
@@ -559,7 +560,7 @@ function lastNonClass(text, token) {
 }
 
 // bash, sh, source or . and a space, then the script path.
-const RUNNER_START = /^(?:bash|sh|source|\.)[ \t]+/;
+const RUNNER_START = /^(?:exec[ \t]+)?(?:bash|sh|source|\.)[ \t]+/;
 // --noprofile/--norc do not change which file runs (.github#440).
 const BASH_SKIP_FLAGS = /^(?:--(?:noprofile|norc)[ \t]+)+/;
 
@@ -715,8 +716,8 @@ function scriptName(path, mode, vars, at) {
  * The scripts/NAME.sh files a shell text runs: a command that is exactly
  * bash, sh, source or . and the script's path (no options, wrapper or
  * leading path), or ./ and the path. bash/sh may have `--noprofile` and
- * `--norc` before the path (.github#440); any other option is not
- * followed. mode says where the text is:
+ * `--norc` before the path (.github#440), optionally prefixed with `exec `;
+ * any other option is not followed. mode says where the text is:
  * - "workflow": a workflow step; the path must be a literal one into the
  *   .github-workflows-src checkout of this repo (./PATH too);
  * - "composite": a composite step; the path must go through
@@ -781,7 +782,7 @@ function scriptRuns(text, mode = "workflow", entry = BASH, workingDir = false) {
     let name = null;
     let next = null;
     if (runner) {
-      const how = runner[0].trim();
+      const how = runner[0].replace(/^exec[ \t]+/, "").trim();
       const starts = how === "bash" || how === "sh";
       // sh (dash) has no source.
       if (how === "source" && entry.shell === "sh") continue;

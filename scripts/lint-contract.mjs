@@ -1342,7 +1342,7 @@ function lintReusableWorkflow(rel, raw, loaded, root, errors) {
 function calledScripts(root, loaded) {
   const steps = loaded?.runs?.steps;
   return (Array.isArray(steps) ? steps : []).flatMap((step) => {
-    const call = /^bash --noprofile --norc "\$\{GITHUB_ACTION_PATH\}\/\.\.\/\.\.\/(scripts\/[a-z-]+\.sh)"$/.exec(String(step?.run ?? "").trim());
+    const call = /^(?:exec )?bash --noprofile --norc "\$\{GITHUB_ACTION_PATH\}\/\.\.\/\.\.\/(scripts\/[a-z-]+\.sh)"$/.exec(String(step?.run ?? "").trim());
     const file = call && join(root, call[1]);
     return file && existsSync(file) ? [readFileSync(file, "utf8")] : [];
   });

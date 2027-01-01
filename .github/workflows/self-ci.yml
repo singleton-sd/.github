@@ -338,6 +338,9 @@ jobs:
       - name: Test deploy-spool client (fake hook)
         run: bash scripts/deploy-spool.test.sh
 
+      - name: deploy-spool steps
+        run: bash scripts/deploy-spool-action.test.sh
+
       - name: Test deploy-services script
         run: bash scripts/deploy-services.test.sh
 

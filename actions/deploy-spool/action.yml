@@ -56,6 +56,8 @@ outputs:
     description: Path of the request written on dry_run
     value: ${{ steps.spool.outputs.request_file }}
 
+# Every run: is one call of a reviewed script, with values only in env:
+# (.github#440 step 3). scripts/deploy-spool-action.test.sh runs them.
 runs:
   using: composite
   steps:
@@ -76,13 +78,6 @@ runs:
         ACTION_REF: ${{ github.action_ref }}
         WORKFLOW_REF: ${{ github.workflow_ref }}
         HEAD_SHA: ${{ github.sha }}
-      run: |
-        set -euo pipefail
-        if [[ ! "${TIMEOUT_SECONDS}" =~ ^[0-9]{1,5}$ ]]; then
-          echo "::error::timeout_seconds must be a whole number of seconds."
-          exit 1
-        fi
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        echo "- Caller workflow ref: \`${WORKFLOW_REF}\` at \`${HEAD_SHA}\`" >> "${GITHUB_STEP_SUMMARY}"
-        # exec: a cancel signals this process, so Python can withdraw the request.
-        exec python3 -I "${REPO_ROOT}/scripts/deploy-spool.py"
+      # exec: replace the composite bash so a cancel reaches python (then
+      # deploy-spool.sh execs python3 -I).
+      run: exec bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/deploy-spool.sh"
