@@ -169,6 +169,9 @@ assert claims < login, (claims, login)
 step = steps[claims]
 assert "if" not in step, step
 assert step["run"].strip() == "bash .github-workflows-src/scripts/pages-deploy-app-oidc-claims.sh", step["run"]
+logout = names.index("Log out of Azure")
+assert login < logout, (login, logout)
+assert steps[logout]["if"] == "${{ always() && !inputs.dry_run && steps.newest.outputs.newest != 'false' }}", steps[logout].get("if")
 PY
 echo "OK deploy job prints claims before Azure login, with no if:"
 

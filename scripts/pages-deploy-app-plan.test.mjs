@@ -126,6 +126,13 @@ test('the workflow chooses the runner, and checks the project before anything lo
   assert.ok(claims > 0 && claims < deploy.indexOf('actions/azure-oidc-login'));
   const claimsStep = deploy.slice(claims, deploy.indexOf('\n      - name: Read the Cloudflare token'));
   assert.doesNotMatch(claimsStep, /^        if:/m);
+  const logout = deploy.indexOf('\n      - name: Log out of Azure\n');
+  assert.ok(logout > deploy.indexOf('actions/azure-oidc-login'));
+  const logoutStep = deploy.slice(logout, deploy.indexOf('\n      - name: Deploy to Cloudflare Pages'));
+  assert.match(
+    logoutStep,
+    /if: \$\{\{ always\(\) && !inputs\.dry_run && steps\.newest\.outputs\.newest != 'false' \}\}/,
+  );
   // The project checked is the one deployed.
   const projects = deploy.match(/^ +PROJECT: .*$/gm).map((line) => line.trim());
   assert.ok(projects.length > 1);

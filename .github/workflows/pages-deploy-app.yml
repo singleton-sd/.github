@@ -317,8 +317,10 @@ jobs:
           secrets: CLOUDFLARE_API_TOKEN=${{ inputs.token_secret_name }}
 
       # Only the Cloudflare token goes on: wrangler gets no Azure session.
+      # always(): azure-oidc-login can leave a session when Key Vault read
+      # fails (.github#294). Dry runs and skipped newest tags never log in.
       - name: Log out of Azure
-        if: ${{ !inputs.dry_run && steps.newest.outputs.newest != 'false' }}
+        if: ${{ always() && !inputs.dry_run && steps.newest.outputs.newest != 'false' }}
         run: |
           set -euo pipefail
           az logout || true
