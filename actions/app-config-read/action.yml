@@ -73,6 +73,8 @@ outputs:
     description: JSON object of applied keys and values
     value: ${{ steps.apply.outputs.applied }}
 
+# Every run: is one call of a reviewed script, with values only in env:
+# (.github#440 step 3). scripts/app-config-read.test.sh runs them.
 runs:
   using: composite
   steps:
@@ -85,27 +87,7 @@ runs:
         NODE_DISABLE_COMPILE_CACHE: "1"
         DISABLE_V8_COMPILE_CACHE: "1"
         KEY_PREFIXES: ${{ inputs.key_prefixes }}
-      run: |
-        set -euo pipefail
-        # BEGIN app-config-read-prefixes
-        allowed='^(([A-Z][A-Z0-9_]*_)?PUBLIC_|GHA_)$'
-        # app-config-list.sh reads every line (newlines become commas), so
-        # check every line too: read alone stops at the first newline.
-        IFS=',' read -r -a parts <<< "$(printf '%s' "${KEY_PREFIXES}" | tr '\n' ',')"
-        for raw in "${parts[@]}"; do
-          p="${raw#"${raw%%[![:space:]]*}"}"
-          p="${p%"${p##*[![:space:]]}"}"
-          [ -z "${p}" ] && continue
-          if [[ ! "${p}" =~ ${allowed} ]]; then
-            # Escape it for the workflow command (%, CR, LF).
-            p="${p//%/%25}"; p="${p//$'\r'/%0D}"; p="${p//$'\n'/%0A}"
-            echo "::error::key_prefixes entry '${p}' is not allowed. Only PUBLIC_, <NAME>_PUBLIC_ and GHA_ may be read (.github#167)."
-            exit 1
-          fi
-        done
-        # A blank list passes here, as in .github#161; the read needs a prefix.
-        echo "OK key_prefixes"
-        # END app-config-read-prefixes
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/app-config-read-prefixes.sh"
 
     # Also before the sign-in, on every route. A label read finds no keys in
     # the prod store and does not fail, so the caller would go on without its
@@ -117,26 +99,7 @@ runs:
         DISABLE_V8_COMPILE_CACHE: "1"
         STORE_ENDPOINT: ${{ inputs.endpoint }}
         APP_PREFIX: ${{ inputs.app_prefix }}
-      run: |
-        set -euo pipefail
-        # BEGIN app-config-read-store
-        case "${STORE_ENDPOINT}" in
-          # A trailing slash worked before this check, so it stays valid here.
-          # The prod store must be exact: the check after the read compares it.
-          https://ssd-global-appcs-build-prod-ae.azconfig.io | https://ssd-global-appcs-build-prod-ae.azconfig.io/) ;;
-          https://ssd-global-appcs-runtime-prod-ae.azconfig.io)
-            if [ -z "${APP_PREFIX//[[:space:],]/}" ]; then
-              echo "::error::The endpoint is the prod store, so app_prefix is required: that store has no build keys by label (.github#186)."
-              exit 1
-            fi
-            ;;
-          *)
-            echo "::error::The App Configuration endpoint must be exactly one of https://ssd-global-appcs-build-prod-ae.azconfig.io and https://ssd-global-appcs-runtime-prod-ae.azconfig.io (.github#186)."
-            exit 1
-            ;;
-        esac
-        echo "OK endpoint"
-        # END app-config-read-store
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/app-config-read-store.sh"
 
     - name: Guard OIDC-only login
       if: ${{ inputs.login == 'true' }}
@@ -144,10 +107,7 @@ runs:
         NODE_DISABLE_COMPILE_CACHE: "1"
         DISABLE_V8_COMPILE_CACHE: "1"
       shell: bash
-      run: |
-        set -euo pipefail
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        bash "${REPO_ROOT}/scripts/azure-oidc-guard.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/azure-oidc-guard.sh"
 
     # The Azure CLI keeps this session in the job's temp folder, never in the
     # runner user's ~/.azure, which other jobs share (.github#208, #220).
@@ -178,49 +138,7 @@ runs:
         APP_CONFIG_APP_PREFIX_INPUT: ${{ inputs.app_prefix }}
         APP_CONFIG_SNAPSHOT_INPUT: ${{ inputs.snapshot }}
         SESSION_DIR: ${{ inputs.login == 'true' && format('{0}/app-config-read-azure', runner.temp) || '' }}
-      run: |
-        set -euo pipefail
-        # With login: false the caller's own session is used.
-        if [ -n "${SESSION_DIR}" ]; then
-          export AZURE_CONFIG_DIR="${SESSION_DIR}"
-        fi
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        export APP_CONFIG_STORE="ssd-global-appcs-build-prod-ae"
-        # BEGIN app-config-read-mode
-        # .github#82: app_prefix opts in to the ADR-031 app prefix read.
-        # Without it the label read below runs exactly as before.
-        unset APP_CONFIG_APP_PREFIX APP_CONFIG_SNAPSHOT
-        if [ -n "${APP_CONFIG_APP_PREFIX_INPUT//[[:space:],]/}" ]; then
-          if [ -n "${APP_CONFIG_LABEL_INPUT:-}" ]; then
-            echo "::error::label and app_prefix cannot be used together: the app prefix read takes unlabeled keys only."
-            exit 1
-          fi
-          export APP_CONFIG_APP_PREFIX="${APP_CONFIG_APP_PREFIX_INPUT}"
-          export APP_CONFIG_SNAPSHOT="${APP_CONFIG_SNAPSHOT_INPUT:-}"
-          # The audit names the store actually read: the endpoint's host label.
-          store_host="${APP_CONFIG_ENDPOINT#https://}"
-          store_host="${store_host%%/*}"
-          export APP_CONFIG_STORE="${store_host%%.*}"
-          bash "${REPO_ROOT}/scripts/app-config-list.sh" \
-            | node "${REPO_ROOT}/scripts/app-config-apply.mjs"
-          exit 0
-        fi
-        if [ -n "${APP_CONFIG_SNAPSHOT_INPUT:-}" ]; then
-          echo "::error::snapshot needs app_prefix: a snapshot is read with app prefixes only."
-          exit 1
-        fi
-        # END app-config-read-mode
-        label="${APP_CONFIG_LABEL_INPUT:-}"
-        if [ -z "$label" ]; then
-          label="${APP_CONFIG_REPO_NAME:-}"
-        fi
-        if [ -z "$label" ]; then
-          echo "::error::label is empty and github.event.repository.name is unavailable."
-          exit 1
-        fi
-        export APP_CONFIG_LABEL="$label"
-        bash "${REPO_ROOT}/scripts/app-config-list.sh" \
-          | node "${REPO_ROOT}/scripts/app-config-apply.mjs"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/app-config-read-keys.sh"
 
     # Right after the read, also when it or a check fails: no session outlives
     # this action. Never with login: false, that session is the caller's.
@@ -231,23 +149,7 @@ runs:
         NODE_DISABLE_COMPILE_CACHE: "1"
         DISABLE_V8_COMPILE_CACHE: "1"
         AZURE_CONFIG_DIR: ${{ runner.temp }}/app-config-read-azure
-      run: |
-        set -euo pipefail
-        # BEGIN azure-logout
-        : "${AZURE_CONFIG_DIR:?must be the folder of this session}"
-        # The folder (token caches included) always goes, also when the
-        # logout fails.
-        trap 'rm -rf "${AZURE_CONFIG_DIR}"' EXIT
-        if command -v az >/dev/null 2>&1; then
-          az logout >/dev/null 2>&1 || true
-          az account clear >/dev/null 2>&1 || true
-          if az account show >/dev/null 2>&1; then
-            echo "::error::The Azure CLI is still signed in after az logout; refusing to run caller steps with it."
-            exit 1
-          fi
-        fi
-        echo "OK Azure CLI signed out"
-        # END azure-logout
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/app-config-read-logout.sh"
 
     # The prod store also holds runtime keys under the same app prefix, so
     # the read can succeed and still find no public setting: a site whose
@@ -262,20 +164,7 @@ runs:
         # Only for the prod store: one env value is limited to 128 KiB, and a
         # build store read must not get a new limit.
         APPLIED: ${{ inputs.endpoint == 'https://ssd-global-appcs-runtime-prod-ae.azconfig.io' && steps.apply.outputs.applied || '' }}
-      run: |
-        set -euo pipefail
-        # BEGIN app-config-read-count
-        if [ "${STORE_ENDPOINT}" != "https://ssd-global-appcs-runtime-prod-ae.azconfig.io" ]; then
-          echo "OK build store: no settings check"
-          exit 0
-        fi
-        count="$(python3 -I -c 'import json, os; print(sum(1 for name in json.loads(os.environ.get("APPLIED") or "{}") if not name.startswith("GHA_")), end="")')"
-        if [[ ! "${count}" =~ ^[1-9][0-9]*$ ]]; then
-          echo "::error::The prod store gave no public setting: no PUBLIC_ or <NAME>_PUBLIC_ key under app_prefix. Check the keys and the snapshot (.github#186)."
-          exit 1
-        fi
-        echo "OK public settings read: ${count}"
-        # END app-config-read-count
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/app-config-read-count.sh"
 
     - name: Write job summary
       shell: bash
@@ -287,23 +176,4 @@ runs:
         ACTION_REF: ${{ github.action_ref }}
         ACTION_PATH: ${{ github.action_path }}
         COUNT: ${{ steps.apply.outputs.count }}
-      run: |
-        set -euo pipefail
-        if [ -z "${GITHUB_STEP_SUMMARY:-}" ]; then
-          echo "::error::GITHUB_STEP_SUMMARY is not set."
-          exit 1
-        fi
-        action_ref="${ACTION_REF:-}"
-        if [ -z "$action_ref" ]; then
-          action_ref_display="(empty; local path, see action_path)"
-        else
-          action_ref_display="$action_ref"
-        fi
-        {
-          echo "- keys applied: \`${COUNT:-0}\`"
-          echo "- action_ref: \`${action_ref_display}\`"
-          echo "- action_path: \`${ACTION_PATH}\`"
-          echo "- workflow_ref: \`${WORKFLOW_REF}\`"
-          echo "- sha: \`${HEAD_SHA}\`"
-          echo
-        } >> "$GITHUB_STEP_SUMMARY"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/app-config-read-summary.sh"

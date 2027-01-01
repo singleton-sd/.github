@@ -13,10 +13,10 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
-python3 -I - "$ACTION" "$WF" "$PAGES" "$T" <<'PY' || fail "could not read the action or workflows"
+python3 -I - "$ACTION" "$WF" "$PAGES" "$T" "$ROOT/scripts/app-config-read-prefixes.sh" <<'PY' || fail "could not read the action or workflows"
 import re, sys, textwrap
-action, wf, pages, out = (open(sys.argv[1]).read(), open(sys.argv[2]).read(), open(sys.argv[3]).read(), sys.argv[4])
-found = re.findall(r"# BEGIN app-config-read-prefixes\n(.*?)\n *# END app-config-read-prefixes", action, re.S)
+action, wf, pages, out, script = (open(sys.argv[1]).read(), open(sys.argv[2]).read(), open(sys.argv[3]).read(), sys.argv[4], open(sys.argv[5]).read())
+found = re.findall(r"# BEGIN app-config-read-prefixes\n(.*?)\n *# END app-config-read-prefixes", script, re.S)
 if len(found) != 1:
     sys.exit(f"expected one app-config-read-prefixes block, found {len(found)}")
 block = textwrap.dedent(found[0])

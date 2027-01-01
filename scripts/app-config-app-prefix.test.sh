@@ -6,7 +6,6 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FIX="$ROOT/tests/fixtures/app-config"
-ACTION="$ROOT/actions/app-config-read/action.yml"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
@@ -14,7 +13,7 @@ mkdir -p "$T/bin"
 cp "$FIX/az-stub.sh" "$T/bin/az"
 chmod +x "$T/bin/az"
 
-python3 -I - "$ACTION" "$T/mode.sh" <<'PY' || fail "could not read the app-config-read-mode block"
+python3 -I - "$ROOT/scripts/app-config-read-keys.sh" "$T/mode.sh" <<'PY' || fail "could not read the app-config-read-mode block"
 import re, sys, textwrap
 found = re.findall(r"# BEGIN app-config-read-mode\n(.*?)\n *# END app-config-read-mode", open(sys.argv[1]).read(), re.S)
 if len(found) != 1:

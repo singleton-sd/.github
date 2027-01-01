@@ -263,7 +263,7 @@ grep -q 'canonical link is longer than 2000 characters' "$T/meta/stderr" || fail
 
 # 5. azure-logout (actions/app-config-read, the only Azure session of the Pages builds), with an az stub whose
 # "account show" result the test sets.
-python3 -I - "$ROOT/actions/app-config-read/action.yml" "$T/azure-logout.sh" <<'PY' || fail "could not extract azure-logout"
+python3 -I - "$ROOT/scripts/app-config-read-logout.sh" "$T/azure-logout.sh" <<'PY' || fail "could not extract azure-logout"
 import re, sys, textwrap
 found = re.findall(r"# BEGIN azure-logout\n(.*?)\n *# END azure-logout", open(sys.argv[1]).read(), re.S)
 if len(found) != 1:
