@@ -324,6 +324,10 @@ test("#484: a runner input that cannot be read does not hide a hosted one", () =
     commit(root);
     const result = checkRunnerPolicy(root, { repo: "o/r", private: "true", baseSha: base, allowlist: ALLOW });
     assert.match(result.errors[0] ?? "", /job a runs on GitHub-hosted ubuntu-latest/, hosted);
+    assert.match(result.warnings.join("\n"), /job a sets its runner with an expression/, unread);
+    const listed = [{ repo: "o/r", workflow: "ci.yml", job: "a", reason: "test" }];
+    const allowed = checkRunnerPolicy(root, { repo: "o/r", private: "true", baseSha: base, allowlist: listed });
+    assert.deepEqual([allowed.errors.length, allowed.allowed.length, allowed.warnings.length], [0, 1, 1], unread);
   }
 });
 

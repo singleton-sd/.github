@@ -127,8 +127,9 @@ pool is back, use **Re-run failed jobs** on that run. If its build artifact has
 expired by then, see the recovery steps in [lib.md](lib.md) or
 [assets.md](assets.md#recovering-a-partial-release).
 
-A caller's `runs_on` still wins, but only for runs that start after it is
-merged. Don't use it to move a release that already waits.
+A caller's `runs_on` still wins, except in `pages-deploy-app.yml`, but only for
+runs that start after it is merged. Don't use it to move a release that already
+waits.
 
 Ask for the label alone, `runs-on: [singleton-token]`: with `self-hosted`
 beside it the job never gets a runner. When a repo-local job may use it is in

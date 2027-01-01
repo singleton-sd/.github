@@ -181,9 +181,12 @@ function scanJobs(loaded) {
       labels = runnerLabels(job["runs-on"]);
     } else if (typeof job.uses === "string" && job.with && typeof job.with === "object") {
       // A shared workflow called with a hosted runner input. One that cannot be
-      // read never hides a hosted one.
+      // read never hides a hosted one, and is reported beside it.
       const each = SHARED_RUNNER_INPUTS.map((key) => withRunsOnLabels(job.with[key]));
-      labels = each.find((value) => value !== null && isHosted(value)) ?? (each.includes(null) ? null : []);
+      labels = each.find((value) => value !== null && isHosted(value)) ?? [];
+      if (each.includes(null)) {
+        unreadable.push(id);
+      }
     }
     if (labels === null) {
       unreadable.push(id);
