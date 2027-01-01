@@ -105,8 +105,8 @@ facts=(
   TARBALL=acme-demo-1.0.0.tgz
   INTEGRITY=sha512-abc
   PUBLISHED=true
-  SKIP=
-  REASON=
+  SKIP=false
+  REASON=published
   ACTION_REF=v1
   ACTION_PATH=/a
   WORKFLOW_REF=o/r/.github/workflows/x.yml@refs/heads/main
@@ -122,16 +122,19 @@ written earlier
 - tarball: `acme-demo-1.0.0.tgz`
 - integrity: `sha512-abc`
 - published: yes
+- reason: `published`
 - action_ref: `v1`
 - action_path: `/a`
 - workflow_ref: `o/r/.github/workflows/x.yml@refs/heads/main`
 - sha: `abc`
 
 MD
-step "$W" "${facts[@]}" PUBLISHED=false SKIP=true || fail "summary skipped"
+if grep -q skipped "$T/summary"; then fail "SKIP=false must not print skipped"; fi
+step "$W" "${facts[@]}" PUBLISHED=false SKIP=true "REASON=skipped: already published" || fail "summary skipped"
 grep -q 'published: no' "$T/summary" || fail "skipped published line"
 grep -q 'skipped: already published' "$T/summary" || fail "skipped line"
-step "$W" "${facts[@]}" PUBLISHED=false SKIP= REASON=dry-run TARBALL= INTEGRITY= ACTION_REF= || fail "summary reason"
+if grep -q 'reason:' "$T/summary"; then fail "skip case must not also print reason"; fi
+step "$W" "${facts[@]}" PUBLISHED=false SKIP=false REASON=dry-run TARBALL= INTEGRITY= ACTION_REF= || fail "summary reason"
 grep -q 'tarball: `n/a`' "$T/summary" || fail "empty tarball display"
 grep -q 'action_ref: `(empty; local path, see action_path)`' "$T/summary" || fail "empty action_ref"
 grep -q 'reason: `dry-run`' "$T/summary" || fail "reason line"
