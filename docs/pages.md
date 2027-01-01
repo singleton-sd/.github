@@ -803,7 +803,11 @@ Two jobs, neither runs caller code:
    [`scripts/pages-app-output-check.sh`](../scripts/pages-app-output-check.sh):
    `index.html` at its root, no symlink inside it (.github#323; a backstop,
    since a downloaded artifact holds none), and no `_worker.js` (static files
-   only, ADR-026 D1) unless `functions: true` (below). It then reads the Cloudflare token from
+   only, ADR-026 D1) unless `functions: true` (below). Before the Azure
+   login, and on dry runs too, it prints `sub`, `repository_id`, `ref`,
+   `event_name` and `job_workflow_ref` of this job's GitHub OIDC token
+   (audience `api://AzureADTokenExchange`; never the token or the request
+   token) (.github#531). It then reads the Cloudflare token from
    Key Vault over OIDC (`actions/azure-oidc-login`) and runs
    `wrangler pages deploy` from an empty directory, so no `wrangler.toml` or
    `.env` is read. Before wrangler runs, the job logs out of Azure and
@@ -837,7 +841,7 @@ matches nothing.
 | `token_secret_name` | `cloudflare-pages-api-token` | Pages Edit on one account |
 | `client_id` | `ssd-appconfig-gha-oidc-prod` | Not a secret. That default app **cannot read the token and must never be given access to it**; pass `ssd-gha-pages-deploy-prod` (`12e5d608-a6c7-4a4a-8aaf-c068e14daa48`) for a real deploy (below) |
 | `tenant_id`, `subscription_id` | Singleton tenant and subscription | As `app-config-read`; not secrets |
-| `dry_run` | `false` | Plan, download, check, install wrangler, print the commands; no Azure login, no token, nothing deployed |
+| `dry_run` | `false` | Plan, download, check, install wrangler, print the OIDC claims, print the commands; no Azure login, no Cloudflare token, nothing deployed |
 | `functions` | `false` | Accept the ADR-033 `/api/bff` proxy Function in every listed output (see below) |
 | `newest_release_tag` | `""` | Optional release tag. Set, each project deploys only while it is still the highest `<tag_prefix>X.Y.Z` tag, checked before wrangler or any token; an older one deploys nothing and passes with a notice. Skipped on a `dry_run`, which deploys nothing. `lib-publish.yml`'s Storybook uses it (#173) |
 | `tag_prefix` | `v` | Prefix of the tags compared with `newest_release_tag` |
