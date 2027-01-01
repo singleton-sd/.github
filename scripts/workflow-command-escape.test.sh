@@ -173,10 +173,12 @@ step "assets-publish.yml tag" 1 "$W/assets-publish.yml" "tag must be vX.Y.Z" \
   "::error::tag must be vX.Y.Z (got '${enc}')." DRY_RUN=false DEFAULT_BRANCH=main TAG="$v"
 step "assets-publish-github-packages.yml tag" 1 "$W/assets-publish-github-packages.yml" "tag must be vX.Y.Z" \
   "::error::tag must be vX.Y.Z (got '${enc}')." DRY_RUN=false DEFAULT_BRANCH=main TAG="$v"
-step "assets-build action dist_path (absolute)" 1 actions/assets-build/action.yml "dist_path must stay inside" \
-  "::error::dist_path must stay inside working_directory (got '/${enc}')." DIST_PATH="/$v"
-step "assets-build action dist_path (missing)" 1 actions/assets-build/action.yml "dist_path must stay inside" \
-  "::error::${enc} does not exist after pnpm run build." DIST_PATH="$v"
+expect "assets-build-pack dist_path (absolute)" \
+  "::error::dist_path must stay inside working_directory (got '/${enc}')." \
+  assets-build-pack.sh DIST_PATH="/$v"
+expect "assets-build-pack dist_path (missing)" \
+  "::error::${enc} does not exist after pnpm run build." \
+  assets-build-pack.sh DIST_PATH="$v"
 step "commitlint.yml from" 1 "$W/commitlint.yml" "must be a commit SHA or ref name" \
   "::error::from must be a commit SHA or ref name (got '${enc}')." FROM="$v" TO=HEAD
 # fix_commands is read line by line, so only a CR (and %) can reach the
