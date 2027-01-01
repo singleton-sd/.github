@@ -1534,18 +1534,18 @@ BUILTINS = {
 
 
 def wrapped_words(words):
-    """Drop one leading `command` or `builtin` so later builtin checks see printf/read/unset (engineering#902)."""
-    if not words or words[0].lit not in ("command", "builtin"):
-        return words
-    i = 1
-    if words[0].lit == "command":
-        while i < len(words) and words[i].lit in ("-p", "--"):
+    """Drop leading `command`/`builtin` so later builtin checks see printf/read/unset (engineering#902)."""
+    while words and words[0].lit in ("command", "builtin"):
+        i = 1
+        if words[0].lit == "command":
+            while i < len(words) and words[i].lit in ("-p", "--"):
+                i += 1
+        elif i < len(words) and words[i].lit == "-n":
             i += 1
-    elif i < len(words) and words[i].lit == "-n":
-        i += 1
-    if i >= len(words) or (words[i].lit or "-").startswith("-"):
-        return words
-    return words[i:]
+        if i >= len(words) or (words[i].lit or "-").startswith("-"):
+            return words
+        words = words[i:]
+    return words
 
 
 def scalar_name(lit):

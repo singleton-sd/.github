@@ -2187,6 +2187,12 @@ for cmd in \
   $'command -p printf -v GITHUB_ACTION_PATH /tmp\nbash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
   $'builtin printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
   $'builtin printf -v GITHUB_ACTION_PATH /tmp\nbash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
+  $'command command printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'command builtin printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'builtin command printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'builtin builtin printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'command command command printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'command command -p printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
   $'unset \'GITHUB_WORKSPACE[0]\'\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
   $'unset \'GITHUB_ACTION_PATH[0]\'\nbash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
   $'wait -n -p GITHUB_WORKSPACE\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
@@ -2225,6 +2231,7 @@ mkdir -p "$T/other"
 refuse "$ID" $'cd other\nnpm ci --ignore-scripts --prefix .\n./node_modules/.bin/wrangler --version'
 refuse "$ID" $'command cd other\nnpm ci --ignore-scripts --prefix .\n./node_modules/.bin/wrangler --version'
 refuse "$ID" $'builtin cd other\nnpm ci --ignore-scripts --prefix .\n./node_modules/.bin/wrangler --version'
+refuse "$ID" $'command command cd other\nnpm ci --ignore-scripts --prefix .\n./node_modules/.bin/wrangler --version'
 refuse "$ID" $'npm ci --ignore-scripts --prefix .\ncd other\n./node_modules/.bin/wrangler --version'
 
 echo "id-token-jobs: all cases passed"
