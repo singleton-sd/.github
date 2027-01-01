@@ -2,7 +2,8 @@
 
 `app-verify.yml` is the shared verify workflow for NestJS and React/Vite
 apps. `app-image.yml` builds and pushes the app's linux/arm64 image
-(ADR-025 D6).
+(ADR-025 D6). `app-image-test.yml` runs the app's image test script
+against that image (.github#528).
 
 ## setup-pnpm-node
 
@@ -309,6 +310,42 @@ jobs:
 
 The deploy job then passes `needs.image.outputs.digest` to
 `actions/deploy-spool` on the repo-scoped runner (`rules/deploys.md`).
+
+## app-image-test.yml
+
+Reusable `workflow_call` that runs the caller's image test script against
+its built image (.github#528). Callers pin `@v1`. A separate workflow, not a
+job in `app-verify.yml`: a called job may not ask for more permissions than
+its caller grants, so a `packages: read` job there could break callers that
+grant only `contents: read`.
+
+One job, `image-test`. It checks out the caller without persisted
+credentials, then runs the script with `IMAGE_TEST_REQUIRED=1` so a skipped
+check fails. `NODE_AUTH_TOKEN` is the job's `GITHUB_TOKEN` (`packages:
+read`). A fork's pull request is skipped: the job does not run, and no
+token reaches the script (#61). `script` and `working_directory` must stay
+inside the checkout (`..` and absolute paths fail before the script runs).
+The job summary names the workflow ref and SHA.
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `script` | `test/image.test.sh` | Relative to `working_directory`, inside the workspace |
+| `working_directory` | `.` | App directory |
+| `docker_runs_on` | empty | Empty picks `singleton-ci-docker` in a private repo and `ubuntu-latest` in a public one, as in `app-image.yml`. A value replaces it |
+
+Timeout 30 minutes. Callers grant `contents: read` (checkout) and
+`packages: read` (the token passed to the script).
+
+### Caller (`ci.yml` / `publish.yml`)
+
+```yaml
+jobs:
+  image-test:
+    uses: singleton-sd/.github/.github/workflows/app-image-test.yml@v1
+    permissions:
+      contents: read
+      packages: read
+```
 
 ## autofix.yml
 

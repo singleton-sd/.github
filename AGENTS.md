@@ -17,8 +17,9 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   `pages-visual.yml`, `pages-visual-deps.yml` and `pages-visual-images.yml`. Org starters are
   `pages-production.yml` and `pages-visual.yml`. Reusable security workflow
   is `security-scan.yml`. Reusable config workflow is `config-read.yml`;
-  composite is `actions/app-config-read`. Reusable app workflow is
-  `app-verify.yml`. This repo's required checks are `self-ci` and `self-test`.
+  composite is `actions/app-config-read`. Reusable app workflows are
+  `app-verify.yml`, `app-image.yml` and `app-image-test.yml`. This repo's
+  required checks are `self-ci` and `self-test`.
 - Never rename a kit's npmjs release workflow file; it is the registered
   Trusted Publisher.
 - Do not store secrets in this repository. Callers pass secrets through the
