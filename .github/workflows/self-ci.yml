@@ -321,6 +321,9 @@ jobs:
       - name: Test deploy-spool client (fake hook)
         run: bash scripts/deploy-spool.test.sh
 
+      - name: Test deploy-services script
+        run: bash scripts/deploy-services.test.sh
+
       - name: Test app-verify image secret check
         run: bash scripts/image-secret-check.test.sh
 
@@ -367,6 +370,7 @@ jobs:
             .github/workflows/pages-build-app.yml
             .github/workflows/app-image.yml
             .github/workflows/app-image-test.yml
+            .github/workflows/deploy-services.yml
             .github/workflows/assets-build.yml
             .github/workflows/assets-publish.yml
             .github/workflows/assets-publish-github-packages.yml
