@@ -1,6 +1,6 @@
 // #61: wherever caller code runs with a read token (app-verify install, test
 // and image smoke, lib-publish plan, install and test (engineering#150) and
-// storybook-build install (#125), app-image build, pages-build-app fetch), a fork's pull request gets none,
+// storybook-build install (#125), app-image build, app-image-test, pages-build-app fetch), a fork's pull request gets none,
 // whatever the caller passes.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -22,6 +22,7 @@ for (const [file, guarded, unguarded] of [
   ['app-verify.yml', 9, 0],
   ['lib-publish.yml', 4, 1],
   ['app-image.yml', 2, 0],
+  ['app-image-test.yml', 1, 0],
   ['pages-build-app.yml', 1, 0],
   ['pages-visual-deps.yml', 1, 0],
 ]) {

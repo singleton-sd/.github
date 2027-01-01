@@ -94,7 +94,8 @@ PY
 echo "runner-routing: setup-buildx steps use the docker driver on self-hosted runners"
 
 # .github#120: private callers default to the singleton-home-1 amd64 runners,
-# except linux/arm64 image builds (app-image.yml, app-verify's image-smoke job),
+# except linux/arm64 image builds (app-image.yml, app-image-test.yml,
+# app-verify's image-smoke job),
 # which stay on singleton-ci-docker; db-migrate keeps its required runs_on.
 HOME_LABELS="'[\"self-hosted\",\"linux\",\"amd64\",\"singleton-home-1\"]'"
 CI_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci\"]'"
@@ -147,6 +148,12 @@ for f in .github/workflows/*.yml; do
       app-image.yml)
         case "$line" in
           *singleton-home-1*|*'"amd64"'*) echo "FAIL $f builds linux/arm64 and must stay on singleton-ci-docker: $line"; bad=1 ;;
+          *"$DOCKER_LABELS"*) ;;
+          *) echo "FAIL $f must default to singleton-ci-docker: $line"; bad=1 ;;
+        esac ;;
+      app-image-test.yml)
+        case "$line" in
+          *singleton-home-1*|*'"amd64"'*) echo "FAIL $f tests images and must stay on singleton-ci-docker: $line"; bad=1 ;;
           *"$DOCKER_LABELS"*) ;;
           *) echo "FAIL $f must default to singleton-ci-docker: $line"; bad=1 ;;
         esac ;;

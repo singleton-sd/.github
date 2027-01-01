@@ -39,6 +39,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         KEY_VAULT_NAME: ${{ inputs.key-vault-name }}
         AZURE_OIDC_SECRETS: ${{ inputs.secrets }}
       run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/azure-oidc-inputs.sh"
@@ -47,11 +48,13 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/azure-oidc-guard.sh"
 
     - name: Log in to Azure with OIDC
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
       with:
         client-id: ${{ inputs.client-id }}
@@ -63,6 +66,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         KEY_VAULT_NAME: ${{ inputs.key-vault-name }}
         AZURE_OIDC_SECRETS: ${{ inputs.secrets }}
       run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/azure-kv-read.sh"
@@ -71,6 +75,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         KEY_VAULT_NAME: ${{ inputs.key-vault-name }}
         AZURE_OIDC_SECRETS: ${{ inputs.secrets }}
         WORKFLOW_REF: ${{ github.workflow_ref }}

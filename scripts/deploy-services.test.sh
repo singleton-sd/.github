@@ -119,6 +119,7 @@ assert on["outputs"]["app"]["value"] == "${{ jobs.services.outputs.app }}"
 assert on["outputs"]["services"]["value"] == "${{ jobs.services.outputs.services }}"
 assert wf["permissions"] == {}
 assert wf["env"]["NODE_DISABLE_COMPILE_CACHE"] == "1"
+assert wf["env"]["DISABLE_V8_COMPILE_CACHE"] == "1"
 assert "secrets" not in on
 job = wf["jobs"]["services"]
 assert job["permissions"] == {"contents": "read"}
