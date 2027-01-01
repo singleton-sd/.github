@@ -2081,6 +2081,7 @@ for steps in \
   $'      - env:\n          LESSOPEN: "|r12/ok.sh %s"\n        run: git log' \
   $'      - env:\n          MANPAGER: r12/ok.sh\n        run: git status' \
   $'      - env:\n          NODE_DISABLE_COMPILE_CACHE: "0"\n        run: npm ci --ignore-scripts' \
+  $'      - env:\n          DISABLE_V8_COMPILE_CACHE: "0"\n        run: npm ci --ignore-scripts' \
   $'      - env:\n          NODE_COMPILE_CACHE: r12\n        run: npm ci --ignore-scripts' \
   $'      - env:\n          GH_EDITOR: r12/ok.sh\n        run: gh pr list' \
   $'      - env:\n          AWKPATH: r12\n        run: git status' \
@@ -2098,7 +2099,7 @@ for steps in \
   $'      - run: |\n          python3 -I r15/ok.py "$RUNNER_TEMP/v.json"\n          bash r12/ok.sh' \
   $'      - run: |\n          tar -xzf "$RUNNER_TEMP/a.tgz" -C "$RUNNER_TEMP/o"\n          git status' \
   $'      - run: |\n          git clone https://github.com/o/r "$RUNNER_TEMP/c"\n          git -C "$RUNNER_TEMP/c" status' \
-  $'      - env:\n          RELEASE_TAG: v1\n          AZURE_CLIENT_ID: x\n          AZURE_OIDC_SECRETS: x\n          NPM_TOKEN_OUTCOME: x\n          YARN_IGNORE_PATH: "1"\n          NODE_DISABLE_COMPILE_CACHE: "1"\n        run: |\n          f() {\n            local LC_ALL=C\n            sort r12/ok.sh\n          }\n          f'; do
+  $'      - env:\n          RELEASE_TAG: v1\n          AZURE_CLIENT_ID: x\n          AZURE_OIDC_SECRETS: x\n          NPM_TOKEN_OUTCOME: x\n          YARN_IGNORE_PATH: "1"\n          NODE_DISABLE_COMPILE_CACHE: "1"\n          DISABLE_V8_COMPILE_CACHE: "1"\n        run: |\n          f() {\n            local LC_ALL=C\n            sort r12/ok.sh\n          }\n          f'; do
   uses_job "$steps"
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
@@ -2174,7 +2175,6 @@ for steps in \
   grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
   echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
-
 # .github#474: pnpm/action-setup must set TMPDIR to the empty folder in
 # RUNNER_TEMP; that exact value is the only TMPDIR ENV_NEUTRAL allows.
 PNPM_SETUP='pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115'
@@ -2194,5 +2194,90 @@ for steps in \
   python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused allowed TMPDIR: ${steps}: $(cat "$T/out")"
   echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+# .github#416: an unknown remote action writes the whole workspace; a reviewed one does not.
+# AZURE_CONFIG_DIR=$RUNNER_TEMP/NAME fails when another write targets that folder.
+SHA000='0000000000000000000000000000000000000000'
+for steps in \
+  $'      - uses: dawidd6/action-download-artifact@'"$SHA000"$'\n      - run: ./r12/ok.sh' \
+  $'      - run: mkdir -p "$RUNNER_TEMP/az/cliextensions/x"\n      - run: AZURE_CONFIG_DIR="$RUNNER_TEMP/az" az account show' \
+  $'      - run: |\n          mkdir -p "$RUNNER_TEMP/az/cliextensions/x"\n          AZURE_CONFIG_DIR="$RUNNER_TEMP/az" az account show' \
+  $'      - env:\n          AZURE_CONFIG_DIR: ${{ runner.temp }}/az\n        run: mkdir -p "$RUNNER_TEMP/az/cliextensions/x"' \
+  $'      - run: echo x > "$RUNNER_TEMP/az/config"\n      - env:\n          AZURE_CONFIG_DIR: ${{ runner.temp }}/az\n        run: az account show'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: ${steps}"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+for steps in \
+  $'      - uses: azure/login@'"$SHA000"$'\n      - run: ./r12/ok.sh' \
+  $'      - uses: actions/setup-node@'"$SHA000"$'\n      - run: ./r12/ok.sh' \
+  $'      - uses: actions/upload-artifact@'"$SHA000"$'\n      - run: ./r12/ok.sh' \
+  $'      - env:\n          TMPDIR: ${{ runner.temp }}/pnpm-setup-tmp\n        uses: pnpm/action-setup@'"$SHA000"$'\n      - run: ./r12/ok.sh' \
+  $'      - uses: actions/create-github-app-token@'"$SHA000"$'\n      - run: ./r12/ok.sh' \
+  $'      - env:\n          AZURE_CONFIG_DIR: ${{ runner.temp }}/azure\n        run: az account show' \
+  $'      - run: mkdir -p "$RUNNER_TEMP/other/x"\n      - env:\n          AZURE_CONFIG_DIR: ${{ runner.temp }}/azure\n        run: az account show'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+# engineering#902 / .github#440: forms the check used to read as a repo file while bash ran another one.
+# Each case uses scripts/build.sh in the fixture so a missed refuse is an accept, not a missing-file error.
+for cmd in \
+  $'command printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'command printf -v GITHUB_ACTION_PATH /tmp\nbash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
+  $'command read -r GITHUB_WORKSPACE < /etc/hostname\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'command read -r GITHUB_ACTION_PATH < /etc/hostname\nbash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
+  $'command unset GITHUB_WORKSPACE\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'command unset GITHUB_ACTION_PATH\nbash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
+  $'command -p printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'command -p printf -v GITHUB_ACTION_PATH /tmp\nbash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
+  $'builtin printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'builtin printf -v GITHUB_ACTION_PATH /tmp\nbash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
+  $'command command printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'command builtin printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'builtin command printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'builtin builtin printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'command command command printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'command command -p printf -v GITHUB_WORKSPACE /tmp\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'unset \'GITHUB_WORKSPACE[0]\'\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'unset \'GITHUB_ACTION_PATH[0]\'\nbash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
+  $'wait -n -p GITHUB_WORKSPACE\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'wait -p GITHUB_WORKSPACE\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'wait -p GITHUB_ACTION_PATH\nbash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
+  $'{GITHUB_WORKSPACE}>/tmp/x\nbash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  $'{GITHUB_ACTION_PATH}>/tmp/x\nbash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
+  $'unset RUNNER_TEMP\ndocker run --rm -v "${RUNNER_TEMP}/x:/h:ro" verdaccio/verdaccio@sha256:4addf64c2fd5f86e963444e8a482d7cd20cd2243e01470d548bdb23d0cd609de' \
+  'bash "~/../scripts/build.sh"'; do
+  refuse "$ID" "$cmd"
+done
+mkdir -p "$T/inside"
+ln -sfn /tmp "$T/inside/out"
+refuse "$ID" 'bash inside/out/../../scripts/build.sh'
+path_action e902-unset-r '|
+        R="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
+        unset R
+        bash "${R}/scripts/build.sh"'
+path_action e902-joined-r '|
+        R="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
+        bash "${GITHUB_WORKSPACE}/$R/scripts/build.sh"'
+path_action e902-cmd-printf-ap '|
+        command printf -v GITHUB_ACTION_PATH /tmp
+        bash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"'
+for name in e902-unset-r e902-joined-r e902-cmd-printf-ap; do
+  uses_job "      - uses: ./actions/$name"
+  if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted: actions/$name"; fi
+  grep -q "::error::" "$T/out" || fail "no finding text for: actions/$name"
+  echo "OK refused: actions/$name"
+done
+# Root lockfile, empty other/: after `cd other`, `--prefix .` installs into other/, while the
+# old check recorded `.` (this lockfile) and allowed ./node_modules/.bin from that folder.
+printf '{}\n' >"$T/package-lock.json"
+printf '{"name":"t"}\n' >"$T/package.json"
+mkdir -p "$T/other"
+refuse "$ID" $'cd other\nnpm ci --ignore-scripts --prefix .\n./node_modules/.bin/wrangler --version'
+refuse "$ID" $'command cd other\nnpm ci --ignore-scripts --prefix .\n./node_modules/.bin/wrangler --version'
+refuse "$ID" $'builtin cd other\nnpm ci --ignore-scripts --prefix .\n./node_modules/.bin/wrangler --version'
+refuse "$ID" $'command command cd other\nnpm ci --ignore-scripts --prefix .\n./node_modules/.bin/wrangler --version'
+refuse "$ID" $'npm ci --ignore-scripts --prefix .\ncd other\n./node_modules/.bin/wrangler --version'
 
 echo "id-token-jobs: all cases passed"

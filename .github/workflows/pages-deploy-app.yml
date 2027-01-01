@@ -107,9 +107,10 @@ on:
         default: 01c0bb8b-3770-4765-979a-cb13ae7e3dd2
       dry_run:
         description: >-
-          Plan, download and check every output, install wrangler and print
-          the deploy commands. No Azure login, no token, nothing deployed.
-          Allowed on any ref, for a push, workflow_dispatch or pull_request.
+          Plan, download and check every output, install wrangler, print this
+          job's OIDC claims and print the deploy commands. No Azure login, no
+          Cloudflare token, nothing deployed. Allowed on any ref, for a push,
+          workflow_dispatch or pull_request.
         type: boolean
         default: false
       newest_release_tag:
@@ -152,6 +153,7 @@ permissions: {}
 # npm and pnpm load no compiled code that an earlier job left in /tmp (#453).
 env:
   NODE_DISABLE_COMPILE_CACHE: "1"
+  DISABLE_V8_COMPILE_CACHE: "1"
 
 jobs:
   plan:
@@ -297,6 +299,12 @@ jobs:
           tenant-id: 00000000-0000-0000-0000-000000000000
           subscription-id: 00000000-0000-0000-0000-000000000000
       # END generated-nested-pins
+
+      # Before the Azure login, and on dry runs too (.github#531). Prints only
+      # sub, repository_id, ref, event_name and job_workflow_ref of this job's
+      # GitHub OIDC token (audience api://AzureADTokenExchange). Never the token.
+      - name: Print this job's OIDC claims
+        run: bash .github-workflows-src/scripts/pages-deploy-app-oidc-claims.sh
 
       - name: Read the Cloudflare token (OIDC, Key Vault)
         if: ${{ !inputs.dry_run && steps.newest.outputs.newest != 'false' }}

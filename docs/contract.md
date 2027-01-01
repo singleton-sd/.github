@@ -89,9 +89,9 @@ uses the local `./.github/workflows/<file>.yml` path.
   `false`); `self-test` calls them with `dry_run: true`.
 - **`run:` steps.** Pass inputs and secrets through `env:`. Never interpolate
   `${{ inputs.* }}` or `${{ secrets.* }}` into a `run:` script.
-- **Compile cache.** Every workflow sets `NODE_DISABLE_COMPILE_CACHE: "1"` in its
-  top-level `env`, and every step of a composite action in its own `env`
-  (.github#453).
+- **Compile cache.** Every workflow sets `NODE_DISABLE_COMPILE_CACHE: "1"` and
+  `DISABLE_V8_COMPILE_CACHE: "1"` in its top-level `env`, and every step of a
+  composite action in its own `env` (.github#453, .github#481).
 - **pnpm setup temp folder.** Every `pnpm/action-setup` step sets `TMPDIR` to
   `${{ runner.temp }}/pnpm-setup-tmp` (or the `pages-visual-deps.yml` folder
   `${{ runner.temp }}/visual-deps-tmp`) so `pnpm self-update` does not read a

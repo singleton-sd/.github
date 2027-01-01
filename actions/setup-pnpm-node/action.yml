@@ -52,6 +52,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         FORBIDDEN_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
@@ -65,6 +66,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         WORKING_DIRECTORY: ${{ inputs.working_directory }}
       run: |
         set -euo pipefail
@@ -76,6 +78,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         WORKING_DIRECTORY: ${{ inputs.working_directory }}
         NODE_VERSION_FILE: ${{ inputs.node_version_file }}
         CACHE: ${{ inputs.cache }}
@@ -87,6 +90,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       run: |
         set -euo pipefail
         bash "$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)/scripts/pnpm-setup-tmp.sh"
@@ -94,6 +98,7 @@ runs:
     - name: Set up pnpm
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         # Not /tmp, where pnpm self-update would read a leftover project or
         # workspace (.github#474). dest stays the default ~/setup-pnpm so
         # setup-node cache keeps using ~/.local/share/pnpm/store, not a
@@ -108,6 +113,7 @@ runs:
       if: ${{ steps.resolve.outputs.node-source == 'nvmrc' && inputs.cache == 'true' }}
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version-file: ${{ steps.resolve.outputs.node-version-file }}
@@ -118,6 +124,7 @@ runs:
       if: ${{ steps.resolve.outputs.node-source == 'nvmrc' && inputs.cache != 'true' }}
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version-file: ${{ steps.resolve.outputs.node-version-file }}
@@ -127,6 +134,7 @@ runs:
       if: ${{ steps.resolve.outputs.node-source == 'default' && inputs.cache == 'true' }}
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ steps.resolve.outputs.node-version }}
@@ -137,6 +145,7 @@ runs:
       if: ${{ steps.resolve.outputs.node-source == 'default' && inputs.cache != 'true' }}
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ steps.resolve.outputs.node-version }}
@@ -146,6 +155,7 @@ runs:
       if: ${{ inputs.cache == 'true' }}
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       shell: bash
       run: |
         set -euo pipefail
@@ -156,6 +166,7 @@ runs:
       id: record-node
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
       shell: bash
       run: |
         set -euo pipefail
@@ -169,6 +180,7 @@ runs:
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        DISABLE_V8_COMPILE_CACHE: "1"
         PNPM_VERSION: ${{ steps.guard.outputs.pnpm-version }}
         NODE_VERSION: ${{ steps.record-node.outputs.node-version }}
         NODE_SOURCE: ${{ steps.resolve.outputs.node-source }}

@@ -17,8 +17,11 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   `pages-visual.yml`, `pages-visual-deps.yml` and `pages-visual-images.yml`. Org starters are
   `pages-production.yml` and `pages-visual.yml`. Reusable security workflow
   is `security-scan.yml`. Reusable config workflow is `config-read.yml`;
-  composite is `actions/app-config-read`. Reusable app workflow is
-  `app-verify.yml`. This repo's required checks are `self-ci` and `self-test`.
+  composite is `actions/app-config-read`. Reusable app workflows are
+  `app-verify.yml`, `app-image.yml` and `app-image-test.yml`. Reusable deploy
+  workflow is `deploy-services.yml`; composite is `actions/deploy-spool`.
+  Reusable db workflow is `db-deploy-gate.yml`. This repo's required checks
+  are `self-ci` and `self-test`.
 - Never rename a kit's npmjs release workflow file; it is the registered
   Trusted Publisher.
 - Do not store secrets in this repository. Callers pass secrets through the
@@ -60,8 +63,9 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
 - Add a PR's CHANGELOG entry as `changelog.d/<issue>-<slug>.md`
   ([`changelog.d/README.md`](changelog.d/README.md), .github#309), never in
   `CHANGELOG.md`: self-ci fails that unless the PR is a fold.
-- Every workflow sets `NODE_DISABLE_COMPILE_CACHE: "1"` in its top-level `env`,
-  and every step of a composite action in its own `env` (.github#453):
+- Every workflow sets `NODE_DISABLE_COMPILE_CACHE: "1"` and
+  `DISABLE_V8_COMPILE_CACHE: "1"` in its top-level `env`, and every step of a
+  composite action in its own `env` (.github#453, .github#481):
   `node scripts/check-compile-cache.mjs`.
 - Every `pnpm/action-setup` step sets `TMPDIR` to an empty folder in
   `RUNNER_TEMP` (.github#474): `node scripts/check-pnpm-tmpdir.mjs`.

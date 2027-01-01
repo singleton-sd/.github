@@ -87,7 +87,7 @@ test('only a listed project of the same repository deploys, on a push or dispatc
   assert.equal(check({ ...kit, GITHUB_EVENT_NAME: 'workflow_dispatch' }).status, 0);
   for (const [wrong, message] of [
     [{ PROJECT: 'ssd-selftest-a' }, /singleton-sd\/kit-ui may not deploy the Pages project ssd-selftest-a/],
-    [{ PROJECT: 'ssd-kit-ui' }, /may not deploy.*start a new run.*resume_tag/],
+    [{ PROJECT: 'ssd-kit-ui' }, /may not deploy.*start a new run with dry_run off.*resume_tag/],
     [{ GITHUB_REPOSITORY: 'singleton-sd/new' }, /may not deploy/],
     [{ GITHUB_REPOSITORY: 'x-singleton-sd/kit-ui' }, /may not deploy/],
     [{ GITHUB_REPOSITORY: 'singleton-sd/kit.ui' }, /may not deploy/],
@@ -120,6 +120,12 @@ test('the workflow chooses the runner, and checks the project before anything lo
   const deploy = app.slice(app.indexOf('\n  deploy:\n'));
   const check = deploy.indexOf("        if: ${{ !inputs.dry_run }}\n        env:\n          PROJECT: ${{ matrix.project }}\n        run: bash .github-workflows-src/scripts/pages-deploy-app-check-project.sh\n");
   assert.ok(check > 0 && check < deploy.indexOf('actions/azure-oidc-login'));
+  const claims = deploy.indexOf(
+    "      - name: Print this job's OIDC claims\n        run: bash .github-workflows-src/scripts/pages-deploy-app-oidc-claims.sh\n",
+  );
+  assert.ok(claims > 0 && claims < deploy.indexOf('actions/azure-oidc-login'));
+  const claimsStep = deploy.slice(claims, deploy.indexOf('\n      - name: Read the Cloudflare token'));
+  assert.doesNotMatch(claimsStep, /^        if:/m);
   // The project checked is the one deployed.
   const projects = deploy.match(/^ +PROJECT: .*$/gm).map((line) => line.trim());
   assert.ok(projects.length > 1);

@@ -305,16 +305,18 @@ const EXEMPT_SNAPSHOTS = new Map([
     ".github/workflows/pages-deploy.yml:deploy",
     // Re-checked for .github#279: only the create-github-app-token pin moved
     // (v3.4.0 to v3.5.0); the action runs nothing from the workspace. For
-    // .github#453: only NODE_DISABLE_COMPILE_CACHE was added to the env.
-    "64b69b3e777103c9f930010ba1b2749a06c26d2f7ee5879477dafa3f37da5544",
+    // .github#453: only NODE_DISABLE_COMPILE_CACHE was added to the env. For
+    // .github#481: DISABLE_V8_COMPILE_CACHE=1 was added beside it.
+    "1d7baa3ef239f1f728d9512f2b7ed6fea4b30c46fe89214e430e4b5c1bf88b8b",
   ],
   [
     ".github/workflows/db-template-sync.yml:sync",
     // Re-checked for .github#279: only the two create-github-app-token pins
     // moved (v3.4.0 to v3.5.0); the action runs nothing from the workspace. For
     // .github#453: only NODE_DISABLE_COMPILE_CACHE was added to the env. For
-    // .github#484: only the runner changed, with the input that picks it.
-    "9cb855f5eaaf5247ea774b19c00eaab3e6540648813313449e78a006b855e8e3",
+    // .github#484: only the runner changed, with the input that picks it. For
+    // .github#481: DISABLE_V8_COMPILE_CACHE=1 was added beside NODE_DISABLE.
+    "4d83097319ac9b4d1c508520e2a514b0b64ab7067722ad1bfb24c1eb01c8ac2c",
   ],
 ]);
 

@@ -101,13 +101,14 @@ See the README for inputs, secrets, and caller shape.
   fixed one such as 4321) and must not reuse a server that is already
   running (`reuseExistingServer: false`): another job's server could
   otherwise answer its tests.
-- **Regular files only** (.github#341): before "Upload dist", any symlink in
-  `dist_path`, even one that stays inside the workspace, fails the job, and
-  so does a `dist_path` that resolves to the workspace root (for example a
-  symlink to `..`). upload-artifact would upload the symlink's target, such
-  as the caller's source or `.git`. Copy files into the output instead of
-  linking them. `dist_path` may otherwise be a symlink inside the
-  workspace.
+- **Regular files only** (.github#341): before "Upload dist" (or
+  pages-build-app's "Upload build output"), any symlink in `dist_path`, even
+  one that stays inside the workspace, fails the job, and so does a
+  `dist_path` that resolves to the workspace root or to `.git` (for example
+  a symlink to `..` or to `.git`). upload-artifact would upload the
+  symlink's target, such as the caller's source or `.git`. Copy files into
+  the output instead of linking them. `dist_path` may otherwise be a
+  symlink inside the workspace.
 - **Outputs `site_url` and `site_title`**, read from the built
   `index.html`. `site_url` is the `<link rel="canonical">` href; a missing
   link gives an empty output, and an href that is not an absolute `http(s)`
@@ -327,8 +328,9 @@ inputs differ from a marketing site:
     - In the fetch, git uses `https` only. ssh reads the runner user's
       `~/.ssh/config` whatever `HOME` says, and a `ProxyCommand` there would
       run with the token. So a git dependency over ssh fails here.
-    - The whole job runs with `NODE_DISABLE_COMPILE_CACHE=1`, because npm and
-      pnpm load compiled code from `/tmp/node-compile-cache`.
+    - The whole job runs with `NODE_DISABLE_COMPILE_CACHE=1` and
+      `DISABLE_V8_COMPILE_CACHE=1`, because npm, pnpm and Yarn 1 load compiled
+      code from folders under `/tmp`.
     - pnpm is set up in `RUNNER_TEMP`, and the job fails if any parent folder
       holds a `package.json`, `package.json5`, `package.yaml`,
       `pnpm-workspace.yaml` or `node_modules`. npm would install from a parent
@@ -784,8 +786,8 @@ says which repository may deploy which project (#463). The `deploy` job of a
 real deploy checks it before the login and fails for a project that is not
 listed. A new app adds its line there in a reviewed PR; a dry run needs none,
 so a missing line shows only on the first real deploy. After adding it, start
-a new run once `v1` has the line: re-running the failed jobs uses the workflow
-version of the first attempt, with the old list.
+a new run with `dry_run` off once `v1` has the line: re-running the failed
+jobs uses the workflow version of the first attempt, with the old list.
 
 **Runner.** The workflow chooses it, dry runs included. For a private repository
 that is `singleton-home-1` for `plan` and `singleton-token` for `deploy`
@@ -803,7 +805,11 @@ Two jobs, neither runs caller code:
    [`scripts/pages-app-output-check.sh`](../scripts/pages-app-output-check.sh):
    `index.html` at its root, no symlink inside it (.github#323; a backstop,
    since a downloaded artifact holds none), and no `_worker.js` (static files
-   only, ADR-026 D1) unless `functions: true` (below). It then reads the Cloudflare token from
+   only, ADR-026 D1) unless `functions: true` (below). Before the Azure
+   login, and on dry runs too, it prints `sub`, `repository_id`, `ref`,
+   `event_name` and `job_workflow_ref` of this job's GitHub OIDC token
+   (audience `api://AzureADTokenExchange`; never the token or the request
+   token) (.github#531). It then reads the Cloudflare token from
    Key Vault over OIDC (`actions/azure-oidc-login`) and runs
    `wrangler pages deploy` from an empty directory, so no `wrangler.toml` or
    `.env` is read. Before wrangler runs, the job logs out of Azure and
@@ -837,7 +843,7 @@ matches nothing.
 | `token_secret_name` | `cloudflare-pages-api-token` | Pages Edit on one account |
 | `client_id` | `ssd-appconfig-gha-oidc-prod` | Not a secret. That default app **cannot read the token and must never be given access to it**; pass `ssd-gha-pages-deploy-prod` (`12e5d608-a6c7-4a4a-8aaf-c068e14daa48`) for a real deploy (below) |
 | `tenant_id`, `subscription_id` | Singleton tenant and subscription | As `app-config-read`; not secrets |
-| `dry_run` | `false` | Plan, download, check, install wrangler, print the commands; no Azure login, no token, nothing deployed |
+| `dry_run` | `false` | Plan, download, check, install wrangler, print the OIDC claims, print the commands; no Azure login, no Cloudflare token, nothing deployed |
 | `functions` | `false` | Accept the ADR-033 `/api/bff` proxy Function in every listed output (see below) |
 | `newest_release_tag` | `""` | Optional release tag. Set, each project deploys only while it is still the highest `<tag_prefix>X.Y.Z` tag, checked before wrangler or any token; an older one deploys nothing and passes with a notice. Skipped on a `dry_run`, which deploys nothing. `lib-publish.yml`'s Storybook uses it (#173) |
 | `tag_prefix` | `v` | Prefix of the tags compared with `newest_release_tag` |
@@ -901,8 +907,9 @@ an opt-in `functions` input that is off by default:
   if `functions/` is missing, or if the caller's build already wrote
   `_worker.js` or `_routes.json`. It also fails if the build output contains
   a symlink, even one that points inside it (.github#323). With
-  `functions: false`, that check isn't run yet (.github#341);
-  pages-build.yml and pages-build-app-config.yml run their own.
+  `functions: false`, "Refuse symlinks in dist" still runs before the
+  upload (.github#341), the same as pages-build.yml and
+  pages-build-app-config.yml.
 - **`pages-deploy-app.yml` with `functions: true`.** It accepts a
   `_worker.js` directory (with `index.js`) only together with that
   `_routes.json`. Anything else is refused: a single-file `_worker.js`, a

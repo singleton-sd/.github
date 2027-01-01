@@ -144,8 +144,9 @@ assert list(wf["jobs"]) == ["fetch"], list(wf["jobs"])
 job = wf["jobs"]["fetch"]
 assert job["permissions"] == {"contents": "read", "packages": "read"}, job["permissions"]
 # Compiled code an earlier job left in /tmp is not loaded, in any step (.github#446, .github#453).
-assert wf.get("env") == {"NODE_DISABLE_COMPILE_CACHE": "1"} and "env" not in job, (wf.get("env"), job.get("env"))
+assert wf.get("env") == {"NODE_DISABLE_COMPILE_CACHE": "1", "DISABLE_V8_COMPILE_CACHE": "1"} and "env" not in job, (wf.get("env"), job.get("env"))
 assert text.count("NODE_DISABLE_COMPILE_CACHE") == 1 and "NODE_COMPILE_CACHE" not in text, "only the workflow sets it"
+assert text.count("DISABLE_V8_COMPILE_CACHE") == 1, "only the workflow sets Yarn 1's compile cache"
 # Exactly this: skipped on a fork's pull request (#61), and no actor or
 # Dependabot condition, so Dependabot pull requests are not skipped.
 want = ("(github.event_name != 'pull_request' || "

@@ -1,0 +1,103 @@
+# Reusable app image test (area app; .github#528). Callers pin @v1, never
+# @main. Runs the caller's image test script against its built image. A
+# separate workflow, not a job in app-verify.yml: a called job may not ask
+# for more permissions than its caller grants, so a packages: read job
+# there could break callers that grant only contents: read.
+#
+# One job: check out the caller without persisted credentials, then run
+# the caller's script with IMAGE_TEST_REQUIRED=1 so a skipped check fails.
+# Nothing runs on a fork's pull request (#61): no token reaches the script.
+name: App image test
+
+on:
+  workflow_call:
+    inputs:
+      docker_runs_on:
+        description: >-
+          JSON list of runner labels for the image test. Empty (the default)
+          picks singleton-ci-docker ([self-hosted, linux, arm64,
+          singleton-ci-docker]) when the event says the repo is private, and
+          ubuntu-latest otherwise (.github#70). A self-hosted runner must be
+          arm64: on X64, QEMU needs a privileged container, which
+          singleton-ci-docker refuses.
+        type: string
+        default: ""
+      working_directory:
+        description: App directory relative to the repository root
+        type: string
+        default: "."
+      script:
+        description: >-
+          Image test script relative to working_directory, inside the
+          workspace. A skipped check in the script must fail when
+          IMAGE_TEST_REQUIRED=1.
+        type: string
+        default: test/image.test.sh
+
+permissions: {}
+
+# npm, pnpm and Yarn 1 load no compiled code that an earlier job left in
+# /tmp (#453, #481).
+env:
+  NODE_DISABLE_COMPILE_CACHE: "1"
+  DISABLE_V8_COMPILE_CACHE: "1"
+
+jobs:
+  image-test:
+    name: image-test
+    # Never for a fork's pull request, whatever the event (#61).
+    if: ${{ github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ fromJSON((inputs.docker_runs_on != '' && inputs.docker_runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","arm64","singleton-ci-docker"]' || '["ubuntu-latest"]'))) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      # The caller's script must not see the helper checkout, and repo code
+      # could rewrite it, so keep a copy outside the workspace and drop it.
+      - name: Run image test
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          SCRIPT: ${{ inputs.script }}
+          IMAGE_TEST_REQUIRED: "1"
+          # No token on a fork's pull request (#61): its script could read
+          # it, whatever the caller grants. The job if: already skips a
+          # fork; this keeps the token off the script if that if: is removed.
+          NODE_AUTH_TOKEN: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && github.token || '' }}
+        run: |
+          set -euo pipefail
+          src="${GITHUB_WORKSPACE}/.github-workflows-src"
+          cp -a "${src}" "${RUNNER_TEMP}/github-workflows-src"
+          rm -rf "${src}"
+          bash "${RUNNER_TEMP}/github-workflows-src/scripts/app-image-test-run.sh"
+
+      - name: Job summary
+        if: ${{ always() }}
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          SCRIPT: ${{ inputs.script }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## app-image-test"
+            echo
+            echo "- Workflow ref: \`${WORKFLOW_REF}\`"
+            echo "- Workflow SHA: \`${WORKFLOW_SHA}\` (caller \`${GITHUB_SHA}\`)"
+            echo "- Script: \`${SCRIPT}\`"
+            echo "- working_directory: \`${WORKING_DIRECTORY}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
