@@ -222,6 +222,8 @@ test("commandStarts reads only the start of each command", () => {
   ]);
   // A line with [[ or ]] (a test or a regex) is not read.
   assert.deepEqual(commandStarts("[[ a || b ]] && c\nif [[ $l =~ [[:space:]]npm|pnpm ]]; then :; fi\n([[ a || npm == b ]])\nd"), ["d"]);
+  // POSIX [[:class:]] in a ${var//[[:space:],]/} expansion is not a [[ test.
+  assert.ok(commandStarts('if [ -n "${X//[[:space:],]/}" ]; then\nnode a\nfi').some((c) => /^\s*node a/.test(c)));
   assert.deepEqual(commandStarts("if [[ -n $a ||\n  npm == $b ]]; then :; fi\ne"), ["e"]);
   assert.deepEqual(commandStarts('if [[ -n "$a" ||\n      npm == "$b" ||\n      -z "$c" ]]; then :; fi\ne'), ["e"]);
   // A function definition and its body are not read, up to the } line that closes it.
@@ -273,6 +275,10 @@ test("scriptCalls follows only bash, sh, source, . or ./ and a literal repo path
   assert.deepEqual(scriptCalls('bash "$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)/scripts/a.sh"', "composite"), ["a.sh"]);
   assert.deepEqual(scriptCalls('bash "${GITHUB_ACTION_PATH}/../../scripts/a.sh"', "composite"), ["a.sh"]);
   assert.deepEqual(scriptCalls('bash "${{ github.action_path }}/../../scripts/a.sh"', "composite"), ["a.sh"]);
+  assert.deepEqual(scriptCalls('bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/a.sh"', "composite"), ["a.sh"]);
+  assert.deepEqual(scriptCalls('bash --norc --noprofile "${GITHUB_ACTION_PATH}/../../scripts/a.sh"', "composite"), ["a.sh"]);
+  assert.deepEqual(scriptCalls('bash --noprofile "${GITHUB_ACTION_PATH}/../../scripts/a.sh"', "composite"), ["a.sh"]);
+  assert.deepEqual(scriptCalls('bash --noprofile --norc -e "${GITHUB_ACTION_PATH}/../../scripts/a.sh"', "composite"), []);
   // Round 3 (#160): REPO_ROOT not set from GITHUB_ACTION_PATH in the step,
   // set again, or in a workflow step (it may be the caller's tree), and the
   // action paths in a workflow step, are not followed.
@@ -592,7 +598,8 @@ test(">| is a redirection, so its target is not read as a command (#189)", () =>
 
 test("remote refs to this repo's actions are read as the local action", () => {
   const w = wf([{ name: "Config", uses: "singleton-sd/.github/actions/app-config-read@v1" }]);
-  assert.deepEqual(nodeBeforeSetup(w, ROOT), [{ job: "j", step: "Config", command: "node (in actions/app-config-read)", warning: true }]);
+  const acr = "node (in scripts/app-config-read-keys.sh) (in actions/app-config-read)";
+  assert.deepEqual(nodeBeforeSetup(w, ROOT), [{ job: "j", step: "Config", command: acr, warning: true }]);
   assert.deepEqual(nodeBeforeSetup(wf([{ uses: SETUP }, { uses: "singleton-sd/.github/actions/app-config-read@v1" }]), ROOT), []);
   // npm-publish runs npm through scripts/npm-publish.sh.
   assert.deepEqual(nodeBeforeSetup(wf([{ name: "Pub", uses: "singleton-sd/.github/actions/npm-publish@v1.2.3" }]), ROOT), [
@@ -603,9 +610,10 @@ test("remote refs to this repo's actions are read as the local action", () => {
   assert.equal(nodeBeforeSetup(wf([{ uses: "Singleton-SD/.github/actions/app-config-read@v1" }]), ROOT).length, 1);
   // Only the owner and repo match in any case, not the path.
   assert.deepEqual(nodeBeforeSetup(wf([{ uses: "./ACTIONS/app-config-read" }]), ROOT), []);
-  // A local ref to the same composite is found directly: a failure, not a warning.
+  // A local ref to the same composite: node is only in the followed script
+  // (bash --noprofile --norc of keys.sh), so a warning, not a failure.
   assert.deepEqual(nodeBeforeSetup(wf([{ name: "L", uses: "./.github-workflows-src/actions/app-config-read" }]), ROOT), [
-    { job: "j", step: "L", command: "node (in actions/app-config-read)" },
+    { job: "j", step: "L", command: acr, warning: true },
   ]);
   // Another owner's or repo's action is not this repo's.
   assert.deepEqual(nodeBeforeSetup(wf([{ uses: "other/.github/actions/app-config-read@v1" }]), ROOT), []);
@@ -651,7 +659,7 @@ test("CLI warns, and passes, on a followed script or remote ref; fails on a dire
   logged.length = 0;
   writeFileSync(file, job("      - uses: singleton-sd/.github/actions/app-config-read@v1\n"));
   assert.equal(main(["--root", ROOT, file]), 0);
-  assert.match(logged.join("\n"), /::warning file=.*node \(in actions\/app-config-read\)/);
+  assert.match(logged.join("\n"), /::warning file=.*node \(in scripts\/app-config-read-keys\.sh\) \(in actions\/app-config-read\)/);
   logged.length = 0;
   writeFileSync(file, job(`      - uses: ${SETUP}\n      - run: bash .github-workflows-src/scripts/npm-publish.sh\n`));
   assert.equal(main(["--root", ROOT, file]), 0);

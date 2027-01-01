@@ -12,11 +12,11 @@ trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
 python3 -I - "$ROOT" "$T" <<'PY' || fail "could not read the action or workflows"
-import re, sys, textwrap
+import re, shutil, sys, textwrap
 root, out = sys.argv[1:]
 text = open(f"{root}/actions/app-config-read/action.yml").read()
-for name in ("store", "count"):
-    found = re.findall(rf"# BEGIN app-config-read-{name}\n(.*?)\n *# END app-config-read-{name}", text, re.S)
+for name, rel in (("store", "scripts/app-config-read-store.sh"), ("count", "scripts/app-config-read-count.sh")):
+    found = re.findall(rf"# BEGIN app-config-read-{name}\n(.*?)\n *# END app-config-read-{name}", open(f"{root}/{rel}").read(), re.S)
     if len(found) != 1:
         sys.exit(f"expected one app-config-read-{name} block, found {len(found)}")
     open(f"{out}/{name}.sh", "w").write("set -euo pipefail\n" + textwrap.dedent(found[0]) + "\n")
@@ -59,10 +59,8 @@ if "\n          endpoint: ${{ inputs.endpoint }}\n" not in read:
 if re.search(r"^        (if|continue-on-error):", read, re.M):
     sys.exit("config-read: the read step must always run and always count")
 # Whole step scripts, run below with an az stub.
-for step, name in (("Read App Configuration keys", "read"), ("Log out of Azure", "logout")):
-    script = runs.split(f"- name: {step}\n", 1)[1].split("\n      run: |\n", 1)[1]
-    script = re.split(r"\n\n?    (?:- |# )", script, maxsplit=1)[0]
-    open(f"{out}/{name}-step.sh", "w").write(textwrap.dedent(script) + "\n")
+shutil.copy(f"{root}/scripts/app-config-read-keys.sh", f"{out}/read-step.sh")
+shutil.copy(f"{root}/scripts/app-config-read-logout.sh", f"{out}/logout-step.sh")
 # One Azure session, the action's own (.github#208, #220): in the job's temp
 # folder for the login, the read and the logout, and signed out right after
 # the read, also when that fails. With login: false none of it applies.
