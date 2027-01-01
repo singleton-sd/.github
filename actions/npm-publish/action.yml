@@ -55,6 +55,8 @@ outputs:
     description: packed tarball filename (empty when skipped)
     value: ${{ steps.publish.outputs.tarball }}
 
+# Every run: is one call of a reviewed script, with values only in env:
+# (.github#440 step 3). scripts/npm-publish-action.test.sh runs them.
 runs:
   using: composite
   steps:
@@ -68,10 +70,7 @@ runs:
         GH_TOKEN: ${{ github.token }}
         REPOSITORY: ${{ github.repository }}
         DRY_RUN: ${{ inputs.dry_run }}
-      run: |
-        set -euo pipefail
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        bash "${REPO_ROOT}/scripts/npm-publish-visibility.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/npm-publish-visibility.sh"
 
     - name: Guard
       id: guard
@@ -81,10 +80,7 @@ runs:
         DISABLE_V8_COMPILE_CACHE: "1"
         WORKING_DIRECTORY: ${{ inputs.working_directory }}
         PACKAGE_DIR: ${{ inputs.package_dir }}
-      run: |
-        set -euo pipefail
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        bash "${REPO_ROOT}/scripts/npm-publish-guard.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/npm-publish-guard.sh"
 
     - name: Pack and publish
       id: publish
@@ -99,10 +95,7 @@ runs:
         NAME: ${{ steps.guard.outputs.name }}
         VERSION: ${{ steps.guard.outputs.version }}
         PACKAGE_DIR_RESOLVED: ${{ steps.guard.outputs.package-dir }}
-      run: |
-        set -euo pipefail
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        bash "${REPO_ROOT}/scripts/npm-publish.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/npm-publish.sh"
 
     - name: Write job summary
       shell: bash
@@ -120,41 +113,4 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         WORKFLOW_REF: ${{ github.workflow_ref }}
         HEAD_SHA: ${{ github.sha }}
-      run: |
-        set -euo pipefail
-        if [ -z "${GITHUB_STEP_SUMMARY:-}" ]; then
-          echo "::error::GITHUB_STEP_SUMMARY is not set."
-          exit 1
-        fi
-        action_ref="${ACTION_REF:-}"
-        if [ -z "$action_ref" ]; then
-          action_ref_display="(empty; local path, see action_path)"
-        else
-          action_ref_display="$action_ref"
-        fi
-        tarball_display="${TARBALL:-n/a}"
-        integrity_display="${INTEGRITY:-n/a}"
-        if [ "${PUBLISHED}" = true ]; then
-          published_display="yes"
-        else
-          published_display="no"
-        fi
-        {
-          echo "## npm-publish"
-          echo
-          echo "- package: \`${PKG_NAME}\`"
-          echo "- version: \`${PKG_VERSION}\`"
-          echo "- tarball: \`${tarball_display}\`"
-          echo "- integrity: \`${integrity_display}\`"
-          echo "- published: ${published_display}"
-          if [ "${SKIP}" = true ]; then
-            echo "- skipped: already published"
-          elif [ -n "${REASON}" ]; then
-            echo "- reason: \`${REASON}\`"
-          fi
-          echo "- action_ref: \`${action_ref_display}\`"
-          echo "- action_path: \`${ACTION_PATH}\`"
-          echo "- workflow_ref: \`${WORKFLOW_REF}\`"
-          echo "- sha: \`${HEAD_SHA}\`"
-          echo
-        } >> "$GITHUB_STEP_SUMMARY"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/npm-publish-summary.sh"
