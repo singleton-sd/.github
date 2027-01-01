@@ -1531,6 +1531,28 @@ BUILTINS = {
     "shift", "unset", "export", "readonly", "local", "declare", "typeset", "read", "wait", "kill", "shopt",
     "umask", "ulimit", "getopts", "let", "jobs", "disown", "times", "pwd", "type", "cd", "pushd", "popd",
 }
+
+
+def wrapped_words(words):
+    """Drop leading `command`/`builtin` so later builtin checks see printf/read/unset (engineering#902)."""
+    while words and words[0].lit in ("command", "builtin"):
+        i = 1
+        if words[0].lit == "command":
+            while i < len(words) and words[i].lit in ("-p", "--"):
+                i += 1
+        elif i < len(words) and words[i].lit == "-n":
+            i += 1
+        if i >= len(words) or (words[i].lit or "-").startswith("-"):
+            return words
+        words = words[i:]
+    return words
+
+
+def scalar_name(lit):
+    """`NAME` or `NAME[0]` → `NAME`. A quoted subscript still names that variable (engineering#902)."""
+    if not lit:
+        return ""
+    return re.split(r"[\[=]", lit, 1)[0]
 # Tools that read and print data, each with the options it may take: (short flags with no value, short options
 # that take one, long options). Any other option fails, so an option that runs a program (sort
 # --compress-program, tar --to-command) or writes a file the check does not follow cannot pass. Positional
@@ -1941,29 +1963,53 @@ class State:
         self.cwds = [cwd] * len(cmds)  # until the cwd pass below sets them
         self.assigned = {}
         for c in cmds:
-            words = c.assigns + ([w for w in c.words[1:] if c.words[0].lit in ("local", "export", "declare", "typeset", "readonly")] if c.words else [])
+            ws = wrapped_words(c.words)
+            head = ws[0].lit if ws else None
+            words = c.assigns + ([w for w in ws[1:] if head in ("local", "export", "declare", "typeset", "readonly")] if ws else [])
             for w in words:
                 m = re.match(r"^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=", w.raw)
                 if m:
                     self.assigned.setdefault(m.group(1), []).append(w.raw[m.end():] if w.lit is None or not w.raw.endswith("=") else w.raw[m.end():])
-            if c.words and c.words[0].lit in ("read", "mapfile", "readarray", "getopts"):
-                for w in c.words[1:]:
+            if head in ("read", "mapfile", "readarray", "getopts"):
+                for w in ws[1:]:
                     if w.lit and re.fullmatch(r"[A-Za-z_]\w*", w.lit):
                         self.assigned.setdefault(w.lit, []).append(None)
-            if c.words and c.words[0].lit == "printf" and len(c.words) > 2 and c.words[1].lit == "-v":
-                self.assigned.setdefault(c.words[2].lit or "", []).append(None)
-        # names a builtin sets to a value the check does not read: read, mapfile, getopts, printf -v, unset
+            if head == "printf" and len(ws) > 2 and ws[1].lit == "-v":
+                self.assigned.setdefault(ws[2].lit or "", []).append(None)
+            if head == "unset":
+                for w in ws[1:]:
+                    name = scalar_name(w.lit)
+                    if name and not (w.lit or "").startswith("-"):
+                        self.assigned.setdefault(name, []).append(None)
+            if head == "wait":
+                k = 1
+                while k < len(ws):
+                    if ws[k].lit == "-p" and k + 1 < len(ws):
+                        self.assigned.setdefault(scalar_name(ws[k + 1].lit) or "", []).append(None)
+                        k += 2
+                        continue
+                    k += 1
+        # names a builtin sets to a value the check does not read: read, mapfile, getopts, printf -v, unset, wait -p
         self.set_by_builtin = set()
         for c in cmds:
-            head = c.words[0].lit if c.words else None
-            if head == "printf" and len(c.words) > 2 and c.words[1].lit == "-v":
-                self.set_by_builtin.add(c.words[2].lit)
+            ws = wrapped_words(c.words)
+            head = ws[0].lit if ws else None
+            if head == "printf" and len(ws) > 2 and ws[1].lit == "-v":
+                self.set_by_builtin.add(ws[2].lit)
             elif head in ("read", "mapfile", "readarray", "getopts", "unset"):
-                for w in c.words[1:]:
+                for w in ws[1:]:
                     name = re.match(r"^([A-Za-z_]\w*)", w.lit or "")
                     if w.lit is None or name:
                         self.set_by_builtin.add(name.group(1) if name else None)
-            for w in c.assigns + (c.words[1:] if head in ("local", "declare", "typeset", "export", "readonly") else []):
+            elif head == "wait":
+                k = 1
+                while k < len(ws):
+                    if ws[k].lit == "-p" and k + 1 < len(ws):
+                        self.set_by_builtin.add(scalar_name(ws[k + 1].lit) or ws[k + 1].lit)
+                        k += 2
+                        continue
+                    k += 1
+            for w in c.assigns + (ws[1:] if head in ("local", "declare", "typeset", "export", "readonly") else []):
                 m = re.match(r"^([A-Za-z_]\w*)\[", w.raw)
                 if m:
                     self.set_by_builtin.add(m.group(1))  # NAME[i]=…: an element set apart from NAME=( … )
@@ -1986,10 +2032,11 @@ class State:
             if c.sub_path != stack[-1][0]:
                 stack.append((c.sub_path, here))
             self.cwds.append(here)
-            head = c.words[0].lit if c.words else None
+            ws = wrapped_words(c.words)
+            head = ws[0].lit if ws else None
             if head in ("cd", "pushd", "popd"):
-                target = c.words[1] if len(c.words) > 1 else None
-                if head == "cd" and target is not None and len(c.words) == 2 and not (c.func or c.in_loop or c.in_cond):
+                target = ws[1] if len(ws) > 1 else None
+                if head == "cd" and target is not None and len(ws) == 2 and not (c.func or c.in_loop or c.in_cond):
                     here = self.dir_of(target, here)
                 else:
                     here = None
@@ -1997,8 +2044,8 @@ class State:
                     pass  # restored when the subshell ends
                 elif c.in_sub:
                     stack = [(p, None) for p, _ in stack]  # a cd the check cannot scope: unknown after it too
-            elif head in ("source", ".") or (c.words and c.words[0].raw in RUNS_ARGS):
-                path = self.resolve(c.words[1], here) if head in ("source", ".") and len(c.words) > 1 else None
+            elif head in ("source", ".") or (ws and ws[0].raw in RUNS_ARGS):
+                path = self.resolve(ws[1], here) if head in ("source", ".") and len(ws) > 1 else None
                 # kept only when the file cannot move it: no cd, pushd, popd or nested source in it
                 if path is None or re.search(r"\b(?:cd|pushd|popd|source|eval)\b|(?:^|[;&|({]|then|do|else)\s*\.\s", open(path, encoding="utf-8", errors="replace").read(), re.M):
                     here = None
@@ -2017,22 +2064,31 @@ class State:
         path, base = raw, "cwd"
         if len(path) >= 2 and path[0] == path[-1] and path[0] in "\"'":
             path = path[1:-1]
+        # Strip one variable prefix only (engineering#902). Joining $GITHUB_WORKSPACE with $R
+        # (the action root) is two prefixes: bash concatenates two absolute paths; the check
+        # used to keep only scripts/NAME.
         # in a local action's step, and the scripts it runs: the action is actions/<name> in the checkout
         # (scan_steps), so this is scripts/NAME. Anywhere else the variable is not set.
         m = re.fullmatch(r"\$(?:\{GITHUB_ACTION_PATH\}|GITHUB_ACTION_PATH)/\.\./\.\./(scripts/[\w-][\w.-]*)", path)
         if m and self.ctx.in_action:
             return m.group(1), "root"
+        stripped = False
         for prefix in ("${GITHUB_WORKSPACE}/", "$GITHUB_WORKSPACE/", "${{ github.workspace }}/"):
             if path.startswith(prefix):
-                path, base = path[len(prefix):], "root"
-        for prefix in ('$(dirname "$0")/', '$(dirname "${BASH_SOURCE[0]}")/', '"$(dirname "$0")"/', '"$(dirname "${BASH_SOURCE[0]}")"/'):
-            if path.startswith(prefix):
-                path, base = path[len(prefix):], "script"
-        m = re.match(r'^"?\$\{?([A-Za-z_]\w*)\}?"?/', path)
-        if m and self.is_script_dir(m.group(1)):
-            path, base = path[m.end():], "script"
-        elif m and self.is_root_dir(m.group(1)):
-            path, base = path[m.end():], "root"
+                path, base, stripped = path[len(prefix):], "root", True
+                break
+        if not stripped:
+            for prefix in ('$(dirname "$0")/', '$(dirname "${BASH_SOURCE[0]}")/', '"$(dirname "$0")"/', '"$(dirname "${BASH_SOURCE[0]}")"/'):
+                if path.startswith(prefix):
+                    path, base, stripped = path[len(prefix):], "script", True
+                    break
+        if not stripped:
+            m = re.match(r'^"?\$\{?([A-Za-z_]\w*)\}?"?/', path)
+            if m and self.is_script_dir(m.group(1)):
+                path, base, stripped = path[m.end():], "script", True
+            elif m and self.is_root_dir(m.group(1)):
+                path, base, stripped = path[m.end():], "root", True
+        # Literal checkout folder, not a second variable prefix.
         if path.startswith(".github-workflows-src/"):
             path, base = path[len(".github-workflows-src/"):], "root"
         while path.startswith("./"):
@@ -2069,13 +2125,16 @@ class State:
         start = {"root": self.ctx.root, "script": self.script_dir, "cwd": cwd}[base]
         if start is None:
             return None
-        full = os.path.normpath(os.path.join(start, path))
+        # Do not normpath before realpath: `inside/link/../../scripts` collapses to `scripts` as text,
+        # while the kernel follows `link` first (engineering#902).
+        full = os.path.join(start, path)
         root = os.path.realpath(self.ctx.root)
-        if not (full + os.sep).startswith(root + os.sep):
+        collapsed = os.path.normpath(full)
+        if not (collapsed + os.sep).startswith(root + os.sep) and collapsed != root:
             return None
         # the real path, so a run and a write through different symlinks still meet
         real = os.path.realpath(full)
-        if not (real + os.sep).startswith(root + os.sep):
+        if not (real + os.sep).startswith(root + os.sep) and real != root:
             return None
         if must_exist and not os.path.isfile(real):
             return None
@@ -2225,10 +2284,20 @@ class State:
         for w in c.assigns:
             self.check_assign(w, prefix=c.words[0].lit if c.words else None)
         self.check_arith(c)
-        if c.words and c.words[0].lit in ("read", "mapfile", "readarray", "getopts", "printf"):
-            for w in c.words[1:]:
-                if w.lit is not None and re.fullmatch(r"[A-Za-z_]\w*", w.lit) and DANGER.match(w.lit) and (c.words[0].lit != "printf" or len(c.words) > 2 and c.words[1].lit == "-v" and w is c.words[2]):
-                    self.fail(f"sets {w.lit} with {c.words[0].lit}, which changes what commands load or run")
+        ws = wrapped_words(c.words)
+        head = ws[0].lit if ws else None
+        name_words = []
+        if head in ("read", "mapfile", "readarray"):
+            name_words = [w for w in ws[1:] if w.lit and not w.lit.startswith("-")]
+        elif head == "getopts" and len(ws) > 2:
+            name_words = [ws[2]]
+        elif head == "printf" and len(ws) > 2 and ws[1].lit == "-v":
+            name_words = [ws[2]]
+        elif head == "wait":
+            name_words = [ws[i + 1] for i, w in enumerate(ws[:-1]) if w.lit == "-p"]
+        for w in name_words:
+            if w.lit is not None and re.fullmatch(r"[A-Za-z_]\w*", w.lit) and DANGER.match(w.lit):
+                self.fail(f"sets {w.lit} with {head}, which changes what commands load or run")
         for op, fd, target, body in c.redirs:
             if op in ("<", "<>") and fd in ("1", "2"):
                 self.fail(f"binds descriptor {fd} to {target.raw} for reading; /dev/stdout or /dev/stderr would then write it")
@@ -2281,7 +2350,8 @@ class State:
         return out
 
     def check_arith(self, c):
-        head = c.words[0].lit if c.words else None
+        words = wrapped_words(c.words)
+        head = words[0].lit if words else None
         # forms that evaluate a value as code: $[ ], ${x@P}, ${!x} (but ${!a[@]} and ${!prefix*}), and a name
         # given to -v/-R (a[$(cmd)] in it runs)
         for w in c.assigns + c.words + c.arrays + [r[2] for r in c.redirs]:
@@ -2295,7 +2365,7 @@ class State:
                 if not re.fullmatch(r"[A-Za-z_]\w*(?:\[[@*]\]|[@*])", m.group(1)):
                     self.fail(f"uses an indirect expansion ${{!{m.group(1)}}}, which evaluates a name read at run time")
                     return
-        ws = c.arrays if head == "[[" else c.words if head in ("test", "[") else []
+        ws = c.arrays if head == "[[" else words if head in ("test", "[") else []
         for k, w in enumerate(ws[:-1]):
             if w.lit in ("-v", "-R") and (ws[k + 1].lit is None or "[" in ws[k + 1].lit):
                 self.fail(f"tests {w.lit} {ws[k + 1].raw}: bash evaluates a subscript in the name as arithmetic")
@@ -2305,21 +2375,23 @@ class State:
         if head in ("read", "mapfile", "readarray"):
             valued = "adinNptu" if head == "read" else "dnOsuCc"
             k = 1
-            while k < len(c.words):
-                a = c.words[k].lit
+            while k < len(words):
+                a = words[k].lit
                 if a is not None and a.startswith("-") and len(a) > 1:
                     if a[-1] in valued:
                         k += 1  # its value
                     k += 1
                     continue
-                names.append(c.words[k])
+                names.append(words[k])
                 k += 1
-        elif head == "getopts" and len(c.words) > 2:
-            names.append(c.words[2])
-        elif head == "printf" and len(c.words) > 2 and c.words[1].lit == "-v":
-            names.append(c.words[2])
+        elif head == "getopts" and len(words) > 2:
+            names.append(words[2])
+        elif head == "printf" and len(words) > 2 and words[1].lit == "-v":
+            names.append(words[2])
         elif head == "unset":
-            names = [w for w in c.words[1:] if not (w.lit or "").startswith("-")]
+            names = [w for w in words[1:] if not (w.lit or "").startswith("-")]
+        elif head == "wait":
+            names = [words[i + 1] for i, w in enumerate(words[:-1]) if w.lit == "-p"]
         for w in names:
             if w.lit is None or not re.fullmatch(r"[A-Za-z_]\w*(?:\[\d+\])?", w.lit):
                 self.fail(f"gives {head} the name {w.raw}, which the check cannot read (a subscript in it is arithmetic)")
@@ -2328,12 +2400,14 @@ class State:
         # from the current folder (HOME likewise turns ~/… paths into /…, and the two folder names the check
         # reads as this repository, $NAME/… into /…). So do local/declare NAME with no
         # value, export -n and declare +x. Unsetting other names (GIT_ASKPASS, the OIDC names) only removes.
-        flags = "".join((w.lit or "") for w in c.words[1:] if (w.lit or "").startswith(("-", "+")))
+        # RUNNER_TEMP: a later docker -v "$RUNNER_TEMP/…" mount then follows an empty prefix (engineering#902).
+        flags = "".join((w.lit or "") for w in words[1:] if (w.lit or "").startswith(("-", "+")))
         if head == "unset" or (head == "export" and "n" in flags) or \
                 head in ("declare", "typeset", "local"):
-            for w in c.words[1:]:
-                name = (w.lit or "").split("=", 1)[0]
-                if (w.lit or "").startswith(("-", "+")) or name not in ("PATH", "HOME", "GITHUB_ACTION_PATH", "GITHUB_WORKSPACE"):
+            for w in words[1:]:
+                name = scalar_name(w.lit)
+                if (w.lit or "").startswith(("-", "+")) or name not in (
+                        "PATH", "HOME", "GITHUB_ACTION_PATH", "GITHUB_WORKSPACE", "RUNNER_TEMP"):
                     continue
                 if head in ("declare", "typeset", "local") and "=" in (w.lit or w.raw) and "+x" not in flags:
                     continue  # NAME=value: check_assign reads it
@@ -2342,12 +2416,12 @@ class State:
         if head == "let":
             self.fail("runs let, which evaluates its words as arithmetic; use (( )) on numbers")
             return
-        if head in ("declare", "typeset", "local") and any(w.lit and re.fullmatch(r"-\w*i\w*", w.lit) for w in c.words[1:]):
+        if head in ("declare", "typeset", "local") and any(w.lit and re.fullmatch(r"-\w*i\w*", w.lit) for w in words[1:]):
             self.fail(f"runs {head} -i, which evaluates every value set later as arithmetic")
             return
         # a subscript in a name these builtins take is evaluated as arithmetic too
         if head in ("unset", "test", "[", "printf", "read", "declare", "local", "export", "readonly", "typeset"):
-            for w in c.words[1:]:
+            for w in words[1:]:
                 if re.match(r"""['"]?[A-Za-z_]\w*\[[^\]]*[$`]""", w.raw):
                     self.fail(f"passes {w.raw} to {head}: bash evaluates the subscript as arithmetic")
                     return
@@ -2578,9 +2652,16 @@ class State:
         head = words[0]
         nm = re.fullmatch(r"(.*)/node_modules/\.bin/([\w.-]+)", (head.lit if head.lit is not None else head.raw).strip('"'))
         if nm:
-            prefix, _ = self.strip_prefix(nm.group(1))
-            # a $ that is left names a folder the check does not know; normpath would drop it before a ..
-            known = "$" not in prefix and "$" not in (head.lit or "").replace("${{ github.workspace }}", "")
+            prefix, base = self.strip_prefix(nm.group(1) or ".")
+            # a $ that is left names a folder the check does not know; normpath would drop ~/.. before a ..
+            known = ("$" not in prefix and "~" not in prefix
+                     and "$" not in (head.lit or "").replace("${{ github.workspace }}", "")
+                     and "~" not in (head.lit or ""))
+            if base == "cwd":
+                if cwd is None:
+                    self.fail(f"runs {head.raw}, a node_modules tool after a cd the check cannot follow")
+                    return
+                prefix = os.path.join(os.path.relpath(cwd, self.ctx.root) if os.path.isabs(cwd) else cwd, prefix)
             prefix = os.path.normpath(prefix)
             if known and prefix in self.ctx.npm_ci and os.path.isfile(os.path.join(self.ctx.root, prefix, "package-lock.json")):
                 self.ctx.runs.append((os.path.join(prefix, "package-lock.json"), self.where))
@@ -2646,13 +2727,18 @@ class State:
     def cmd_command(self, c, words, cwd):
         if len(words) >= 2 and words[1].lit in ("-v", "-V"):
             return
-        i = 1
-        while i < len(words) and words[i].lit in ("-p", "--"):
-            i += 1
-        if i >= len(words) or (words[i].lit or "-").startswith("-"):
+        rest = wrapped_words(words)
+        if rest is words:
             self.fail("runs command in a form the check cannot read")
             return
-        self.command(c, words[i:], cwd)
+        self.command(c, rest, cwd)
+
+    def cmd_builtin(self, c, words, cwd):
+        rest = wrapped_words(words)
+        if rest is words:
+            self.fail("runs builtin in a form the check cannot read")
+            return
+        self.command(c, rest, cwd)
 
     def cmd_trap(self, c, words, cwd):
         if len(words) < 2 or words[1].lit in ("-", "", "-p", "-l"):
@@ -2890,10 +2976,15 @@ class State:
             return
         if from_tokens[1:2] == ["ci"]:
             prefix = from_tokens[from_tokens.index("--prefix") + 1] if "--prefix" in from_tokens else "."
-            p, _ = self.strip_prefix(prefix)
-            if "$" in p or "$" in prefix.replace("${{ github.workspace }}", ""):
-                self.fail(f"runs npm ci in {prefix}, a folder name with a $ in it")
+            p, base = self.strip_prefix(prefix)
+            if "$" in p or "~" in p or "$" in prefix.replace("${{ github.workspace }}", "") or "~" in prefix:
+                self.fail(f"runs npm ci in {prefix}, a folder name with a $ or ~ in it")
                 return
+            if base == "cwd":
+                if cwd is None:
+                    self.fail(f"runs npm ci after a cd the check cannot follow")
+                    return
+                p = os.path.join(os.path.relpath(cwd, self.ctx.root) if os.path.isabs(cwd) else cwd, p)
             self.ctx.npm_ci.add(os.path.normpath(p))
             # npm reads its config and the lock from the prefix: a step that writes them changes what npm runs
             for name in (".npmrc", "package.json", "package-lock.json", "npm-shrinkwrap.json"):
