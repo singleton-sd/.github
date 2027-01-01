@@ -1467,7 +1467,7 @@ DANGER_NAMES = re.compile(
     r"^(?:IFS|POSIXLY_CORRECT|AZURE_CONFIG_DIR|SSL_CERT_\w+|NODE_EXTRA_CA_CERTS|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|NODE_TLS_\w+"
     r"|(?:HTTPS?|ALL|NO)_PROXY|(?:https?|all|no)_proxy|"
     r"PATH|BASH_ENV|ENV|BASHOPTS|SHELLOPTS|PS4|PROMPT_COMMAND|CDPATH|GLOBIGNORE|LD_\w+|DYLD_\w+"
-    r"|NODE_OPTIONS|NODE_PATH|PYTHON\w*|PERL5\w*|PERLLIB|RUBYOPT|RUBYLIB|GCONV_PATH"
+    r"|NODE_OPTIONS|NODE_PATH|DISABLE_V8_COMPILE_CACHE|PYTHON\w*|PERL5\w*|PERLLIB|RUBYOPT|RUBYLIB|GCONV_PATH"
     # git reads many GIT_* names (GIT_ALLOW_PROTOCOL, GIT_TRACE=FILE, GIT_SEQUENCE_EDITOR, …): only these pass
     r"|GIT_(?!CONFIG_COUNT$|CONFIG_KEY_\d+$|CONFIG_VALUE_\d+$|TERMINAL_PROMPT$|CEILING_DIRECTORIES$|AUTH_TOKEN$"
     r"|(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)$|HTTP_LOW_SPEED_(?:LIMIT|TIME)$|LFS_SKIP_SMUDGE$)\w+|SSH_ASKPASS|EDITOR|VISUAL|PAGER|BROWSER|(?i:npm_config_)(?!(?i:registry|cache|loglevel|audit|fund|provenance|access|tag|dry_run|yes|fetch_retries|fetch_timeout|fetch_retry_\w+)$)\w+"
@@ -1599,7 +1599,7 @@ GIT_NEUTRAL = {("core.hookspath", "/dev/null"), ("core.fsmonitor", "false"), ("c
 # there): ${{ runner.temp }}/NAME, or that path only when the action logs in itself
 AZ_DIR = re.compile(r"\$\{\{\s*runner\.temp\s*\}\}/[\w.-]+|\$\{?RUNNER_TEMP\}?/[\w.-]+|\"\$\{?RUNNER_TEMP\}?/[\w.-]+\""
                     r"|\$\{\{ inputs\.login == 'true' && format\('\{0\}/[\w.-]+', runner\.temp\) \|\| '' \}\}")
-ENV_NEUTRAL = {("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no"), ("YARN_IGNORE_PATH", "1"), ("LC_ALL", "C"), ("LANG", "C"), ("NODE_DISABLE_COMPILE_CACHE", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_SYSTEM", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1"),
+ENV_NEUTRAL = {("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no"), ("YARN_IGNORE_PATH", "1"), ("LC_ALL", "C"), ("LANG", "C"), ("NODE_DISABLE_COMPILE_CACHE", "1"), ("DISABLE_V8_COMPILE_CACHE", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_SYSTEM", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1"),
                ("GIT_CONFIG_NOSYSTEM", "true"), ("GIT_TEMPLATE_DIR", ""), ("GIT_PAGER", "cat"), ("PAGER", "cat")}
 
 

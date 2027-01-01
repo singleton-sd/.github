@@ -32,9 +32,9 @@ jobs:
         uses: singleton-sd/.github/actions/setup-pnpm-node@v1
 ```
 
-On a reused self-hosted runner, also set `NODE_DISABLE_COMPILE_CACHE: "1"` in
-the workflow's `env`: this action turns Node's compile cache off for its own
-steps only (#453).
+On a reused self-hosted runner, also set `NODE_DISABLE_COMPILE_CACHE: "1"` and
+`DISABLE_V8_COMPILE_CACHE: "1"` in the workflow's `env`: this action turns
+Node's and Yarn 1's compile caches off for its own steps only (#453, #481).
 
 Pin `@v1` (or an immutable `@v1.x.y`). Only this repository's `self-test.yml`
 uses the local `./actions/setup-pnpm-node` path.
