@@ -15,7 +15,7 @@ and python files and local composite actions it runs) with a strict bash reader,
    function or script (a function or script that runs its arguments has each call's arguments read as a
    command). Paths may start with $GITHUB_WORKSPACE/, ${{ github.workspace }}/, .github-workflows-src/
    or the script's own directory ($(dirname "$0")/, SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"), and in
-   a local action's step with $GITHUB_ACTION_PATH/../../, which is this repository's root.
+   a local action's step a script may be called as $GITHUB_ACTION_PATH/../../scripts/NAME.
 3. The allowlist. Builtins that run nothing (echo, printf, test, read, set, export, local, …) and tools
    that only read or write data, each with the options TOOL_OPTS lists for it (any other option fails,
    so sort --compress-program, tar --to-command or cp -tDIR cannot pass); a non-literal word passed to a
@@ -2013,17 +2013,17 @@ class State:
     def strip_prefix(self, raw):
         """(path text, base) for a word naming a repo path: a literal relative path, or one after
         $GITHUB_WORKSPACE, ${{ github.workspace }}, .github-workflows-src/, the script's own directory or, in
-        a local action, $GITHUB_ACTION_PATH/../../."""
+        a local action, $GITHUB_ACTION_PATH/../../scripts/NAME (one name in scripts/, nothing added before it)."""
         path, base = raw, "cwd"
         if len(path) >= 2 and path[0] == path[-1] and path[0] in "\"'":
             path = path[1:-1]
+        # in a local action's step, and the scripts it runs: the action is actions/<name> in the checkout
+        # (scan_steps), so this is scripts/NAME. Anywhere else the variable is not set.
+        m = re.fullmatch(r"\$(?:\{GITHUB_ACTION_PATH\}|GITHUB_ACTION_PATH)/\.\./\.\./(scripts/[\w-][\w.-]*)", path)
+        if m and self.ctx.in_action:
+            return m.group(1), "root"
         for prefix in ("${GITHUB_WORKSPACE}/", "$GITHUB_WORKSPACE/", "${{ github.workspace }}/"):
             if path.startswith(prefix):
-                path, base = path[len(prefix):], "root"
-        # in a local action's step, and the scripts it runs: the action is actions/<name> in the checkout
-        # (scan_steps), so this is the root. Anywhere else the variable is not set. Only at the start of the path.
-        for prefix in ("${GITHUB_ACTION_PATH}/../../", "$GITHUB_ACTION_PATH/../../"):
-            if base == "cwd" and self.ctx.in_action and path.startswith(prefix):
                 path, base = path[len(prefix):], "root"
         for prefix in ('$(dirname "$0")/', '$(dirname "${BASH_SOURCE[0]}")/', '"$(dirname "$0")"/', '"$(dirname "${BASH_SOURCE[0]}")"/'):
             if path.startswith(prefix):
@@ -2579,8 +2579,10 @@ class State:
         nm = re.fullmatch(r"(.*)/node_modules/\.bin/([\w.-]+)", (head.lit if head.lit is not None else head.raw).strip('"'))
         if nm:
             prefix, _ = self.strip_prefix(nm.group(1))
+            # a $ that is left names a folder the check does not know; normpath would drop it before a ..
+            known = "$" not in prefix and "$" not in (head.lit or "").replace("${{ github.workspace }}", "")
             prefix = os.path.normpath(prefix)
-            if prefix in self.ctx.npm_ci and os.path.isfile(os.path.join(self.ctx.root, prefix, "package-lock.json")):
+            if known and prefix in self.ctx.npm_ci and os.path.isfile(os.path.join(self.ctx.root, prefix, "package-lock.json")):
                 self.ctx.runs.append((os.path.join(prefix, "package-lock.json"), self.where))
                 return
             self.fail(f"runs {head.raw}, a node_modules tool no npm ci --ignore-scripts --prefix in this job installs")
@@ -2889,6 +2891,9 @@ class State:
         if from_tokens[1:2] == ["ci"]:
             prefix = from_tokens[from_tokens.index("--prefix") + 1] if "--prefix" in from_tokens else "."
             p, _ = self.strip_prefix(prefix)
+            if "$" in p or "$" in prefix.replace("${{ github.workspace }}", ""):
+                self.fail(f"runs npm ci in {prefix}, a folder name with a $ in it")
+                return
             self.ctx.npm_ci.add(os.path.normpath(p))
             # npm reads its config and the lock from the prefix: a step that writes them changes what npm runs
             for name in (".npmrc", "package.json", "package-lock.json", "npm-shrinkwrap.json"):

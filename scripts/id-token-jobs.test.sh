@@ -272,6 +272,13 @@ path_action direct-local '|
         f() { local GITHUB_ACTION_PATH; bash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"; }
         f'
 path_action direct-joined 'bash "${GITHUB_WORKSPACE}/${GITHUB_ACTION_PATH}/../../scripts/build.sh"'
+path_action direct-twice '|
+        R="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
+        bash "${GITHUB_ACTION_PATH}/../../$R/scripts/build.sh"'
+path_action direct-nested 'bash "${GITHUB_ACTION_PATH}/../../.github-workflows-src/scripts/build.sh"'
+path_action direct-cd '|
+        cd "${GITHUB_ACTION_PATH}/../../scripts"
+        bash build.sh'
 path_action direct-inner 'bash scripts/inner.sh'
 path_action direct-inner-cd 'bash scripts/inner-cd.sh'
 # shellcheck disable=SC2016 # the scripts' own variables
@@ -297,6 +304,9 @@ for steps in \
   '      - uses: ./actions/direct-quoted-cd' \
   '      - uses: ./actions/direct-unset' \
   '      - uses: ./actions/direct-joined' \
+  '      - uses: ./actions/direct-twice' \
+  '      - uses: ./actions/direct-nested' \
+  '      - uses: ./actions/direct-cd' \
   '      - uses: ./actions/direct-local' \
   $'      - run: |\n          cd \'${GITHUB_WORKSPACE}/scripts\' || true\n          bash build.sh' \
   $'      - run: |\n          unset GITHUB_WORKSPACE\n          bash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
@@ -870,6 +880,9 @@ for steps in \
   $'      - run: ./"missing-tool"' \
   $'      - env:\n          TOOL: echo\n        run: TOOL="npx evil"; $TOOL' \
   $'      - env:\n          TOOL: echo\n        run: TOOL="npx evil"; eval "$TOOL"' \
+  $'      - run: npm ci --ignore-scripts --prefix tools\n      - run: |\n          X="${RUNNER_TEMP}/a"\n          "${X}/../tools/node_modules/.bin/wrangler" --version' \
+  $'      - run: npm ci --ignore-scripts --prefix tools\n      - run: |\n          \'${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler\' --version' \
+  $'      - run: npm ci --ignore-scripts --prefix \'${GITHUB_WORKSPACE}/tools\'\n      - run: tools/node_modules/.bin/wrangler --version' \
   $'      - run: |\n          npm ci --ignore-scripts --prefix tools\n          git clone https://example.com/x tools/node_modules\n          tools/node_modules/.bin/evil' \
   $'      - run: tools/node_modules/.bin/evil' \
   $'      - run: |\n          tar -C r6 -xzf a.tgz\n          ./r6/deploy.sh' \
