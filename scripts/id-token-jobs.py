@@ -14,7 +14,8 @@ and python files and local composite actions it runs) with a strict bash reader,
    variable, $( ), glob or partly expanded word in command position fails; so does "$@" outside a
    function or script (a function or script that runs its arguments has each call's arguments read as a
    command). Paths may start with $GITHUB_WORKSPACE/, ${{ github.workspace }}/, .github-workflows-src/
-   or the script's own directory ($(dirname "$0")/, SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)").
+   or the script's own directory ($(dirname "$0")/, SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"), and in
+   a local action's step a script may be called as $GITHUB_ACTION_PATH/../../scripts/NAME.
 3. The allowlist. Builtins that run nothing (echo, printf, test, read, set, export, local, …) and tools
    that only read or write data, each with the options TOOL_OPTS lists for it (any other option fails,
    so sort --compress-program, tar --to-command or cp -tDIR cannot pass); a non-literal word passed to a
@@ -1811,6 +1812,7 @@ class Ctx:
     mount flags, the npm ci --prefix dirs, and files already read."""
 
     def __init__(self, root, findings):
+        self.in_action = False  # reading a local action's step (scan_steps)
         self.root, self.findings = root, findings
         self.runs, self.writes = [], []
         self.symlink = self.mount = False
@@ -2010,10 +2012,16 @@ class State:
     # --- paths ---------------------------------------------------------------------------------------------
     def strip_prefix(self, raw):
         """(path text, base) for a word naming a repo path: a literal relative path, or one after
-        $GITHUB_WORKSPACE, ${{ github.workspace }}, .github-workflows-src/ or the script's own directory."""
+        $GITHUB_WORKSPACE, ${{ github.workspace }}, .github-workflows-src/, the script's own directory or, in
+        a local action, $GITHUB_ACTION_PATH/../../scripts/NAME (one name in scripts/, nothing added before it)."""
         path, base = raw, "cwd"
         if len(path) >= 2 and path[0] == path[-1] and path[0] in "\"'":
             path = path[1:-1]
+        # in a local action's step, and the scripts it runs: the action is actions/<name> in the checkout
+        # (scan_steps), so this is scripts/NAME. Anywhere else the variable is not set.
+        m = re.fullmatch(r"\$(?:\{GITHUB_ACTION_PATH\}|GITHUB_ACTION_PATH)/\.\./\.\./(scripts/[\w-][\w.-]*)", path)
+        if m and self.ctx.in_action:
+            return m.group(1), "root"
         for prefix in ("${GITHUB_WORKSPACE}/", "$GITHUB_WORKSPACE/", "${{ github.workspace }}/"):
             if path.startswith(prefix):
                 path, base = path[len(prefix):], "root"
@@ -2031,6 +2039,15 @@ class State:
             path = path[2:]
         return path, base
 
+    def word_path(self, word):
+        """strip_prefix of a word. A $ in its literal text is quoted or escaped: the shell looks for a name with
+        a $ in it, so the prefix stays and the callers refuse the path."""
+        if word.lit is None:
+            return self.strip_prefix(word.raw)
+        if "$" in word.lit.replace("${{ github.workspace }}", ""):
+            return word.lit, "cwd"
+        return self.strip_prefix(word.lit)
+
     def is_script_dir(self, name):
         vals = self.assigned.get(name) or []
         pat = re.compile(r'^"\$\(cd "\$\(dirname "(?:\$0|\$\{BASH_SOURCE\[0\]\})"\)" && pwd\)"$')
@@ -2040,15 +2057,13 @@ class State:
         """REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)" in a local action under actions/<name>."""
         vals = self.assigned.get(name) or []
         pat = re.compile(r'^"\$\(cd "\$\{?GITHUB_ACTION_PATH\}?/\.\./\.\." && pwd\)"$')
-        return bool(vals) and all(v is not None and pat.match(v) for v in vals)
+        return self.ctx.in_action and bool(vals) and all(v is not None and pat.match(v) for v in vals)
 
     def resolve(self, word, cwd=None, must_exist=True):
         """The absolute path of a repo file a word names, or None."""
         if word.subs and not re.search(r'\$\(dirname "(?:\$0|\$\{BASH_SOURCE\[0\]\})"\)', word.raw):
             return None
-        path, base = self.strip_prefix(word.raw)
-        if word.lit is not None:
-            path, base = self.strip_prefix(word.lit)
+        path, base = self.word_path(word)
         if re.search(r"[$`\"'\\*?\[]", path) or path.startswith(("/", "~")) or not path:
             return None
         start = {"root": self.ctx.root, "script": self.script_dir, "cwd": cwd}[base]
@@ -2069,7 +2084,7 @@ class State:
     def dir_of(self, word, here):
         if word.lit is not None and word.lit in ("-", "~"):
             return None
-        path, base = self.strip_prefix(word.lit if word.lit is not None else word.raw)
+        path, base = self.word_path(word)
         if re.search(r"[$`\"'\\*?\[]", path) or path.startswith(("/", "~")):
             return None
         start = {"root": self.ctx.root, "script": self.script_dir, "cwd": here}[base]
@@ -2310,14 +2325,15 @@ class State:
                 self.fail(f"gives {head} the name {w.raw}, which the check cannot read (a subscript in it is arithmetic)")
                 return
         # unsetting PATH changes lookup as setting it does: with PATH unset or empty, bash runs a bare command
-        # from the current folder (HOME likewise turns ~/… paths into /…). So do local/declare NAME with no
+        # from the current folder (HOME likewise turns ~/… paths into /…, and the two folder names the check
+        # reads as this repository, $NAME/… into /…). So do local/declare NAME with no
         # value, export -n and declare +x. Unsetting other names (GIT_ASKPASS, the OIDC names) only removes.
         flags = "".join((w.lit or "") for w in c.words[1:] if (w.lit or "").startswith(("-", "+")))
         if head == "unset" or (head == "export" and "n" in flags) or \
                 head in ("declare", "typeset", "local"):
             for w in c.words[1:]:
                 name = (w.lit or "").split("=", 1)[0]
-                if (w.lit or "").startswith(("-", "+")) or name not in ("PATH", "HOME"):
+                if (w.lit or "").startswith(("-", "+")) or name not in ("PATH", "HOME", "GITHUB_ACTION_PATH", "GITHUB_WORKSPACE"):
                     continue
                 if head in ("declare", "typeset", "local") and "=" in (w.lit or w.raw) and "+x" not in flags:
                     continue  # NAME=value: check_assign reads it
@@ -2563,8 +2579,10 @@ class State:
         nm = re.fullmatch(r"(.*)/node_modules/\.bin/([\w.-]+)", (head.lit if head.lit is not None else head.raw).strip('"'))
         if nm:
             prefix, _ = self.strip_prefix(nm.group(1))
+            # a $ that is left names a folder the check does not know; normpath would drop it before a ..
+            known = "$" not in prefix and "$" not in (head.lit or "").replace("${{ github.workspace }}", "")
             prefix = os.path.normpath(prefix)
-            if prefix in self.ctx.npm_ci and os.path.isfile(os.path.join(self.ctx.root, prefix, "package-lock.json")):
+            if known and prefix in self.ctx.npm_ci and os.path.isfile(os.path.join(self.ctx.root, prefix, "package-lock.json")):
                 self.ctx.runs.append((os.path.join(prefix, "package-lock.json"), self.where))
                 return
             self.fail(f"runs {head.raw}, a node_modules tool no npm ci --ignore-scripts --prefix in this job installs")
@@ -2873,6 +2891,9 @@ class State:
         if from_tokens[1:2] == ["ci"]:
             prefix = from_tokens[from_tokens.index("--prefix") + 1] if "--prefix" in from_tokens else "."
             p, _ = self.strip_prefix(prefix)
+            if "$" in p or "$" in prefix.replace("${{ github.workspace }}", ""):
+                self.fail(f"runs npm ci in {prefix}, a folder name with a $ in it")
+                return
             self.ctx.npm_ci.add(os.path.normpath(p))
             # npm reads its config and the lock from the prefix: a step that writes them changes what npm runs
             for name in (".npmrc", "package.json", "package-lock.json", "npm-shrinkwrap.json"):
@@ -3649,7 +3670,7 @@ def scan_file(ctx, path, where, cwd, env, runner, parse_=None, unreadable_=None,
             ctx.fail(rel, f"its #! line ({first!r}) names sh, which runs dash on ubuntu runners: dash reads shell text differently from bash (the check reads bash), so use bash")
             return {}, False
     key = (path, lang, cwd if lang in ("shell", "python") else None, tuple(sorted((str(k), str(v)) for k, v in env.items())) if lang == "shell" else (),
-           argv_key if lang == "python" else ())
+           argv_key if lang == "python" else (), ctx.in_action)  # in_action: $GITHUB_ACTION_PATH is a root only there
     if key in ctx.seen and lang != "python":  # python: each run's arguments place its writes
         return ctx.seen[key]
     ctx.seen[key] = ({}, False)
@@ -3821,6 +3842,7 @@ def scan_steps(ctx, steps, env, where, cwd, depth=0, job_shell=""):
             for expr in re.findall(r"\$\{\{\s*(.*?)\s*\}\}", str(step["run"]), re.S):
                 if expr not in ("github.workspace", "runner.temp"):
                     ctx.fail(swhere, f"pastes ${{{{ {expr} }}}} into its run: text; pass it in env: and use \"$NAME\"")
+            ctx.in_action = depth > 0
             check_text(ctx, str(step["run"]), f"{swhere} (run)", scwd, None, senv)
         if uses.startswith("./"):
             m = re.match(r"^\./(?:\.github-workflows-src/)?(actions/[A-Za-z0-9_-]+)/?$", uses)
@@ -3831,6 +3853,10 @@ def scan_steps(ctx, steps, env, where, cwd, depth=0, job_shell=""):
                         action = os.path.join(ctx.root, m.group(1), name)
             if action is None:
                 ctx.fail(swhere, f"local action {uses} cannot be resolved")
+                continue
+            if os.path.realpath(os.path.dirname(action)) != os.path.join(os.path.realpath(ctx.root), m.group(1)):
+                # the kernel follows a symlink before it applies .., so $GITHUB_ACTION_PATH/../.. is another folder
+                ctx.fail(swhere, f"local action {uses} is a symlink, so the check cannot tell which files it runs")
                 continue
             if depth >= 5:
                 ctx.fail(swhere, f"local action {uses} is nested deeper than the check follows")

@@ -1,0 +1,1 @@
+- **`actions/azure-oidc-login` only calls scripts** (.github#525, .github#440): each of its `run:` steps is one call of a script in `scripts/`, with no shell text in `action.yml`. The inputs, messages, exported names and job summary are the same. The check of `key-vault-name` and `secrets` has a step of its own in the log.

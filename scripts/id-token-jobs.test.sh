@@ -249,6 +249,80 @@ for steps in \
   echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
 
+# .github#440 step 3: an action's step calls a script by the action's own path. The script is read like any other.
+# path_action <name> <run line>
+path_action() {
+  mkdir -p "$T/actions/$1"
+  printf 'name: %s\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: %s\n' "$1" "$2" >"$T/actions/$1/action.yml"
+}
+path_action direct 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/build.sh"'
+path_action direct-plain 'bash --noprofile --norc "$GITHUB_ACTION_PATH/../../scripts/build.sh"'
+path_action direct-bad 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/fetch.sh"'
+path_action direct-missing 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/none.sh"'
+path_action direct-up 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../../scripts/build.sh"'
+path_action direct-quoted "|
+        bash '\${GITHUB_ACTION_PATH}/../../scripts/build.sh'"
+path_action direct-quoted-cd "|
+        cd '\${GITHUB_ACTION_PATH}/../../scripts' || true
+        bash build.sh"
+path_action direct-unset '|
+        unset GITHUB_ACTION_PATH
+        bash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"'
+path_action direct-local '|
+        f() { local GITHUB_ACTION_PATH; bash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"; }
+        f'
+path_action direct-joined 'bash "${GITHUB_WORKSPACE}/${GITHUB_ACTION_PATH}/../../scripts/build.sh"'
+path_action direct-twice '|
+        R="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
+        bash "${GITHUB_ACTION_PATH}/../../$R/scripts/build.sh"'
+path_action direct-nested 'bash "${GITHUB_ACTION_PATH}/../../.github-workflows-src/scripts/build.sh"'
+path_action direct-cd '|
+        cd "${GITHUB_ACTION_PATH}/../../scripts"
+        bash build.sh'
+path_action direct-inner 'bash scripts/inner.sh'
+path_action direct-inner-cd 'bash scripts/inner-cd.sh'
+# shellcheck disable=SC2016 # the scripts' own variables
+printf '#!/usr/bin/env bash\nbash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"\n' >"$T/scripts/inner.sh"
+# shellcheck disable=SC2016
+printf '#!/usr/bin/env bash\nR="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"\nbash "${R}/scripts/build.sh"\n' >"$T/scripts/inner-cd.sh"
+mkdir -p "$T/tools/deep"
+cp -r "$T/actions/direct" "$T/tools/deep/linked"
+ln -s ../tools/deep/linked "$T/actions/direct-linked"
+path_action direct-one 'bash --noprofile --norc "${GITHUB_ACTION_PATH}/../scripts/build.sh"'
+for name in direct direct-plain direct-inner direct-inner-cd; do
+  uses_job "      - uses: ./actions/$name"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused: $name: $(cat "$T/out")"
+  echo "OK accepted: actions/$name"
+done
+for steps in \
+  '      - uses: ./actions/direct-bad' \
+  '      - uses: ./actions/direct-missing' \
+  '      - uses: ./actions/direct-up' \
+  '      - uses: ./actions/direct-one' \
+  '      - uses: ./actions/direct-quoted' \
+  '      - uses: ./actions/direct-linked' \
+  '      - uses: ./actions/direct-quoted-cd' \
+  '      - uses: ./actions/direct-unset' \
+  '      - uses: ./actions/direct-joined' \
+  '      - uses: ./actions/direct-twice' \
+  '      - uses: ./actions/direct-nested' \
+  '      - uses: ./actions/direct-cd' \
+  '      - uses: ./actions/direct-local' \
+  $'      - run: |\n          cd \'${GITHUB_WORKSPACE}/scripts\' || true\n          bash build.sh' \
+  $'      - run: |\n          unset GITHUB_WORKSPACE\n          bash "${GITHUB_WORKSPACE}/scripts/build.sh"' \
+  '      - run: bash scripts/inner.sh' \
+  '      - run: bash scripts/inner-cd.sh' \
+  $'      - uses: ./actions/direct-inner\n      - run: bash scripts/inner.sh' \
+  $'      - uses: ./actions/direct-inner-cd\n      - run: bash scripts/inner-cd.sh' \
+  "      - run: bash '\${GITHUB_WORKSPACE}/scripts/build.sh'" \
+  '      - run: bash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
+  $'      - uses: ./actions/direct\n      - run: bash "${GITHUB_ACTION_PATH}/../../scripts/build.sh"' \
+  $'      - run: echo x > scripts/build.sh\n      - uses: ./actions/direct'; do
+  uses_job "$steps"
+  if python3 "$CHECK" "$T" "$T/u.yml" >/dev/null 2>&1; then fail "accepted: ${steps}"; fi
+  echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+
 # Fixture workflows for shell:, defaults, composites, docker:// and inheritance.
 cat >"$T/shell.yml" <<'YAML'
 on: push
@@ -806,6 +880,9 @@ for steps in \
   $'      - run: ./"missing-tool"' \
   $'      - env:\n          TOOL: echo\n        run: TOOL="npx evil"; $TOOL' \
   $'      - env:\n          TOOL: echo\n        run: TOOL="npx evil"; eval "$TOOL"' \
+  $'      - run: npm ci --ignore-scripts --prefix tools\n      - run: |\n          X="${RUNNER_TEMP}/a"\n          "${X}/../tools/node_modules/.bin/wrangler" --version' \
+  $'      - run: npm ci --ignore-scripts --prefix tools\n      - run: |\n          \'${GITHUB_WORKSPACE}/tools/node_modules/.bin/wrangler\' --version' \
+  $'      - run: npm ci --ignore-scripts --prefix \'${GITHUB_WORKSPACE}/tools\'\n      - run: tools/node_modules/.bin/wrangler --version' \
   $'      - run: |\n          npm ci --ignore-scripts --prefix tools\n          git clone https://example.com/x tools/node_modules\n          tools/node_modules/.bin/evil' \
   $'      - run: tools/node_modules/.bin/evil' \
   $'      - run: |\n          tar -C r6 -xzf a.tgz\n          ./r6/deploy.sh' \

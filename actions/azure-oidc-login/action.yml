@@ -30,29 +30,24 @@ inputs:
     required: false
     default: ""
 
+# Every run: is one call of a reviewed script, with values only in env:
+# (.github#440 step 3). scripts/azure-oidc-login.test.sh runs them.
 runs:
   using: composite
   steps:
-    - name: Guard OIDC-only login
+    - name: Check the Key Vault inputs
       shell: bash
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
         KEY_VAULT_NAME: ${{ inputs.key-vault-name }}
         AZURE_OIDC_SECRETS: ${{ inputs.secrets }}
-      run: |
-        set -euo pipefail
-        kv="${KEY_VAULT_NAME:-}"
-        secs="${AZURE_OIDC_SECRETS:-}"
-        kv="${kv#"${kv%%[![:space:]]*}"}"
-        kv="${kv%"${kv##*[![:space:]]}"}"
-        secs="${secs#"${secs%%[![:space:]]*}"}"
-        secs="${secs%"${secs##*[![:space:]]}"}"
-        if { [ -n "$kv" ] && [ -z "$secs" ]; } || { [ -z "$kv" ] && [ -n "$secs" ]; }; then
-          echo "::error::key-vault-name and secrets must both be set or both be omitted."
-          exit 1
-        fi
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        bash "${REPO_ROOT}/scripts/azure-oidc-guard.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/azure-oidc-inputs.sh"
+
+    - name: Guard OIDC-only login
+      shell: bash
+      env:
+        NODE_DISABLE_COMPILE_CACHE: "1"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/azure-oidc-guard.sh"
 
     - name: Log in to Azure with OIDC
       env:
@@ -70,10 +65,7 @@ runs:
         NODE_DISABLE_COMPILE_CACHE: "1"
         KEY_VAULT_NAME: ${{ inputs.key-vault-name }}
         AZURE_OIDC_SECRETS: ${{ inputs.secrets }}
-      run: |
-        set -euo pipefail
-        REPO_ROOT="$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)"
-        bash "${REPO_ROOT}/scripts/azure-kv-read.sh"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/azure-kv-read.sh"
 
     - name: Write OIDC job summary
       shell: bash
@@ -84,23 +76,4 @@ runs:
         WORKFLOW_REF: ${{ github.workflow_ref }}
         HEAD_SHA: ${{ github.sha }}
         RUN_ID: ${{ github.run_id }}
-      run: |
-        set -euo pipefail
-        if [ -z "${GITHUB_STEP_SUMMARY:-}" ]; then
-          echo "::error::GITHUB_STEP_SUMMARY is not set."
-          exit 1
-        fi
-        utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        {
-          if [ -z "${AZURE_OIDC_SECRETS:-}" ]; then
-            echo "## Azure OIDC login"
-            echo
-            echo "No Key Vault secrets were requested."
-            echo
-          fi
-          echo "- workflow_ref: \`${WORKFLOW_REF}\`"
-          echo "- sha: \`${HEAD_SHA}\`"
-          echo "- run id: \`${RUN_ID}\`"
-          echo "- utc: \`${utc}\`"
-          echo
-        } >> "$GITHUB_STEP_SUMMARY"
+      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/azure-oidc-summary.sh"

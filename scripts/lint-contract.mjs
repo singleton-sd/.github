@@ -1333,7 +1333,17 @@ function lintReusableWorkflow(rel, raw, loaded, root, errors) {
   }
 }
 
-function lintCompositeAction(rel, raw, loaded, errors) {
+/** The text of the scripts/ files an action's steps call by its own path (.github#440 step 3). */
+function calledScripts(root, loaded) {
+  const steps = loaded?.runs?.steps;
+  return (Array.isArray(steps) ? steps : []).flatMap((step) => {
+    const call = /^bash --noprofile --norc "\$\{GITHUB_ACTION_PATH\}\/\.\.\/\.\.\/(scripts\/[a-z-]+\.sh)"$/.exec(String(step?.run ?? "").trim());
+    const file = call && join(root, call[1]);
+    return file && existsSync(file) ? [readFileSync(file, "utf8")] : [];
+  });
+}
+
+function lintCompositeAction(root, rel, raw, loaded, errors) {
   const inherit = [];
   findSecretsInherit(loaded, inherit);
   if (inherit.length > 0) {
@@ -1358,7 +1368,7 @@ function lintCompositeAction(rel, raw, loaded, errors) {
       errors.push(`${rel}: input '${name}' must have a default`);
     }
   }
-  if (!hasJobSummary(raw)) {
+  if (![raw, ...calledScripts(root, loaded)].some(hasJobSummary)) {
     errors.push(`${rel}: job summary must include the workflow ref and SHA`);
   }
 }
@@ -1570,7 +1580,7 @@ export function lintRepo(root, options = {}) {
     if (reusable) {
       lintReusableWorkflow(rel, raw, loaded, root, errors);
     } else if (composite) {
-      lintCompositeAction(rel, raw, loaded, errors);
+      lintCompositeAction(root, rel, raw, loaded, errors);
     } else if (selfWf) {
       lintSelfWorkflow(rel, loaded, errors);
     }
