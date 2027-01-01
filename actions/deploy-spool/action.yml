@@ -78,4 +78,6 @@ runs:
         ACTION_REF: ${{ github.action_ref }}
         WORKFLOW_REF: ${{ github.workflow_ref }}
         HEAD_SHA: ${{ github.sha }}
-      run: bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/deploy-spool.sh"
+      # exec: replace the composite bash so a cancel reaches python (then
+      # deploy-spool.sh execs python3 -I).
+      run: exec bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/deploy-spool.sh"

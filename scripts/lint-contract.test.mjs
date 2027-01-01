@@ -905,6 +905,17 @@ test("#440: an action's job summary may be in a script it calls", () => {
   };
   assert.deepEqual(lint('echo "- workflow_ref: $WORKFLOW_REF, $HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"\n'), []);
   assert.equal(lint("echo nothing\n").length, 1);
+  const execLine = '      run: exec bash --noprofile --norc "${GITHUB_ACTION_PATH}/../../scripts/summary.sh"\n';
+  const lintExec = (script) => {
+    const root = mkdtempSync(join(tmpdir(), "lint-contract-summary-exec-"));
+    writeCompositePin(root, AZURE_PIN);
+    const action = join(root, "actions/azure-oidc-login/action.yml");
+    const text = readFileSync(action, "utf8");
+    writeFileSync(action, text.slice(0, text.indexOf("      run: |")) + execLine);
+    write(root, "scripts/summary.sh", script);
+    return lintRepo(root).errors.filter((error) => error.includes("job summary"));
+  };
+  assert.deepEqual(lintExec('echo "- workflow_ref: $WORKFLOW_REF, $HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"\n'), []);
 });
 
 test("Dependabot-style drop of a composite-only pin passes", () => {

@@ -39,7 +39,7 @@ fail() { echo "FAIL $1"; cat "$T/out" "$T/summary"; exit 1; }
 python3 -I - "$ACTION/action.yml" <<'PY'
 import re, sys, yaml
 steps = yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]
-form = re.compile(r'bash --noprofile --norc "\$\{GITHUB_ACTION_PATH\}/\.\./\.\./scripts/[a-z-]+\.sh"')
+form = re.compile(r'exec bash --noprofile --norc "\$\{GITHUB_ACTION_PATH\}/\.\./\.\./scripts/[a-z-]+\.sh"')
 bad = [s["name"] for s in steps if "run" in s and not form.fullmatch(s["run"])]
 if bad:
     sys.exit(f"FAIL not one call of a script: {bad}")
