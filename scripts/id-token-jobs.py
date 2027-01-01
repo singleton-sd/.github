@@ -1599,8 +1599,15 @@ GIT_NEUTRAL = {("core.hookspath", "/dev/null"), ("core.fsmonitor", "false"), ("c
 # there): ${{ runner.temp }}/NAME, or that path only when the action logs in itself
 AZ_DIR = re.compile(r"\$\{\{\s*runner\.temp\s*\}\}/[\w.-]+|\$\{?RUNNER_TEMP\}?/[\w.-]+|\"\$\{?RUNNER_TEMP\}?/[\w.-]+\""
                     r"|\$\{\{ inputs\.login == 'true' && format\('\{0\}/[\w.-]+', runner\.temp\) \|\| '' \}\}")
+# pnpm/action-setup may set TMPDIR to one of these folders in RUNNER_TEMP
+# (.github#474). Any other TMPDIR still fails. The shared folder is first;
+# pages-visual-deps.yml keeps the name it already uses (#446).
+PNPM_SETUP_TMPDIR = "${{ runner.temp }}/pnpm-setup-tmp"
+VISUAL_DEPS_TMPDIR = "${{ runner.temp }}/visual-deps-tmp"
+PNPM_TMPDIR_OK = (PNPM_SETUP_TMPDIR, VISUAL_DEPS_TMPDIR)
 ENV_NEUTRAL = {("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no"), ("YARN_IGNORE_PATH", "1"), ("LC_ALL", "C"), ("LANG", "C"), ("NODE_DISABLE_COMPILE_CACHE", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_SYSTEM", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1"),
-               ("GIT_CONFIG_NOSYSTEM", "true"), ("GIT_TEMPLATE_DIR", ""), ("GIT_PAGER", "cat"), ("PAGER", "cat")}
+               ("GIT_CONFIG_NOSYSTEM", "true"), ("GIT_TEMPLATE_DIR", ""), ("GIT_PAGER", "cat"), ("PAGER", "cat"),
+               *(("TMPDIR", folder) for folder in PNPM_TMPDIR_OK)}
 
 
 # git settings that only change data, names or messages; any other key fails (diff.external, trailer.*.command,
@@ -3802,6 +3809,14 @@ def scan_steps(ctx, steps, env, where, cwd, depth=0, job_shell=""):
             scwd = None
         uses = str(step.get("uses") or "")
         given = step.get("with") if isinstance(step.get("with"), dict) else {}
+        if re.match(r"^pnpm/action-setup@", uses, re.I):
+            tmp = "" if own.get("TMPDIR") is None else str(own.get("TMPDIR"))
+            if tmp not in PNPM_TMPDIR_OK:
+                ctx.fail(
+                    swhere,
+                    "pnpm/action-setup must set TMPDIR to "
+                    f"{PNPM_SETUP_TMPDIR} so pnpm self-update does not read /tmp (.github#474)",
+                )
         if uses.startswith("docker://"):
             ctx.fail(swhere, f"uses a container action ({uses}), which gets the OIDC request variables")
         elif uses and not uses.startswith("./"):

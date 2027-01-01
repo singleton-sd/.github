@@ -83,11 +83,25 @@ runs:
         set -euo pipefail
         bash "$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)/scripts/setup-pnpm-node-resolve.sh"
 
+    - name: Prepare pnpm temp folder
+      shell: bash
+      env:
+        NODE_DISABLE_COMPILE_CACHE: "1"
+      run: |
+        set -euo pipefail
+        bash "$(cd "${GITHUB_ACTION_PATH}/../.." && pwd)/scripts/pnpm-setup-tmp.sh"
+
     - name: Set up pnpm
       env:
         NODE_DISABLE_COMPILE_CACHE: "1"
+        # Not /tmp, where pnpm self-update would read a leftover project or
+        # workspace (.github#474).
+        TMPDIR: ${{ runner.temp }}/pnpm-setup-tmp
       uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       with:
+        # Not the default ~/setup-pnpm: concurrent jobs on a reused runner
+        # share that folder (.github#474).
+        dest: ${{ runner.temp }}/pnpm-setup
         package_json_file: ${{ steps.resolve.outputs.package-json }}
         run_install: false
 

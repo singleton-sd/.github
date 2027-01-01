@@ -10,6 +10,7 @@ Composite action that installs pnpm from `package.json#packageManager` and
 Node from the version file, `.nvmrc` by default (or the default in
 [`docs/versions.md`](versions.md)).
 Callers pin `@v1`. There is no `version` input and no other override.
+`Set up pnpm` uses a `TMPDIR` of its own in `RUNNER_TEMP` (#474).
 
 ### Inputs
 

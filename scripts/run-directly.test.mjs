@@ -50,6 +50,7 @@ for (const script of [
   "changelog-fold.mjs",
   "check-caller-contract.mjs",
   "check-compile-cache.mjs",
+  "check-pnpm-tmpdir.mjs",
   "check-node-setup.mjs",
   "check-runner-policy.mjs",
   "gitleaks-log-opts.mjs",

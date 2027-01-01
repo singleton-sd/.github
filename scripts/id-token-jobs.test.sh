@@ -2174,4 +2174,25 @@ for steps in \
   grep -q "::error::" "$T/out" || fail "no finding text for: ${steps}"
   echo "OK refused: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
 done
+
+# .github#474: pnpm/action-setup must set TMPDIR to the empty folder in
+# RUNNER_TEMP; that exact value is the only TMPDIR ENV_NEUTRAL allows.
+PNPM_SETUP='pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115'
+uses_job $'      - name: Set up pnpm\n        uses: '"$PNPM_SETUP"$'\n        with:\n          run_install: false'
+if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted pnpm/action-setup without TMPDIR"; fi
+grep -q "step 'Set up pnpm'" "$T/out" || fail "missing TMPDIR must name the step: $(cat "$T/out")"
+grep -q "TMPDIR" "$T/out" || fail "missing TMPDIR must mention TMPDIR: $(cat "$T/out")"
+echo "OK refused: pnpm/action-setup without TMPDIR, named the step"
+uses_job $'      - name: Set up pnpm\n        env:\n          TMPDIR: ${{ runner.temp }}/other\n        uses: '"$PNPM_SETUP"$'\n        with:\n          run_install: false'
+if python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1; then fail "accepted pnpm/action-setup with another TMPDIR"; fi
+echo "OK refused: pnpm/action-setup TMPDIR not the allowed folder"
+for steps in \
+  $'      - name: Set up pnpm\n        env:\n          TMPDIR: ${{ runner.temp }}/pnpm-setup-tmp\n        uses: '"$PNPM_SETUP"$'\n        with:\n          run_install: false' \
+  $'      - name: Set up pnpm\n        env:\n          TMPDIR: ${{ runner.temp }}/visual-deps-tmp\n        uses: '"$PNPM_SETUP"$'\n        with:\n          run_install: false' \
+  $'      - env:\n          TMPDIR: ${{ runner.temp }}/pnpm-setup-tmp\n        run: git status'; do
+  uses_job "$steps"
+  python3 "$CHECK" "$T" "$T/u.yml" >"$T/out" 2>&1 || fail "refused allowed TMPDIR: ${steps}: $(cat "$T/out")"
+  echo "OK accepted: $(printf '%s' "$steps" | tr '\n' ' ' | sed 's/  */ /g')"
+done
+
 echo "id-token-jobs: all cases passed"
