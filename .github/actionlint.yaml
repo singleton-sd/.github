@@ -65,6 +65,10 @@ paths:
     ignore:
       - 'property "workflow_repository" is not defined'
       - 'property "workflow_sha" is not defined'
+  .github/workflows/app-template-update.yml:
+    ignore:
+      - 'property "workflow_repository" is not defined'
+      - 'property "workflow_sha" is not defined'
   .github/workflows/release-version.yml:
     ignore:
       - 'property "workflow_repository" is not defined'

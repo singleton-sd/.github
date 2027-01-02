@@ -31,8 +31,8 @@ import yaml
 
 ROOT = Path(sys.argv[1])
 WORKFLOWS = ROOT / ".github" / "workflows"
-# Different Apps (db-template read App, per-copy write App), not singleton-release.
-DIRECT_TOKEN_ALLOWED = {"db-template-sync.yml"}
+# Different Apps (template read App, write App on the repos made from it), not singleton-release.
+DIRECT_TOKEN_ALLOWED = {"db-template-sync.yml", "app-template-update.yml"}
 # autofix.yml's push job, for the singleton-autofix App (.github#154): exactly
 # these inputs and this if:, so it cannot get another App, repository or
 # permission, or run without the key.

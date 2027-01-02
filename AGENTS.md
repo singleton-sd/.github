@@ -18,7 +18,8 @@ Naming follows ADR-011 (Singleton SD reusable workflow naming).
   `pages-production.yml` and `pages-visual.yml`. Reusable security workflow
   is `security-scan.yml`. Reusable config workflow is `config-read.yml`;
   composite is `actions/app-config-read`. Reusable app workflows are
-  `app-verify.yml`, `app-image.yml` and `app-image-test.yml`. Reusable deploy
+  `app-verify.yml`, `app-image.yml`, `app-image-test.yml` and
+  `app-template-update.yml`. Reusable deploy
   workflow is `deploy-services.yml`; composite is `actions/deploy-spool`.
   Reusable db workflow is `db-deploy-gate.yml`. This repo's required checks
   are `self-ci` and `self-test`.

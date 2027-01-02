@@ -106,6 +106,7 @@ without Docker, apart from the jobs that run caller test code (.github#441,
 | `pages-deploy-app.yml` | `deploy`, also for the Storybook of `lib-publish.yml` |
 | `pages-deploy-production.yml` | `deploy` |
 | `db-template-sync.yml` | `sync`; a caller on a schedule passes `sync_runs_on` |
+| `app-template-update.yml` | `update`; a caller on a schedule passes `sync_runs_on` |
 
 These stay where they are:
 

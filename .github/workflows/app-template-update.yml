@@ -1,0 +1,268 @@
+# Reusable template updater for the repos made from nest-service-template and
+# react-app-template (.github#550; handbook rules/ci.md, "Template updater").
+# Callers pin @v1 from a thin workflow. Docs: docs/template-update.md.
+#
+# check   no token, no caller checkout: skips with a step summary in the
+#         templates themselves and while an App ID or private key is missing.
+# update  merges what the template's newest release changed since the commit in
+#         .template-version, and opens or updates one PR, or one issue when
+#         both sides changed the same place. It never merges a PR, never pushes
+#         to the default branch and never force-pushes. Besides the pinned
+#         checkout, setup-node and token actions it runs only scripts of this
+#         repository: no install, and no code of the caller or the template.
+#         No id-token, so nothing in the job can reach Key Vault; each private
+#         key goes only to its mint steps. The write token is minted last, and
+#         only when there is something to write.
+name: App template update
+
+on:
+  workflow_call:
+    inputs:
+      template:
+        description: >-
+          The template this repo was made from: nest-service-template or
+          react-app-template.
+        type: string
+        required: true
+      source_app_id:
+        description: >-
+          App ID of the read App (contents: read on the template). Not a
+          secret. Empty skips with a step summary.
+        type: string
+        default: ""
+      target_app_id:
+        description: >-
+          App ID of the write App (installed on the repos that are updated).
+          Not a secret. Empty skips with a step summary.
+        type: string
+        default: ""
+      dry_run:
+        description: >-
+          Say what a run would do, with read-only tokens: no branch, pull
+          request or issue.
+        type: boolean
+        default: false
+      runs_on:
+        description: >-
+          JSON list of runner labels for the jobs that need no Docker, for example '["ubuntu-latest"]'. Empty (the default)
+          picks the singleton-home-1 amd64 runners ([self-hosted, linux, amd64, singleton-home-1]) when
+          the event says the repo is private, and ubuntu-latest otherwise
+          (public repos, and schedule runs, whose event has no repository)
+          (.github#70). In a private repo, empty sends the update job to the
+          singleton-token runners instead (.github#484).
+        type: string
+        default: ""
+      sync_runs_on:
+        description: >-
+          JSON list of runner labels for the update job alone, which holds a
+          write token (.github#484). A private caller that runs on a schedule
+          passes '["singleton-token"]'. Empty (the default) follows runs_on.
+        type: string
+        default: ""
+    secrets:
+      source_app_private_key:
+        description: Private key of the read App (repo secret copied from Key Vault)
+        required: false
+      target_app_private_key:
+        description: Private key of the write App (repo secret copied from Key Vault)
+        required: false
+    outputs:
+      state:
+        description: update or skipped (from the check job)
+        value: ${{ jobs.check.outputs.state }}
+      action:
+        description: none, create-pull, update-pull, create-issue or update-issue; empty when skipped
+        value: ${{ jobs.update.outputs.action }}
+      url:
+        description: The pull request or issue that was opened or updated
+        value: ${{ jobs.update.outputs.url }}
+
+permissions: {}
+
+# npm and pnpm load no compiled code that an earlier job left in /tmp (#453).
+env:
+  NODE_DISABLE_COMPILE_CACHE: "1"
+  DISABLE_V8_COMPILE_CACHE: "1"
+
+jobs:
+  check:
+    name: check
+    runs-on: ${{ fromJSON(inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["self-hosted","linux","amd64","singleton-home-1"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      state: ${{ steps.check.outputs.state }}
+      repo_name: ${{ steps.check.outputs.repo_name }}
+    steps:
+      - name: Check out shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Repo made from the template? Credentials set?
+        id: check
+        env:
+          REPOSITORY: ${{ github.repository }}
+          TEMPLATE: ${{ inputs.template }}
+          SOURCE_APP_ID: ${{ inputs.source_app_id }}
+          TARGET_APP_ID: ${{ inputs.target_app_id }}
+          HAS_SOURCE_KEY: ${{ secrets.source_app_private_key != '' }}
+          HAS_TARGET_KEY: ${{ secrets.target_app_private_key != '' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          out="$(bash .github-workflows-src/scripts/app-template-update-check.sh)"
+          printf '%s\n' "${out}" >> "${GITHUB_OUTPUT}"
+          # From GITHUB_REPOSITORY: a schedule event's payload has no
+          # repository object, so github.event.repository.name is empty there.
+          echo "repo_name=${REPOSITORY#*/}" >> "${GITHUB_OUTPUT}"
+          state="$(sed -n 's/^state=//p' <<< "${out}")"
+          reason="$(sed -n 's/^reason=//p' <<< "${out}")"
+          if [ "${state}" != update ]; then
+            echo "::notice::${reason}"
+          fi
+          {
+            echo "## Template update: ${state}"
+            echo
+            echo "${reason}"
+            echo
+            echo "- Template: \`singleton-sd/${TEMPLATE}\` (newest \`vX.Y.Z\` tag)"
+            echo "- workflow_ref: \`${WORKFLOW_REF}\`"
+            echo "- workflow sha: \`${WORKFLOW_SHA}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  update:
+    name: update
+    needs: check
+    if: ${{ needs.check.outputs.state == 'update' }}
+    # Holds a write token, so private repos run it on the runners without
+    # Docker (.github#484). A schedule event has no repository, so a caller on
+    # a schedule passes sync_runs_on; without it, runs_on applies here too.
+    runs-on: ${{ fromJSON((inputs.sync_runs_on != '' && inputs.sync_runs_on || inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && '["singleton-token"]' || '["ubuntu-latest"]'))) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    concurrency:
+      group: app-template-update-${{ github.repository }}
+      cancel-in-progress: false
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      url: ${{ steps.publish.outputs.url }}
+    steps:
+      - name: Clear the workspace
+        run: |
+          set -euo pipefail
+          ws="$(cd -P "${GITHUB_WORKSPACE:?}" && pwd)"
+          [ "${ws}" != / ] || { echo "::error::GITHUB_WORKSPACE is /: refusing to clear it." >&2; exit 1; }
+          if ! find "${ws}/" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; then
+            echo "::error::Could not clear the workspace: a file in it is not writable by the runner user. Remove it on the runner; this job does not run among leftover files." >&2
+            exit 1
+          fi
+
+      # Into caller/, never the workspace root, and read only through git: the
+      # scripts below run nothing from it (.github#325). All branches, because
+      # an open update continues from its own branch.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: caller
+
+      - name: Check out shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .github-workflows-src
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        env:
+          YARN_IGNORE_PATH: "1"
+        with:
+          package-manager-cache: false
+          node-version: 24
+
+      - name: Mint a read-only token (write App, this repo only)
+        id: read-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ inputs.target_app_id }}
+          private-key: ${{ secrets.target_app_private_key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ needs.check.outputs.repo_name }}
+          permission-contents: read
+          permission-pull-requests: read
+          permission-issues: read
+
+      - name: Check what the write App pushed
+        env:
+          GH_TOKEN: ${{ steps.read-token.outputs.token }}
+          APP_SLUG: ${{ steps.read-token.outputs.app-slug }}
+        run: node .github-workflows-src/scripts/template-update-run.mjs audit
+
+      - name: Mint the source token (read App, the template only)
+        id: source-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ inputs.source_app_id }}
+          private-key: ${{ secrets.source_app_private_key }}
+          owner: singleton-sd
+          repositories: ${{ inputs.template }}
+          permission-contents: read
+
+      - name: Compare with the newest release
+        id: plan
+        env:
+          GIT_AUTH_TOKEN: ${{ steps.source-token.outputs.token }}
+          SOURCE_TOKEN: ${{ steps.source-token.outputs.token }}
+          GH_TOKEN: ${{ steps.read-token.outputs.token }}
+          APP_SLUG: ${{ steps.read-token.outputs.app-slug }}
+          TEMPLATE: ${{ inputs.template }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SITE_DIR: caller
+        run: |
+          set -euo pipefail
+          PLAN_DIR="$(mktemp -d "${RUNNER_TEMP}/template-update.XXXXXX")"
+          export PLAN_DIR
+          echo "dir=${PLAN_DIR}" >> "${GITHUB_OUTPUT}"
+          # shellcheck source=/dev/null
+          . .github-workflows-src/scripts/git-auth-include.sh
+          node .github-workflows-src/scripts/template-update-run.mjs plan
+
+      - name: Mint the write token (write App, this repo only)
+        id: write-token
+        if: ${{ steps.plan.outputs.write == 'true' }}
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ inputs.target_app_id }}
+          private-key: ${{ secrets.target_app_private_key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ needs.check.outputs.repo_name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+          permission-issues: write
+
+      - name: Open or update the pull request or issue
+        id: publish
+        if: ${{ steps.plan.outputs.write == 'true' }}
+        env:
+          GIT_AUTH_TOKEN: ${{ steps.write-token.outputs.token }}
+          GH_TOKEN: ${{ steps.write-token.outputs.token }}
+          APP_SLUG: ${{ steps.write-token.outputs.app-slug }}
+          PLAN_DIR: ${{ steps.plan.outputs.dir }}
+          SITE_DIR: caller
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          . .github-workflows-src/scripts/git-auth-include.sh
+          node .github-workflows-src/scripts/template-update-run.mjs publish
