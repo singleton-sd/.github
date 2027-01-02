@@ -21,11 +21,10 @@
  * It never merges, never pushes to the default branch and never force-pushes.
  * It deletes its own branch only when no pull request is open for it.
  */
-import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  Stop, TEMPLATES, baseOf, cloneTemplate, compare, describe, git, isAncestor, plan, releasesOf, withObjects,
+  OWN_FILE, Stop, TEMPLATES, baseOf, cloneTemplate, compare, describe, git, isAncestor, plan, releasesOf, withObjects,
 } from "./template-update.mjs";
 import { runDirectly } from "./run-directly.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
@@ -109,17 +108,18 @@ function limit(text, max) {
 
 const FOOTER = "_Opened by `app-template-update.yml` of [singleton-sd/.github](https://github.com/singleton-sd/.github/blob/main/docs/template-update.md). A later run rewrites this text, so put notes in a comment._";
 
-function manualText(manual) {
-  if (manual.length === 0) return "";
-  return `## Look at these by hand\n\nThe template also changed these files. This repo's versions are as they were, except for the files marked as added or removed. Copy what matters.\n\n${list(manual.map(describe), 15_000)}\n\n`;
+function manualText(manual, unused = []) {
+  const extra = unused.length > 0 ? `\`template-own-paths.json\` names paths that match no file:\n\n${list(unused, 3_000)}\n\n` : "";
+  if (manual.length === 0) return extra;
+  return `## Look at these by hand\n\nThe template also changed these files. This repo's versions stay, except where a line says that an update adds or removes the file. Copy what matters.\n\n${list(manual.map(describe), 15_000)}\n\n${extra}`;
 }
 
-export function pullText({ template, from, target, manual, notes, issue }) {
+export function pullText({ template, from, target, manual, unused, notes, issue }) {
   const body = `Updates the template files of this repo to \`${template}\` v${target.version}. Nothing was changed in the same place on both sides.
 
 - All changes in the template: <https://github.com/singleton-sd/${template}/compare/${from}...v${target.version}>
 ${issue ? `- Closes #${issue}\n` : ""}
-${manualText(manual)}## Release notes of the template
+${manualText(manual, unused)}## Release notes of the template
 
 ${notes ? fenced(limit(notes, 25_000)) : "None."}
 
@@ -129,13 +129,13 @@ ${marker("target", target.sha)}`;
   return { title: `chore(template): update to ${template} v${target.version}`, body };
 }
 
-export function issueText({ template, from, target, conflicts, manual, pull }) {
-  const key = createHash("sha256").update(JSON.stringify([target.sha, conflicts])).digest("hex");
+export function issueText({ template, from, target, conflicts, manual, unused, pull }) {
+  const key = target.sha;
   const body = `## Why
 
 \`${template}\` v${target.version} and this repo changed the same places. The updater changed nothing, and this repo gets no template update until somebody solves it.
 
-- This repo is at template commit \`${from}\`${pull ? ` (on the branch of the open update #${pull})` : ""}.
+- This repo is at template commit \`${from}\`.
 - All changes in the template: <https://github.com/singleton-sd/${template}/compare/${from}...v${target.version}>
 
 ## Files with a conflict
@@ -144,9 +144,15 @@ ${list(conflicts)}
 
 ## What to do
 
-Merge these files by hand in one PR: keep what this product needs and take the template's fix. If the repo should own a file from now on, add it with a reason to \`template-own-paths.json\`. Set \`.template-version\` to \`${target.sha}\` in the same PR. Steps: [docs/template-update.md](https://github.com/singleton-sd/.github/blob/main/docs/template-update.md#a-conflict-issue).
+The release changes more than these files. Take all of it in one PR, or the rest is lost: once \`.template-version\` holds the new commit, no later update brings it.
 
-${manualText(manual)}---
+1. ${pull ? `Close #${pull}, the open update to an older release: this work replaces it. ` : ""}Start a branch from the default branch.
+2. With a clone of \`singleton-sd/.github\` beside this repo, run \`node ../.github/scripts/template-update.mjs --template ${template} --to ${target.version} --markers\`. It takes everything that merges, sets \`.template-version\`, and marks the conflicts.
+3. Solve the files above: keep what this product needs and take the template's fix. If the repo should own a file from now on, add it with a reason to \`template-own-paths.json\`.
+
+More: [docs/template-update.md](https://github.com/singleton-sd/.github/blob/main/docs/template-update.md#a-conflict-issue).
+
+${manualText(manual, unused)}---
 ${FOOTER}
 ${marker("conflict", key)}`;
   return { title: `Merge ${template} v${target.version} by hand: it conflicts with this repo`, body, key };
@@ -197,30 +203,36 @@ export async function decide({ api, sourceApi, bot, owner, branch, template, clo
   );
   const openIssue = issues.find((issue) => issue.state === "open");
 
+  const person = { name: bot, email: `${bot}@users.noreply.github.com` };
+  // Only the updater's own commits are on the branch. An amended one has another committer.
+  const ours =
+    head !== undefined &&
+    git(["-C", site, "log", "--format=%ce %(trailers:key=Template-Update,valueonly,separator=%x2C)", "--first-parent", head, `^${main}`])
+      .split("\n")
+      .filter(Boolean)
+      .every((line) => line.startsWith(`${person.email} `) && line.length > person.email.length + 1);
+  // Everything counts from the default branch, also while an update PR is open.
+  const result = plan({ clone, repo: site, commit: main });
+  const { target, manual, unused } = result;
+  const common = { target, base: mainBase };
+  if (result.status === "current") {
+    if (open) throw new Stop(`${branch} already has ${template} v${target.version}, so the open update #${open.number} is no longer needed. Close it and delete its branch.`);
+    return { ...common, action: "none", reason: `This repo already has ${template} v${target.version}.${openIssue ? ` #${openIssue.number} is solved: close it.` : ""}` };
+  }
   if (open) {
     if (head !== open.head.sha) throw new Stop(`The branch of #${open.number} changed during this run. Run it again.`);
-    const headBase = baseOf({ clone, env }, head);
-    if (headBase !== mainBase && !isAncestor(clone, mainBase, headBase)) {
-      throw new Stop(`${branch} already has a newer template than the open update #${open.number}. Close #${open.number} and delete its branch; the next run opens a new one.`);
+    const ownOf = (commit) => git(["-C", site, "ls-tree", commit, "--", OWN_FILE]);
+    const same = baseOf({ clone, env }, head) === target.sha;
+    if (!ours) {
+      return { ...common, action: "none", reason: `#${open.number} has commits that people made, so it is left alone. Merge it${same ? "" : `: the next run then brings v${target.version}`}.` };
+    }
+    if (same && ownOf(head) === ownOf(main)) {
+      return { ...common, action: "none", reason: `#${open.number} already updates this repo to v${target.version}.` };
     }
   }
-  const start = open ? head : main;
-  // The own paths of both: a path may be added to main while the PR is open.
-  const result = plan({ clone, repo: site, commit: start, ownAlso: main });
-  const { target } = result;
-  const common = { target, base: result.base };
-
-  if (result.status === "current") {
-    return { ...common, action: "none", reason: open
-        ? `#${open.number} already updates this repo to v${target.version}.`
-        : `This repo already has ${template} v${target.version}.${openIssue ? ` #${openIssue.number} is solved: close it.` : ""}` };
-  }
-  // What the PR says counts from the default branch, also when it starts from
-  // an older update that is still open.
-  const manual = open ? plan({ clone, repo: site, commit: main }).manual : result.manual;
 
   if (result.status === "conflict") {
-    const text = issueText({ template, from: result.base, target, conflicts: result.conflicts, manual, pull: open?.number });
+    const text = issueText({ template, from: mainBase, target, conflicts: result.conflicts, manual, unused, pull: open?.number });
     const found = { ...common, conflicts: result.conflicts, title: text.title, body: text.body };
     if (openIssue) {
       const same = openIssue.body?.trim() === text.body.trim() && openIssue.title === text.title;
@@ -235,20 +247,21 @@ export async function decide({ api, sourceApi, bot, owner, branch, template, clo
   if (declined) return { ...common, action: "none", reason: `#${declined.number} for v${target.version} was closed without a merge. The next release opens a new one. Reopen it if that was a mistake.` };
 
   // A branch without an open PR: of a merged or closed PR, or left by a run
-  // that was stopped. Only those may be replaced.
+  // that was stopped. Only those may be replaced, and never a person's commit.
   let stale;
   if (!open && head) {
-    const ours = git(["-C", site, "log", "-1", "--format=%(trailers:key=Template-Update,valueonly)", head]).trim();
     if (!ours && !pulls.some((pull) => pull.head.sha === head)) {
       throw new Stop(`The branch ${BRANCH} has commits that are in no update PR. Move them to another branch and delete it.`);
     }
     stale = head;
   }
   const notes = await notesSince({ sourceApi, clone, base: mainBase, target });
-  const text = pullText({ template, from: mainBase, target, manual, notes, issue: openIssue?.number });
-  const person = { name: bot, email: `${bot}@users.noreply.github.com` };
+  const text = pullText({ template, from: mainBase, target, manual, unused, notes, issue: openIssue?.number });
+  // On top of the open PR's branch, so that nothing is forced; main is a parent
+  // too, so that the PR shows this plan and nothing else.
+  const parents = [...(open ? [head] : []), main].flatMap((parent) => ["-p", parent]);
   const commit = git(
-    [`--git-dir=${clone}`, "-c", "commit.gpgSign=false", "commit-tree", "-p", start, "-F", "-", result.tree],
+    [`--git-dir=${clone}`, "-c", "commit.gpgSign=false", "commit-tree", ...parents, "-F", "-", result.tree],
     {
       input: `${text.title}\n\nTemplate-Update: ${target.sha}\n`,
       env: {
@@ -258,12 +271,12 @@ export async function decide({ api, sourceApi, bot, owner, branch, template, clo
       },
     },
   ).trim();
-  return { ...common, ...text, commit, stale, number: open?.number, action: open ? "update-pull" : "create-pull", reason: `Updates this repo to v${target.version}.` };
+  return { ...common, ...text, commit, stale, number: open?.number, before: open && { title: open.title, body: open.body }, action: open ? "update-pull" : "create-pull", reason: `Updates this repo to v${target.version}.` };
 }
 
 /** Do what `decide` returned. `push(commit)` pushes it to BRANCH, unforced. */
 export async function publish({ api, push, owner, branch, decision }) {
-  const { action, number, title, body, commit, stale } = decision;
+  const { action, number, title, body, commit, stale, before } = decision;
   if (action === "create-issue") {
     return (await api("POST", "/issues", { title, body, labels: ["priority:P2"] })).data.html_url;
   }
@@ -271,9 +284,14 @@ export async function publish({ api, push, owner, branch, decision }) {
     return (await api("PATCH", `/issues/${number}`, { title, body })).data.html_url;
   }
   if (action === "update-pull") {
-    // The text first: when the push fails, the next run does both again.
+    // The text first: after a push, the next run would find nothing to do.
     const { data } = await api("PATCH", `/pulls/${number}`, { title, body });
-    push(commit);
+    try {
+      push(commit);
+    } catch (error) {
+      await api("PATCH", `/pulls/${number}`, before);
+      throw error;
+    }
     return data.html_url;
   }
   if (action !== "create-pull") return undefined;

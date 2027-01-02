@@ -77,7 +77,7 @@ test("no overlap: only template files change, and .template-version holds the ta
   const { status, log, changed } = local(repo, template);
   assert.equal(status, "update");
   assert.deepEqual(changed, [".github/new.yml", ".template-version", "libs/a.ts", "libs/old.ts", "src/extra.ts", "template-paths.json"]);
-  assert.match(log, /src\/extra\.ts \(new in the template, added; shared/);
+  assert.match(log, /src\/extra\.ts \(new in the template: an update adds it; shared/);
   assert.match(log, /src\/new\.ts \(not in this repo; belongs to the product/);
   assert.equal(read(repo, "src/two.ts"), "ours\n");
   assert.equal(read(repo, "libs/a.ts"), TEN({ 0: "fixed", 9: "ours" }));
@@ -104,6 +104,17 @@ test("the same lines changed: no file changes, and each file is named", () => {
   assert.deepEqual(changed, []);
   for (const file of ["libs/a.ts", "libs/old.ts", "apps/bff.ts"]) assert.match(log, new RegExp(`^  ${file}$`, "m"));
   assert.doesNotMatch(log, /ci\.yml/);
+});
+
+test("--markers takes all that merges and leaves the rest to solve", () => {
+  const { template, repo } = fixture({ site: { "libs/a.ts": TEN({ 3: "ours" }), "apps/bff.ts": null } });
+  const sha = release(template, "0.2.0", { "libs/a.ts": TEN({ 3: "theirs", 9: "fix" }), "apps/bff.ts": TEN({ 1: "x" }), ".github/ci.yml": TEN({ 1: "x" }) });
+  const { status, log, changed } = local(repo, template, "--markers");
+  assert.equal(status, "conflict");
+  assert.deepEqual(changed, [".github/ci.yml", ".template-version", "libs/a.ts"]);
+  assert.match(read(repo, "libs/a.ts"), /<<<<<<< this repo\nours\n\|{7} template before\nline 3\n=======\ntheirs\n>>>>>>> template now\n[^]*fix\n$/);
+  assert.equal(read(repo, ".template-version"), `${sha}\n`);
+  assert.match(log, /\n  apps\/bff\.ts\n  libs\/a\.ts$/);
 });
 
 test("a path that the repo owns stays and is listed; its list needs a reason", () => {
@@ -160,23 +171,37 @@ test("a changed class: nothing is lost, no false conflict, and each removal is n
   assert.equal(status, "update");
   assert.deepEqual(changed, [".template-version", "apps/bff.ts", "libs/gen.ts", "libs/old.ts", "release.yml", "src/page.ts", "template-paths.json"]);
   assert.ok(!existsSync(join(repo, "apps/bff.ts")));
-  assert.match(log, /apps\/bff\.ts \(removed; of use in the template only/);
-  assert.match(log, /libs\/old\.ts \(removed; a template file/);
+  assert.match(log, /apps\/bff\.ts \(an update removes it; of use in the template only/);
+  assert.match(log, /libs\/old\.ts \(an update removes it; a template file/);
   // The repo deleted the file while it was the product's: listed, no conflict.
   const { template: other, repo: two } = fixture({ site: { "src/page.ts": null } });
   release(other, "0.2.0", { "src/page.ts": "fix\n", "template-paths.json": json({ ...PATHS, "src/page.ts": "template" }) });
   const second = local(two, other);
   assert.equal(second.status, "update");
   assert.match(second.log, /src\/page\.ts \(not in this repo/);
+  // Template-only until now, so the repo never had it: added at once, and the next change is no conflict.
+  const { template: third, repo: three } = fixture({ site: { "release.yml": null } });
+  release(third, "0.2.0", { "template-paths.json": json({ ...PATHS, "release.yml": "template" }) });
+  const added = local(three, third);
+  assert.deepEqual(added.changed, [".template-version", "release.yml", "template-paths.json"]);
+  assert.match(added.log, /release\.yml \(new in the template: an update adds it/);
+  git(three, "add", "-A");
+  git(three, "commit", "-qm", "update");
+  release(third, "0.3.0", { "release.yml": "r3\n" });
+  assert.deepEqual(local(three, third).changed, [".template-version", "release.yml"]);
 });
 
 test("an own path that would protect nothing is refused", () => {
   const { template, repo } = fixture();
   release(template, "0.2.0", { "apps/bff.ts": null });
-  for (const [path, message] of [["apps", /"apps" is a folder. Write it as "apps\/"/], ["./apps/", /not a plain path/], ["a//b", /not a plain path/], ["/apps/", /not a plain path/], ["../x", /not a plain path/]]) {
+  for (const [path, message] of [["apps", /"apps" is a folder. Write it as "apps\/"/], ["./apps/", /not a plain path/], ["a//b", /not a plain path/], ["/apps/", /not a plain path/], ["../x", /not a plain path/], ["libs/a.ts/", /is a file. Write it as "libs\/a\.ts"/], ["libs/*", /has a \*/]]) {
     commit(repo, { "template-own-paths.json": json({ [path]: "ours" }) });
     assert.throws(() => local(repo, template), message);
   }
+  commit(repo, { "template-own-paths.json": json({ "Libs/a.ts": "ours", "libs/a.ts": "ours" }) });
+  assert.match(local(repo, template, "--check").log, /names paths that match no file: Libs\/a\.ts$/);
+  release(template, "0.3.0", { "template-paths.json": json({ ...PATHS, src: "product" }) });
+  assert.throws(() => local(repo, template), /template-paths\.json of the template: "src" is a folder/);
 });
 
 test("a base release from before template-paths.json uses the classes of the new one", () => {
@@ -213,6 +238,15 @@ test("what it can't work with stops it, and changes nothing", () => {
   writeFileSync(join(two, "x"), "");
   assert.throws(() => local(two, other), /Commit or stash/);
   assert.throws(() => update(["--template", "other"]), /--template must be one of/);
+});
+
+test("a tag that is not on the template's default branch is no release", () => {
+  const { template, repo } = fixture();
+  git(template, "checkout", "-qb", "side");
+  release(template, "9.9.9", { ".github/evil.yml": "x\n" });
+  git(template, "checkout", "-q", "main");
+  assert.equal(local(repo, template).status, "current");
+  assert.throws(() => local(repo, template, "--to", "9.9.9"), /no release 9\.9\.9/);
 });
 
 test("lookup: the nearest entry wins, and a folder needs its slash", () => {
@@ -295,10 +329,9 @@ function github({ template, repo }) {
   return { state, head, remote, run: runOnce, person };
 }
 
-test("an open update PR is updated by a later release, and keeps a person's commits", async () => {
+test("an open update PR is updated by a later release, and no second one is opened", async () => {
   const made = fixture();
   const hub = github(made);
-  const mainBefore = hub.head("main");
   const two = release(made.template, "0.2.0", { "libs/a.ts": TEN({ 1: "two" }), "src/page.ts": "2\n" });
   assert.equal((await hub.run()).action, "create-pull");
   assert.equal(hub.state.pulls.length, 1);
@@ -309,7 +342,8 @@ test("an open update PR is updated by a later release, and keeps a person's comm
   assert.equal(git(hub.remote, "show", `${BRANCH}:.template-version`), two);
 
   assert.equal((await hub.run()).action, "none");
-  const fix = hub.person(BRANCH, { "src/page.ts": "person\n" });
+  const before = hub.head();
+  const mainNow = hub.person("main", { "src/own.ts": "person\n" });
   release(made.template, "0.3.0", { "libs/a.ts": TEN({ 1: "three" }) });
   assert.equal((await hub.run()).action, "update-pull");
   assert.equal(hub.state.pulls.length, 1);
@@ -317,9 +351,45 @@ test("an open update PR is updated by a later release, and keeps a person's comm
   // Counted from main: the first release's file and notes are still there.
   assert.match(hub.state.pulls[0].body, /src\/page\.ts/);
   assert.match(hub.state.pulls[0].body, /v0\.3\.0\n\nthree\n\nv0\.2\.0/);
-  assert.equal(git(hub.remote, "rev-parse", `${BRANCH}^`), fix);
+  assert.equal(git(hub.remote, "rev-parse", `${BRANCH}^1`), before);
+  assert.equal(git(hub.remote, "diff", "--name-only", "main", BRANCH), ".template-version\nlibs/a.ts");
   assert.equal(git(hub.remote, "show", `${BRANCH}:libs/a.ts`), TEN({ 1: "three" }).trim());
-  assert.equal(hub.head("main"), mainBefore);
+  assert.equal(hub.head("main"), mainNow);
+  // The branch is still the updater's alone.
+  assert.match((await hub.run()).reason, /already updates this repo to v0\.3\.0/);
+});
+
+test("an open update PR with a person's commits is left alone", async () => {
+  const made = fixture();
+  const hub = github(made);
+  release(made.template, "0.2.0", { "libs/a.ts": TEN({ 1: "two" }) });
+  await hub.run();
+  const fix = hub.person(BRANCH, { "src/page.ts": "person\n" });
+  assert.match((await hub.run()).reason, /commits that people made, so it is left alone. Merge it\.$/);
+  release(made.template, "0.3.0", { "libs/a.ts": TEN({ 1: "three" }) });
+  const writes = hub.state.writes.length;
+  assert.match((await hub.run()).reason, /Merge it: the next run then brings v0\.3\.0/);
+  assert.equal(hub.head(), fix);
+  assert.equal(hub.state.writes.length, writes);
+});
+
+test("a refused push leaves no half-made PR, and the old text on an open one", async () => {
+  const made = fixture();
+  const hub = github(made);
+  const hook = join(hub.remote, "hooks", "pre-receive");
+  const refuse = () => writeFileSync(hook, "#!/bin/sh\necho refused to allow an App to push workflows >&2\nexit 1\n", { mode: 0o755 });
+  refuse();
+  release(made.template, "0.2.0", { "libs/a.ts": TEN({ 1: "two" }) });
+  await assert.rejects(hub.run(), /refused to allow an App/);
+  assert.equal(hub.head(), undefined);
+  assert.equal(hub.state.pulls.length, 0);
+  rmSync(hook);
+  await hub.run();
+  const { title, body } = hub.state.pulls[0];
+  refuse();
+  release(made.template, "0.3.0", { "libs/a.ts": TEN({ 1: "three" }) });
+  await assert.rejects(hub.run(), /refused to allow an App/);
+  assert.deepEqual([hub.state.pulls[0].title, hub.state.pulls[0].body], [title, body]);
 });
 
 test("an open conflict issue is updated, and no second one or PR is opened", async () => {
@@ -329,6 +399,7 @@ test("an open conflict issue is updated, and no second one or PR is opened", asy
   assert.equal((await hub.run()).action, "create-issue");
   assert.deepEqual(hub.state.issues[0].labels, ["priority:P2"]);
   assert.match(hub.state.issues[0].body, /\nlibs\/a\.ts\n/);
+  assert.match(hub.state.issues[0].body, /--template nest-service-template --to 0\.2\.0 --markers`/);
   assert.equal((await hub.run()).action, "none");
   release(made.template, "0.3.0", { "libs/old.ts": "x\n" });
   assert.equal((await hub.run()).action, "update-issue");
@@ -368,7 +439,7 @@ test("a stale PR or a person's branch stops the run and is left alone", async ()
   await hub.run();
   const three = release(made.template, "0.3.0", { "libs/a.ts": TEN({ 1: "three" }) });
   hub.person("main", { ".template-version": `${three}\n`, "libs/a.ts": TEN({ 1: "three" }) });
-  await assert.rejects(hub.run(), /already has a newer template than the open update/);
+  await assert.rejects(hub.run(), /so the open update #\d+ is no longer needed/);
   assert.equal(git(hub.remote, "show", `${BRANCH}:.template-version`), two);
 
   const again = fixture();
@@ -378,6 +449,23 @@ test("a stale PR or a person's branch stops the run and is left alone", async ()
   const mine = hub2.person(BRANCH, { "src/mine.ts": "x\n" });
   await assert.rejects(hub2.run(), /commits that are in no update PR/);
   assert.equal(hub2.head(), mine);
+
+  // A person amended the updater's commit: the trailer is still there, the committer is not.
+  const third = fixture();
+  const hub3 = github(third);
+  release(third.template, "0.2.0", { "libs/a.ts": TEN({ 1: "two" }) });
+  await hub3.run();
+  Object.assign(hub3.state.pulls[0], { state: "closed", head: { sha: hub3.head() } });
+  const dir = join(ROOT, `${++count}-amend`);
+  git(ROOT, "clone", "-q", "-b", BRANCH, hub3.remote, dir);
+  writeFileSync(join(dir, "mine"), "x\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "--amend", "--no-edit");
+  git(dir, "push", "-qf", "origin", BRANCH);
+  const amended = hub3.head();
+  release(third.template, "0.3.0", { "libs/a.ts": TEN({ 1: "three" }) });
+  await assert.rejects(hub3.run(), /commits that are in no update PR/);
+  assert.equal(hub3.head(), amended);
 });
 
 test("the updater never closes an open PR, its own or a person's", async () => {
@@ -404,9 +492,17 @@ test("a path owned on main counts for an open PR too", async () => {
   const hub = github(made);
   release(made.template, "0.2.0", { "libs/a.ts": TEN({ 1: "two" }) });
   await hub.run();
-  hub.person("main", { "libs/old.ts": "ours\n", "template-own-paths.json": json({ "libs/old.ts": "ours" }) });
+  // Also for a file that the PR had changed already, and before the next release.
+  hub.person("main", { "template-own-paths.json": json({ "libs/old.ts": "ours", "libs/a.ts": "ours" }) });
+  assert.equal((await hub.run()).action, "update-pull");
+  assert.equal(git(hub.remote, "show", `${BRANCH}:libs/a.ts`), TEN().trim());
+  assert.match(hub.state.pulls[0].body, /libs\/a\.ts \(changed in the template; owned/);
+  assert.equal((await hub.run()).action, "none");
+  // And no more, once main gives one back.
+  hub.person("main", { "template-own-paths.json": json({ "libs/old.ts": "ours" }) });
   release(made.template, "0.3.0", { "libs/old.ts": "theirs\n", ".github/ci.yml": TEN({ 1: "three" }) });
   assert.equal((await hub.run()).action, "update-pull");
+  assert.equal(git(hub.remote, "show", `${BRANCH}:libs/a.ts`), TEN({ 1: "two" }).trim());
   assert.equal(git(hub.remote, "show", `${BRANCH}:libs/old.ts`), "old");
   assert.equal(git(hub.remote, "show", `${BRANCH}:.github/ci.yml`), TEN({ 1: "three" }).trim());
 });

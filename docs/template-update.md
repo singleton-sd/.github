@@ -17,7 +17,8 @@ the handbook: `rules/ci.md`, "Template updater" (engineering#954).
 | --- | --- |
 | An App ID or key is missing, or the repo is the template itself | Green, with the reason in the summary. No token is minted. |
 | No newer release | Green, nothing is written. |
-| Newer release, no conflict | One pull request on the branch `template-update`, with the release notes and the files to look at by hand. A later release adds a commit to it and keeps the commits that people made. |
+| Newer release, no conflict | One pull request on the branch `template-update`, with the release notes and the files to look at by hand. A later release updates it. |
+| That pull request has commits that people made | It is left alone. Merge it; the next run brings what came after. |
 | Both sides changed the same place | No file is changed. One issue (`priority:P2`) names the files and both versions. A later run updates that issue. |
 | That pull request or issue was closed without a solution | Nothing until the next release. Reopen it if that was a mistake. |
 | `.template-version` holds no commit of the template, or the newest release has no `template-paths.json` | The run fails and says so, every day. Set the keys only after both are right. |
@@ -31,10 +32,12 @@ that branch and makes a new one.
 ## How it merges
 
 - **Base:** the 40-character commit SHA in the repo's `.template-version`.
-- **Target:** the commit of the template's newest `vX.Y.Z` tag. An update
-  writes it to `.template-version`.
+- **Target:** the commit of the template's newest `vX.Y.Z` tag that is on its
+  default branch. An update writes it to `.template-version`.
 - **Merge:** only the lines that the template changed between the two. Edits
   of the repo elsewhere in the same file stay.
+- **Own or product paths** count from the repo's default branch, also while an
+  update pull request is open.
 - **Moved files:** each path is merged on its own. A file that the repo moved is
   missing under its old path, so a change to it is a conflict there. The moved
   copy is never edited.
@@ -64,7 +67,8 @@ paths, each with the reason, in its own `template-own-paths.json`:
 ```
 
 An update leaves these as they are and lists what the template changed in
-them. A folder needs its slash. Keep the list short: a path in it gets no fixes
+them. A folder needs its slash, and `*` doesn't work. A run names the entries that
+match no file. Keep the list short: a path in it gets no fixes
 from the template.
 
 ## Run it by hand
@@ -78,24 +82,26 @@ node ../.github/scripts/template-update.mjs --template nest-service-template --c
 
 Without `--check` it changes the working tree and commits nothing. `--to 1.2.3`
 takes an older release. It exits with 2 on a conflict, and then changes nothing.
+With `--markers` it takes everything that merges, and leaves conflict markers in
+the files that don't.
 
 ## A conflict issue
 
-The repo gets no update until somebody merges the named files:
+The repo gets no update until somebody solves the named files. The release
+changes more than those, and all of it must be in the same pull request: once
+`.template-version` holds the new commit, no later update brings the rest.
 
-1. Is an update pull request still open? Close it: this work replaces it.
-   Then start a branch from the default branch.
-2. For each file in the issue, take the template's fix and keep what the
-   product needs. The issue links the template's changes.
-3. If the repo should own a file from now on, add it with the reason to
-   `template-own-paths.json` instead.
-4. Take the other changes of that release too. When every file with a conflict
-   is in `template-own-paths.json`, commit that and run the command above: it
-   merges the rest and writes `.template-version`. Remove the entries again that
-   you added only for this step. Otherwise copy the other changes by hand.
-5. Check that `.template-version` holds the SHA that the issue names. Without
-   it, the next run finds the same conflict.
-6. Open the pull request with `Closes #<issue>`.
+1. Is an update pull request still open? Close it: this work replaces it. Then
+   start a branch from the default branch.
+2. Run the command above with `--markers`. It takes everything that merges and
+   writes `.template-version`.
+3. Solve each file that it names. In a text file, keep what the product needs and
+   take the template's fix. If only one side has the file, decide whether it
+   stays.
+4. If the repo should own a file from now on, add it with the reason to
+   `template-own-paths.json`.
+5. Look at the files that the command lists, run the repo's checks, and open the
+   pull request with `Closes #<issue>`.
 
 ## Caller (`.github/workflows/template-update.yml`)
 

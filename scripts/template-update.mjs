@@ -5,9 +5,11 @@
  *
  * Usage, in a clean checkout of the repo:
  *   node <path to singleton-sd/.github>/scripts/template-update.mjs \
- *     --template nest-service-template [--to 1.2.3] [--check]
+ *     --template nest-service-template [--to 1.2.3] [--check | --markers]
  *
  * It changes the working tree and commits nothing. --check only reports.
+ * On a conflict it changes nothing, unless --markers is given: then it takes
+ * everything that merges, and leaves conflict markers for a person to solve.
  * app-template-update.yml uses the functions below and never the working tree.
  *
  * - The base is the commit in .template-version, the target the newest
@@ -83,6 +85,7 @@ function parseMap(text, name, valid) {
     if (path.replace(/\/$/, "").split("/").some((part) => ["", ".", ".."].includes(part))) {
       throw new Stop(`${name}: "${path}" is not a plain path from the root of the repo.`);
     }
+    if (path.includes("*")) throw new Stop(`${name}: "${path}" has a *, but only plain paths and folders ("apps/") work.`);
     const problem = valid(value);
     if (problem) throw new Stop(`${name}: "${path}" ${problem}`);
   }
@@ -98,6 +101,17 @@ export const parseOwn = (text) =>
     typeof value === "string" && value.trim() ? "" : "needs a reason: a short text that says why the repo owns it.",
   );
 
+/** A folder without its slash, or a file with one, would match nothing. */
+function checkSlashes(map, name, trees) {
+  for (const path of Object.keys(map)) {
+    const plain = path.replace(/\/$/, "");
+    const folder = trees.some((files) => [...files.keys()].some((file) => file.startsWith(`${plain}/`)));
+    const file = trees.some((files) => files.has(plain));
+    if (path === plain && folder && !file) throw new Stop(`${name}: "${path}" is a folder. Write it as "${path}/".`);
+    if (path !== plain && file && !folder) throw new Stop(`${name}: "${path}" is a file. Write it as "${plain}".`);
+  }
+}
+
 /** Clone the template, bare, into a new folder below `temp`. */
 export function cloneTemplate(url, temp) {
   const clone = join(temp, "template.git");
@@ -108,9 +122,9 @@ export function cloneTemplate(url, temp) {
   return clone;
 }
 
-/** The releases (X.Y.Z) of the template, oldest first. */
+/** The releases (X.Y.Z) of the template, oldest first. A tag that is not on its default branch is none. */
 export const releasesOf = (clone) =>
-  split(git([`--git-dir=${clone}`, "tag", "--list", "v*"]))
+  split(git([`--git-dir=${clone}`, "tag", "--merged", "HEAD", "--list", "v*"]))
     .map((tag) => tag.slice(1))
     .filter((version) => VERSION.test(version))
     .sort(compare);
@@ -146,9 +160,11 @@ export const isAncestor = (clone, a, b) =>
  *             place
  *   update    {tree}: the merged tree, with the new .template-version
  * `manual` lists what the template changed outside the merged files, and every
- * file that the update removes. `ownAlso` is a commit whose own paths count too.
+ * file that an update adds outside them or removes. `unused` lists the own paths
+ * that match no file. With `markers`, a conflict has a {tree} too: all that
+ * merges, and conflict markers in the text files that don't.
  */
-export function plan({ clone, repo, commit, to, ownAlso = commit }) {
+export function plan({ clone, repo, commit, to, markers = false }) {
   const env = withObjects(repo);
   const template = (args, options) => git([`--git-dir=${clone}`, ...args], { env, ...options });
   const source = { clone, env };
@@ -161,7 +177,7 @@ export function plan({ clone, repo, commit, to, ownAlso = commit }) {
   if (!releases.includes(version)) throw new Stop(`The template has no release ${version}.`);
   const sha = template(["rev-parse", "--verify", `refs/tags/v${version}^{commit}`]).trim();
   const target = { version, sha };
-  if (isAncestor(clone, sha, base)) return { status: "current", base, target, manual: [] };
+  if (isAncestor(clone, sha, base)) return { status: "current", base, target, manual: [], unused: [] };
   if (!isAncestor(clone, base, sha)) {
     throw new Stop(`The commit in ${VERSION_FILE} (${base}) is not part of the history of v${version}.`);
   }
@@ -170,14 +186,16 @@ export function plan({ clone, repo, commit, to, ownAlso = commit }) {
   if (newText === undefined) throw new Stop(`v${version} of the template has no ${PATHS_FILE}.`);
   const newPaths = parsePaths(newText);
   const oldText = readFile(clone, base, PATHS_FILE, env);
-  const oldPaths = oldText === undefined ? newPaths : parsePaths(oldText);
+  let oldPaths = newPaths;
+  try {
+    if (oldText !== undefined) oldPaths = parsePaths(oldText);
+  } catch {} // A broken list in an old release must not block every later one.
   const [old, next, here] = [base, sha, site].map((from) => filesOf(template(["ls-tree", "-r", "-z", from])));
-  const own = Object.assign({}, ...[ownAlso, site].map((from) => parseOwn(readFile(clone, from, OWN_FILE, env) ?? "{}")));
-  for (const path of Object.keys(own).filter((key) => !key.endsWith("/"))) {
-    if ([old, next, here].some((files) => [...files.keys()].some((file) => file.startsWith(`${path}/`)))) {
-      throw new Stop(`${OWN_FILE}: "${path}" is a folder. Write it as "${path}/".`);
-    }
-  }
+  const own = parseOwn(readFile(clone, site, OWN_FILE, env) ?? "{}");
+  checkSlashes(newPaths, `${PATHS_FILE} of the template`, [next]);
+  checkSlashes(own, OWN_FILE, [old, next, here]);
+  const known = [old, next, here].flatMap((files) => [...files.keys()]);
+  const unused = Object.keys(own).filter((path) => !known.some((file) => file === path || (path.endsWith("/") && file.startsWith(path))));
   const classOf = (file) => {
     // The repo's own two files are never merged, whatever the template says.
     if (file === VERSION_FILE) return "synced";
@@ -191,22 +209,29 @@ export function plan({ clone, repo, commit, to, ownAlso = commit }) {
   for (const file of [...new Set([...old.keys(), ...next.keys()])].sort()) {
     const [was, now, ours] = [old, next, here].map((files) => files.get(file));
     const kind = classOf(file);
-    const wasTemplate = (lookup(oldPaths, file) ?? "template") === "template";
+    const oldKind = lookup(oldPaths, file) ?? "template";
+    const wasTemplate = oldKind === "template";
     const note = (effect) =>
       manual.push({ file, class: kind, change: now ? (was ? "M" : "A") : "D", here: Boolean(ours), effect });
     // A file that is template-only from now on is removed from the repo.
     if (kind === "template" || (kind === "template-only" && wasTemplate)) {
       const theirs = kind === "template" ? now : undefined;
+      if (was && theirs && !ours && !wasTemplate) {
+        // Of use in the template only until now: this repo never had it.
+        const add = oldKind === "template-only";
+        if (add) writes.set(file, theirs);
+        // The repo dropped it while it was not the template's: no conflict.
+        if (add || !same(was, theirs)) note(add ? "added" : undefined);
+        continue;
+      }
       if (same(was, theirs) || same(ours, theirs)) continue;
-      // The repo dropped it while it was not the template's: no conflict.
-      if (was && theirs && !ours && !wasTemplate) note();
-      else if (same(ours, was)) {
+      if (same(ours, was)) {
         writes.set(file, theirs);
         if (!theirs) note("removed");
       } else {
         const merged = was && theirs && ours && mergeFile({ template, was, ours, theirs });
-        if (merged) writes.set(file, merged);
-        else conflicts.push(file);
+        if (merged) writes.set(file, { mode: merged.mode, oid: merged.oid });
+        if (!merged || merged.conflict) conflicts.push(file);
       }
     } else if (["product", "shared", "generated", "own"].includes(kind) && !same(was, now)) {
       // New in the template: merged files may need it, and there is nothing to overwrite.
@@ -221,9 +246,13 @@ export function plan({ clone, repo, commit, to, ownAlso = commit }) {
   const result = new Map([...new Map([...here, ...writes])].filter(([, entry]) => entry));
   const folders = new Set([...result.keys()].flatMap(parents));
   for (const [file, entry] of writes) {
-    if (entry && (folders.has(file) || parents(file).some((folder) => result.has(folder)))) conflicts.push(file);
+    if (!entry || !(folders.has(file) || parents(file).some((folder) => result.has(folder)))) continue;
+    conflicts.push(file);
+    writes.delete(file);
   }
-  if (conflicts.length > 0) return { status: "conflict", base, target, manual, conflicts: conflicts.sort() };
+  const status = conflicts.length > 0 ? "conflict" : "update";
+  const plan = { status, base, target, manual, unused, ...(conflicts.length > 0 ? { conflicts: conflicts.sort() } : {}) };
+  if (status === "conflict" && !markers) return plan;
 
   const blob = template(["hash-object", "-w", "--stdin"], { input: `${sha}\n` }).trim();
   writes.set(VERSION_FILE, { mode: "100644", oid: blob });
@@ -237,7 +266,7 @@ export function plan({ clone, repo, commit, to, ownAlso = commit }) {
       .map(([file, entry]) => `${entry ? `${entry.mode} ${entry.oid}` : `0 ${"0".repeat(40)}`}\t${file}\0`)
       .join("");
     template(["update-index", "-z", "--index-info"], { ...options, input });
-    return { status: "update", base, target, manual, tree: template(["write-tree"], options).trim() };
+    return { ...plan, tree: template(["write-tree"], options).trim() };
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -258,7 +287,10 @@ function parents(file) {
   return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
 }
 
-/** Three-way merge of one file. Undefined when both sides changed the same place. */
+/**
+ * Three-way merge of one file. {conflict: true} when both sides changed the same
+ * place: the text then has markers. Undefined when it has no lines to merge.
+ */
 function mergeFile({ template, was, ours, theirs }) {
   const pick = (key) => {
     if (theirs[key] === was[key] || theirs[key] === ours[key]) return ours[key];
@@ -279,9 +311,10 @@ function mergeFile({ template, was, ours, theirs }) {
       return path;
     });
     // The exit code is the number of conflicts, or 128 and more for an error such as a binary file.
-    const { status, stdout } = run(["merge-file", "-p", "--quiet", ...files], { cwd: temp, encoding: "buffer" });
-    if (status !== 0) return undefined;
-    return { mode, oid: template(["hash-object", "-w", "--stdin"], { input: stdout }).trim() };
+    const labels = ["this repo", "template before", "template now"].flatMap((label) => ["-L", label]);
+    const { status, stdout } = run(["merge-file", "-p", "--quiet", "--diff3", ...labels, ...files], { cwd: temp, encoding: "buffer" });
+    if (status === null || status > 127) return undefined;
+    return { mode, conflict: status > 0, oid: template(["hash-object", "-w", "--stdin"], { input: stdout }).trim() };
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -298,8 +331,8 @@ const LABELS = {
 /** One line for an entry of `manual`. */
 export function describe({ file, change, class: kind, here, effect }) {
   const what = {
-    added: "new in the template, added",
-    removed: "removed",
+    added: "new in the template: an update adds it",
+    removed: "an update removes it",
   }[effect] ?? (change === "D" ? "deleted in the template" : here ? "changed in the template" : "not in this repo");
   return `${file} (${what}; ${LABELS[kind]})`;
 }
@@ -324,6 +357,7 @@ export function main(argv = process.argv.slice(2), { log = console.log, cwd = pr
       template: { type: "string" },
       to: { type: "string" },
       check: { type: "boolean", default: false },
+      markers: { type: "boolean", default: false },
       "template-url": { type: "string" },
     },
   });
@@ -334,23 +368,26 @@ export function main(argv = process.argv.slice(2), { log = console.log, cwd = pr
   const temp = mkdtempSync(join(tmpdir(), "template-update-"));
   try {
     const clone = cloneTemplate(values["template-url"] ?? `https://github.com/singleton-sd/${values.template}.git`, temp);
-    const result = plan({ clone, repo, commit, to: values.to });
-    const { status, target, conflicts, manual } = result;
+    const result = plan({ clone, repo, commit, to: values.to, markers: values.markers });
+    const { status, target, conflicts, manual, unused } = result;
     if (status === "current") {
       log(`Nothing to update: this repo already has ${values.template} v${target.version}.`);
       return status;
     }
     if (status === "conflict") {
-      log(`Nothing was changed. Both this repo and ${values.template} v${target.version} changed these files:`);
+      const write = values.markers && !values.check;
+      if (write) apply({ clone, repo, commit, tree: result.tree });
+      log(`${write ? `Took everything of v${target.version} that merges. Solve these files before you commit: they have conflict markers, or only one side has the file.` : "Nothing was changed."} Both this repo and ${values.template} v${target.version} changed these files:`);
       for (const file of conflicts) log(`  ${file}`);
     } else {
       if (!values.check) apply({ clone, repo, commit, tree: result.tree });
       log(`${values.check ? "Can update" : "Updated"} the template files from ${result.base.slice(0, 7)} to v${target.version}, without a conflict.`);
     }
     if (manual.length > 0) {
-      log("\nThe template also changed these files. Except for the added and removed ones, they are as they were:");
+      log("\nThe template also changed these files. This repo's versions stay, except where it says so:");
       for (const entry of manual) log(`  ${describe(entry)}`);
     }
+    if (unused.length > 0) log(`\n${OWN_FILE} names paths that match no file: ${unused.join(", ")}`);
     return status;
   } finally {
     rmSync(temp, { recursive: true, force: true });
