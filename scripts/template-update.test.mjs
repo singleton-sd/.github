@@ -102,7 +102,7 @@ test("the same lines changed: no file changes, and each file is named", () => {
   const { status, log, changed } = local(repo, template);
   assert.equal(status, "conflict");
   assert.deepEqual(changed, []);
-  for (const file of ["libs/a.ts", "libs/old.ts", "apps/bff.ts"]) assert.match(log, new RegExp(`^  ${file}$`, "m"));
+  for (const file of ["libs/a.ts", "libs/old.ts", "apps/bff.ts"]) assert.match(log, new RegExp(`^  ${file} \\(`, "m"));
   assert.doesNotMatch(log, /ci\.yml/);
 });
 
@@ -114,7 +114,24 @@ test("--markers takes all that merges and leaves the rest to solve", () => {
   assert.deepEqual(changed, [".github/ci.yml", ".template-version", "libs/a.ts"]);
   assert.match(read(repo, "libs/a.ts"), /<<<<<<< this repo\nours\n\|{7} template before\nline 3\n=======\ntheirs\n>>>>>>> template now\n[^]*fix\n$/);
   assert.equal(read(repo, ".template-version"), `${sha}\n`);
-  assert.match(log, /\n  apps\/bff\.ts\n  libs\/a\.ts$/);
+  assert.match(log, /\n  apps\/bff\.ts \(changed in the template, moved or deleted here\)\n  libs\/a\.ts \(both sides changed the same lines\)\nThe template's version of a file: https:\/\/github\.com\/singleton-sd\/nest-service-template\/blob\/v0\.2\.0\/<file>$/);
+
+  // No common version: both sides added the file, or it has no lines.
+  const { template: other, repo: two } = fixture({ first: { ...FIRST, "libs/logo": "\0a\n" }, site: { "libs/logo": "\0ours\n", "libs/new.ts": "ours\n", "libs/empty": "" } });
+  release(other, "0.2.0", { "libs/logo": "\0theirs\n", "libs/new.ts": "theirs\n", "libs/empty": "x\n" });
+  const second = local(two, other, "--markers");
+  assert.match(read(two, "libs/new.ts"), /<<<<<<< this repo\nours\n[^]*=======\ntheirs\n>>>>>>> template now\n$/);
+  for (const [file, text] of [["libs/logo", "\0ours\n"], ["libs/empty", ""]]) {
+    assert.equal(read(two, file), text);
+    assert.ok(second.log.includes(`\n  ${file} (both sides changed it; no markers, this repo's version stays)\n`));
+  }
+
+  // A file that git ignores is in the way: nothing is half done.
+  const { template: third, repo: three } = fixture({ site: { ".gitignore": "libs/env\n" } });
+  writeFileSync(join(three, "libs/env"), "mine\n");
+  release(third, "0.2.0", { "libs/env": "x\n" });
+  assert.throws(() => local(three, third), /Nothing was changed\. Is a file that git ignores in the way/);
+  assert.equal(git(three, "status", "--porcelain"), "");
 });
 
 test("a path that the repo owns stays and is listed; its list needs a reason", () => {
@@ -137,7 +154,7 @@ test("a file that the repo moved is a conflict under the template's path, never 
   const { status, log, changed } = local(repo, template);
   assert.equal(status, "conflict");
   assert.deepEqual(changed, []);
-  assert.match(log, /changed these files:\n  apps\/bff\.ts\n  libs\/a\.ts$/);
+  assert.match(log, /v0\.2\.0:\n  apps\/bff\.ts \(changed in the template, moved or deleted here\)\n  libs\/a\.ts \(changed in the template, moved/);
   // Owning exactly the named paths solves it, and the moved copies stay as they are.
   commit(repo, { "template-own-paths.json": json({ "apps/bff.ts": "moved", "libs/a.ts": "moved" }) });
   const solved = local(repo, template);
@@ -151,7 +168,7 @@ test("a file where the repo has a folder, or the other way round, is a conflict 
   release(template, "0.2.0", { "libs/b": "file\n", "libs/c/y.ts": "file\n", "libs/d/z.ts": "ok\n" });
   const { status, log } = local(repo, template);
   assert.equal(status, "conflict");
-  assert.match(log, /these files:\n  libs\/b\n  libs\/c\/y\.ts$/);
+  assert.match(log, /v0\.2\.0:\n  libs\/b \(a file here is where .*\)\n  libs\/c\/y\.ts \(a file here is where /);
   // The template itself may turn a file into a folder.
   const { template: other, repo: two } = fixture();
   commit(other, { "libs/old.ts": null });
@@ -189,6 +206,12 @@ test("a changed class: nothing is lost, no false conflict, and each removal is n
   git(three, "commit", "-qm", "update");
   release(third, "0.3.0", { "release.yml": "r3\n" });
   assert.deepEqual(local(three, third).changed, [".template-version", "release.yml"]);
+  // The same for a class that an update adds once; one that is the product's is not added.
+  const { template: fourth, repo: four } = fixture({ site: { "release.yml": null } });
+  release(fourth, "0.2.0", { "template-paths.json": json({ ...PATHS, "release.yml": "shared" }) });
+  const shared = local(four, fourth);
+  assert.deepEqual(shared.changed, [".template-version", "release.yml", "template-paths.json"]);
+  assert.match(shared.log, /release\.yml \(new in the template: an update adds it; shared/);
 });
 
 test("an own path that would protect nothing is refused", () => {
@@ -359,6 +382,28 @@ test("an open update PR is updated by a later release, and no second one is open
   assert.match((await hub.run()).reason, /already updates this repo to v0\.3\.0/);
 });
 
+test("an open update PR that no longer fits main becomes a conflict issue", async () => {
+  const open = async () => {
+    const made = fixture();
+    const hub = github(made);
+    release(made.template, "0.2.0", { "libs/a.ts": TEN({ 1: "two" }), ".github/ci.yml": TEN({ 1: "two" }) });
+    assert.equal((await hub.run()).action, "create-pull");
+    return hub;
+  };
+  // A harmless change of main: no new commit every day.
+  const calm = await open();
+  calm.person("main", { "src/own.ts": "x\n", ".github/ci.yml": TEN({ 9: "ours" }) });
+  assert.equal((await calm.run()).action, "none");
+  // main changed the same line, or moved the file: git's merge would edit the moved copy.
+  for (const change of [{ "libs/a.ts": TEN({ 1: "ours" }) }, { "libs/a.ts": null, "src/moved.ts": TEN() }]) {
+    const hub = await open();
+    hub.person("main", change);
+    assert.equal((await hub.run()).action, "create-issue");
+    assert.match(hub.state.issues[0].body, /Close #\d+, the open update PR/);
+    assert.match(hub.state.issues[0].body, /\nlibs\/a\.ts \(/);
+  }
+});
+
 test("an open update PR with a person's commits is left alone", async () => {
   const made = fixture();
   const hub = github(made);
@@ -390,6 +435,15 @@ test("a refused push leaves no half-made PR, and the old text on an open one", a
   release(made.template, "0.3.0", { "libs/a.ts": TEN({ 1: "three" }) });
   await assert.rejects(hub.run(), /refused to allow an App/);
   assert.deepEqual([hub.state.pulls[0].title, hub.state.pulls[0].body], [title, body]);
+
+  // The old text can't come back either: both reasons are named.
+  let calls = 0;
+  const api = async () => {
+    if (++calls > 1) throw new Stop("PATCH refused");
+    return { data: {} };
+  };
+  const push = () => { throw new Stop("push refused"); };
+  await assert.rejects(publish({ api, push, decision: { action: "update-pull", number: 7, before: {} } }), /push refused\n#7 already has the new text[^]*PATCH refused/);
 });
 
 test("an open conflict issue is updated, and no second one or PR is opened", async () => {
@@ -398,7 +452,7 @@ test("an open conflict issue is updated, and no second one or PR is opened", asy
   release(made.template, "0.2.0", { "libs/a.ts": TEN({ 3: "theirs" }) });
   assert.equal((await hub.run()).action, "create-issue");
   assert.deepEqual(hub.state.issues[0].labels, ["priority:P2"]);
-  assert.match(hub.state.issues[0].body, /\nlibs\/a\.ts\n/);
+  assert.match(hub.state.issues[0].body, /\nlibs\/a\.ts \(both sides changed the same lines\)\n/);
   assert.match(hub.state.issues[0].body, /--template nest-service-template --to 0\.2\.0 --markers`/);
   assert.equal((await hub.run()).action, "none");
   release(made.template, "0.3.0", { "libs/old.ts": "x\n" });

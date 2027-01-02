@@ -17,7 +17,7 @@ the handbook: `rules/ci.md`, "Template updater" (engineering#954).
 | --- | --- |
 | An App ID or key is missing, or the repo is the template itself | Green, with the reason in the summary. No token is minted. |
 | No newer release | Green, nothing is written. |
-| Newer release, no conflict | One pull request on the branch `template-update`, with the release notes and the files to look at by hand. A later release updates it. |
+| Newer release, no conflict | One pull request on the branch `template-update`, with the release notes and the files to look at by hand. A later release updates it, and so does a change on the default branch that the update no longer fits. |
 | That pull request has commits that people made | It is left alone. Merge it; the next run brings what came after. |
 | Both sides changed the same place | No file is changed. One issue (`priority:P2`) names the files and both versions. A later run updates that issue. |
 | That pull request or issue was closed without a solution | Nothing until the next release. Reopen it if that was a mistake. |
@@ -27,7 +27,9 @@ the handbook: `rules/ci.md`, "Template updater" (engineering#954).
 
 It never merges a pull request, never pushes to the default branch and never
 force-pushes. When its branch is left without an open pull request, it deletes
-that branch and makes a new one.
+that branch and makes a new one. After a pull request that was closed without a
+merge, that includes commits that people made on it: they stay readable on the
+pull request, but it can't be reopened.
 
 ## How it merges
 
@@ -51,7 +53,7 @@ listed. If the repo changed it, that is a conflict.
 | --- | --- | --- |
 | `template` | The template's: workflows, tooling, shared libraries | merges it |
 | `product` | The product's: example modules, pages, texts | leaves it and lists it |
-| `shared` | Both change it, such as `package.json` or the README | leaves it and lists it; adds it once when it is new in the template |
+| `shared` | Both change it, such as `package.json` or the README | leaves it and lists it; adds it once when it is new in the template, or was `template-only` |
 | `generated` | Made by a command, such as a lockfile | the same |
 | `template-only` | Of use in the template only, such as its release | leaves it out; removes it when it was `template` before, and lists that |
 | `synced` | Written by something else, such as `.template-version` | leaves it |
@@ -95,9 +97,18 @@ changes more than those, and all of it must be in the same pull request: once
    start a branch from the default branch.
 2. Run the command above with `--markers`. It takes everything that merges and
    writes `.template-version`.
-3. Solve each file that it names. In a text file, keep what the product needs and
-   take the template's fix. If only one side has the file, decide whether it
-   stays.
+3. Solve each file that it names. Keep what the product needs, and take the
+   template's fix. The command says what there is to solve, and where the
+   template's version is:
+
+   | It says | Do |
+   | --- | --- |
+   | both sides changed the same lines | Solve the conflict markers. |
+   | both sides changed it; no markers | Compare with the template's version. The file still has this repo's. |
+   | changed in the template, moved or deleted here | Moved: put the fix in the moved file. Deleted: nothing, if the repo doesn't need it. |
+   | deleted in the template, changed here | Delete it, or keep it as the repo's own (step 4). |
+   | a file here is where the template has a folder, or the other way round | Move one of them. |
+
 4. If the repo should own a file from now on, add it with the reason to
    `template-own-paths.json`.
 5. Look at the files that the command lists, run the repo's checks, and open the

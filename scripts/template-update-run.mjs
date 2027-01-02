@@ -24,7 +24,7 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  OWN_FILE, Stop, TEMPLATES, baseOf, cloneTemplate, compare, describe, git, isAncestor, plan, releasesOf, withObjects,
+  Stop, TEMPLATES, baseOf, cloneTemplate, compare, describe, git, isAncestor, plan, releasesOf, run, withObjects,
 } from "./template-update.mjs";
 import { runDirectly } from "./run-directly.mjs";
 import { errorText, escapeData, printable } from "./workflow-command.mjs";
@@ -146,9 +146,9 @@ ${list(conflicts)}
 
 The release changes more than these files. Take all of it in one PR, or the rest is lost: once \`.template-version\` holds the new commit, no later update brings it.
 
-1. ${pull ? `Close #${pull}, the open update to an older release: this work replaces it. ` : ""}Start a branch from the default branch.
+1. ${pull ? `Close #${pull}, the open update PR: this work replaces it. ` : ""}Start a branch from the default branch.
 2. With a clone of \`singleton-sd/.github\` beside this repo, run \`node ../.github/scripts/template-update.mjs --template ${template} --to ${target.version} --markers\`. It takes everything that merges, sets \`.template-version\`, and marks the conflicts.
-3. Solve the files above: keep what this product needs and take the template's fix. If the repo should own a file from now on, add it with a reason to \`template-own-paths.json\`.
+3. Solve the files above: keep what this product needs and take the template's fix, also where a file has no markers. If this repo moved the file, put the fix in the moved one. The template's version of a file: \`https://github.com/singleton-sd/${template}/blob/v${target.version}/<file>\`. If the repo should own a file from now on, add it with a reason to \`template-own-paths.json\`.
 
 More: [docs/template-update.md](https://github.com/singleton-sd/.github/blob/main/docs/template-update.md#a-conflict-issue).
 
@@ -221,12 +221,14 @@ export async function decide({ api, sourceApi, bot, owner, branch, template, clo
   }
   if (open) {
     if (head !== open.head.sha) throw new Stop(`The branch of #${open.number} changed during this run. Run it again.`);
-    const ownOf = (commit) => git(["-C", site, "ls-tree", commit, "--", OWN_FILE]);
     const same = baseOf({ clone, env }, head) === target.sha;
     if (!ours) {
       return { ...common, action: "none", reason: `#${open.number} has commits that people made, so it is left alone. Merge it${same ? "" : `: the next run then brings v${target.version}`}.` };
     }
-    if (same && ownOf(head) === ownOf(main)) {
+    // Its merge into today's main must still give this plan. Git follows a file that main moved; the plan doesn't.
+    const merge = run([`--git-dir=${clone}`, "merge-tree", "--write-tree", main, head], { env });
+    if (merge.status !== 0 && merge.status !== 1) throw new Stop(`git merge-tree failed\n${merge.stderr ?? ""}`);
+    if (same && merge.status === 0 && merge.stdout.trim() === result.tree) {
       return { ...common, action: "none", reason: `#${open.number} already updates this repo to v${target.version}.` };
     }
   }
@@ -289,7 +291,11 @@ export async function publish({ api, push, owner, branch, decision }) {
     try {
       push(commit);
     } catch (error) {
-      await api("PATCH", `/pulls/${number}`, before);
+      try {
+        await api("PATCH", `/pulls/${number}`, before);
+      } catch (second) {
+        throw new Stop(`${error.message}\n#${number} already has the new text, but not the new commit; the next run repairs it. ${second.message}`);
+      }
       throw error;
     }
     return data.html_url;

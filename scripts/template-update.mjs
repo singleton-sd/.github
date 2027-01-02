@@ -204,7 +204,7 @@ export function plan({ clone, repo, commit, to, markers = false }) {
   };
 
   const manual = [];
-  const conflicts = [];
+  const conflicts = new Map(); // path -> what there is to solve
   const writes = new Map(); // path -> the new {mode, oid}, or undefined to remove it
   for (const file of [...new Set([...old.keys(), ...next.keys()])].sort()) {
     const [was, now, ours] = [old, next, here].map((files) => files.get(file));
@@ -229,13 +229,17 @@ export function plan({ clone, repo, commit, to, markers = false }) {
         writes.set(file, theirs);
         if (!theirs) note("removed");
       } else {
-        const merged = was && theirs && ours && mergeFile({ template, was, ours, theirs });
+        const merged = theirs && ours && mergeFile({ template, was, ours, theirs });
         if (merged) writes.set(file, { mode: merged.mode, oid: merged.oid });
-        if (!merged || merged.conflict) conflicts.push(file);
+        if (!theirs) conflicts.set(file, "deleted in the template, changed here");
+        else if (!ours) conflicts.set(file, "changed in the template, moved or deleted here");
+        else if (!merged) conflicts.set(file, "both sides changed it; no markers, this repo's version stays");
+        else if (merged.conflict) conflicts.set(file, "both sides changed the same lines");
       }
-    } else if (["product", "shared", "generated", "own"].includes(kind) && !same(was, now)) {
-      // New in the template: merged files may need it, and there is nothing to overwrite.
-      const add = !was && !ours && ["shared", "generated"].includes(kind);
+    } else if (["product", "shared", "generated", "own"].includes(kind)) {
+      // New for this repo: merged files may need it, and there is nothing to overwrite.
+      const add = now && !ours && (!was || oldKind === "template-only") && ["shared", "generated"].includes(kind);
+      if (!add && same(was, now)) continue;
       if (add) writes.set(file, now);
       // Deleted there and not here: nothing to look at.
       if (now || ours) note(add ? "added" : undefined);
@@ -247,11 +251,11 @@ export function plan({ clone, repo, commit, to, markers = false }) {
   const folders = new Set([...result.keys()].flatMap(parents));
   for (const [file, entry] of writes) {
     if (!entry || !(folders.has(file) || parents(file).some((folder) => result.has(folder)))) continue;
-    conflicts.push(file);
+    conflicts.set(file, "a file here is where the template has a folder, or the other way round");
     writes.delete(file);
   }
-  const status = conflicts.length > 0 ? "conflict" : "update";
-  const plan = { status, base, target, manual, unused, ...(conflicts.length > 0 ? { conflicts: conflicts.sort() } : {}) };
+  const status = conflicts.size > 0 ? "conflict" : "update";
+  const plan = { status, base, target, manual, unused, ...(conflicts.size > 0 ? { conflicts: [...conflicts].map(([file, why]) => `${file} (${why})`).sort() } : {}) };
   if (status === "conflict" && !markers) return plan;
 
   const blob = template(["hash-object", "-w", "--stdin"], { input: `${sha}\n` }).trim();
@@ -290,30 +294,33 @@ function parents(file) {
 /**
  * Three-way merge of one file. {conflict: true} when both sides changed the same
  * place: the text then has markers. Undefined when it has no lines to merge.
+ * `was` is missing when both sides added the file.
  */
 function mergeFile({ template, was, ours, theirs }) {
   const pick = (key) => {
-    if (theirs[key] === was[key] || theirs[key] === ours[key]) return ours[key];
-    return ours[key] === was[key] ? theirs[key] : undefined;
+    if (theirs[key] === was?.[key] || theirs[key] === ours[key]) return ours[key];
+    return was && ours[key] === was[key] ? theirs[key] : undefined;
   };
   const mode = pick("mode");
   const oid = pick("oid");
   if (!mode) return undefined;
   if (oid) return { mode, oid };
   // Only text files have lines: no symlink and no submodule.
-  if (![was, ours, theirs].every((entry) => entry.mode.startsWith("100"))) return undefined;
+  if (![was ?? ours, ours, theirs].every((entry) => entry.mode.startsWith("100"))) return undefined;
   const temp = mkdtempSync(join(tmpdir(), "template-merge-"));
   try {
     const files = [ours, was, theirs].map((entry, i) => {
       const path = join(temp, String(i));
       // Bytes, because a file may not be UTF-8.
-      writeFileSync(path, template(["cat-file", "blob", entry.oid], { encoding: "buffer" }));
+      writeFileSync(path, entry ? template(["cat-file", "blob", entry.oid], { encoding: "buffer" }) : "");
       return path;
     });
     // The exit code is the number of conflicts, or 128 and more for an error such as a binary file.
     const labels = ["this repo", "template before", "template now"].flatMap((label) => ["-L", label]);
     const { status, stdout } = run(["merge-file", "-p", "--quiet", "--diff3", ...labels, ...files], { cwd: temp, encoding: "buffer" });
     if (status === null || status > 127) return undefined;
+    // Added on both sides, and one of them is empty: git sees no conflict.
+    if (!was && status === 0) return undefined;
     return { mode, conflict: status > 0, oid: template(["hash-object", "-w", "--stdin"], { input: stdout }).trim() };
   } finally {
     rmSync(temp, { recursive: true, force: true });
@@ -347,7 +354,12 @@ function apply({ clone, repo, commit, tree }) {
     ],
     { env: withObjects(repo), encoding: "buffer" },
   );
-  if (patch.length > 0) git(["-C", repo, "apply", "--whitespace=nowarn"], { input: patch });
+  if (patch.length === 0) return;
+  try {
+    git(["-C", repo, "apply", "--whitespace=nowarn"], { input: patch });
+  } catch (error) {
+    throw new Stop(`Nothing was changed. Is a file that git ignores in the way? Move it, and run this again.\n${error.message}`);
+  }
 }
 
 export function main(argv = process.argv.slice(2), { log = console.log, cwd = process.cwd() } = {}) {
@@ -377,8 +389,9 @@ export function main(argv = process.argv.slice(2), { log = console.log, cwd = pr
     if (status === "conflict") {
       const write = values.markers && !values.check;
       if (write) apply({ clone, repo, commit, tree: result.tree });
-      log(`${write ? `Took everything of v${target.version} that merges. Solve these files before you commit: they have conflict markers, or only one side has the file.` : "Nothing was changed."} Both this repo and ${values.template} v${target.version} changed these files:`);
+      log(`${write ? `Took everything of v${target.version} that merges. Solve these files before you commit:` : `Nothing was changed. These files conflict with ${values.template} v${target.version}:`}`);
       for (const file of conflicts) log(`  ${file}`);
+      log(`The template's version of a file: https://github.com/singleton-sd/${values.template}/blob/v${target.version}/<file>`);
     } else {
       if (!values.check) apply({ clone, repo, commit, tree: result.tree });
       log(`${values.check ? "Can update" : "Updated"} the template files from ${result.base.slice(0, 7)} to v${target.version}, without a conflict.`);
