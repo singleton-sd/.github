@@ -5,6 +5,9 @@ apps. `app-image.yml` builds and pushes the app's linux/arm64 image
 (ADR-025 D6). `app-image-test.yml` runs the app's image test script
 against that image (.github#528).
 
+`app-template-update.yml` brings the releases of the two app templates to the
+repos made from them: [Template updates](template-update.md).
+
 ## setup-pnpm-node
 
 Composite action that installs pnpm from `package.json#packageManager` and

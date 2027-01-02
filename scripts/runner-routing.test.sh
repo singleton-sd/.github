@@ -103,7 +103,7 @@ DOCKER_LABELS="'[\"self-hosted\",\"linux\",\"arm64\",\"singleton-ci-docker\"]'"
 # .github#441, .github#484: jobs that hold a token run on the pool without
 # Docker. Exactly these; the check at the end finds a token job in no list.
 TOKEN_LABELS="'[\"singleton-token\"]'"
-TOKEN_JOBS=" release-version.yml:push lib-publish.yml:tag lib-publish.yml:record lib-publish.yml:publish assets-publish.yml:pages assets-publish-github-packages.yml:github-packages autofix.yml:push config-read.yml:read pages-build-app.yml:config pages-build-app-config.yml:config pages-visual-images.yml:post pages-visual-images.yml:cleanup pages-deploy-app.yml:deploy pages-deploy-production.yml:deploy db-template-sync.yml:sync "
+TOKEN_JOBS=" release-version.yml:push lib-publish.yml:tag lib-publish.yml:record lib-publish.yml:publish assets-publish.yml:pages assets-publish-github-packages.yml:github-packages autofix.yml:push config-read.yml:read pages-build-app.yml:config pages-build-app-config.yml:config pages-visual-images.yml:post pages-visual-images.yml:cleanup pages-deploy-app.yml:deploy pages-deploy-production.yml:deploy db-template-sync.yml:sync app-template-update.yml:update "
 TOKEN_EXPR="inputs.runs_on != '' && inputs.runs_on || (format('{0}', github.event.repository.private) == 'true' && ${TOKEN_LABELS} || '[\"ubuntu-latest\"]')"
 # A caller on a schedule has no repository in its event, so it names the sync
 # job's runner itself.
@@ -128,7 +128,7 @@ for f in .github/workflows/*.yml; do
     if [[ "$TOKEN_JOBS" == *" $base:$job "* ]]; then
       token_jobs=$((token_jobs + 1))
       want="$TOKEN_EXPR"
-      if [ "$base" = db-template-sync.yml ]; then want="$SYNC_EXPR"; fi
+      case "$base" in db-template-sync.yml|app-template-update.yml) want="$SYNC_EXPR" ;; esac
       case "$line" in
         *singleton-home-1*|*singleton-ci*|*docker_runs_on*) echo "FAIL $f $job must not fall back to a pool with Docker: $line"; bad=1 ;;
         # The whole line: nothing in front of it can pick another runner.
